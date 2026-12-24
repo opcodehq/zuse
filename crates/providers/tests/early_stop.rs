@@ -1,5 +1,5 @@
 //! A Stop that comes while an agent is still starting ends the turn, for every
-//! agent: no text, one `Interrupted` end, and no program left behind.
+//! agent: no text, one `Interrupted` end, and nothing of it left at work.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -15,14 +15,15 @@ use zuse_providers::{
 
 const GRACE: Duration = Duration::from_millis(200);
 
-/// An agent that starts and then never says a word. It answers only for its
-/// version, and writes its process id beside itself.
+/// An agent that starts and then never says a word, while a command of its
+/// own keeps writing to a file. It answers only for its version, and writes
+/// its process id beside itself.
 fn silent_agent(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let (source, agent) = (dir.join("source"), dir.join("agent"));
     std::fs::write(
         &source,
-        "#!/bin/sh\ncase \"$*\" in *version*) echo 99.0.0; exit 0;; esac\necho $$ > \"$0.pid\"\nexec sleep 600\n",
+        "#!/bin/sh\ncase \"$*\" in *version*) echo 99.0.0; exit 0;; esac\n(while :; do echo x >> \"$0.work\"; sleep 0.02; done) </dev/null >/dev/null 2>&1 &\necho $$ > \"$0.pid\"\nexec sleep 600\n",
     )
     .unwrap();
     // Copied by a child, so no fork of this process holds it open for writing
@@ -214,6 +215,22 @@ async fn stopped(before_start: bool) -> Vec<String> {
                 .is_err()
             {
                 wrong.push(format!("{name}: its program still runs"));
+            }
+            let work = || std::fs::metadata(dir.path().join("agent.work")).map_or(0, |f| f.len());
+            let settled = async {
+                loop {
+                    let before = work();
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    if work() == before {
+                        break;
+                    }
+                }
+            };
+            if tokio::time::timeout(Duration::from_secs(5), settled)
+                .await
+                .is_err()
+            {
+                wrong.push(format!("{name}: it still changes files"));
             }
         }
     }

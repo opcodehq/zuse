@@ -1,7 +1,10 @@
 //! A Stop pressed right after a message was sent stops its turn, wherever the
-//! message is by then: on its way to the agent, or between the last look for a
-//! Stop and the run being there to stop. It never hits a later attempt.
+//! message is by then: on its way to the agent, between the last look for a
+//! Stop and the run being there to stop, with an agent that is starting, or
+//! handed to one still running from the last turn that hasn't taken it up.
+//! It never hits another turn or a later attempt.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -14,25 +17,61 @@ use zuse_engine::execution_progress::State;
 use zuse_engine::{EngineCore, EngineProfile, HarnessRegistry};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SteeringMode,
+    SteeringMode, ToolCall,
 };
 use zuse_providers::{Harness, HarnessError, RunControls};
 
 const CHAT: &str = "early-stop";
 
 /// An agent whose turn completes at once. The engine asks it for its idle
-/// window as the last thing before it registers a run, so the test can hold
-/// the dispatch there.
+/// window as the last thing before it registers a run, and whether it takes
+/// the prompt right before it hands one to a running agent, so the test can
+/// hold a message there.
 struct Agent {
     prompts: Arc<Mutex<Vec<String>>>,
     hold: Mutex<Option<Hold>>,
+    hold_handover: Mutex<Option<Hold>>,
+    /// Times a running agent was told to stop.
+    told: Arc<AtomicUsize>,
 }
 /// Prompts that make the agent behave badly.
 const NEVER_STARTS: &str = "never start";
+/// Takes the prompt and says nothing until it is stopped.
+const SILENT: &str = "say nothing";
+/// Completes its turn and stays running for the next message.
+const STAYS: &str = "stay";
 const TALKS_ON: &str = "talk on after a Stop";
 struct Hold {
     reached: mpsc::Sender<()>,
     go_on: mpsc::Receiver<()>,
+}
+
+fn completed() -> AgentEvent {
+    AgentEvent::Done {
+        status: DoneStatus::Completed,
+        result: None,
+        error: None,
+        session_id: Some("agent-session".into()),
+    }
+}
+fn interrupted() -> AgentEvent {
+    AgentEvent::Done {
+        status: DoneStatus::Interrupted,
+        result: None,
+        error: None,
+        session_id: None,
+    }
+}
+fn text(text: &str) -> AgentEvent {
+    AgentEvent::TextDelta { text: text.into() }
+}
+/// Hold whoever comes by until the test lets it go on.
+fn hold(at: &Mutex<Option<Hold>>) {
+    let held = at.lock().unwrap().take();
+    if let Some(held) = held {
+        held.reached.send(()).unwrap();
+        held.go_on.recv().unwrap();
+    }
 }
 
 #[async_trait]
@@ -53,12 +92,12 @@ impl Harness for Agent {
         &[]
     }
     fn parked_idle_window(&self) -> Option<Duration> {
-        let hold = self.hold.lock().unwrap().take();
-        if let Some(hold) = hold {
-            hold.reached.send(()).unwrap();
-            hold.go_on.recv().unwrap();
-        }
+        hold(&self.hold);
         None
+    }
+    fn validate_prompt(&self, _prompt: &str) -> Result<(), HarnessError> {
+        hold(&self.hold_handover);
+        Ok(())
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![])
@@ -72,44 +111,64 @@ impl Harness for Agent {
         if request.prompt == NEVER_STARTS {
             std::future::pending::<()>().await;
         }
-        if request.prompt == TALKS_ON {
-            let text = |text: &str| Ok(AgentEvent::TextDelta { text: text.into() });
-            let stop = controls.interrupt.clone();
-            let rest =
-                futures::stream::once(async move { stop.cancelled().await }).flat_map(move |()| {
-                    futures::stream::iter([
-                        text("the rest"),
-                        Ok(AgentEvent::Done {
-                            status: DoneStatus::Interrupted,
-                            result: None,
-                            error: None,
-                            session_id: None,
-                        }),
-                    ])
+        let (events, stream) = tokio::sync::mpsc::unbounded_channel();
+        let say = move |event| drop(events.send(Ok(event)));
+        let stop = controls.interrupt.clone();
+        let mut steering = controls.steering;
+        let (prompts, told) = (self.prompts.clone(), self.told.clone());
+        say(AgentEvent::SessionStarted {
+            harness: HarnessId::Mock,
+            model: "fixture".into(),
+            tools: vec![],
+            cwd: request.cwd,
+            session_id: "agent-session".into(),
+            assistant_message_id: uuid::Uuid::new_v4().to_string(),
+        });
+        tokio::spawn(async move {
+            match request.prompt.as_str() {
+                SILENT => {}
+                TALKS_ON => say(text("the start")),
+                STAYS => {
+                    say(text("the whole answer"));
+                    say(completed());
+                }
+                _ => {
+                    say(text("the whole answer"));
+                    return say(completed());
+                }
+            }
+            loop {
+                let message = tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    Some(message) = steering.recv() => message,
+                };
+                prompts.lock().unwrap().push(message.prompt.clone());
+                if message.prompt != SILENT {
+                    say(AgentEvent::Steered {
+                        assistant_message_id: None,
+                        next_assistant_message_id: None,
+                        message_id: message.message_id,
+                    });
+                    say(text("another answer"));
+                    say(completed());
+                }
+            }
+            told.fetch_add(1, Ordering::SeqCst);
+            if request.prompt == TALKS_ON {
+                say(text("the rest"));
+                say(AgentEvent::ToolCall {
+                    id: "late".into(),
+                    call: ToolCall::Exec {
+                        command: "touch a-file".into(),
+                    },
                 });
-            return Ok(futures::stream::iter([text("the start")])
-                .chain(rest)
-                .boxed());
-        }
-        Ok(futures::stream::iter(vec![
-            Ok(AgentEvent::SessionStarted {
-                harness: HarnessId::Mock,
-                model: "fixture".into(),
-                tools: vec![],
-                cwd: request.cwd,
-                session_id: "agent-session".into(),
-                assistant_message_id: uuid::Uuid::new_v4().to_string(),
-            }),
-            Ok(AgentEvent::TextDelta {
-                text: "the whole answer".into(),
-            }),
-            Ok(AgentEvent::Done {
-                status: DoneStatus::Completed,
-                result: None,
-                error: None,
-                session_id: Some("agent-session".into()),
-            }),
-        ])
+            }
+            say(interrupted());
+        });
+        Ok(futures::stream::unfold(stream, |mut stream| async move {
+            stream.recv().await.map(|event| (event, stream))
+        })
         .boxed())
     }
 }
@@ -126,6 +185,8 @@ async fn rig(hold: Option<Hold>) -> Rig {
     let agent = Arc::new(Agent {
         prompts: Arc::default(),
         hold: Mutex::new(hold),
+        hold_handover: Mutex::default(),
+        told: Arc::default(),
     });
     let registry = HarnessRegistry::new();
     registry.register(agent.clone());
@@ -205,6 +266,22 @@ impl Rig {
     fn transcript(&self) -> String {
         let entries = self.core.doc_host.open(CHAT).unwrap();
         format!("{:?}", entries.writer().read_entries().unwrap())
+    }
+    fn told(&self) -> usize {
+        self.agent.told.load(Ordering::SeqCst)
+    }
+    /// Send a message and let the engine work on it.
+    async fn send(&self, message: &str, prompt: &str) {
+        self.admit(&format!("run-{message}"), message, prompt).await;
+        self.core.chat_runtime.drain(CHAT).await.unwrap();
+    }
+    /// The last turn is over and its agent still runs.
+    async fn with_a_warm_agent() -> Self {
+        let rig = rig(None).await;
+        rig.core.chat_runtime.require_canonical_commands();
+        rig.send("message-1", STAYS).await;
+        assert_eq!(rig.ended("message-1").await, State::Completed);
+        rig
     }
     /// Let the turn of `message` get as far as `until`, then stop it.
     async fn stop_once(&self, message: &str, until: impl Fn(&Self) -> bool) {
@@ -331,7 +408,78 @@ async fn a_stop_ends_a_turn_whose_agent_never_gets_started() {
     rig.core.shutdown().await;
 }
 
-/// What an agent still says while it winds down is not shown.
+/// An agent that took the message and hasn't said a word yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_turn_whose_agent_has_said_nothing_yet() {
+    let rig = rig(None).await;
+    rig.send("message-1", SILENT).await;
+    rig.stop_once("message-1", |rig| !rig.prompts().is_empty())
+        .await;
+    assert_eq!(rig.ended("message-1").await, State::Cancelled);
+    assert_eq!(rig.told(), 1);
+    rig.core.shutdown().await;
+}
+
+/// The usual case in a conversation: the agent of the last turn still runs
+/// and gets the message, but hasn't taken it up. A Stop that found nothing to
+/// stop here said it was done, and the whole answer ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_message_a_running_agent_has_not_taken_up() {
+    let rig = Rig::with_a_warm_agent().await;
+    rig.send("message-2", SILENT).await;
+    rig.stop_once("message-2", |rig| rig.prompts().len() == 2)
+        .await;
+    assert_eq!(rig.ended("message-2").await, State::Cancelled);
+    assert_eq!(rig.told(), 1, "the agent was told to stop");
+
+    rig.send("message-3", "next").await;
+    assert_eq!(rig.ended("message-3").await, State::Completed);
+    assert_eq!(rig.prompts(), [STAYS, SILENT, "next"]);
+    rig.core.shutdown().await;
+}
+
+/// The Stop looks for the message while it is being handed to the running
+/// agent: it is not on its way any more, and not with the agent yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_a_running_agent_is_given_the_message_ends_it() {
+    let rig = Rig::with_a_warm_agent().await;
+    let (reached, held) = mpsc::channel();
+    let (release, go_on) = mpsc::channel();
+    *rig.agent.hold_handover.lock().unwrap() = Some(Hold { reached, go_on });
+    rig.admit("run-2", "message-2", SILENT).await;
+    let core = rig.core.clone();
+    let drained = tokio::spawn(async move { core.chat_runtime.drain(CHAT).await });
+    tokio::task::spawn_blocking(move || held.recv_timeout(Duration::from_secs(10)).unwrap())
+        .await
+        .unwrap();
+    let stop = rig.core.sessions.stop_admitted_message(CHAT, "message-2");
+    stop.await.unwrap();
+    release.send(()).unwrap();
+    assert_eq!(rig.ended("message-2").await, State::Cancelled);
+    drained.await.unwrap().unwrap();
+    assert_eq!(rig.told(), 1);
+    rig.core.shutdown().await;
+}
+
+/// A Stop of a turn that is over leaves the next message alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_stop_never_hits_the_next_message() {
+    let rig = Rig::with_a_warm_agent().await;
+    rig.send("message-2", SILENT).await;
+    let sessions = &rig.core.sessions;
+    for _ in 0..2 {
+        let stopped = sessions.stop_admitted_message(CHAT, "message-1").await;
+        assert!(!stopped.unwrap());
+    }
+    assert_eq!(rig.told(), 0);
+    rig.stop_once("message-2", |rig| rig.prompts().len() == 2)
+        .await;
+    assert_eq!(rig.ended("message-2").await, State::Cancelled);
+    rig.core.shutdown().await;
+}
+
+/// What an agent still says once it has been told to stop is not shown. What
+/// it still does is: a Stop never hides an agent at work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_more_of_the_answer_appears_after_a_stop() {
     let rig = rig(None).await;
@@ -343,5 +491,7 @@ async fn nothing_more_of_the_answer_appears_after_a_stop() {
     let shown = rig.transcript();
     assert!(shown.contains("the start"), "{shown}");
     assert!(!shown.contains("the rest"), "{shown}");
+    assert_eq!(rig.told(), 1);
+    assert!(shown.contains("touch a-file"), "{shown}");
     rig.core.shutdown().await;
 }
