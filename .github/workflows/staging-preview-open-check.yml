@@ -11,8 +11,30 @@ permissions:
   actions: read
 
 jobs:
+  # Only the disk image, without the other archives. Needs no Mac.
+  disk-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zuse-macos-aarch64
+          path: download
+          run-id: "51527277516"
+          github-token: ${{ github.token }}
+      - run: ls -l download; sha256sum download/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zuse-Preview-for-Mac
+          path: download/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
   open:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       BUILD_RUN: "51527277516"
@@ -107,13 +129,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: open-check
+          name: open-check-${{ matrix.os }}
           path: evidence
-          retention-days: 14
-      # The exact disk image checked above, without the other archives.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Zuse-Preview-for-Mac
-          path: download/*.dmg
-          if-no-files-found: error
           retention-days: 14
