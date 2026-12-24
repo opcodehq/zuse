@@ -3248,8 +3248,9 @@ async fn a_failed_message_is_tried_again_after_those_that_waited() {
     chat.send("one", 2).await;
     assert_eq!(chat.ended("one", 2).await, State::Completed);
     assert_eq!(chat.asked(), asked + 1);
-    for message in ["one", "two", "three"] {
-        assert_eq!(chat.heard(message), 1, "{message}");
+    // The conversation went on since, so the Retry says it again.
+    for (message, times) in [("one", 2), ("two", 1), ("three", 1)] {
+        assert_eq!(chat.heard(message), times, "{message}");
     }
     let ended = |id: &str| {
         let facts = lock(&chat.facts);
