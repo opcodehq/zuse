@@ -3879,14 +3879,14 @@ mod tests {
         }
         /// The answer is on screen and nothing says a turn runs.
         fn assert_answered(&self, cx: &mut TestAppContext, why: &str) {
-            assert_eq!(self.rows(cx), ["saved-user", "answer"], "{why}");
-            self.view.read_with(cx, |view, cx| {
-                assert_eq!(
-                    view.turn_activity(cx),
-                    crate::turn_activity::TurnActivity::default(),
-                    "{why}: no thinking line and no running turn"
-                );
-            });
+            let rows = self.rows(cx);
+            let activity = self.view.read_with(cx, |view, cx| view.turn_activity(cx));
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            assert_eq!(
+                (rows, activity),
+                (vec!["saved-user", "answer"], Default::default()),
+                "{why}: the answer, no thinking line and no running turn"
+            );
         }
     }
 
