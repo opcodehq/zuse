@@ -1128,3 +1128,12 @@ fn flow_24_intern_threads_on_two_models(cx: &mut TestAppContext) {
 fn flow_25_message_after_stop(cx: &mut TestAppContext) {
     run("25 A message after Stop", cx, faults::message_after_stop);
 }
+
+#[gpui::test]
+fn flow_26_stop_with_a_message_waiting(cx: &mut TestAppContext) {
+    run(
+        "26 Stop with a message waiting",
+        cx,
+        faults::stop_with_a_message_waiting,
+    );
+}
