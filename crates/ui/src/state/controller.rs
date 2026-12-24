@@ -112,6 +112,7 @@ mod tests {
         ("pr_watch.rs", "PrWatchControl"),
         ("pull_request_link.rs", "PullRequestLinkControl"),
         ("recovery.rs", "RecoveryCard"),
+        ("review_loop.rs", "ReviewLoopControl"),
         ("settings/analytics.rs", "AnalyticsCard"),
         ("settings/managed_access.rs", "ManagedAccessCard"),
         ("settings/pairing.rs", "PairingCard"),
