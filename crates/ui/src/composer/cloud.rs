@@ -506,7 +506,7 @@ impl Composer {
     ) -> Option<turn_activity::cloud::Facts<'a>> {
         self.cloud.native.as_ref()?;
         let state = self.state.read(cx);
-        let local = state
+        let mut local = state
             .selected_chat
             .as_deref()
             .map(|chat| turn_activity::Local::read(state, chat, chrono::Utc::now()))
@@ -514,6 +514,11 @@ impl Composer {
         let records = self.cloud_records();
         let connected =
             state.engine().is_some() && state.connection == crate::state::ConnectionStatus::Ready;
+        // The computer lists no session once it restarted: the server's
+        // record still says what became of the newest message.
+        let newest = state.newest_unanswered();
+        local.reply_awaited &=
+            !newest.is_some_and(|entry| turn_activity::cloud::given_up(records, &entry.id));
         let local = if connected {
             local
         } else {

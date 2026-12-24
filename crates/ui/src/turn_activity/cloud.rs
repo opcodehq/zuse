@@ -63,6 +63,19 @@ pub(crate) struct Report {
     pub since: Option<i64>,
 }
 
+/// The turn of `record`'s message ended without finishing.
+fn ended_early(record: &MessageRecord) -> bool {
+    use MessageState::{Cancelled, Failed, Interrupted};
+    matches!(record.state, Cancelled | Failed | Interrupted)
+}
+
+/// Whether the message `id` waits for no turn anymore: its record says that
+/// its turn ended early.
+pub(crate) fn given_up(records: &[MessageRecord], id: &str) -> bool {
+    let mut records = records.iter();
+    records.any(|record| record.message_id == id && ended_early(record))
+}
+
 /// `local` while its computer is cut off: its live session is what the
 /// computer said last, and stays "working" when a sleep ended the turn. The
 /// server's record of the message says that the turn is over. A turn that
@@ -73,30 +86,28 @@ pub(crate) fn cut_off(
     records: &[MessageRecord],
     transcript: &[SessionMessageEntry],
 ) -> Local {
-    use MessageState::{
-        Accepted, Cancelled, Delivered, Failed, Finished, Held, Interrupted, Started,
-    };
     let newest = records
         .iter()
         .filter(|record| !queued(record))
         .max_by_key(|record| record.accepted_at);
-    let over = newest.is_some_and(|record| match record.state {
-        Interrupted | Cancelled | Failed => true,
-        Finished => turn_ended(transcript, &record.message_id, Some(&record.input.text)),
-        Accepted | Held | Delivered | Started | MessageState::Other => false,
+    let early = newest.is_some_and(ended_early);
+    let finished = newest.is_some_and(|record| {
+        record.state == MessageState::Finished
+            && turn_ended(transcript, &record.message_id, Some(&record.input.text))
     });
     // A send of this device in flight is its own fact, not the session's.
     let running = matches!(
         local.indicator,
         Indicator::Working | Indicator::AwaitingInput
     );
-    if over && command(records, transcript).is_none() && local.send_started.is_none() {
+    if (early || finished) && command(records, transcript).is_none() && local.send_started.is_none()
+    {
         if running {
             local.indicator = Indicator::None;
         }
         local.turn_started = None;
         local.notice = None;
-        if newest.is_some_and(|record| record.state != Finished) {
+        if early {
             local.subagents = 0;
         }
     }
