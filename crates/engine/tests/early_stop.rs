@@ -493,6 +493,21 @@ async fn a_stop_while_a_running_agent_is_given_the_message_ends_it() {
     rig.over().await;
 }
 
+/// A computer that shuts down or updates is no Stop: the message it gave to
+/// the agent, unread, is not reported as one a person stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_never_calls_an_unread_message_stopped() {
+    let rig = Rig::with_a_warm_agent().await;
+    rig.send("message-2", SILENT).await;
+    while rig.prompts().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    rig.core.shutdown().await;
+    assert_eq!(rig.told(), 1);
+    let facts = rig.facts.lock().unwrap();
+    assert!(!facts.iter().any(|(id, _)| id == "message-2"), "{facts:?}");
+}
+
 /// A Stop of a turn that is over leaves the next message alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_stop_never_hits_the_next_message() {
