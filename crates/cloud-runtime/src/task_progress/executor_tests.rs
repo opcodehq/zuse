@@ -796,6 +796,28 @@ async fn a_stop_while_the_start_waits_for_the_server_ends_the_wait_and_launches_
     rig.close().await;
 }
 
+/// "Stopped" is only said when it is certain that the agent never got the
+/// message. One that entered the conversation's queue may have reached it:
+/// nothing is claimed, and its turn reports its own end.
+#[tokio::test]
+async fn a_message_that_entered_the_queue_is_never_called_unsent() {
+    use crate::mailbox::Executor;
+    let rig = start_rig(start_taken).await;
+    rig.take_start.add_permits(8);
+    rig.admit().await.unwrap().unwrap();
+    rig.until("the turn ends", |rig| rig.held("run") == "completed")
+        .await;
+    let command: CloudSessionCommand = serde_json::from_value(json!({"commandId":"run","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":".","attempt":3},"payload":{"kind":"run","messageId":"message","request":{"prompt":"start once","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}})).unwrap();
+    let unsent = rig
+        .executor
+        .stopped_unsent(&command, "hmac-sha256:fixture", crate::now_ms())
+        .await
+        .unwrap();
+    assert!(!unsent);
+    assert_eq!(rig.held("run"), "completed");
+    rig.close().await;
+}
+
 /// The server stays out of reach until the turn's lease ends: the wait ends
 /// with the agent never launched, and the computer says so in the words the
 /// server reads as "lost before it started", so the message runs again by

@@ -283,6 +283,9 @@ enum Boundary {
 /// thread while preventing multi-chat workflows from retaining gigabytes of
 /// idle agent + MCP processes. Override with `ZUSE_MAX_PARKED_RUNTIMES`.
 const DEFAULT_MAX_PARKED_RUNTIMES: usize = 1;
+/// What a dispatch returns for a message a Stop cancelled on its way: no run
+/// started, so none will report its end.
+pub(crate) const STOPPED_BEFORE_DISPATCH: &str = "";
 
 static NEXT_PARKED_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -2305,9 +2308,7 @@ impl SessionsEngine {
         // A Stop sent after this message cancelled it while it was on its
         // way: never start the stopped work again in a fresh runtime.
         if let Some(id) = &message_id
-            && lock(&self.inner.cancelled_sends)
-                .get_mut(chat_id)
-                .is_some_and(|ids| ids.remove(id))
+            && self.take_cancelled_message(chat_id, id)
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             // It never ran, so it isn't an open request either.
@@ -2316,7 +2317,7 @@ impl SessionsEngine {
             {
                 tracing::warn!(chat = %chat_id, %error, "cancelled owner request still listed");
             }
-            return Ok(String::new());
+            return Ok(STOPPED_BEFORE_DISPATCH.into());
         }
         let harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
@@ -2561,6 +2562,12 @@ impl SessionsEngine {
                 preserve_long_parked,
             },
         );
+        // A Stop looks for the run after it cancelled the message, and this
+        // looks for the cancellation after the run is there: one of the two
+        // always finds the other, so no Stop falls between them.
+        if !idle && self.take_cancelled_message(chat_id, &user_id) {
+            self.signal_stop(chat_id, Some(&user_id));
+        }
         self.set_status(
             chat_id,
             if idle {
@@ -2864,6 +2871,19 @@ impl SessionsEngine {
             .extend(message_ids);
     }
 
+    fn take_cancelled_message(&self, chat_id: &str, message: &str) -> bool {
+        lock(&self.inner.cancelled_sends)
+            .get_mut(chat_id)
+            .is_some_and(|ids| ids.remove(message))
+    }
+
+    /// Let go of a cancellation meant for an earlier attempt at `message`.
+    pub(crate) fn forget_cancelled_message(&self, chat_id: &str, message: &str) {
+        if let Some(ids) = lock(&self.inner.cancelled_sends).get_mut(chat_id) {
+            ids.remove(message);
+        }
+    }
+
     /// The user's Stop: a hard boundary. The in-flight turn ends `aborted`
     /// and the runtime goes with it — background subagents, background
     /// shells, everything the agent runs. The next message resumes the
@@ -2975,6 +2995,10 @@ impl SessionsEngine {
     ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
         let stopped = self.terminate_matching(chat_id, Some(message)).await?;
+        if stopped {
+            // Its run is over: nothing is on its way any more.
+            self.forget_cancelled_message(chat_id, message);
+        }
         Ok(self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped)
     }
 
@@ -2992,7 +3016,18 @@ impl SessionsEngine {
         {
             self.inner.journal.clear_update_restart(chat_id);
         }
-        let target = {
+        let Some(cancel) = self.signal_stop(chat_id, message) else {
+            return Ok(false);
+        };
+        // The run task appends Done + stamps `aborted`.
+        run_ended(chat_id, &cancel).await;
+        Ok(true)
+    }
+
+    /// Tell the chat's live run to stop, if it is `message`'s (any, without
+    /// one). Returns what [`run_ended`] waits on.
+    fn signal_stop(&self, chat_id: &str, message: Option<&str>) -> Option<watch::Sender<bool>> {
+        let (token, cancel, pending) = {
             let runs = lock(&self.inner.runs);
             runs.get(chat_id)
                 .filter(|h| {
@@ -3015,10 +3050,7 @@ impl SessionsEngine {
                         h.cancel.clone(),
                         h.pending_inputs.clone(),
                     )
-                })
-        };
-        let Some((token, cancel, pending)) = target else {
-            return Ok(false);
+                })?
         };
         // Publish cancellation BEFORE waking the harness. Otherwise a fast
         // EOF after token.cancel() can beat this watch notification and be
@@ -3031,9 +3063,7 @@ impl SessionsEngine {
         }
         // Harness-level interrupt (protocol + child teardown) …
         token.cancel();
-        // The run task appends Done + stamps `aborted`.
-        run_ended(chat_id, &cancel).await;
-        Ok(true)
+        Some(cancel)
     }
 
     /// Fold an engine-made event (a `show_visual` page) into the chat's live

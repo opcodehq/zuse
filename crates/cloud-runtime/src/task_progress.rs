@@ -475,6 +475,19 @@ impl Publisher {
         tx.commit()?;
         Ok(true)
     }
+    /// A Stop reached `payload` before its conversation's queue had it: its
+    /// turn is over, stopped by a person, and nothing of it ran.
+    pub fn stopped_unsent(&self, payload: &CloudSessionCommand, fingerprint: &str) -> Result<()> {
+        self.register(payload, fingerprint)?;
+        self.unlaunched.lock().unwrap().remove(&payload.command_id);
+        let (state, code) = execution_report(State::Cancelled);
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.append_tx(&tx, &payload.command_id, state, None, code)?;
+        tx.commit()?;
+        self.changed.notify_one();
+        Ok(())
+    }
     async fn start_taken(
         &self,
         command: &str,
@@ -542,7 +555,7 @@ impl Publisher {
                 command
             }
         };
-        let (state, code) = execution_report(fact);
+        let (state, code) = execution_report(fact.state);
         // What the agent did since the last report belongs in this one: a
         // turn that acts and ends in one breath still ends as acted.
         let acted = self.acted_since(&command, state.terminal()) && acted_tx(&tx, &command)?;
@@ -1217,8 +1230,8 @@ fn traced_tx(tx: &rusqlite::Transaction<'_>, command: &str) -> Option<(String, S
         .ok()?;
     Some((workspace, session, message?))
 }
-fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
-    match fact.state {
+fn execution_report(state: State) -> (ExecutionState, Option<&'static str>) {
+    match state {
         State::Running => (ExecutionState::Running, None),
         State::WaitingInput => (ExecutionState::WaitingInput, None),
         State::Completed => (ExecutionState::Completed, None),
