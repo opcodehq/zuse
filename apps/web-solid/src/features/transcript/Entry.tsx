@@ -3,7 +3,7 @@ import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
 import { internsEnabled } from "@/core/experiments";
 import { Avatar, avatarOf, defaultAvatar } from "@/features/interns/Avatar";
-import { attribution, isIntroduction, reactionReply } from "@/features/interns/messages";
+import { attribution, isChat, isIntroduction, reactionReply } from "@/features/interns/messages";
 import { settingsKept, unrunRecords } from "@/features/composer/messages";
 import { ReactButton, ReactionBadge } from "@/features/interns/Reactions";
 import { coordinatorOf } from "@/features/interns/state";
@@ -62,6 +62,7 @@ const pictureOf = (internId: string) => state.interns.find(z => z.id === internI
 
 function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const attributed = createMemo(() => attribution(props.entry, userRawText(props.entry)));
+  const sender = () => (from => (from && (isChat(from) || internsEnabled()) ? from : null))(attributed()?.sender);
   const parsed = createMemo(() => parseAttachments(attributed()?.text ?? userRawText(props.entry)));
   const switches = createMemo(() =>
     props.entry.parts.flatMap((part) =>
@@ -76,7 +77,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const unrun = createMemo(() => unrunRecords(props.ctx.chatId).find(record => record.messageId === props.entry.id));
   return (
     <div class="t-entry" data-role="user" data-intern-message={attributed()?.sender ? "true" : undefined}>
-      <Show when={internsEnabled() && attributed()?.sender}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Avatar avatar={sender().avatar ?? pictureOf(sender().internId)} size={22} /><strong>{sender().name}</strong><Show when={sender().activity}><span>Activity</span></Show></button>}</Show>
+      <Show when={sender()}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Show when={!isChat(sender())}><Avatar avatar={sender().avatar ?? pictureOf(sender().internId)} size={22} /></Show><strong>{sender().name}</strong><Show when={sender().activity}><span>Activity</span></Show></button>}</Show>
       <Show when={attributed()?.label}>{label => <span class="zp-message-sender" data-plain="true">Sent by {label()}</span>}</Show>
       <For each={switches()}>{(s) => <AgentSwitch from={s.from} to={s.to} />}</For>
       <Show when={parsed().attachments.length}>

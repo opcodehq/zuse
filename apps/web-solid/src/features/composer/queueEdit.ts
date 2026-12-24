@@ -9,6 +9,7 @@ import { view } from "@/core/view";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { rowRevision } from "./cloudSend";
 import { openCloud } from "./cloudTarget";
+import { messageLine } from "@/features/interns/messages";
 import { act, conversation, queuedMessages, remove } from "./messages";
 import { contentOf, type Content } from "./messages/contract";
 import { draftFor, fail, holdPersistedDraft, setDraft, snapshotDraft, type Draft } from "./drafts";
@@ -80,7 +81,7 @@ export function queueText(text: string) {
 }
 
 export function queueTitle(row: QueuedMessage) {
-  const text = queueText(row.text).replace(/\[([^\]]*)\]\(zuse-[a-z]+:[^)]*\)/g, "$1").split(/\s+/).join(" ").trim();
+  const text = messageLine(queueText(row.text)).replace(/\[([^\]]*)\]\(zuse-[a-z]+:[^)]*\)/g, "$1").split(/\s+/).join(" ").trim();
   const count = row.attachments?.length ?? 0;
   if (text) return text;
   return count ? `(${count} file${count === 1 ? "" : "s"})` : "(empty)";

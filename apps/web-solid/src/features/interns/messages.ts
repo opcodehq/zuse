@@ -21,8 +21,26 @@ function readSender(value: unknown): InternSender | null {
   return { internId, chatId: row.chatId, name: row.name, ...(row.avatar ? { avatar: row.avatar } : {}), ...(row.activity ? { activity: true } : {}) };
 }
 
+const CHAT = "[Message from Zuse chat ";
+const REPLY = ". Reply to it with the Zuse `send_message` tool, chat ";
+/** Another chat's message, whose header says how to answer it (`parse_display` of crates/protocol/src/presentation/intern_message.rs). */
+function chatMessage(text: string): { sender: InternSender; text: string } | null {
+  const end = text.indexOf("]\n\n", CHAT.length);
+  const header = end < 0 ? "" : text.slice(CHAT.length, end);
+  const reply = header.lastIndexOf(REPLY);
+  if (reply < 0 || !header.endsWith(".")) return null;
+  const chatId = header.slice(reply + REPLY.length, -1);
+  const label = header.slice(0, reply);
+  const id = ` (${chatId})`;
+  const name = label.endsWith(id) ? label.slice(0, -id.length) : label;
+  return chatId && name.trim() ? { sender: { internId: `chat:${chatId}`, chatId, name }, text: text.slice(end + 3) } : null;
+}
+/** Whether a sender is a plain chat, which has no face. */
+export const isChat = (sender: InternSender) => sender.internId.startsWith("chat:");
+
 /** Display-only projection of the durable engine envelope. Original prompts stay intact. */
 export function internMessage(text: string): { sender: InternSender; text: string } | null {
+  if (text.startsWith(CHAT)) return chatMessage(text);
   const prefix = PREFIXES.find(prefix => text.startsWith(prefix));
   if (!prefix) return null;
   const end = text.indexOf("]\n\n", prefix.length);
@@ -35,8 +53,14 @@ export function internMessage(text: string): { sender: InternSender; text: strin
   }
 }
 
+/** A message as one line of text: its sender's name and its words. */
+export const messageLine = (text: string) => {
+  const message = internMessage(text);
+  return message ? `${message.sender.name}: ${message.text}` : text;
+};
+
 /** A chat title that is only the envelope of its first message. */
-export const isEnvelopeTitle = (title: string) => PREFIXES.some(prefix => title.startsWith(prefix));
+export const isEnvelopeTitle = (title: string) => [...PREFIXES, CHAT].some(prefix => title.startsWith(prefix));
 
 type Source = { _tag: string; text?: string; typed?: boolean; sender?: unknown; author?: string | null; channel?: string | null; repository?: string; number?: number };
 const sourceOf = (entry: SessionMessageEntry) =>

@@ -401,6 +401,21 @@ try {
     assert.equal(await page.eval(`!!${button("Retry")} || !!${button("Dismiss")} || ${has("Audit titles")} || ${has("Computer lost this turn")}`), false);
     await refresh("chat.settle()");
   });
+  await step("another chat's message shows its name and its words, never its header", async () => {
+    const from = words => JSON.stringify("[Message from Zuse chat Release notes (c-9). Reply to it with the Zuse `send_message` tool, chat c-9.]\n\n" + words);
+    await page.eval(`chat.transcript({ reset: [{ id: 'from-chat', role: 'user', parts: [{ kind: 'text', id: 't', text: ${from("Is the build out?")} }], createdAt: 1, deviceId: 'box' }] })`);
+    await refresh(`chat.settle(); chat.put('waits', { state: 'held', intent: 'queue', heldReason: 'turn-running', position: 0, origin: 'thread', input: { text: ${from("Then tell Grace")}, attachments: [] } })`);
+    await page.waitFor(has("Then tell Grace"));
+    await shot("19-from-another-chat");
+    assert.equal(await page.eval("document.querySelector('.t-entry[data-role=user] .t-bubble-text').innerText.trim()"), "Is the build out?");
+    assert.equal(await page.eval("document.querySelector('.zp-message-sender')?.innerText.trim()"), "Release notes");
+    assert.equal(await page.eval("document.querySelector('.cmp-queue-text').innerText.trim()"), "Release notes: Then tell Grace");
+    // Nor when it failed, in what the notice or the chat says about it.
+    await refresh(`chat.settle(); chat.put('waits', { state: 'failed', noticeOpen: true, canRetry: true, origin: 'thread', input: { text: ${from("Then tell Grace")}, attachments: [] } })`);
+    await page.waitFor(button("Retry"));
+    assert.equal(await page.eval("/Message from Zuse|c-9/.test(document.body.innerHTML)"), false);
+    await refresh("chat.settle()");
+  });
   await step("a credits failure can be retried", async () => {
     await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Hi' }], createdAt: 1, deviceId: 'box' }, { id: 'e', role: 'assistant', parts: [{ kind: 'error', id: 'x', message: 'Zuse credits are temporarily unavailable. Try again.' }], createdAt: 2, deviceId: 'box', status: 'complete' }] })");
     await page.waitFor(has("Run failed"));

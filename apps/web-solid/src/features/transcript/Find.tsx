@@ -1,5 +1,6 @@
 // Find in chat (desktop transcript/find.rs): "n of m" over the store's messages, since rows outside the
 // virtualized window are not in the page. Highlights use the CSS highlight registry, so no row DOM changes.
+import { internMessage } from "@/features/interns/messages";
 import { registerShortcut } from "@/core/keys";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
@@ -85,7 +86,8 @@ export function FindBar(props: { host: FindHost }) {
       const entry = list[index]!;
       let n = 0;
       if (entry.role === "user") {
-        const raw = userRawText(entry);
+        const written = userRawText(entry);
+        const raw = internMessage(written)?.text ?? written;
         n = partCount(entry.id, raw, () => parseAttachments(raw).text, q);
         next.set(entry.id, counts.get(entry.id)!);
       } else {

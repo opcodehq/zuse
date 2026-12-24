@@ -2,6 +2,7 @@
 // the server says is typed by wire.ts, generated from the contract's fixtures; contract.test.ts holds what the web
 // writes to the same fixtures. Every set of strings can grow: an unknown held reason reads as waiting, an unknown state
 // as sent, an unknown refusal keeps the general wording.
+import { messageLine } from "@/features/interns/messages";
 import { failureClass, failureWording } from "../failureClass";
 import { CODES } from "./codes";
 import type { Act, Receipt, Records, Refusal } from "./wire";
@@ -105,7 +106,8 @@ export function notice(records: MessageRecord[]): Notice | null {
   if (!record) return null;
   const wording = failureWording(failureClass(record.outcomeCode));
   const failed = record.state === "failed";
-  const quoted = record.input.text.trim() ? `“${record.input.text.trim()}”` : undefined;
+  const text = messageLine(record.input.text).trim();
+  const quoted = text ? `“${text}”` : undefined;
   return { messageId: record.messageId, title: wording?.title ?? (failed ? "This message failed" : "This message was interrupted"), subtitle: wording?.next ?? quoted, retry: record.canRetry, failed, code: record.outcomeCode ?? record.state };
 }
 
