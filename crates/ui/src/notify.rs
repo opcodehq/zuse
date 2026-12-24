@@ -81,7 +81,7 @@ fn post_impl(title: &str, body: &str, chat_id: Option<&str>) {
 /// The identity banners are attributed to — the packaged app's bundle id
 /// (`dist/macos/Info.plist`), which the center resolves to its name + icon.
 #[cfg(target_os = "macos")]
-const MACOS_BUNDLE_ID: &std::ffi::CStr = c"sh.zuse.app";
+const MACOS_BUNDLE_ID: &std::ffi::CStr = c"sh.zuse.app.preview";
 
 /// `userInfo` key carrying the banner's chat id back to the click handler.
 #[cfg(target_os = "macos")]

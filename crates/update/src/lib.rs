@@ -1100,7 +1100,7 @@ pub fn apply_headless(app_root: &Path, version: &str) -> anyhow::Result<()> {
 /// `XPC_SERVICE_NAME`.
 pub fn running_as_installed_service() -> bool {
     if cfg!(target_os = "macos") {
-        std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == "sh.zuse.app")
+        std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == "sh.zuse.app.preview")
     } else if cfg!(target_os = "linux") {
         std::fs::read_to_string("/proc/self/cgroup")
             .is_ok_and(|cgroups| in_zuse_service_cgroup(&cgroups))
@@ -1127,7 +1127,7 @@ pub fn restart_service() -> anyhow::Result<()> {
         let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
         run(
             "launchctl",
-            &["kickstart", "-k", &format!("gui/{uid}/sh.zuse.app")],
+            &["kickstart", "-k", &format!("gui/{uid}/sh.zuse.app.preview")],
         )
     } else {
         run(

@@ -53,6 +53,7 @@ jobs:
           shared-key: release-browser
           env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION
           cache-on-failure: true
+          save-if: false
       - run: bash scripts/build-web.sh --release
       - name: Require the desktop web UI and encrypted transport
         run: |
