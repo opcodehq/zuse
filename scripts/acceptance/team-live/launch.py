@@ -37,7 +37,8 @@ PROFILE = os.environ.get("ZUSE_TEAM_LIVE_PROFILE", "dev")
 BIN = TARGET / ("debug" if PROFILE == "dev" else PROFILE)
 CLI = BIN / "zuse-cli"
 CLOUD = BIN / "zuse-cloud-api"
-GUEST = BIN / "zuse-cloud-runtime"
+# Another runtime may act as the computers (scripts/old-runtime-flows.sh).
+GUEST = Path(os.environ.get("ZUSE_TEAM_LIVE_GUEST") or BIN / "zuse-cloud-runtime")
 
 
 def json_http(url, body=None, headers=None):
