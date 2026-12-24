@@ -23,7 +23,11 @@ impl EngineRpc {
         let watching = method == methods::WATCH_GIT_WORKSPACE;
         // An admitted Git action completes even if its caller loses the receipt.
         let task = tokio::spawn(async move {
-            let _admission = this.sessions.filesystem_admission().await;
+            let _admission = if mutation {
+                this.sessions.chat_admission(&target.chat_id).await
+            } else {
+                this.sessions.filesystem_admission().await
+            };
             let chat = this
                 .workspace
                 .chat(&target.chat_id)

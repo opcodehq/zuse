@@ -1,7 +1,7 @@
 //! The bytes on disk, where git would store others.
 //!
 //! `git add` rewrites content on the way in (`core.autocrlf`, `text`, `eol`,
-//! `ident`), so a tree it wrote does not say what the files looked like.
+//! `ident`, `working-tree-encoding`), so a tree it wrote does not say what the files looked like.
 //! Restoring needs that, so a saved state is a second tree that differs from
 //! git's only in those files. Content filters (large file storage) keep git's
 //! version: what they store is a pointer, and the file comes back through the
@@ -30,14 +30,20 @@ async fn run(
     )))
 }
 
-/// The paths among `paths` that a content filter handles.
-async fn filtered(
+/// The paths among `paths` whose Git attribute `name` has a value: `filter`
+/// for files a content filter handles, `working-tree-encoding` for files git
+/// stores in another encoding.
+async fn with_attribute(
     root: &Path,
     snapshot: &TreeSnapshot,
     index: &Path,
+    name: &str,
     paths: &[Vec<u8>],
 ) -> Result<HashSet<Vec<u8>>, EngineError> {
-    let args = ["check-attr", "-z", "--stdin", "filter"];
+    let args = ["check-attr", "-z", "--stdin", name];
+    if paths.is_empty() {
+        return Ok(HashSet::new());
+    }
     let listed = run(root, snapshot, index, &args, nul_joined(paths)).await?;
     let fields: Vec<&[u8]> = listed.split(|byte| *byte == 0).collect();
     Ok(fields
@@ -64,12 +70,14 @@ async fn hash_files(
 ) -> Result<Vec<String>, EngineError> {
     let mut stdin = Vec::new();
     for path in paths {
-        // One path a line; git reads a quoted one like a C string.
-        if path.contains(&b'\n') || path.starts_with(b"\"") {
+        // One path a line, less a carriage return at its end; git reads a
+        // quoted one like a C string.
+        if path.iter().any(|byte| matches!(byte, b'\n' | b'\r')) || path.starts_with(b"\"") {
             stdin.push(b'"');
             for byte in path {
                 match byte {
                     b'\n' => stdin.extend_from_slice(b"\\n"),
+                    b'\r' => stdin.extend_from_slice(b"\\r"),
                     b'"' | b'\\' => stdin.extend_from_slice(&[b'\\', *byte]),
                     _ => stdin.push(*byte),
                 }
@@ -97,6 +105,7 @@ async fn hash_files(
 
 /// `snapshot`, holding the bytes on disk. Files git stored unchanged have the
 /// size of their blob, so nothing is read twice unless something differs.
+/// Another encoding can take as many bytes, so those files are always read.
 pub(in crate::diff_sync) async fn exact(
     root: &Path,
     snapshot: &TreeSnapshot,
@@ -112,12 +121,13 @@ pub(in crate::diff_sync) async fn exact(
         return Err(EngineError::Other("Too many files to save.".into()));
     }
     let checkout = root.to_path_buf();
-    // (mode, path) of the files whose size on disk is not their blob's.
-    let mut changed: Vec<(Vec<u8>, Vec<u8>)> = tokio::task::spawn_blocking(move || {
-        listed
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter_map(|line| {
+    // (mode, path) of the regular files, by whether their size on disk is
+    // their blob's.
+    type Files = Vec<(Vec<u8>, Vec<u8>)>;
+    let (same_size, mut changed): (Files, Files) = tokio::task::spawn_blocking(move || {
+        let (mut same_size, mut changed) = (Files::new(), Files::new());
+        for line in listed.stdout.split(|byte| *byte == 0) {
+            let file = || {
                 // "100644 blob <id>     123\t<path>"
                 let tab = line.iter().position(|byte| *byte == b'\t')?;
                 let path = &line[tab + 1..];
@@ -128,27 +138,38 @@ pub(in crate::diff_sync) async fn exact(
                 let size: u64 = std::str::from_utf8(fields.nth(2)?).ok()?.parse().ok()?;
                 let metadata =
                     std::fs::symlink_metadata(checkout.join(path_argument(path))).ok()?;
-                (metadata.is_file() && metadata.len() != size)
-                    .then(|| (mode.to_vec(), path.to_vec()))
-            })
-            .collect()
+                metadata
+                    .is_file()
+                    .then(|| (metadata.len() == size, (mode.to_vec(), path.to_vec())))
+            };
+            match file() {
+                Some((true, file)) => same_size.push(file),
+                Some((false, file)) => changed.push(file),
+                None => {}
+            }
+        }
+        (same_size, changed)
     })
     .await
     .map_err(|error| EngineError::Other(format!("saved files: {error}")))?;
+    let index = snapshot
+        .store
+        .dir
+        .join(format!("index-{}", uuid::Uuid::new_v4()));
+    let paths: Vec<Vec<u8>> = same_size.iter().map(|(_, path)| path.clone()).collect();
+    let encoded = with_attribute(root, snapshot, &index, "working-tree-encoding", &paths).await?;
+    let same_size = same_size.into_iter();
+    changed.extend(same_size.filter(|(_, path)| encoded.contains(path)));
     // Left out of the snapshot: the tree has an older state on purpose.
     changed.retain(|(_, path)| !snapshot.skips(path));
     if changed.is_empty() {
         return Ok(snapshot.clone());
     }
-    let index = snapshot
-        .store
-        .dir
-        .join(format!("index-{}", uuid::Uuid::new_v4()));
     let written = async {
         let args = ["read-tree", snapshot.tree()];
         run(root, snapshot, &index, &args, Vec::new()).await?;
         let paths: Vec<Vec<u8>> = changed.iter().map(|(_, path)| path.clone()).collect();
-        let filtered = filtered(root, snapshot, &index, &paths).await?;
+        let filtered = with_attribute(root, snapshot, &index, "filter", &paths).await?;
         changed.retain(|(_, path)| !filtered.contains(path));
         let paths: Vec<Vec<u8>> = changed.iter().map(|(_, path)| path.clone()).collect();
         let ids = hash_files(root, snapshot, &index, &paths, true).await?;
@@ -192,7 +213,7 @@ pub(in crate::diff_sync) async fn write_exact(
         return Ok(());
     }
     let paths: Vec<Vec<u8>> = changed.iter().map(|(path, _)| path.clone()).collect();
-    let filtered = filtered(root, target, index, &paths).await?;
+    let filtered = with_attribute(root, target, index, "filter", &paths).await?;
     for (path, blob) in changed {
         if filtered.contains(path) {
             continue;

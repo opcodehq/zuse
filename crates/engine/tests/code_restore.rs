@@ -908,3 +908,218 @@ async fn a_restore_that_stops_halfway_can_still_be_undone() {
     assert_eq!(disk(&world.root), before);
     world.dispose().await;
 }
+
+/// Same size in Git and on disk, but not the same bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_git_stores_in_another_encoding_come_back_exactly() {
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+    let world = World::new();
+    let root = &world.root;
+    write(
+        root,
+        ".gitattributes",
+        "*.u16 text working-tree-encoding=UTF-16LE\n",
+    );
+    assert_eq!(utf16("a中").len(), "a中".len());
+    let first = world
+        .turn(|cwd| {
+            write(cwd, "same.u16", utf16("a中"));
+            write(cwd, "longer.u16", utf16("abc\n"));
+        })
+        .await;
+    let then = disk(root);
+    world
+        .turn(|cwd| {
+            write(cwd, "same.u16", utf16("b国"));
+            write(cwd, "longer.u16", utf16("abcd\n"));
+        })
+        .await;
+    let later = disk(root);
+    let (_, restored) = world.restore(&first).await;
+    assert_eq!(disk(root), then);
+    world.restore(&restored.marker_id).await;
+    assert_eq!(disk(root), later);
+    world.dispose().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn names_with_line_breaks_and_quotes_go_back_too() {
+    let world = World::new();
+    let root = &world.root;
+    let names = ["end\r", "a\rb", "new\nline", "\"quoted\\", "both\r\n"];
+    let first = world
+        .turn(move |cwd| names.iter().for_each(|name| write(cwd, name, "then\r\n")))
+        .await;
+    let then = disk(root);
+    world
+        .turn(move |cwd| names.iter().for_each(|name| write(cwd, name, "now\n")))
+        .await;
+    let later = disk(root);
+    let (preview, restored) = world.restore(&first).await;
+    assert_eq!(preview.files.len(), names.len());
+    assert_eq!(disk(root), then);
+    world.restore(&restored.marker_id).await;
+    assert_eq!(disk(root), later);
+    world.dispose().await;
+}
+
+/// More than fits in the pipes to and from git at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn thousands_of_files_go_back() {
+    fn fill(cwd: &Path, text: &str) {
+        for file in 0..4_000 {
+            write(cwd, &format!("many/{file}-{}.txt", "x".repeat(100)), text);
+        }
+    }
+    let world = World::new();
+    let first = world.turn(|cwd| fill(cwd, "then\n")).await;
+    world.turn(|cwd| fill(cwd, "now\n")).await;
+    let restore = tokio::time::timeout(Duration::from_secs(120), world.restore(&first));
+    let (preview, _) = restore.await.expect("the restore hangs");
+    assert_eq!(preview.files.len(), 4_000);
+    let files = disk(&world.root);
+    let mut many = files.iter().filter(|(path, _)| path.starts_with("many/"));
+    assert!(many.all(|(_, (bytes, _))| bytes == b"then\n"));
+    world.dispose().await;
+}
+
+/// It was there at the reply, unsaved, so its absence from what was saved
+/// must not delete it. Being tracked by now changes nothing about that.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ignored_file_that_was_added_to_git_since_is_kept() {
+    let world = World::new();
+    let root = &world.root;
+    write(root, ".env", "SECRET=1");
+    let first = world.turn(|cwd| write(cwd, "src/app.txt", "two\n")).await;
+    world
+        .turn(|cwd| {
+            write(cwd, "src/app.txt", "three\n");
+            write(cwd, "created.txt", "x\n");
+            git(cwd, &["add", "-f", ".env"]);
+        })
+        .await;
+    let (preview, _) = world.restore(&first).await;
+    assert_eq!(preview.left_alone, [".env"]);
+    assert_eq!(
+        changes(&preview),
+        BTreeMap::from([
+            ("src/app.txt", RestoreChange::Restored),
+            ("created.txt", RestoreChange::Removed),
+        ])
+    );
+    assert_eq!(std::fs::read(root.join(".env")).unwrap(), b"SECRET=1");
+    world.dispose().await;
+}
+
+/// Route `*.slow` through `script`, which passes the content on.
+#[cfg(unix)]
+fn slow_filter(root: &Path, direction: &str, script: String) {
+    write(root, ".gitattributes", "*.slow filter=slow\n");
+    git(root, &["config", "filter.slow.clean", "cat"]);
+    git(root, &["config", "filter.slow.smudge", "cat"]);
+    git(
+        root,
+        &["config", &format!("filter.slow.{direction}"), &script],
+    );
+}
+
+#[cfg(unix)]
+async fn appears(path: &Path) {
+    for _ in 0..1_000 {
+        if path.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{path:?} never appeared");
+}
+
+/// The branch pickers name a folder, not a chat.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_branch_cannot_be_switched_while_files_are_written() {
+    let world = World::new();
+    let root = &world.root;
+    git(root, &["branch", "other"]);
+    let (started, seen) = (
+        world.dir.path().join("started"),
+        world.dir.path().join("seen"),
+    );
+    let (head, touch, copy) = (root.join(".git/HEAD"), started.display(), seen.display());
+    slow_filter(
+        root,
+        "smudge",
+        format!(
+            "touch {touch}; sleep 2; cat {} > {copy}; cat",
+            head.display()
+        ),
+    );
+    let first = world.turn(|cwd| write(cwd, "a.slow", "then\n")).await;
+    world.turn(|cwd| write(cwd, "a.slow", "now\n")).await;
+    let preview = world.preview(&first).await;
+    let switch = async {
+        appears(&started).await;
+        let params = serde_json::json!({ "repoPath": root, "refName": "other" });
+        world
+            .client
+            .call(methods::SWITCH_REF, params)
+            .await
+            .unwrap();
+    };
+    let (restored, ()) = tokio::join!(world.apply(&first, &preview.expected), switch);
+    restored.unwrap();
+    let during = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(during.trim(), "ref: refs/heads/main");
+    assert_eq!(git(root, &["branch", "--show-current"]), "other");
+    assert_eq!(std::fs::read(root.join("a.slow")).unwrap(), b"then\n");
+    world.dispose().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_deleted_while_its_turn_is_being_saved_leaves_nothing() {
+    let world = World::new();
+    let started = world.dir.path().join("started");
+    let (touch, script) = (started.clone(), world.root.clone());
+    world
+        .send("chat", move |cwd| {
+            write(cwd, "a.slow", "x\n");
+            slow_filter(
+                &script,
+                "clean",
+                format!("touch {}; sleep 1; cat", touch.display()),
+            );
+        })
+        .await;
+    appears(&started).await;
+    let delete = serde_json::json!({ "op": "deleteChat", "chatId": "chat" });
+    world.client.call(methods::MUTATE, delete).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let histories = world.dir.path().join("data/turn-snapshots/history");
+    let left = std::fs::read_dir(histories).map_or(0, |entries| entries.count());
+    assert_eq!(left, 0);
+    world.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_after_a_prompt_that_was_never_delivered_are_named() {
+    let world = World::new();
+    let root = &world.root;
+    let first = world.turn(|cwd| write(cwd, "src/app.txt", "two\n")).await;
+    let cwd = root.to_string_lossy();
+    world
+        .core
+        .diff_sync
+        .note_turn_start("chat", &cwd, true)
+        .await;
+    write(root, "old.txt", "by hand\n");
+    world.turn(|cwd| write(cwd, "src/app.txt", "three\n")).await;
+    let preview = world.preview(&first).await;
+    let outside: Vec<_> = preview.files.iter().filter(|file| file.outside).collect();
+    assert_eq!(outside.len(), 1, "{preview:?}");
+    assert_eq!(outside[0].path, "old.txt");
+    world.dispose().await;
+}

@@ -699,10 +699,10 @@ impl EngineCore {
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
         let turn_diff = diff_sync.clone();
-        sessions.set_turn_listener(Arc::new(move |chat_id, cwd| {
+        sessions.set_turn_listener(Arc::new(move |chat_id, cwd, fresh| {
             let turn_diff = turn_diff.clone();
             Box::pin(async move {
-                turn_diff.note_turn_start(&chat_id, &cwd).await;
+                turn_diff.note_turn_start(&chat_id, &cwd, fresh).await;
             })
         }));
         // Turn ends save the tree under the reply, for restoring the code to it.

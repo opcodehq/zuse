@@ -560,6 +560,22 @@ async fn write_snapshot(
     })
 }
 
+/// Make packs git just wrote, and their names, survive a crash. Windows
+/// flushes only through a writable handle, which git's read-only packs do not
+/// give: there it rests on git flushing a pack before it names it.
+fn flush_packs(pack_dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        for entry in std::fs::read_dir(pack_dir)? {
+            std::fs::File::open(entry?.path())?.sync_all()?;
+        }
+        std::fs::File::open(pack_dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = pack_dir;
+    Ok(())
+}
+
 async fn snapshot_git(
     root: &Path,
     store: &ObjectStore,
@@ -585,15 +601,21 @@ async fn snapshot_git(
     cmd.stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
     let mut child = cmd.spawn()?;
-    if let Some(input) = stdin
-        && let Some(mut pipe) = child.stdin.take()
-    {
-        // A short pathspec list would drop exclusions, so a failed write is
-        // an error rather than something to carry on from.
-        pipe.write_all(&input).await?;
-        pipe.shutdown().await?;
-    }
-    child.wait_with_output().await
+    let pipe = child.stdin.take();
+    let feed = async move {
+        if let (Some(input), Some(mut pipe)) = (stdin, pipe) {
+            // A short pathspec list would drop exclusions, so a failed write
+            // is an error rather than something to carry on from.
+            pipe.write_all(&input).await?;
+            pipe.shutdown().await?;
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    // Together: git answers while it still reads, and a full pipe on one side
+    // would stop the other.
+    let (fed, output) = tokio::join!(feed, child.wait_with_output());
+    fed?;
+    output
 }
 
 /// The untracked paths `git add` must leave out, as git spells them relative

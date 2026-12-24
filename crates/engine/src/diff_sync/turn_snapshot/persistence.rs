@@ -198,16 +198,9 @@ impl TreeSnapshot {
             .await
             .map_err(|_| fail("Preserving latest-turn objects timed out."))??;
         let pack_dir = store.objects_dir().join("pack");
-        for entry in std::fs::read_dir(&pack_dir)? {
-            std::fs::File::open(entry?.path())?.sync_all()?;
-        }
+        flush_packs(&pack_dir)?;
         #[cfg(unix)]
-        for path in [
-            &pack_dir,
-            &store.objects_dir(),
-            &store.dir,
-            &parent.join("objects"),
-        ] {
+        for path in [&store.objects_dir(), &store.dir, &parent.join("objects")] {
             std::fs::File::open(path)?.sync_all()?;
         }
         let record = Record {

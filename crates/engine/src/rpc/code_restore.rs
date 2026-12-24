@@ -136,15 +136,15 @@ impl EngineRpc {
         let identity = self.restorable_checkout(&chat_id).await?;
         let chats = self.chats_in_checkout(&identity).await?;
         // Checked and fenced under the computer-wide lock, so no turn, Git
-        // action or archive slips in between. Turns sent now wait.
+        // action or archive slips in between. Until the files are written,
+        // everything that changes this folder waits; other folders do not.
         let exclusive = self.sessions.archive_exclusive().await;
         self.require_idle(&chat_id, &chats)?;
-        let _fence = self.sessions.fence_for_handoff(
-            chats
-                .iter()
-                .map(|chat| chat.id.clone())
-                .chain([chat_id.clone()]),
-        );
+        let ids = chats.iter().map(|chat| chat.id.clone());
+        let _fence = self
+            .sessions
+            .fence_for_handoff(ids.chain([chat_id.clone()]))
+            .with_folder(identity.root.clone());
         drop(exclusive);
 
         let handle = self.doc_host.open(&chat_id).map_err(failed)?;

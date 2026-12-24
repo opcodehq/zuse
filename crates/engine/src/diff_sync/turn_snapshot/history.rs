@@ -143,26 +143,25 @@ pub(in crate::diff_sync) fn forget(data: &Path, chat: &str) {
     let _ = std::fs::remove_dir_all(chat_dir(data, chat));
 }
 
-/// Drop the histories of chats that have not run for [`KEEP`].
+/// Drop the histories of chats that have not run for [`KEEP`]. Runs to its
+/// end before any turn is admitted, so it never drops one just saved to.
 pub(in crate::diff_sync) fn sweep(data: &Path) {
-    let parent = history_root(data);
-    tokio::task::spawn_blocking(move || {
-        for entry in std::fs::read_dir(parent).into_iter().flatten().flatten() {
-            let used = std::fs::metadata(entry.path().join("log.json"))
-                .or_else(|_| entry.metadata())
-                .and_then(|metadata| metadata.modified());
-            if used.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
+    let histories = std::fs::read_dir(history_root(data));
+    for entry in histories.into_iter().flatten().flatten() {
+        let used = std::fs::metadata(entry.path().join("log.json"))
+            .or_else(|_| entry.metadata())
+            .and_then(|metadata| metadata.modified());
+        if used.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
-    });
+    }
 }
 
 impl Log {
     fn store(&self, data: &Path) -> Result<ObjectStore, EngineError> {
         Ok(ObjectStore {
             dir: std::path::absolute(chat_dir(data, &self.chat_id).join(&self.store_id))?,
-            alternates: alternates_value(&[&self.repository_objects]),
+            alternates: ObjectStore::alternates_for_objects_dir(&self.repository_objects),
             _base: None,
             persistent: AtomicBool::new(true),
         })
@@ -406,11 +405,7 @@ async fn pack(
     tokio::time::timeout(SNAPSHOT_TIMEOUT, run)
         .await
         .map_err(|_| EngineError::Other("Saving the state of the files timed out.".into()))??;
-    for entry in std::fs::read_dir(&pack_dir)? {
-        std::fs::File::open(entry?.path())?.sync_all()?;
-    }
-    #[cfg(unix)]
-    std::fs::File::open(&pack_dir)?.sync_all()?;
+    flush_packs(&pack_dir)?;
     Ok(())
 }
 
@@ -463,4 +458,24 @@ fn dir_bytes(dir: &Path) -> u64 {
         .filter_map(|entry| entry.metadata().ok())
         .map(|metadata| metadata.len())
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sweep_is_over_when_it_returns_and_keeps_recent_chats() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (chat, age) in [("old", KEEP * 2), ("recent", KEEP / 2)] {
+            let dir = chat_dir(tmp.path(), chat);
+            std::fs::create_dir_all(&dir).unwrap();
+            let log = std::fs::File::create(dir.join("log.json")).unwrap();
+            log.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        }
+        sweep(tmp.path());
+        assert!(!chat_dir(tmp.path(), "old").exists());
+        assert!(chat_dir(tmp.path(), "recent").exists());
+    }
 }

@@ -511,13 +511,18 @@ impl CheckoutDiffSync {
 
     /// Capture before delivery can modify files. Failures invalidate the previous
     /// base; showing two turns together would misrepresent the user's changes.
-    pub async fn note_turn_start(&self, chat_id: &str, cwd: &str) {
+    /// `fresh`: no turn is running, so a start still noted belongs to a prompt
+    /// that was never delivered.
+    pub async fn note_turn_start(&self, chat_id: &str, cwd: &str, fresh: bool) {
         let inner = &self.inner;
         let gate = lock(&inner.turn_gates)
             .entry(chat_id.to_owned())
             .or_default()
             .clone();
         let _capture = gate.lock().await;
+        if fresh {
+            lock(&inner.turn_starts).remove(chat_id);
+        }
         let my_gen = {
             let mut gens = lock(&inner.turn_gens);
             let next = gens.get(chat_id).copied().unwrap_or(0).wrapping_add(1);

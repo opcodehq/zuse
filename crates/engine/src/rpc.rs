@@ -3616,7 +3616,21 @@ impl EngineRpc {
         let _filesystem_admission = if spec.admission == methods::Admission::Filesystem {
             let lease = match params["chatId"].as_str() {
                 Some(id) => self.sessions.chat_admission(id).await,
-                None => self.sessions.filesystem_admission().await,
+                None => {
+                    let space = match params["spaceId"].as_str() {
+                        Some(id) => self.workspace.space(id).map_err(failed)?,
+                        None => None,
+                    };
+                    let named = ["repoPath", "repo", "worktreePath", "path", "checkoutPath"];
+                    let folders: Vec<_> = named
+                        .iter()
+                        .filter_map(|key| params[*key].as_str())
+                        .chain(space.as_ref().map(|space| space.path.as_str()))
+                        .filter(|path| std::path::Path::new(path).is_absolute())
+                        .filter_map(|path| std::fs::canonicalize(path).ok())
+                        .collect();
+                    self.sessions.folder_admission(&folders).await
+                }
             };
             if let Some(id) = params["chatId"].as_str() {
                 if self

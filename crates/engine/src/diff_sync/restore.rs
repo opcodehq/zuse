@@ -18,6 +18,8 @@ use turn_snapshot::{snapshot_tree_onto, snapshot_tree_with};
 use zuse_protocol::code_restore::{CodeRestorePreview, RestoreChange, RestoreFile, RestoredCode};
 
 const MAX_LISTING_BYTES: usize = 16 * 1024 * 1024;
+/// The same for every file of a tree, as much as saving one allows.
+const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
 /// Entries looked at to tell whether a folder in the way is empty.
 const MAX_FOLDER_ENTRIES: usize = 10_000;
 
@@ -129,8 +131,9 @@ async fn plan(
             path: change.path,
         });
     }
-    // A file the ignore rules of that turn covered was not saved then: its
-    // absence says nothing, so it stays.
+    // An untracked file the ignore rules of that turn covered was not saved
+    // then: its absence says nothing, so it stays, also when it is tracked by
+    // now.
     let hidden = ignored_then(repos, root, &target, &files).await?;
     files.retain(|file| {
         let keep = file.change != RestoreChange::Removed
@@ -171,23 +174,25 @@ async fn ignored_then(
     target: &TreeSnapshot,
     files: &[Planned],
 ) -> Result<HashSet<Vec<u8>>, EngineError> {
-    let is_rules = |path: &[u8]| path.rsplit(|b| *b == b'/').next() == Some(b".gitignore");
     let removed: Vec<u8> = files
         .iter()
         .filter(|file| file.change == RestoreChange::Removed)
         .flat_map(|file| file.path.iter().copied().chain([0]))
         .collect();
-    // Same rules now as then: git already left out everything they cover.
-    if removed.is_empty() || !files.iter().any(|file| is_rules(&file.path)) {
+    if removed.is_empty() {
         return Ok(HashSet::new());
     }
     let listed = capture_git_in(
         root,
         &["ls-tree", "-r", "-z", "--name-only", target.tree()],
-        MAX_LISTING_BYTES,
+        MAX_TREE_BYTES,
         Some(target),
     )
     .await?;
+    if listed.truncated {
+        return Err(EngineError::Other("Too many files to restore.".into()));
+    }
+    let is_rules = |path: &[u8]| path.rsplit(|b| *b == b'/').next() == Some(b".gitignore");
     let rules: Vec<u8> = listed
         .stdout
         .split(|byte| *byte == 0)
@@ -430,6 +435,11 @@ impl CheckoutDiffSync {
                 std::task::Poll::Ready(guard) => guard,
                 std::task::Poll::Pending => history.await,
             };
+            // Deleted meanwhile: `forget_chat` waits for this gate, or has
+            // already been here.
+            if !matches!(this.inner.workspace.chat(&chat_id), Ok(Some(_))) {
+                return;
+            }
             let data = this.inner.repos.data_dir();
             let recorded = match saved {
                 Ok((point, snapshot)) => {
@@ -594,9 +604,7 @@ impl CheckoutDiffSync {
             ));
         }
         if plan.files.is_empty() {
-            return Err(EngineError::Other(
-                "The files already match this message.".into(),
-            ));
+            return Err(EngineError::Other("There is nothing to restore.".into()));
         }
         let plain = takes_back_only(&log, at, &plan);
         // Undoing a restore names the message that restore was for.
@@ -709,9 +717,15 @@ impl CheckoutDiffSync {
         resolve_identity(&self.inner, cwd, false).await
     }
 
-    /// A deleted chat takes its saved states with it.
+    /// A deleted chat takes its saved states with it, once nothing is writing
+    /// them any more. Call it after the chat is gone from the workspace, which
+    /// keeps a turn end still being saved from bringing them back.
     pub(crate) fn forget_chat(&self, chat_id: &str) {
-        history::forget(self.inner.repos.data_dir(), chat_id);
+        let (this, chat_id) = (self.clone(), chat_id.to_owned());
+        tokio::spawn(async move {
+            let _history = this.history_gate(&chat_id).lock_owned().await;
+            history::forget(this.inner.repos.data_dir(), &chat_id);
+        });
     }
 }
 

@@ -381,6 +381,9 @@ struct Inner {
     /// Chats a handoff capture is reading the folder of: their new turns
     /// wait until it finishes (see [`handoff_fence`]).
     handoff_fenced: Mutex<HashMap<String, usize>>,
+    /// Folders whose files are being restored: requests that change them
+    /// without naming a chat wait too.
+    fenced_folders: Mutex<Vec<std::path::PathBuf>>,
     handoff_released: tokio::sync::Notify,
     voice: crate::voice::VoiceManager,
     device_id: String,
@@ -495,8 +498,9 @@ impl Drop for FilesystemAdmission {
 /// [`Sessions::set_request_stamp`]).
 pub type RequestStamp = Arc<dyn Fn(&str, HarnessId, &mut RunRequest) + Send + Sync>;
 
+/// `(chat, cwd, fresh)`: `fresh` unless the prompt joins a turn in flight.
 pub type TurnListener =
-    Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+    Arc<dyn Fn(String, String, bool) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
 /// `(chat, cwd, reply)`: the reply's entry id names the turn that ended.
 pub type TurnEndListener =
@@ -674,6 +678,7 @@ impl SessionsEngine {
                 filesystem_gate: Arc::new(tokio::sync::RwLock::new(())),
                 filesystem_admissions: Mutex::new(HashMap::new()),
                 handoff_fenced: Mutex::new(HashMap::new()),
+                fenced_folders: Mutex::new(Vec::new()),
                 handoff_released: tokio::sync::Notify::new(),
                 voice: crate::voice::VoiceManager::default(),
                 device_id,
@@ -1022,7 +1027,8 @@ impl SessionsEngine {
     }
     async fn note_turn_start(&self, chat_id: &str, cwd: &str) {
         if let Some(listener) = self.inner.turn_listener.get() {
-            listener(chat_id.to_owned(), cwd.to_owned()).await;
+            let fresh = !self.turn_in_flight(chat_id);
+            listener(chat_id.to_owned(), cwd.to_owned(), fresh).await;
         }
     }
 
@@ -5397,7 +5403,7 @@ async fn drive_run(
                     tokio::select! {
                         biased;
                         _ = controls.interrupt.cancelled() => {},
-                        _ = listener(chat_id.clone(), request.cwd.clone()) => {},
+                        _ = listener(chat_id.clone(), request.cwd.clone(), true) => {},
                     }
                 }
                 let mut wire_request = request;

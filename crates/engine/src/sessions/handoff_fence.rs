@@ -15,6 +15,17 @@ use super::*;
 pub(crate) struct HandoffFence {
     inner: Arc<Inner>,
     chats: Vec<String>,
+    folder: Option<std::path::PathBuf>,
+}
+
+impl HandoffFence {
+    /// Also hold off changes to `folder`, a canonical checkout root, that
+    /// name no chat.
+    pub(crate) fn with_folder(mut self, folder: std::path::PathBuf) -> Self {
+        lock(&self.inner.fenced_folders).push(folder.clone());
+        self.folder = Some(folder);
+        self
+    }
 }
 
 impl Drop for HandoffFence {
@@ -28,6 +39,12 @@ impl Drop for HandoffFence {
                         fenced.remove(chat);
                     }
                 }
+            }
+        }
+        if let Some(folder) = &self.folder {
+            let mut fenced = lock(&self.inner.fenced_folders);
+            if let Some(at) = fenced.iter().position(|other| other == folder) {
+                fenced.swap_remove(at);
             }
         }
         self.inner.handoff_released.notify_waiters();
@@ -50,6 +67,7 @@ impl SessionsEngine {
         HandoffFence {
             inner: self.inner.clone(),
             chats,
+            folder: None,
         }
     }
 
@@ -64,12 +82,33 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
     ) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.admission_unless(|| self.handoff_fenced(chat_id)).await
+    }
+
+    /// [`Self::chat_admission`] for a request that names folders, not a chat.
+    pub(crate) async fn folder_admission(
+        &self,
+        folders: &[std::path::PathBuf],
+    ) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.admission_unless(|| {
+            let fenced = lock(&self.inner.fenced_folders);
+            let inside =
+                |folder: &std::path::PathBuf| folders.iter().any(|path| path.starts_with(folder));
+            fenced.iter().any(inside)
+        })
+        .await
+    }
+
+    async fn admission_unless(
+        &self,
+        fenced: impl Fn() -> bool,
+    ) -> tokio::sync::OwnedRwLockReadGuard<()> {
         loop {
             let released = self.inner.handoff_released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
             let admission = self.filesystem_admission().await;
-            if !self.handoff_fenced(chat_id) {
+            if !fenced() {
                 return admission;
             }
             drop(admission);
