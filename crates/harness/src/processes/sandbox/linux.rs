@@ -401,8 +401,7 @@ impl Limits {
     /// Whether Zuse answers at `port` on this computer. Its ports can open
     /// after the command started, so its process is looked at again.
     fn is_zuse(&self, port: u16) -> bool {
-        self.closed_ports.contains(&port)
-            || self.zuse.is_some_and(|process| listens(process, port))
+        self.closed_ports.contains(&port) || self.zuse.is_some_and(|process| listens(process, port))
     }
 }
 /// Whether `process` listens on TCP `port`.
@@ -427,8 +426,11 @@ fn listens(process: u32, port: u16) -> bool {
     !sockets.is_empty()
         && std::fs::read_dir(format!("/proc/{process}/fd")).is_ok_and(|open| {
             open.flatten().any(|entry| {
-                std::fs::read_link(entry.path())
-                    .is_ok_and(|to| sockets.iter().any(|socket| to.as_os_str() == socket.as_str()))
+                std::fs::read_link(entry.path()).is_ok_and(|to| {
+                    sockets
+                        .iter()
+                        .any(|socket| to.as_os_str() == socket.as_str())
+                })
             })
         })
 }

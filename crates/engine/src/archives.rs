@@ -109,8 +109,7 @@ fn cache_path(path: &Path) -> bool {
 }
 async fn git(cwd: &Path, args: &[&OsStr], index: Option<&Path>) -> Result<Vec<u8>, EngineError> {
     let writes: Vec<&Path> = index.and_then(Path::parent).into_iter().collect();
-    let mut cmd =
-        tokio::process::Command::from(crate::checkout_git::command(cwd, args, &writes)?);
+    let mut cmd = tokio::process::Command::from(crate::checkout_git::command(cwd, args, &writes)?);
     cmd.current_dir(cwd)
         .args(args)
         .stdin(Stdio::null())
@@ -922,9 +921,11 @@ impl Archives {
                 object.push(relative.as_os_str());
                 #[cfg(not(unix))]
                 object.push(relative.to_string_lossy().replace('\\', "/"));
-                let mut command = tokio::process::Command::from(
-                    crate::checkout_git::command(&record.repo, &["show"], &[])?,
-                );
+                let mut command = tokio::process::Command::from(crate::checkout_git::command(
+                    &record.repo,
+                    &["show"],
+                    &[],
+                )?);
                 command
                     .current_dir(&record.repo)
                     .arg("show")

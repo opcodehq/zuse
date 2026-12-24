@@ -34,8 +34,7 @@ pub(crate) async fn git(
     args: &[&str],
     input: &[u8],
 ) -> Result<(Vec<u8>, bool), EngineError> {
-    let mut command =
-        tokio::process::Command::from(crate::checkout_git::command(root, args, &[])?);
+    let mut command = tokio::process::Command::from(crate::checkout_git::command(root, args, &[])?);
     command
         .arg("--literal-pathspecs")
         .args(args)

@@ -72,7 +72,7 @@ impl DefaultsPage {
                     .tab_index(0)
                     .focus_visible(move |style| style.border_2().border_color(accent))
                     .cursor_pointer()
-                    .on_key_down(super::general::contain_activation)
+                    .on_key_down(super::shortcuts::contain_activation)
                     .on_click(cx.listener(move |page, _, _, cx| {
                         crate::command_sandbox::save(&page.state, !on, cx);
                         cx.notify();

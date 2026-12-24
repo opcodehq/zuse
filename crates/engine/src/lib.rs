@@ -68,8 +68,8 @@ pub mod chat2_host;
 pub mod chat_runtime;
 pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
-mod checkout_git;
 mod chat_persistence;
+mod checkout_git;
 mod code_reviews;
 #[cfg(unix)]
 pub mod command_sandbox;

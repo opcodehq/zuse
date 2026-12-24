@@ -42,11 +42,8 @@ fn port(descriptor: std::os::fd::RawFd) -> Option<u16> {
             return None;
         }
         // Both families keep the port in the same place.
-        matches!(
-            i32::from(address.ss_family),
-            libc::AF_INET | libc::AF_INET6
-        )
-        .then(|| u16::from_be((*(&raw const address).cast::<libc::sockaddr_in>()).sin_port))
+        matches!(i32::from(address.ss_family), libc::AF_INET | libc::AF_INET6)
+            .then(|| u16::from_be((*(&raw const address).cast::<libc::sockaddr_in>()).sin_port))
     }
 }
 

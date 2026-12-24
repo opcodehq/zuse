@@ -29,8 +29,7 @@ struct Run {
 /// One bounded Git command; unlike `git_workspace::git` a non-zero exit is
 /// returned, not raised (`merge-tree` exits 1 on conflicts).
 async fn run(root: &Path, args: &[&str], limit: usize, wait: Duration) -> Result<Run, EngineError> {
-    let mut command =
-        tokio::process::Command::from(crate::checkout_git::command(root, args, &[])?);
+    let mut command = tokio::process::Command::from(crate::checkout_git::command(root, args, &[])?);
     command
         .arg("--literal-pathspecs")
         .args(args)

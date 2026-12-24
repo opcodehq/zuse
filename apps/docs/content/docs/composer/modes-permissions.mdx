@@ -41,9 +41,13 @@ Full access uses the agent's unrestricted mode. It is not a sandbox. Questions t
 
 ## Command sandbox
 
-Below Full access, commands that Zuse's own agent runs are sandboxed. They can write to the chat's folder, temporary folders, and common tool caches, and they can't use the network. When something is blocked, Zuse says what it was and asks whether to allow it, once or for the chat.
+Below Full access, commands that the Zuse agent runs are sandboxed. They can write to the chat's folder, temporary folders, and common tool caches, and they can't use the network. The usual approval still comes first.
 
-The sandbox needs macOS, or Linux with Landlock (5.13 or later). Where it isn't available, the access menu says so and commands run after the usual approvals. Turn it off for the whole computer with **Settings → Default models → Sandbox commands**. Codex uses its own sandbox at the same levels.
+When something is blocked, Zuse says what it was and asks whether to allow it. If you do, the command runs again from the start, so anything it did before it was blocked happens twice. Allowing the network or a folder for the chat covers every command in that chat, not only the one that asked.
+
+The sandbox needs macOS, or Linux with Landlock (5.13 or later). Where it isn't available, the access menu says so and commands run after the usual approvals. Interns and cloud computers don't use it: Interns approve their own actions, and a cloud computer is already separate from yours.
+
+Turn it off for the whole computer with **Settings → Default models → Sandbox commands**. Codex uses its own sandbox at the same levels.
 
 ## Permission prompts and saved rules
 

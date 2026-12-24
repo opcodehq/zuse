@@ -132,7 +132,9 @@ impl NativeTools {
                         earlier = Some(format!(
                             "This command already ran, and the sandbox stopped it: {} The user allowed that, and the command ran again from the start, so anything it did before that point happened twice. The earlier run ended with exit code {} and printed:\n{}",
                             report.message,
-                            record.exit_code.map_or("none".into(), |code| code.to_string()),
+                            record
+                                .exit_code
+                                .map_or("none".into(), |code| code.to_string()),
                             printed.text.trim_end()
                         ));
                         continue;

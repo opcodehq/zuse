@@ -6736,7 +6736,7 @@ impl EngineRpc {
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&status)
             }
-            // Zuse's own agent, whose commands this is about, needs macOS or Linux.
+            // The Zuse agent, whose commands this is about, needs macOS or Linux.
             #[cfg(not(unix))]
             methods::GET_COMMAND_SANDBOX => {
                 RpcReply::value(&zuse_protocol::command_sandbox::CommandSandboxStatus {

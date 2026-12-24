@@ -558,7 +558,10 @@ mod tests {
             &place.path().join("work"),
             &env.into_iter().collect(),
         );
-        assert!(!roots.iter().any(|root| real.starts_with(root)), "{roots:?}");
+        assert!(
+            !roots.iter().any(|root| real.starts_with(root)),
+            "{roots:?}"
+        );
     }
 
     #[test]

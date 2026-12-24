@@ -94,9 +94,8 @@ fn reachable(cwd: &Path) -> Option<Vec<std::path::PathBuf>> {
         .as_ref()
         .and_then(|own| real(&own.join(link(own.join("commondir"))?.trim())));
     let open = |path: &Path| reachable::contains(path);
-    let config = open(&git)
-        || own.as_deref().is_some_and(open)
-        || shared.as_deref().is_some_and(open);
+    let config =
+        open(&git) || own.as_deref().is_some_and(open) || shared.as_deref().is_some_and(open);
     if !config && !open(&cwd) {
         return None;
     }
@@ -114,7 +113,12 @@ mod tests {
 
     fn git(cwd: &Path, args: &[&str]) {
         let output = Command::new("git")
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
             .args(args)
             .current_dir(cwd)
             .output()
@@ -172,7 +176,11 @@ mod tests {
             git(&main, &["config", key, program]);
         }
         std::fs::copy(&plant, main.join(".git/hooks/post-index-change")).unwrap();
-        std::fs::write(main.join(".git/info/attributes"), "* filter=plant diff=plant\n").unwrap();
+        std::fs::write(
+            main.join(".git/info/attributes"),
+            "* filter=plant diff=plant\n",
+        )
+        .unwrap();
 
         for checkout in [&main, &linked] {
             // The attack is real: ordinary Git runs the program.
@@ -191,8 +199,14 @@ mod tests {
             assert!(String::from_utf8_lossy(&status).contains("a.txt"));
             let data = home.join("data");
             let repos = crate::Repos::new(&data, "device");
-            crate::diff_sync::capture_diff(&repos, checkout).await.unwrap();
-            for args in [&["add", "a.txt"][..], &["diff", "--cached"], &["restore", "--staged", "a.txt"]] {
+            crate::diff_sync::capture_diff(&repos, checkout)
+                .await
+                .unwrap();
+            for args in [
+                &["add", "a.txt"][..],
+                &["diff", "--cached"],
+                &["restore", "--staged", "a.txt"],
+            ] {
                 let _ = crate::git_workspace::git(checkout, args, &[]).await;
             }
             assert!(

@@ -24,6 +24,7 @@ use crate::settings::{
 };
 use crate::state::AppState;
 use crate::theme::Theme;
+pub(super) use general_page::contain_activation;
 
 /// Outcome of one keystroke while recording. Pure.
 #[derive(Debug, Clone, PartialEq, Eq)]

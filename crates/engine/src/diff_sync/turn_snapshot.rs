@@ -476,8 +476,7 @@ async fn snapshot_git(
 ) -> std::io::Result<std::process::Output> {
     let mut writes = vec![store.dir.as_path()];
     writes.extend(index.parent());
-    let mut cmd =
-        tokio::process::Command::from(crate::checkout_git::command(root, args, &writes)?);
+    let mut cmd = tokio::process::Command::from(crate::checkout_git::command(root, args, &writes)?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

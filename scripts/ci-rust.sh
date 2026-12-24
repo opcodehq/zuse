@@ -15,6 +15,13 @@ case "$suite" in
       zuse-remote zuse-rpc zuse-serve zuse-sync zuse-update zuse-voice-session)
     args=(--features zuse-providers/native-fixture,zuse-sync/mock-server)
     for package in "${packages[@]}"; do args+=(-p "$package"); done
+    # The command sandbox tests check nothing on a kernel without Landlock.
+    # Where the kernel has it, make a sandbox that can't start fail the build.
+    if grep -qw landlock /sys/kernel/security/lsm 2>/dev/null; then
+      export ZUSE_REQUIRE_SANDBOX=1
+    else
+      echo '::notice::This runner has no Landlock, so the command sandbox tests checked nothing.'
+    fi
     cargo build "${build[@]}" "${args[@]}" --tests --bin zuse-cli --bin zuse-control --example control_types
     cargo nextest run "${tests[@]}" "${args[@]}"
     target/ci/examples/control_types --check
