@@ -4,6 +4,8 @@
     computer.py boot <root>                    power on: becomes the supervisor
     computer.py launch <root> NAME=value...    hand it a launch, as the server does
     computer.py kill-runtime <root>            SIGKILL the runtime, nothing else
+    computer.py pause-runtime <root>           SIGSTOP it: it takes nothing up
+    computer.py resume-runtime <root>          SIGCONT it
 
 The supervisor and the launcher are the ones installed on real computers
 (infra/cloud), so a killed runtime is relaunched, a runtime asleep with its
@@ -112,11 +114,15 @@ def ping(root):
         [sys.executable, str(SUPERVISOR), "--data-dir", str(data_folder(root)), "ping"], timeout=15))
 
 
-def kill_runtime(root):
+RUNTIME_SIGNALS = {"kill-runtime": signal.SIGKILL, "pause-runtime": signal.SIGSTOP,
+                   "resume-runtime": signal.SIGCONT}
+
+
+def signal_runtime(root, sent):
     pid = ping(root)["childPid"]
     if not pid:
         raise SystemExit("the computer's runtime is not running")
-    os.kill(pid, signal.SIGKILL)
+    os.kill(pid, sent)
     return pid
 
 
@@ -127,7 +133,7 @@ if __name__ == "__main__":
         boot(Path(where))
     elif verb == "launch":
         launch(Path(where), rest)
-    elif verb == "kill-runtime":
-        print(kill_runtime(Path(where)))
+    elif verb in RUNTIME_SIGNALS:
+        print(signal_runtime(Path(where), RUNTIME_SIGNALS[verb]))
     else:
         raise SystemExit(__doc__)
