@@ -42,12 +42,12 @@ jobs:
     timeout-minutes: 180
     env:
       # The code under test, without anything of this branch.
-      CODE: 21b29e2bf5f8113898f895b613b3513e6dfa9c40
+      CODE: 76fdc705aa0d1ec72052639849e5d12062520bf1
       PRIVATE: ${{ github.workspace }}/private
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 21b29e2bf5f8113898f895b613b3513e6dfa9c40
+          ref: 76fdc705aa0d1ec72052639849e5d12062520bf1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -61,16 +61,31 @@ jobs:
           xcodebuild -quiet -project apps/ios/Zuse.xcodeproj -scheme Zuse
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
           -derivedDataPath apps/ios/DerivedData ONLY_ACTIVE_ARCH=NO ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
-      - name: The four new Mac tests
+      - name: The Mac tests of the outbox
         if: ${{ !cancelled() }}
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
-          -only-testing:ZuseMacModelTests/CloudOutboxTests/testADeletedChatSaysSoByItself
-          -only-testing:ZuseMacModelTests/CloudOutboxTests/testNothingThinksWhileAMessageWaitsForAPerson
-          -only-testing:ZuseMacModelTests/CloudOutboxTests/testTheModelIsChosenWhileTheComputerSleeps
-          -only-testing:ZuseMacModelTests/CloudOutboxTests/testModelsThatCannotBeListedSaySoAndAreAskedForAgain
+          -only-testing:ZuseMacModelTests/CloudOutboxTests
           CODE_SIGNING_ALLOWED=NO test
+      - name: The new tests are red on the app without the fix
+        if: ${{ !cancelled() }}
+        run: |
+          git fetch -q --depth 1 origin 21b29e2bf5f8113898f895b613b3513e6dfa9c40
+          git checkout -q FETCH_HEAD -- apps/ios/App apps/ios/Sources
+          red=0
+          for name in testAModelPickedBeforeTheChatsSettingsArriveRunsTheMessage \
+            testAModelPickedEarlierRunsAMessageSentBeforeTheSettingsArriveAndAcrossARestart \
+            testALevelPickedBeforeTheChatsSettingsArriveGoesWithTheMessage; do
+            xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac \
+              -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData \
+              "-only-testing:ZuseMacModelTests/CloudOutboxTests/$name" CODE_SIGNING_ALLOWED=NO test > one.log 2>&1 || true
+            grep -E "Test Case .*(passed|failed)|XCTAssert|error: -|never:|error: " one.log | cut -c1-300 | head -12
+            grep -qE "Test Case .*$name.* failed" one.log && red=$((red + 1))
+          done
+          git checkout -q HEAD -- apps/ios/App apps/ios/Sources
+          echo "red without the fix: $red of 3"
+          test "$red" = 3
       - name: Add the walk and build it
         id: walk
         if: ${{ !cancelled() && steps.compile.outcome == 'success' && contains(github.event.head_commit.message, '[walk]') }}
