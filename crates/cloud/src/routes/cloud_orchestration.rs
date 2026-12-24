@@ -236,12 +236,14 @@ pub(super) async fn handle(
                     page,
                 )
                 .await?;
-            crate::runtime::cloud_orchestration_transcript::decode(
+            let mut transcript = crate::runtime::cloud_orchestration_transcript::decode(
                 target,
                 &session_id,
                 encrypted,
                 page,
-            )?
+            )?;
+            transcript["stops"] = json!(control.chat_stops(target, &session_id).await?);
+            transcript
         }
     };
     if let Some(object) = result.as_object_mut() {

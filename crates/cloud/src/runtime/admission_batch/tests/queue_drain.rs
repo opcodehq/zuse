@@ -467,6 +467,27 @@ pub(super) async fn exercise(
     .await
     .expect("direct dispatcher must not wait for a provider worker");
     slack_requests_keep_their_label_only_on_computers_that_read_it(control, pool, access).await;
+    // What an Intern reads to know its thread was stopped: the Stop a person
+    // pressed, under its own id and time, not the interrupts of the two
+    // messages sent with "Send now" above.
+    let sent_now: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id='crypto' AND envelope->>'kind'='zuse.session.interrupt'").fetch_one(pool).await.unwrap();
+    assert!(sent_now > 0);
+    let stops = || control.chat_stops("crypto", "session:crypto");
+    assert_eq!(stops().await.unwrap(), Vec::<Value>::new());
+    let stop = w::Action::Submit {
+        message_id: "their-stop-message".into(),
+        payload: zuse_protocol::session_commands::SessionCommandPayload::Interrupt {},
+        attachments: vec![],
+        based_on: None,
+    };
+    control
+        .task_command_submit("crypto", access, request("their-stop", stop), live_now)
+        .await
+        .unwrap();
+    assert_eq!(
+        stops().await.unwrap(),
+        [json!({"id": "their-stop", "at": live_now})]
+    );
 }
 
 /// A Slack request queued by the server keeps its Slack label through the
