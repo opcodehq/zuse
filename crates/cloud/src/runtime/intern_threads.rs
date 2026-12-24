@@ -27,6 +27,14 @@ const MAX_ATTEMPTS: i32 = 20;
 /// report a finished turn.
 const TURN_COMMAND: &str = "EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.lane='task-execution:'||e.session_id)";
 
+/// The turn a report is about, as it reads now.
+struct Turn {
+    command: String,
+    state: String,
+    error: Option<String>,
+    ended: Option<i64>,
+}
+
 /// Whether the turn of execution row `e` started, or may have: of one that
 /// its computer took and lost or went silent on, a runtime up to 0.29.4 can't
 /// say that it did not (`acted` NULL).
@@ -220,6 +228,47 @@ impl RuntimeControl {
         Ok(())
     }
 
+    /// How the turn of `command` ended. Runtimes up to 0.29.4 end a message as
+    /// stopped when another one joins its turn: then it is the turn of the one
+    /// that joined, which may not be over. `None`: the computer has not said
+    /// yet whether one joined.
+    async fn turn_of(&self, child: &str, command: &str) -> Result<Option<Turn>, ApiError> {
+        let mut command = command.to_owned();
+        loop {
+            let row: Option<(String, Option<String>, String, i64, Option<i64>)> = sqlx::query_as("SELECT state,error_code,session_id,COALESCE(started_at,created_at),finished_at FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2")
+                .bind(child).bind(&command).fetch_optional(&self.pool).await?;
+            // Gone with its computer: the report's own word stands.
+            let Some((state, error, session, began, ended)) = row else {
+                let (state, error, ended) = ("cancelled".into(), None, None);
+                return Ok(Some(Turn {
+                    command,
+                    state,
+                    error,
+                    ended,
+                }));
+            };
+            if state == "cancelled"
+                && error.as_deref() == Some("turn-interrupted")
+                && !crate::intern_chat::stopped_by_person(&self.pool, child, &session, began)
+                    .await?
+                && let Some(joined) =
+                    super::messages::legacy::another_joined(&self.pool, child, &command).await?
+            {
+                if !joined.started {
+                    return Ok(None);
+                }
+                command = joined.command;
+                continue;
+            }
+            return Ok(Some(Turn {
+                command,
+                state,
+                error,
+                ended,
+            }));
+        }
+    }
+
     /// Whether the reply of turn `turn` is among the newest `limit` messages
     /// stored for the conversation `session` of `child`, and finished.
     async fn thread_reply_stored(
@@ -298,9 +347,36 @@ impl RuntimeControl {
             done().await?;
             return Ok(true);
         };
-        let turn = command
+        let later = || async {
+            sqlx::query("UPDATE zuse_rust_zapper_thread_reports SET due_at=$3 WHERE child_workspace=$1 AND command_id=$2")
+                .bind(&child)
+                .bind(&command)
+                .bind(now + ((now - created) / 10).clamp(1_000, 10_000))
+                .execute(&self.pool)
+                .await
+        };
+        let sent = command
             .rsplit_once(':')
             .map_or(command.as_str(), |(turn, _)| turn);
+        // Another message may have joined the turn, which goes on. Then the
+        // Intern hears how that ends, and before that when it waits for input.
+        let (mut turn, mut state, mut error, mut ended) = (sent.to_owned(), state, error, created);
+        let mut over = true;
+        if state == "cancelled" && error.as_deref() == Some("turn-interrupted") {
+            match self.turn_of(&child, sent).await? {
+                Some(now_of) if now_of.command == sent => {}
+                Some(now_of) if now_of.ended.is_some() || now_of.state == "waiting-input" => {
+                    over = now_of.ended.is_some();
+                    ended = now_of.ended.unwrap_or(now);
+                    (turn, state, error) = (now_of.command, now_of.state, now_of.error);
+                }
+                _ => {
+                    later().await?;
+                    return Ok(true);
+                }
+            }
+        }
+        let turn = turn.as_str();
         // The execution turn id is the assistant message id, not the command
         // id. Keep it in the report so delayed delivery cannot read a later turn.
         let ran: Option<(Option<String>, String, Option<String>, bool, bool)> = sqlx::query_as(&format!("SELECT e.turn_id,e.session_id,e.storage_incarnation_id,{BEGAN},w.desired_state='archived' FROM zuse_rust_task_command_execution e JOIN api_cloud_workspaces w USING(workspace_id) WHERE e.workspace_id=$1 AND e.command_id=$2"))
@@ -326,7 +402,7 @@ impl RuntimeControl {
             .unwrap_or_default();
             // Asked before the reply is looked for: one stored just before
             // the computer stopped is found.
-            lost = self.heard_the_last_of(&worker, disk.as_deref(), created, now);
+            lost = self.heard_the_last_of(&worker, disk.as_deref(), ended, now);
             // A new reply is among the newest messages. The last look is at
             // all of them: the conversation may have long gone past the turn.
             let newest = if lost { i64::MAX } else { 64 };
@@ -336,12 +412,7 @@ impl RuntimeControl {
             {
                 lost = false;
             } else if !lost {
-                sqlx::query("UPDATE zuse_rust_zapper_thread_reports SET due_at=$3 WHERE child_workspace=$1 AND command_id=$2")
-                    .bind(&child)
-                    .bind(&command)
-                    .bind(now + ((now - created) / 10).clamp(1_000, 10_000))
-                    .execute(&self.pool)
-                    .await?;
+                later().await?;
                 return Ok(true);
             }
         }
@@ -358,10 +429,10 @@ impl RuntimeControl {
         };
         let reply = reply.map(|(reply, ..)| reply);
         let delivery: Option<String> = sqlx::query_scalar("SELECT a.command_id FROM zuse_rust_task_command_actions a JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=a.acceptance->>'id' WHERE q.workspace_id=$1 AND q.claimed_command_id=$2 ORDER BY a.created_at LIMIT 1")
-            .bind(&child).bind(turn).fetch_optional(&self.pool).await?;
+            .bind(&child).bind(sent).fetch_optional(&self.pool).await?;
         let delivery = delivery
             .as_deref()
-            .or_else(|| (turn == launch_command_id(&child)).then_some(initial_delivery.as_str()))
+            .or_else(|| (sent == launch_command_id(&child)).then_some(initial_delivery.as_str()))
             .unwrap_or_default();
         let body = format!(
             "Status: {state}{}\nTurn: {turn}\nDelivery: {delivery}\nReply: {}\n{}",
@@ -387,7 +458,13 @@ impl RuntimeControl {
             },
             &body,
         );
-        let id = format!("zapper-report-{}", hash(&format!("{child}\n{command}")));
+        // Told before the turn is over, it is a report of its own.
+        let told = if over {
+            command.clone()
+        } else {
+            format!("{turn}:{state}")
+        };
+        let id = format!("zapper-report-{}", hash(&format!("{child}\n{told}")));
         let message = super::messages::NewMessage {
             session: coordinator,
             command: id.clone(),
@@ -402,7 +479,7 @@ impl RuntimeControl {
                         &self.pool,
                         &self.master,
                         &child,
-                        &command,
+                        &told,
                         &format!("{id}-message"),
                         now,
                     )
@@ -413,8 +490,12 @@ impl RuntimeControl {
             Err(error) => Err(error),
         };
         match result {
-            Ok(()) => {
+            Ok(()) if over => {
                 done().await?;
+            }
+            // Posting it again changes nothing.
+            Ok(()) => {
+                later().await?;
             }
             // The coordinator chat or its access is gone: it can never land.
             Err(error)

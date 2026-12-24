@@ -100,18 +100,21 @@ async fn worker_is(f: &Fixture, state: &str, config: Value) {
 }
 /// The worker stored its conversation, with the turn's reply as `status`.
 async fn stores_reply(f: &Fixture, status: &str) {
+    stores_reply_of(f, WORKER, TURN, status).await;
+}
+async fn stores_reply_of(f: &Fixture, worker: &str, turn: &str, status: &str) {
     let owner = access().owner_id;
     sqlx::query("INSERT INTO zuse_rust_task_history_sessions(workspace_id,session_id,runtime_generation,stream_epoch,stream_version,message_count,ciphertext,updated_at) VALUES($1,$2,1,'epoch',1,1,'not-opened',$3) ON CONFLICT DO NOTHING")
-        .bind(WORKER).bind(SESSION).bind(f.now).execute(&f.pool).await.unwrap();
-    let entry = json!({"id":TURN,"role":"assistant","status":status,"parts":[{"kind":"text","text":"Done"}]});
-    let context = crate::runtime::task_history::history_context(&owner, WORKER, SESSION, Some(1));
+        .bind(worker).bind(SESSION).bind(f.now).execute(&f.pool).await.unwrap();
+    let entry = json!({"id":turn,"role":"assistant","status":status,"parts":[{"kind":"text","text":"Done"}]});
+    let context = crate::runtime::task_history::history_context(&owner, worker, SESSION, Some(1));
     let sealed = f
         .control
         .master
         .seal_api(&context, &entry.to_string())
         .unwrap();
     sqlx::query("INSERT INTO zuse_rust_task_history_messages(workspace_id,session_id,message_sequence,projection_cursor,ciphertext) VALUES($1,$2,1,'1:epoch:1',$3) ON CONFLICT(workspace_id,session_id,message_sequence) DO UPDATE SET ciphertext=EXCLUDED.ciphertext")
-        .bind(WORKER).bind(SESSION).bind(sealed).execute(&f.pool).await.unwrap();
+        .bind(worker).bind(SESSION).bind(sealed).execute(&f.pool).await.unwrap();
 }
 /// The reports not posted yet.
 async fn due(f: &Fixture) -> i64 {
@@ -584,4 +587,103 @@ async fn a_report_that_ended_unheard_runs_again() {
         assert_eq!((heard.state, heard.attempt), (w::MessageState::Finished, 2));
     }
     f.close().await;
+}
+
+/// MSG-30 for an Intern: computers up to 0.29.4 end a thread's message as
+/// stopped when another one joins its turn, and the turn goes on. The Intern
+/// must not read that as a stop and hand the work out again. It hears once how
+/// the turn ends, for the message it sent, and before that when the thread
+/// asks something. The computer names the joining message only in its next
+/// report, so a report due in between waits for it. A turn that a person
+/// stopped, or that stopped with nobody joining, is told as stopped at once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends() {
+    use super::message_record::{in_turn, progress, queue, restarted, send, stored};
+    let status = |report: &String| {
+        let line = report.lines().find(|line| line.starts_with("Status: "));
+        line.unwrap_or_default().to_owned()
+    };
+    for case in ["late", "early", "asks", "lost", "stopped", "alone"] {
+        let f = a_thread().await;
+        restarted(&f, 2, false).await;
+        let mut now = f.now + 10;
+        let work = Some(settings("codex", "fixture"));
+        submit(&f, "work", "run", work, now).await;
+        runs(&f, COMMAND, now).await;
+        let mut joins = String::new();
+        if case != "alone" {
+            submit(&f, "more", "join-turn", None, now + 1).await;
+            joins = stored(&f, "more").await["claimed_command_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            super::asset_release::execute(&f.control, &joins, &[E::Starting], now + 1).await;
+        }
+        if case == "stopped" {
+            let mut stop = queue("stop", "");
+            stop.action = serde_json::from_value(json!({
+                "type": "submit", "messageId": "m:stop", "payload": {"kind": "interrupt"},
+                "basedOn": {"turnId": TURN},
+            }))
+            .unwrap();
+            send(&f, stop, now + 2).await.unwrap();
+        }
+        now += 3;
+        in_turn(&f, COMMAND, 4, E::Cancelled, TURN, now).await;
+        if matches!(case, "stopped" | "alone") {
+            sweep(&f, now).await;
+            let told = told(&f).await;
+            assert_eq!(told.len(), 1, "{case}");
+            assert_eq!(status(&told[0]), "Status: cancelled (turn-interrupted)");
+            assert_eq!(reports(&f).await, [], "{case}");
+            f.close().await;
+            continue;
+        }
+        if case != "early" {
+            sweep(&f, now).await;
+            assert_eq!(told(&f).await, Vec::<String>::new(), "{case}: not said yet");
+        }
+        in_turn(&f, &joins, 2, E::Running, "reply-2", now + 1).await;
+        now += 60_000;
+        sweep(&f, now).await;
+        assert_eq!(told(&f).await, Vec::<String>::new(), "{case}: it goes on");
+        let mut expected = vec![];
+        let mut revision = 3;
+        if case == "asks" {
+            in_turn(&f, &joins, 3, E::WaitingInput, "reply-2", now).await;
+            for later in [60_000, 120_000] {
+                sweep(&f, now + later).await;
+            }
+            now += 120_000;
+            expected.push("Status: waiting-input");
+            revision = 4;
+        }
+        if case == "lost" {
+            let gone = Some("runtime-process-lost");
+            progress(&f, &joins, revision, E::OutcomeUnknown, gone, now)
+                .await
+                .unwrap();
+            expected.push("Status: outcome-unknown (runtime-process-lost)");
+        } else {
+            in_turn(&f, &joins, revision, E::Completed, "reply-2", now).await;
+            stores_reply_of(&f, WS, "reply-2", "complete").await;
+            expected.push("Status: completed");
+        }
+        for later in [60_000, 120_000] {
+            sweep(&f, now + later).await;
+        }
+        let told = told(&f).await;
+        assert_eq!(told.iter().map(status).collect::<Vec<_>>(), expected);
+        let last = told.last().unwrap();
+        assert!(last.contains(&format!("\nTurn: {joins}\n")), "{last}");
+        assert!(!last.contains("\nDelivery: \n"), "the Intern's own: {last}");
+        assert_eq!(
+            last.contains("\nReply: reply-2\n"),
+            case != "lost",
+            "{last}"
+        );
+        assert_eq!(reports(&f).await, [], "{case}: told once");
+        f.close().await;
+    }
 }

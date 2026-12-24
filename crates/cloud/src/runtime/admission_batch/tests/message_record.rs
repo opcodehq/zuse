@@ -2051,6 +2051,43 @@ async fn what_a_released_computer_took_is_never_run_again_by_itself() {
     f.close().await;
 }
 
+/// The server before this one wrote nothing down when a computer took a
+/// message, nor when its turn started. Such an attempt, lost after the server
+/// was updated, may have worked: it ends at Retry on every computer.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_attempt_the_previous_server_handed_out_is_never_run_again_by_itself() {
+    let f = idle().await;
+    let mut generation = 1;
+    for (state, returns) in [
+        ("queued", true),
+        ("starting", true),
+        ("running", true),
+        ("queued", false),
+        ("starting", false),
+        ("running", false),
+    ] {
+        generation += 2;
+        let now = f.now + generation * 100;
+        let command = format!("run:{generation}");
+        restarted(&f, generation, true).await;
+        send(&f, run(&command, &[]), now).await.unwrap();
+        lease(&f, now).await;
+        sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$2,acted=NULL,started_at=NULL,delivered_at=NULL WHERE command_id=$1")
+            .bind(&command).bind(state).execute(&f.pool).await.unwrap();
+        restarted(&f, generation + 1, returns).await;
+        assert!(lease(&f, now + 1).await.is_empty(), "{state} {returns}");
+        let left = record(&f, &format!("m:{command}")).await;
+        assert_eq!(
+            (left.state, left.attempt),
+            (w::MessageState::Interrupted, 1),
+            "{state} {returns}"
+        );
+        assert!(left.notice_open && left.can_retry, "{state} {returns}");
+    }
+    f.close().await;
+}
+
 /// MSG-15: a message sent while its computer restarts takes the turn first, as
 /// a steer with nothing left to join. The interrupted one is sealed behind it,
 /// so the end of that turn has to tell the computer to ask for work again: by

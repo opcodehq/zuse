@@ -213,6 +213,7 @@ impl Slack {
             && let Some(command) = status["executionCommandId"].as_str()
             && crate::runtime::messages::legacy::another_joined(&self.pool, workspace, command)
                 .await?
+                .is_some_and(|joined| joined.started)
         {
             end = TaskEnd::Failed(crate::runtime::messages::legacy::JOINED);
         }
