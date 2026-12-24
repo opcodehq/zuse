@@ -340,7 +340,7 @@ impl HarnessModels {
         Ok(result)
     }
     #[cfg(test)]
-    fn configured(
+    pub(crate) fn configured(
         accounts: Arc<dyn Accounts>,
         wire: Arc<dyn Wire>,
         endpoints: [String; 2],
@@ -457,7 +457,21 @@ impl HarnessModels {
         }
         self.broker.remove_root(id);
     }
+    /// Nothing here may outlast `cancel`, the sign-in check first of all: a
+    /// turn waits for this list before its agent can hear a Stop.
     pub async fn models(
+        &self,
+        force: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<HarnessModel>, Error> {
+        tokio::select! {
+            biased;
+            _ = self.transport.stop.cancelled() => Err(Error::Interrupted),
+            _ = cancel.cancelled() => Err(Error::Interrupted),
+            models = self.read_models(force, cancel) => models,
+        }
+    }
+    async fn read_models(
         &self,
         force: bool,
         cancel: &CancellationToken,
@@ -559,7 +573,7 @@ impl HarnessModels {
             }
             Ok(result.into_values().collect())
         };
-        let models: Vec<HarnessModel> = tokio::select! {biased;_=self.transport.stop.cancelled()=>Err(Error::Interrupted),_=cancel.cancelled()=>Err(Error::Interrupted),result=collect=>result}?;
+        let models: Vec<HarnessModel> = collect.await?;
         if let Some(workspace) = self.transport.workspace.get() {
             let policy = workspace.policy().await?;
             Ok(models
