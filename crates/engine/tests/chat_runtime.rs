@@ -1148,7 +1148,10 @@ fn answer(id: &str, request_id: &str) -> SessionCommandEntry {
 /// conversation exactly once, however often it is delivered.
 #[test]
 fn update_carries_a_question_and_its_answer_resumes_the_turn_once() {
-    a_question_outlives_its_process(Ending::Update);
+    a_question_outlives_its_process(
+        "update_carries_a_question_and_its_answer_resumes_the_turn_once",
+        Ending::Update,
+    );
 }
 
 /// INVARIANT ZAP-52 (2026-12-22, fast flow 15 on computers that sleep without
@@ -1157,7 +1160,10 @@ fn update_carries_a_question_and_its_answer_resumes_the_turn_once() {
 /// next start the user's answer resumes that turn exactly once.
 #[test]
 fn a_shutdown_keeps_a_question_and_its_answer_resumes_the_turn_once() {
-    a_question_outlives_its_process(Ending::Shutdown);
+    a_question_outlives_its_process(
+        "a_shutdown_keeps_a_question_and_its_answer_resumes_the_turn_once",
+        Ending::Shutdown,
+    );
 }
 
 /// How the process that asked ends.
@@ -1177,16 +1183,46 @@ async fn parked_for_update(
     .await
 }
 
-fn a_question_outlives_its_process(ending: Ending) {
-    let dir = tempfile::tempdir().unwrap();
+/// What the process that asked leaves for the one after it: the question's
+/// request id, the answer its mailbox still holds, and what its agent was sent.
+type Left = (String, SessionCommandEntry, Vec<RunRequest>);
+const OLD_PROCESS: &str = "ZUSE_TEST_OLD_PROCESS";
+const LEFT: &str = "left.json";
+
+/// Run `test` in a process of its own, up to where that process ends. An
+/// update replaces the process at once. Ending its tasks one by one instead
+/// let a dying one record that the agent had stopped.
+fn old_process(test: &str, dir: &Path) -> Left {
+    let old = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(OLD_PROCESS, dir)
+        .output()
+        .unwrap();
+    let left = std::fs::read(dir.join(LEFT)).unwrap_or_else(|_| {
+        panic!(
+            "the old process failed first:\n{}{}",
+            String::from_utf8_lossy(&old.stdout),
+            String::from_utf8_lossy(&old.stderr)
+        )
+    });
+    serde_json::from_slice(&left).unwrap()
+}
+
+/// End this process where it stands: nothing in it runs after this.
+fn end_process(dir: &Path, left: &Left) -> ! {
+    std::fs::write(dir.join(LEFT), serde_json::to_vec(left).unwrap()).unwrap();
+    std::process::abort()
+}
+
+fn ask_and_end(dir: &Path, ending: Ending) -> ! {
     let requests: Arc<Mutex<Vec<RunRequest>>> = Default::default();
     let before = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let (core, request_id, swap, delivered) = before.block_on(async {
-        let core = asking_core(dir.path(), requests.clone());
+    before.block_on(async {
+        let core = asking_core(dir, requests.clone());
         let rig = Rig {
             core,
             prompts: Default::default(),
@@ -1200,7 +1236,7 @@ fn a_question_outlives_its_process(ending: Ending) {
                     "op": "createChat",
                     "chatId": CHAT,
                     "deviceId": rig.core.device_id,
-                    "cwd": dir.path(),
+                    "cwd": dir,
                     "config": {"harness": "mock", "model": "fixture", "sandbox": "workspace-write"},
                 }),
             )
@@ -1252,12 +1288,12 @@ fn a_question_outlives_its_process(ending: Ending) {
                 runtime.carried_question_message(CHAT).as_deref(),
                 Some("ask-message")
             );
-            return (
-                rig.core,
+            let left = (
                 request_id.clone(),
-                None,
                 answer("answer", &request_id),
+                requests.lock().unwrap().clone(),
             );
+            end_process(dir, &left);
         }
         assert!(
             runtime.try_park_idle().is_none(),
@@ -1271,7 +1307,7 @@ fn a_question_outlives_its_process(ending: Ending) {
         // An update that does not happen leaves the live turn as it was.
         runtime.resume(swap).unwrap();
         assert_eq!(runtime.carried_question_message(CHAT), None);
-        let swap = parked_for_update(runtime).await;
+        let _swap = parked_for_update(runtime).await;
         assert_eq!(
             runtime.carried_question_message(CHAT).as_deref(),
             Some("ask-message")
@@ -1280,13 +1316,18 @@ fn a_question_outlives_its_process(ending: Ending) {
         // whole, and the mailbox keeps it for the restarted runtime.
         let delivered = answer("answer", &request_id);
         assert!(runtime.admit(CHAT, delivered.clone(), None).await.is_err());
-        (rig.core, request_id, Some(swap), delivered)
-    });
-    // The restart: every task of the old process ends where it stands, the
-    // agent waiting on its question included.
-    before.shutdown_timeout(Duration::from_secs(1));
-    drop(swap);
-    drop(core);
+        let left = (request_id, delivered, requests.lock().unwrap().clone());
+        end_process(dir, &left)
+    })
+}
+
+fn a_question_outlives_its_process(test: &str, ending: Ending) {
+    if let Some(dir) = std::env::var_os(OLD_PROCESS) {
+        ask_and_end(Path::new(&dir), ending);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (request_id, delivered, asked) = old_process(test, dir.path());
+    let requests = Arc::new(Mutex::new(asked));
 
     let after = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
