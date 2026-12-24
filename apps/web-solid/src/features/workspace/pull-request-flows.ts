@@ -67,7 +67,7 @@ const STATE_LABELS: Record<MergeQueueState, string> = {
   waitingForReview: "Awaiting review",
   merging: "Merging",
   merged: "Merged",
-  removed: "Removed",
+  removed: "Left the queue",
 };
 const STEP_LABELS: Record<RestackStep, string> = { waiting: "Waiting", rebasing: "Rebasing", done: "Restacked", conflict: "Conflict", skipped: "Not restacked" };
 
@@ -123,14 +123,15 @@ export interface StackRow {
 }
 
 /**
- * The stack top first, with those one "Merge stack" already merged kept below the open ones, so its
- * progress reads as one list.
+ * The stack top first, each pull request once: the open ones, then those its merge already landed, in
+ * the order they were stacked.
  */
 export function stackRows(stack: PullRequestStack, flows: PullRequestFlows, url: string): StackRow[] {
-  const urls = new Set(stack.entries.map((entry) => entry.url));
-  const group = queued(flows, url)?.stack;
+  const own = queued(flows, url);
+  const landed = (link: string) => queued(flows, link)?.state === "merged";
   const restack = restackFor(flows, url, stack);
-  const rows: StackRow[] = stack.entries.map((entry) => {
+  // The stack can still have one that has just merged.
+  const rows: StackRow[] = stack.entries.filter((entry) => !landed(entry.url)).map((entry) => {
     const inQueue = queued(flows, entry.url);
     const step = restack && restack.state !== "done" ? restack.items.find((item) => item.url === entry.url)?.step : undefined;
     let status: RowStatus | undefined;
@@ -141,10 +142,12 @@ export function stackRows(stack: PullRequestStack, flows: PullRequestFlows, url:
     else if (inQueue) status = queueStatus(inQueue);
     return { number: entry.number, title: entry.title, url: entry.url, state: "OPEN", isDraft: entry.isDraft, branch: entry.headRefName, status };
   });
-  const merged = group ? flows.queue.filter((entry) => entry.stack === group && entry.state === "merged" && !urls.has(entry.url)) : [];
-  // Bottom merged first, so the latest one sits right under the open ones.
-  merged.sort((a, b) => b.updatedAt - a.updatedAt || b.number - a.number);
-  return [...rows, ...merged.map((entry): StackRow => ({ number: entry.number, title: entry.title, url: entry.url, state: "MERGED", isDraft: false, branch: "", status: queueStatus(entry) }))];
+  // They were added from the bottom up.
+  const members = own?.stack ? flows.queue.filter((entry) => entry.stack === own.stack).sort((a, b) => b.addedAt - a.addedAt || b.number - a.number) : [];
+  const row = (entry: MergeQueueEntry): StackRow => ({ number: entry.number, title: entry.title, url: entry.url, state: entry.state === "merged" ? "MERGED" : "OPEN", isDraft: false, branch: "", status: queueStatus(entry) });
+  // Once this one merged, GitHub no longer lists those above it.
+  const above = landed(url) ? members.filter((entry) => !finished(entry) && !rows.some((shown) => shown.url === entry.url)) : [];
+  return [...rows, ...above.map(row), ...members.filter((entry) => entry.state === "merged").map(row)];
 }
 
 /** What a restack finished no longer needs one, before the stack is read again. */
@@ -194,6 +197,8 @@ function progressNote(stack: PullRequestStack, flows: PullRequestFlows, url: str
 export interface StackActions {
   restack: boolean;
   merge: boolean;
+  /** The stack is merging, so it can't be started again. */
+  merging: boolean;
   /** Why the stack can't be merged when nothing else is under way. */
   blocked?: string;
 }
@@ -201,11 +206,14 @@ export interface StackActions {
 export function stackActions(stack: PullRequestStack, flows: PullRequestFlows, url: string): StackActions {
   const busy = restackFor(flows, url, stack)?.state === "running" || handedOver(stack, flows, url);
   const waiting = stack.entries.filter((entry) => { const row = queued(flows, entry.url); return !!row && !finished(row); }).length;
-  const mergeable = stack.entries.length > 1 && !busy && waiting < stack.entries.length;
+  const group = queued(flows, url)?.stack;
+  const merging = flows.queue.some((entry) => !finished(entry) && !!entry.stack && (entry.stack === group || stack.entries.some((pr) => pr.url === entry.url)));
+  const mergeable = stack.entries.length > 1 && !busy && !merging && waiting < stack.entries.length;
   const draft = [...stack.entries].reverse().find((entry) => entry.isDraft);
   return {
     restack: stack.entries.some((entry) => entry.needsRestack) && !busy && !waiting,
     merge: mergeable && !draft,
+    merging,
     blocked: mergeable && !waiting && draft ? `#${draft.number} is a draft, so the stack can't merge yet.` : undefined,
   };
 }

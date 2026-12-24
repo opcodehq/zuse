@@ -8,7 +8,7 @@ use gpui::{
 };
 use std::time::Duration;
 use zuse_protocol::{
-    ChangeRequestMergeMethod as Method,
+    ChangeRequestMergeMethod as Method, ChangeRequestStackEntry,
     pull_request_flows::{
         CAPABILITY, MergeQueueEntry, MergeQueueState, MergeService, PullRequestFlows,
         PullRequestStack, RestackState, RestackStep, StartedPullRequest,
@@ -77,6 +77,12 @@ fn active(flows: &PullRequestFlows, url: &str) -> bool {
         .is_some_and(|entry| !entry.state.finished())
 }
 
+fn merged(flows: &PullRequestFlows, url: &str) -> bool {
+    flows
+        .queued(url)
+        .is_some_and(|entry| entry.state == MergeQueueState::Merged)
+}
+
 /// A chat has the conflict and is working on it, so there is nothing else to
 /// do here.
 fn handed_over(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) -> bool {
@@ -97,6 +103,8 @@ fn handed_over(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) ->
 struct StackActions {
     restack: bool,
     merge: bool,
+    /// The stack is merging, so it can't be started again.
+    merging: bool,
     /// Why the stack can't be merged when nothing else is under way.
     blocked: Option<String>,
 }
@@ -111,11 +119,18 @@ fn stack_actions(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) 
         .iter()
         .filter(|pr| active(flows, &pr.url))
         .count();
-    let mergeable = stack.entries.len() > 1 && !busy && waiting < stack.entries.len();
+    let group = flows.queued(url).and_then(|entry| entry.stack.as_ref());
+    let merging = flows.queue.iter().any(|entry| {
+        !entry.state.finished()
+            && entry.stack.is_some()
+            && (entry.stack.as_ref() == group || stack.entries.iter().any(|pr| pr.url == entry.url))
+    });
+    let mergeable = stack.entries.len() > 1 && !busy && !merging && waiting < stack.entries.len();
     let draft = stack.entries.iter().rev().find(|pr| pr.is_draft);
     StackActions {
         restack: stack.needs_restack() && !busy && waiting == 0,
         merge: mergeable && draft.is_none(),
+        merging,
         blocked: draft
             .filter(|_| mergeable && waiting == 0)
             .map(|pr| format!("#{} is a draft, so the stack can't merge yet.", pr.number)),
@@ -261,37 +276,67 @@ fn progress_note(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) 
     })
 }
 
-/// One this stack's merge already landed, to list under the open ones.
+/// One line of a stack.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct MergedRow {
-    pub number: u64,
-    pub title: String,
-    pub url: String,
+pub(crate) struct StackRow {
+    pub pull: ChangeRequestStackEntry,
+    pub merged: bool,
 }
 
-fn merged_rows(flows: &PullRequestFlows, url: &str) -> Vec<MergedRow> {
-    let Some(group) = flows.queued(url).and_then(|entry| entry.stack.as_ref()) else {
-        return Vec::new();
-    };
-    let mut merged: Vec<_> = flows
-        .queue
+/// `stack` top first, each pull request once: the open ones, then those its
+/// merge already landed, in the order they were stacked.
+fn stack_rows(
+    stack: &[ChangeRequestStackEntry],
+    flows: &PullRequestFlows,
+    url: &str,
+) -> Vec<StackRow> {
+    let mut rows: Vec<_> = stack
         .iter()
-        .filter(|entry| {
-            entry.stack.as_ref() == Some(group)
-                && entry.state == MergeQueueState::Merged
-                && entry.url != url
+        // GitHub's list can still have one that has just merged.
+        .filter(|pull| !merged(flows, &pull.url))
+        .map(|pull| StackRow {
+            pull: pull.clone(),
+            merged: false,
         })
         .collect();
-    // The latest sits right under the open ones.
-    merged.sort_by_key(|entry| std::cmp::Reverse((entry.updated_at, entry.number)));
-    merged
-        .into_iter()
-        .map(|entry| MergedRow {
-            number: entry.number,
-            title: entry.title.clone(),
-            url: entry.url.clone(),
-        })
-        .collect()
+    let Some(group) = flows.queued(url).and_then(|entry| entry.stack.as_ref()) else {
+        return rows;
+    };
+    let mut members: Vec<_> = flows
+        .queue
+        .iter()
+        .filter(|entry| entry.stack.as_ref() == Some(group))
+        .collect();
+    // They were added from the bottom up.
+    members.sort_by_key(|entry| std::cmp::Reverse((entry.added_at, entry.number)));
+    let row = |entry: &MergeQueueEntry, merged| StackRow {
+        pull: stack
+            .iter()
+            .find(|pull| pull.url == entry.url)
+            .cloned()
+            .unwrap_or_else(|| ChangeRequestStackEntry {
+                number: entry.number,
+                title: entry.title.clone(),
+                url: entry.url.clone(),
+                ..Default::default()
+            }),
+        merged,
+    };
+    // Once this one merged, GitHub no longer lists those above it.
+    if merged(flows, url) {
+        for entry in members.iter().filter(|entry| !entry.state.finished()) {
+            if rows.iter().all(|row| row.pull.url != entry.url) {
+                rows.push(row(entry, false));
+            }
+        }
+    }
+    rows.extend(
+        members
+            .iter()
+            .filter(|entry| entry.state == MergeQueueState::Merged)
+            .map(|entry| row(entry, true)),
+    );
+    rows
 }
 
 /// A word or two of text that acts, quiet enough to sit in a heading or a row.
@@ -323,6 +368,23 @@ fn quiet_action(
                 .flex_none()
                 .text_color(theme.text_muted)
         }))
+        .child(label)
+}
+
+/// Takes a pull request out of the queue, at the end of its row like the
+/// card's other buttons.
+fn row_button(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    crate::card::pill_button(id.clone(), theme)
+        .debug_selector(move || id.to_string())
+        .aria_label(label)
+        .h(px(24.0))
+        .px(px(10.0))
+        .text_size(crate::typography::text_xs())
         .child(label)
 }
 
@@ -548,6 +610,7 @@ impl PullRequestFlowControl {
                 .ok()
                 .and_then(|value| serde_json::from_value(value).ok());
             let _ = this.update(cx, |control, cx| {
+                control.read = None;
                 if stack.is_some() {
                     control.stack = stack;
                 }
@@ -652,11 +715,27 @@ impl PullRequestFlowControl {
         stack_status(self.stack.as_ref(), self.flows.as_ref()?, url)
     }
 
-    pub(crate) fn merged_rows(&self) -> Vec<MergedRow> {
-        self.flows
+    /// `stack`, as GitHub has it, with what its merge already landed.
+    pub(crate) fn stack_rows(&self, stack: &[ChangeRequestStackEntry]) -> Vec<StackRow> {
+        match &self.flows {
+            Some(flows) => stack_rows(stack, flows, &self.url),
+            None => stack_rows(stack, &PullRequestFlows::default(), &self.url),
+        }
+    }
+
+    /// The branch the whole stack merges into.
+    pub(crate) fn trunk(&self) -> Option<&str> {
+        self.stack
             .as_ref()
-            .map(|flows| merged_rows(flows, &self.url))
-            .unwrap_or_default()
+            .map(|stack| stack.base.as_str())
+            .filter(|base| !base.is_empty())
+    }
+
+    /// When the queue merged this pull request, if it did.
+    pub(crate) fn merged_at(&self) -> Option<i64> {
+        self.entry()
+            .filter(|entry| entry.state == MergeQueueState::Merged)
+            .map(|entry| entry.updated_at)
     }
 
     pub(crate) fn begin_start(
@@ -731,7 +810,7 @@ impl PullRequestFlowControl {
         };
         let entity = entity.clone();
         Some(
-            quiet_action("pr-queue-remove", None, label, theme)
+            row_button("pr-queue-remove", label, theme)
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     entity.update(cx, |control, cx| {
@@ -747,13 +826,42 @@ impl PullRequestFlowControl {
         )
     }
 
-    /// Restack and merge, for the stack section's heading.
-    pub(crate) fn stack_actions(entity: &Entity<Self>, theme: &Theme, cx: &App) -> AnyElement {
+    /// Restack and merge, for the stack section's heading. `expected` when
+    /// the stack looks ready to merge, to keep the button's place until it
+    /// has been read.
+    pub(crate) fn stack_actions(
+        entity: &Entity<Self>,
+        expected: bool,
+        theme: &Theme,
+        cx: &App,
+    ) -> AnyElement {
         let control = entity.read(cx);
-        let (Some(flows), Some(stack)) = (&control.flows, &control.stack) else {
-            return gpui::Empty.into_any_element();
+        let merge_button = || {
+            quiet_action(
+                "pr-stack-merge",
+                Some(crate::icons::GIT_MERGE),
+                "Merge stack",
+                theme,
+            )
         };
-        let StackActions { restack, merge, .. } = stack_actions(stack, flows, &control.url);
+        let (Some(flows), Some(stack)) = (&control.flows, &control.stack) else {
+            let reading =
+                control.read.is_some() || (control.flows.is_none() && control.watch.is_some());
+            return if expected && reading && control.stack.is_none() {
+                merge_button()
+                    .opacity(0.5)
+                    .cursor_default()
+                    .into_any_element()
+            } else {
+                gpui::Empty.into_any_element()
+            };
+        };
+        let StackActions {
+            restack,
+            merge,
+            merging,
+            ..
+        } = stack_actions(stack, flows, &control.url);
         let busy = control.busy;
         // GitHub's queue picks the method itself.
         let direct = stack.merge_service == MergeService::Github;
@@ -826,34 +934,48 @@ impl PullRequestFlowControl {
                     div()
                         .relative()
                         .child(
-                            quiet_action(
-                                "pr-stack-merge",
-                                Some(crate::icons::GIT_MERGE),
-                                "Merge stack",
-                                theme,
-                            )
-                            // Not over the open menu.
-                            .when(!control.merge_open, |el| {
-                                el.tip("Merge from the bottom up, each once its checks pass")
-                            })
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .on_click(move |_, window, cx| {
-                                for_merge.update(cx, |control, cx| {
-                                    if direct {
-                                        control.merge_stack(Method::Squash, cx);
-                                    } else {
-                                        control.merge_open = !control.merge_open && !control.busy;
-                                        if control.merge_open {
-                                            window.focus(&control.menu_focus, cx);
-                                        }
-                                        cx.notify();
-                                    }
+                            merge_button()
+                                // Not over the open menu.
+                                .when(!control.merge_open, |el| {
+                                    el.tip("Merge from the bottom up, each once its checks pass")
                                 })
-                            }),
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(move |_, window, cx| {
+                                    for_merge.update(cx, |control, cx| {
+                                        if direct {
+                                            control.merge_stack(Method::Squash, cx);
+                                        } else {
+                                            control.merge_open =
+                                                !control.merge_open && !control.busy;
+                                            if control.merge_open {
+                                                window.focus(&control.menu_focus, cx);
+                                            }
+                                            cx.notify();
+                                        }
+                                    })
+                                }),
                         )
                         .children(menu),
+                )
+            })
+            .when(merging, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "pr-stack-merging".into())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(crate::loaders::retro_loader(
+                            "pr-stack-merging",
+                            12.0,
+                            theme.loader_glyph(),
+                        ))
+                        .child("Merging stack"),
                 )
             })
             .into_any_element()
@@ -1070,10 +1192,7 @@ impl MergeQueue {
     }
 
     pub(crate) fn merged(&self, url: &str) -> bool {
-        self.flows
-            .as_ref()
-            .and_then(|flows| flows.queued(url))
-            .is_some_and(|entry| entry.state == MergeQueueState::Merged)
+        self.flows.as_ref().is_some_and(|flows| merged(flows, url))
     }
 
     /// Why `url` is no longer in the queue.
@@ -1130,17 +1249,13 @@ impl MergeQueue {
         let (number, url) = (entry.number, entry.url.clone());
         let remove = (entry.state != MergeQueueState::Merging).then(|| {
             let (entity, url) = (entity.clone(), entry.url.clone());
-            quiet_action(
-                format!("merge-queue-remove-{number}"),
-                None,
-                "Remove",
-                theme,
+            row_button(format!("merge-queue-remove-{number}"), "Remove", theme).on_click(
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    let url = url.clone();
+                    entity.update(cx, |queue, cx| queue.remove(url, cx))
+                },
             )
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                let url = url.clone();
-                entity.update(cx, |queue, cx| queue.remove(url, cx))
-            })
         });
         crate::settings::widgets::card_row(theme, first)
             .mx_0()
@@ -1192,14 +1307,22 @@ impl MergeQueue {
                             .text_color(theme.text)
                             .child(entry.title.clone()),
                     )
-                    .child(div().truncate().text_color(theme.text_muted).child(
-                        match &entry.reason {
-                            Some(reason) => format!("#{number} · {reason}"),
-                            None => format!("#{number}"),
-                        },
-                    )),
+                    // Under the title, which keeps the width.
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .text_color(theme.text_muted)
+                            .child(div().flex_none().child(format!("#{number} · ")))
+                            .child(div().flex_none().text_color(tone.color(theme)).child(label))
+                            .children(
+                                entry
+                                    .reason
+                                    .as_ref()
+                                    .map(|reason| div().truncate().child(format!(" · {reason}"))),
+                            ),
+                    ),
             )
-            .child(div().flex_none().text_color(tone.color(theme)).child(label))
             .children(remove)
             .into_any_element()
     }
@@ -1368,20 +1491,90 @@ mod tests {
         assert_eq!(words[8], "112th in queue");
     }
 
+    fn pull(number: u64) -> ChangeRequestStackEntry {
+        ChangeRequestStackEntry {
+            number,
+            url: url(number),
+            ..Default::default()
+        }
+    }
+
+    /// Merged ones come from the engine latest first, whatever their place.
+    fn merging(states: [MergeQueueState; 3], finished: [u64; 3]) -> PullRequestFlows {
+        let mut queue: Vec<_> = [1, 2, 3]
+            .into_iter()
+            .zip(states)
+            .map(|(number, state)| MergeQueueEntry {
+                added_at: number as i64,
+                updated_at: finished[number as usize - 1] as i64,
+                ..entry(number, state, None)
+            })
+            .collect();
+        queue.sort_by_key(|entry| (entry.state.finished(), std::cmp::Reverse(entry.updated_at)));
+        PullRequestFlows {
+            queue,
+            ..Default::default()
+        }
+    }
+
+    fn numbers(rows: Vec<StackRow>) -> Vec<(u64, bool)> {
+        rows.iter()
+            .map(|row| (row.pull.number, row.merged))
+            .collect()
+    }
+
     #[test]
-    fn a_stack_keeps_what_its_merge_landed() {
-        let flows = PullRequestFlows {
-            queue: vec![
-                entry(3, MergeQueueState::Queued, None),
-                entry(1, MergeQueueState::Merged, None),
-                entry(2, MergeQueueState::Merged, None),
-            ],
+    fn a_merging_stack_lists_each_pull_request_once() {
+        use MergeQueueState::{Merged, Queued};
+        let full = [pull(3), pull(2), pull(1)];
+        let flows = merging([Merged, Queued, Queued], [9, 5, 5]);
+        // Read before the first one merged, and after.
+        for stack in [&full[..], &full[..2]] {
+            assert_eq!(
+                numbers(stack_rows(stack, &flows, &url(3))),
+                [(3, false), (2, false), (1, true)]
+            );
+        }
+        // From the merged one, those above it are still there.
+        assert_eq!(
+            numbers(stack_rows(&[pull(1)], &flows, &url(1)))
+                .iter()
+                .map(|(number, _)| *number)
+                .collect::<Vec<_>>(),
+            [3, 2, 1]
+        );
+    }
+
+    #[test]
+    fn a_merged_stack_keeps_its_order_from_each_of_its_pull_requests() {
+        use MergeQueueState::Merged;
+        // GitHub can report them out of order.
+        let flows = merging([Merged, Merged, Merged], [7, 9, 8]);
+        for number in 1..=3 {
+            assert_eq!(
+                numbers(stack_rows(&[pull(number)], &flows, &url(number))),
+                [(3, true), (2, true), (1, true)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_merging_stack_cannot_be_merged_again() {
+        use MergeQueueState::{Merged, Queued};
+        // The stack still has the one that merged.
+        let flows = merging([Merged, Queued, Queued], [9, 5, 5]);
+        for number in 1..=3 {
+            let actions = stack_actions(&stack(None), &flows, &url(number));
+            assert!(actions.merging && !actions.merge);
+        }
+        let alone = PullRequestFlows {
+            queue: vec![MergeQueueEntry {
+                stack: None,
+                ..entry(1, Queued, None)
+            }],
             ..Default::default()
         };
-        let numbers: Vec<_> = merged_rows(&flows, &url(3))
-            .iter()
-            .map(|row| row.number)
-            .collect();
-        assert_eq!(numbers, [2, 1]);
+        let actions = stack_actions(&stack(None), &alone, &url(2));
+        assert!(actions.merge && !actions.merging);
     }
 }

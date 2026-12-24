@@ -3585,7 +3585,8 @@ fn render_pr_meta(
                         "pr-left-queue-{}",
                         pull_request_key(item)
                     )))
-                    .flex_shrink(1.0)
+                    // The checks before it give way first: this says why.
+                    .flex_shrink(0.1)
                     .min_w_0()
                     .truncate()
                     .text_color(theme.danger_muted)

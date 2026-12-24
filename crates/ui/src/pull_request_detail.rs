@@ -720,6 +720,8 @@ pub struct PullRequestDetailPage {
     /// The stack's work and this pull request's place in the merge queue.
     flows: Entity<crate::pull_request_flows::PullRequestFlowControl>,
     flows_subscription: Option<Subscription>,
+    /// The queue's merge this page was last read again for.
+    reread_for: Option<i64>,
     /// A clicked review finding waiting for the diff to load.
     pending_finding: bool,
     pub url: String,
@@ -864,6 +866,7 @@ impl PullRequestDetailPage {
                 )
             }),
             flows_subscription: None,
+            reread_for: None,
             pending_finding: false,
             state,
             url,
@@ -1248,6 +1251,7 @@ impl PullRequestDetailPage {
     fn watch_flows(&mut self, cx: &mut Context<Self>) {
         self.flows_subscription = Some(cx.observe(&self.flows, |page, _, cx| {
             page.offer_detail_to_flows(cx);
+            page.reread_once_merged(cx);
             cx.notify();
         }));
         self.offer_detail_to_flows(cx);
@@ -1265,6 +1269,24 @@ impl PullRequestDetailPage {
             );
             self.flows
                 .update(cx, |flows, cx| flows.read_stack(Some(key), cx));
+        }
+    }
+
+    /// The queue merged it: a page out of sight has no watch to tell it.
+    fn reread_once_merged(&mut self, cx: &mut Context<Self>) {
+        let merged = self.flows.read(cx).merged_at();
+        let open = self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.state.eq_ignore_ascii_case("open"));
+        if open
+            && merged.is_some()
+            && merged != self.reread_for
+            && !self.loading
+            && !self.updating_pr
+        {
+            self.reread_for = merged;
+            self.load(true, cx);
         }
     }
 
@@ -2258,7 +2280,10 @@ impl PullRequestDetailPage {
                     detail, fetched: Instant::now(), detail_fetched: Some(Instant::now()), diff: None, diff_refresh_owed: false,
                 })
             }).await;
-            let _ = this.update(cx, |page, cx| page.accept_snapshot(result, cx));
+            let _ = this.update(cx, |page, cx| {
+                page.accept_snapshot(result, cx);
+                page.reread_once_merged(cx);
+            });
         }));
         cx.notify();
     }
@@ -2332,6 +2357,15 @@ impl PullRequestDetailPage {
             self.watch_engine = None;
         } else {
             self.retry_unrouted(cx);
+            // The watch says nothing of what changed while this was hidden.
+            if !self.loading
+                && !self.updating_pr
+                && self
+                    .detail_fetched
+                    .is_some_and(|fetched| fetched.elapsed() >= REOPEN_REFRESH)
+            {
+                self.load(true, cx);
+            }
             self.ensure_watch(cx);
             self.ensure_diff(cx);
             cx.notify();

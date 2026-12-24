@@ -127,6 +127,7 @@ export function StackSection(props: { target: Target; url: string; stack: PullRe
             />
           </Show>
         </Show>
+        <Show when={actions().merging}><Status status={{ label: "Merging stack", tone: "running" }} /></Show>
       </SectionHead>
       <Show when={open()}>
         <div class="ws-stack" role="list" aria-label="Pull requests in this stack, top first">

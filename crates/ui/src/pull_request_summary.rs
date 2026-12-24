@@ -2082,6 +2082,7 @@ impl PullRequestDetailPage {
                 .aria_label(text.clone())
                 .when_some(reason, |el, reason| el.tip(reason))
                 .child(label(text))
+                .child(div().flex_1())
                 .children(PullRequestFlowControl::remove_button(
                     &self.flows,
                     theme,
@@ -2307,7 +2308,6 @@ impl PullRequestDetailPage {
         theme: &Theme,
         cx: &gpui::App,
     ) -> Option<gpui::Stateful<gpui::Div>> {
-        let merged = self.flows.read(cx).merged_rows();
         // The last one of a merging stack is no longer stacked on anything.
         let alone = [zuse_protocol::ChangeRequestStackEntry {
             number: detail.number,
@@ -2317,17 +2317,28 @@ impl PullRequestDetailPage {
             base_ref_name: detail.base_ref_name.clone(),
             is_draft: detail.is_draft,
         }];
-        let stack = if detail.stack.is_empty() && !merged.is_empty() {
+        let stack = if detail.stack.is_empty() {
             &alone[..]
         } else {
             &detail.stack[..]
         };
-        let position = stack
+        let flows = self.flows.read(cx);
+        let rows = flows.stack_rows(stack);
+        let position = rows
             .iter()
-            .position(|entry| entry.number == detail.number)?;
+            .position(|row| row.pull.number == detail.number)?;
         // Places count from the bottom, those already merged included.
-        let count = stack.len() + merged.len();
-        let trunk = stack.last()?.base_ref_name.clone();
+        let count = rows.len();
+        if count < 2 {
+            return None;
+        }
+        // An open one whose base just merged names that branch for a moment.
+        let trunk = flows
+            .trunk()
+            .filter(|_| rows.iter().any(|row| row.merged))
+            .unwrap_or(&stack.last()?.base_ref_name)
+            .to_owned();
+        let ready = detail.stack.len() > 1 && detail.stack.iter().all(|entry| !entry.is_draft);
         // A sibling opens on this page's device: its remote target, or this
         // computer named outright so nothing else picks one.
         let device = self
@@ -2345,9 +2356,8 @@ impl PullRequestDetailPage {
                 .w(px(1.0))
                 .bg(theme.border)
         };
-        let merged_device = device.clone();
-        let merged_rows = merged.into_iter().map(move |row| {
-            let (number, url, device) = (row.number, row.url, merged_device.clone());
+        let merged_row = |entry: &zuse_protocol::ChangeRequestStackEntry| {
+            let (number, url, device) = (entry.number, entry.url.clone(), device.clone());
             let (glyph, color, state) = state_style("MERGED", false, theme);
             div()
                 .id(SharedString::from(format!("pr-stack-merged-{number}")))
@@ -2376,7 +2386,7 @@ impl PullRequestDetailPage {
                         .truncate()
                         .text_size(crate::typography::text_sm())
                         .text_color(theme.text_muted)
-                        .child(format!("#{number} {}", row.title)),
+                        .child(format!("#{number} {}", entry.title)),
                 )
                 .child(
                     div()
@@ -2385,12 +2395,22 @@ impl PullRequestDetailPage {
                         .text_color(color)
                         .child(state),
                 )
-        });
-        let rows = stack.iter().enumerate().map(|(ix, entry)| {
-            let current = ix == position;
+                .into_any_element()
+        };
+        let rows = rows.iter().enumerate().map(|(ix, row)| {
+            let (entry, current) = (&row.pull, ix == position);
+            if row.merged && !current {
+                return merged_row(entry);
+            }
             let url = entry.url.clone();
             let device = device.clone();
-            let state = if current { &detail.state } else { "OPEN" };
+            let state = if row.merged {
+                "MERGED"
+            } else if current {
+                detail.state.as_str()
+            } else {
+                "OPEN"
+            };
             let (glyph, color, _) = state_style(state, entry.is_draft, theme);
             div()
                 .id(SharedString::from(format!("pr-stack-{}", entry.number)))
@@ -2447,7 +2467,11 @@ impl PullRequestDetailPage {
                                 .truncate()
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_muted)
-                                .child(format!("#{} · {}", entry.number, entry.head_ref_name)),
+                                .child(if entry.head_ref_name.is_empty() {
+                                    format!("#{}", entry.number)
+                                } else {
+                                    format!("#{} · {}", entry.number, entry.head_ref_name)
+                                }),
                         ),
                 )
                 .child(
@@ -2462,6 +2486,7 @@ impl PullRequestDetailPage {
                                 .child(format!("{}/{count}", count - ix)),
                         }),
                 )
+                .into_any_element()
         });
         Some(
             div()
@@ -2490,12 +2515,12 @@ impl PullRequestDetailPage {
                         )
                         .child(PullRequestFlowControl::stack_actions(
                             &self.flows,
+                            ready,
                             theme,
                             cx,
                         )),
                 )
                 .children(rows)
-                .children(merged_rows)
                 .child(
                     div()
                         .relative()

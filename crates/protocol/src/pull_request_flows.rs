@@ -187,7 +187,7 @@ impl MergeQueueState {
             Self::WaitingForReview => "Awaiting review",
             Self::Merging => "Merging",
             Self::Merged => "Merged",
-            Self::Removed => "Removed",
+            Self::Removed => "Left the queue",
         }
     }
 }
