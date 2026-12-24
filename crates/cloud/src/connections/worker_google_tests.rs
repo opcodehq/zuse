@@ -95,7 +95,10 @@ fn stale_sign_in_folders_are_swept_and_others_are_left_alone() {
     // Two hours old, not "older than now": a wall clock set back a little
     // makes a folder from this instant one from the future.
     let old = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
-    std::fs::File::open(&stale).unwrap().set_modified(old).unwrap();
+    std::fs::File::open(&stale)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
     let unrelated = parent.path().join("zuse-auth-socket");
     std::fs::create_dir(&unrelated).unwrap();
     sweep_sign_in_scratch(parent.path(), Duration::from_secs(3600));
