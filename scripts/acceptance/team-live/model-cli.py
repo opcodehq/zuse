@@ -319,7 +319,8 @@ class Cli:
         # An Intern's turn restates its board and open requests first; only
         # the owner's message or a thread's update after them is new.
         said = re.split(r"\n## (?:User message|Automated update[^\n]*)\n", text)[-1]
-        update = said.startswith("Activity update")
+        # An update sent on by another computer says first who it is from.
+        update = re.match(r"(?:\[Message from [^\n]*\]\n\n)?Activity update", said)
         if self.tools and (objective := re.search(
                 r"Start one worker thread now\. Its objective: (.+?) When it reports", said, re.S)):
             reply = self.delegate(objective.group(1))
