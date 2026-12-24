@@ -8,12 +8,16 @@
 #   scripts/fast-flows-legacy-0.29.4.sh          # every flow 0.29.4 has
 #   scripts/fast-flows-legacy-0.29.4.sh 11 17    # these flows
 #
-# The patch changes one test step of that app, for flows 11 and 17. 0.29.4
-# steers a message sent mid-turn by itself about 150 ms after sending it, so
-# its queue row may be gone before the test looks. The step presses Steer if
-# the row is there and goes on if it is not; both ways the message must join
-# the running turn, show once, leave no row and reach the model exactly once.
-# ZUSE_GATE_LOOK_DELAY_MS=1000 delays the look, to take the second way.
+# The patch changes test code of that app only, never the product:
+# - A reply counts only if the agent gave it after the message just sent and
+#   it holds that message's own word, as in this checkout's own flows
+#   (`Gate::reply_to`). 0.29.4's own check took any reply on screen.
+# - Flows 11 and 17: 0.29.4 steers a message sent mid-turn by itself about
+#   150 ms after sending it, so its queue row may be gone before the test
+#   looks. The step presses Steer if the row is there and goes on if it is
+#   not; both ways the message must join the running turn, show once, leave
+#   no row and reach the model exactly once. ZUSE_GATE_LOOK_DELAY_MS=1000
+#   delays the look, to take the second way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app=ca0355ad5 # 0.29.4

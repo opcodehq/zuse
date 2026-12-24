@@ -22,7 +22,7 @@ is decided here from the message alone, first match wins:
   allows it when the run asks before acting; a request to "report the output"
   is answered with it;
 - "single word: X": the reply is X, followed by the model that answered and
-  any "code word" a steered message asked for;
+  any "code word" the message or a steered one asked for;
 - anything else: the fixture's reply.
 
 A message with an image attached adds how many images the model read.
@@ -330,6 +330,8 @@ class Cli:
             if "report the output" in said:
                 reply = f"Status: done. The output is: {output}"
         words = re.findall(r"single word: (\w+)", text)
+        if self.tools:   # an answer that comes as a message, after a sleep
+            words += re.findall(r"code word (\w+)", said)
         for each in steered:
             words += re.findall(r"single word: (\w+)", each)
             words += re.findall(r"code word (\w+)", each)
