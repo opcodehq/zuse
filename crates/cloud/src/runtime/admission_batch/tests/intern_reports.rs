@@ -354,7 +354,12 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
             "outcome-unknown",
             Some("delivery-outcome-unknown"),
         ),
-        ("stopped", COMMAND, "cancelled", Some("cancelled")),
+        (
+            "stopped",
+            COMMAND,
+            "cancelled",
+            Some("cancelled-before-dispatch"),
+        ),
         ("deleted", COMMAND, "cancelled", Some("computer-deleted")),
         ("runs again", "work:2", "completed", None),
     ] {

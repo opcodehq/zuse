@@ -61,7 +61,9 @@ fn what_happened(state: &str, error: Option<&str>, started: bool, archived: bool
         "cancelled" if error == Some("computer-deleted") => {
             "The thread was deleted with its computer. There is no result."
         }
-        "cancelled" => "The thread's turn was stopped. It does not go on by itself.",
+        "cancelled" if error != Some("command-expired") => {
+            "The thread's turn was stopped. It does not go on by itself."
+        }
         _ if archived => {
             "The thread was archived before its turn ended. Part of the work may be done, and the turn does not go on by itself."
         }

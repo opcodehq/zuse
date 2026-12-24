@@ -564,3 +564,34 @@ pub struct SettingsView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixed: Vec<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message a person wrote stays until they have dealt with it. One
+    /// nobody wrote has nobody to ask: it is settled once it is over.
+    #[test]
+    fn a_message_nobody_wrote_is_settled_once_it_is_over() {
+        for origin in origin::ALL {
+            let nobody = ["report", "own-thread", "self-started"].contains(&origin);
+            assert_eq!(origin::internal(origin), nobody, "{origin}");
+            for (state, started, over) in [
+                ("failed", None, nobody),
+                ("interrupted", Some(5), nobody),
+                ("finished", Some(5), true),
+                ("started", Some(5), false),
+                ("held", None, false),
+            ] {
+                let record: MessageRecord = serde_json::from_value(serde_json::json!({
+                    "messageId": "m", "sessionId": "s", "revision": 1, "state": state,
+                    "attempt": 1, "acceptedAt": 1, "startedAt": started, "origin": origin,
+                    "noticeOpen": true, "text": "", "input": {"text": ""},
+                }))
+                .unwrap();
+                assert_eq!(record.internal(), nobody, "{origin}");
+                assert_eq!(record.settled(), over, "{origin} {state}");
+            }
+        }
+    }
+}

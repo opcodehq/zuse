@@ -699,16 +699,21 @@ mod tests {
         }
     }
 
-    /// A report can also join a turn that already runs ("send now" on one
-    /// that waits): it is the same report, recorded the same way.
-    #[tokio::test]
-    async fn a_report_steered_into_a_running_turn_is_recorded_once() {
-        use crate::sessions::tests::{CodexMailboxFixture, request};
+    /// An Intern whose agent hands over every prompt it gets, with one thread
+    /// on a computer of its own and nothing left to tell it.
+    async fn an_intern_with_a_cloud_thread(
+        dir: &std::path::Path,
+    ) -> (
+        crate::EngineCore,
+        String,
+        zuse_protocol::presentation::intern_message::InternSender,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        use crate::sessions::tests::CodexMailboxFixture;
         use zuse_protocol::HarnessId;
-        let dir = tempfile::tempdir().unwrap();
         // Set up before the engine starts, with nothing left to tell the
         // Intern: its own wakes would replace the turn this test runs.
-        let profile = crate::profile::EngineProfile::local(dir.path()).unwrap();
+        let profile = crate::profile::EngineProfile::local(dir).unwrap();
         std::fs::create_dir_all(profile.device_root()).unwrap();
         let device = crate::load_or_create_device_id(profile.device_root()).unwrap();
         let threads = Arc::new(MemoryThreads::default());
@@ -767,35 +772,75 @@ mod tests {
         let told: Vec<_> = told.into_iter().map(|e| e.id).collect();
         store.acknowledge("release", &told).unwrap();
         drop(store);
-        let (received, mut delivered) = tokio::sync::mpsc::unbounded_channel();
+        let (received, delivered) = tokio::sync::mpsc::unbounded_channel();
         let registry = crate::registry::HarnessRegistry::new();
         registry.register(Arc::new(CodexMailboxFixture { received }));
         let core =
-            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Codex, None)
-                .unwrap();
-        let store = core.interns.clone();
-        store.set_remote_threads(threads);
-        let chat = intern.coordinator_chat_id.clone();
-        core.sessions
-            .dispatch(&chat, HarnessId::Codex, request(), Some("initial".into()))
-            .await
-            .unwrap();
-        delivered.recv().await.unwrap();
+            crate::EngineCore::assemble(dir, Arc::new(registry), HarnessId::Codex, None).unwrap();
+        core.interns.set_remote_threads(threads);
         let sender = zuse_protocol::presentation::intern_message::InternSender {
             intern_id: "release".into(),
-            chat_id: thread.chat_id.clone(),
+            chat_id: thread.chat_id,
             name: "Fix the login redirect".into(),
             avatar: None,
             person: None,
             activity: true,
         };
+        (core, intern.coordinator_chat_id, sender, delivered)
+    }
+
+    /// A report's turn that was cut off is given to the Intern again (the
+    /// server sends it as its next attempt): the agent reads that it was cut
+    /// off, and the report again, though its event is recorded already.
+    #[tokio::test]
+    async fn a_report_whose_turn_was_cut_off_is_told_again_and_recorded_once() {
+        use zuse_protocol::HarnessId;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, chat, sender, mut delivered) = an_intern_with_a_cloud_thread(dir.path()).await;
+        let body = "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1";
+        let text = zuse_protocol::presentation::intern_message::from_sender(&sender, body);
+        let message = "zapper-report-4f2a-message";
+        // The first attempt, as far as its computer got.
+        let mut first = crate::sessions::tests::request();
+        first.prompt = text.clone();
+        core.interns
+            .prepare_message(&chat, HarnessId::Codex, Some(message), &mut first)
+            .unwrap();
+        assert!(first.prompt.contains("PR #12"), "{}", first.prompt);
+        assert_eq!(core.interns.events("release").unwrap().len(), 1);
+        let mut again = crate::sessions::tests::request();
+        again.prompt = zuse_protocol::cloud_task_commands::mark_cut_off(&text);
+        core.sessions
+            .dispatch(&chat, HarnessId::Codex, again, Some(message.into()))
+            .await
+            .unwrap();
+        let told = delivered.recv().await.unwrap();
+        assert!(told.contains("Your last turn was interrupted"), "{told}");
+        assert!(told.contains("PR #12"), "{told}");
+        assert_eq!(core.interns.events("release").unwrap().len(), 1);
+    }
+
+    /// A report can also join a turn that already runs ("send now" on one
+    /// that waits): it is the same report, recorded the same way.
+    #[tokio::test]
+    async fn a_report_steered_into_a_running_turn_is_recorded_once() {
+        use crate::sessions::tests::request;
+        use zuse_protocol::HarnessId;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, chat, sender, mut delivered) = an_intern_with_a_cloud_thread(dir.path()).await;
+        let store = core.interns.clone();
+        core.sessions
+            .dispatch(&chat, HarnessId::Codex, request(), Some("initial".into()))
+            .await
+            .unwrap();
+        delivered.recv().await.unwrap();
         let body = "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1";
         let text = zuse_protocol::presentation::intern_message::from_sender(&sender, body);
         let reports = || {
             let events = store.events("release").unwrap();
             events
                 .into_iter()
-                .filter(|e| e.worker_chat_id == thread.chat_id)
+                .filter(|e| e.worker_chat_id == sender.chat_id)
                 .collect::<Vec<_>>()
         };
         // The first is not the server's message, only its words.
