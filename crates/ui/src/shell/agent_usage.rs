@@ -751,3 +751,123 @@ fn series(index: usize, theme: &Theme) -> Hsla {
         .map(|color| gpui::rgb(*color).into())
         .unwrap_or(theme.text_muted)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use std::sync::{Arc, Mutex};
+
+    /// Answers each cost request with the next amount; `None` fails it, and
+    /// with nothing left it never answers.
+    struct Costs(Mutex<std::collections::VecDeque<Option<f64>>>);
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Costs {
+        async fn handle(
+            &self,
+            method: &str,
+            _: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            if method != methods::CLOUD_AGENT_USAGE {
+                return Err(zuse_rpc::RpcError::UnknownMethod(method.into()));
+            }
+            let next = self.0.lock().unwrap().pop_front();
+            match next {
+                Some(Some(cost)) => {
+                    let report = ScopedSummary {
+                        generated_at: chrono::Utc::now(),
+                        summary: zuse_protocol::usage::Summary {
+                            cost_usd: Some(cost),
+                            ..Default::default()
+                        },
+                        partial: false,
+                        by_day: Vec::new(),
+                        by_model: Vec::new(),
+                        by_funding: Vec::new(),
+                        by_machine: Vec::new(),
+                        by_chat: Vec::new(),
+                        chat_machines: Default::default(),
+                        compute: None,
+                        team_minutes: None,
+                    };
+                    Ok(zuse_rpc::RpcReply::Value(json!({"data": report})))
+                }
+                Some(None) => Err(zuse_rpc::RpcError::Failed("no answer".into())),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Staging, 2026-12-24: the cost read "$—" for a second when a computer
+    /// updated itself, because its restarted software no longer lists the
+    /// last completed turn. The amount of the same chat stays until a newer
+    /// one is there, also when a request fails; another chat never shows it.
+    #[gpui::test]
+    fn a_chats_cost_stays_until_a_newer_one_is_there(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            settings::init(Default::default(), dir.path(), cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let boot = EngineBootConfig {
+                target: None,
+                data_dir: dir.path().into(),
+                ipc_port: 0,
+                edge_url: "http://127.0.0.1:1".into(),
+                edge_token: None,
+                org_id: None,
+                workos_client_id: None,
+                default_harness: zuse_protocol::HarnessId::Mock,
+            };
+            Shell::new(state, boot, cx)
+        });
+        let costs = Arc::new(Costs(Mutex::new([Some(0.58)].into())));
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(costs.clone()));
+        let chat = |thread: &str, turn: Option<&str>| {
+            json!({"machineId":"computer","expectedAccountId":"owner",
+                "expectedOrganizationId":null,"threadId":thread,"activity":[["session", turn]]})
+        };
+        let mut shown = |params: Value| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let method = methods::CLOUD_AGENT_USAGE;
+                    let theme = Theme::default();
+                    shell.agent_usage_button("chat", method, params, engine.clone(), &theme, cx);
+                })
+                .unwrap();
+            for _ in 0..30 {
+                cx.run_until_parked();
+                runtime.block_on(tokio::task::yield_now());
+            }
+            window
+                .read_with(cx, |shell, _| shell.agent_usage_cost("chat"))
+                .unwrap()
+        };
+        assert_eq!(shown(chat("one", Some("turn-1"))), Some(0.58));
+        // The restarted computer lists no completed turn; no answer yet.
+        assert_eq!(shown(chat("one", None)), Some(0.58), "asked again");
+        costs.0.lock().unwrap().push_back(None);
+        assert_eq!(shown(chat("one", Some("turn-2"))), Some(0.58), "failed");
+        costs.0.lock().unwrap().push_back(Some(0.61));
+        assert_eq!(shown(chat("one", Some("turn-3"))), Some(0.61), "newer");
+        assert_eq!(shown(chat("two", Some("turn-3"))), None, "another chat");
+    }
+}

@@ -3567,6 +3567,8 @@ mod tests {
         status_calls: std::sync::atomic::AtomicUsize,
         event_calls: std::sync::atomic::AtomicUsize,
         history_calls: std::sync::atomic::AtomicUsize,
+        /// What the server has saved, once a test says so.
+        saved: std::sync::Mutex<Option<Value>>,
     }
     impl AccessController {
         fn status(&self) -> tokio::sync::mpsc::UnboundedSender<Value> {
@@ -3607,7 +3609,10 @@ mod tests {
                 }
                 methods::CLOUD_HISTORY => {
                     self.history_calls.fetch_add(1, SeqCst);
-                    Ok(zuse_rpc::RpcReply::Value(retained_history(false)))
+                    let saved = self.saved.lock().unwrap().clone();
+                    Ok(zuse_rpc::RpcReply::Value(
+                        saved.unwrap_or_else(|| retained_history(false)),
+                    ))
                 }
                 methods::CLOUD_ENVIRONMENT => Ok(zuse_rpc::RpcReply::Stream(Box::pin(
                     futures::stream::pending(),
@@ -3779,6 +3784,219 @@ mod tests {
         back.send(owner_status()).unwrap();
         fixture.wait(cx, 3);
         fixture.assert_intact(cx, "status back");
+    }
+
+    /// A row of the transcript as the computer writes it.
+    fn said(id: &str, role: &str, text: &str, status: Option<&str>) -> Value {
+        let mut row = json!({"id":id,"role":role,"createdAt":1,"deviceId":"cloud:task",
+            "parts":[{"id":format!("text:{id}"),"kind":"text","text":text}]});
+        if let Some(status) = status {
+            row["status"] = json!(status);
+        }
+        row
+    }
+    /// The question every test below starts from.
+    fn asked() -> Value {
+        json!({"id":"saved-user","role":"user","createdAt":1,"deviceId":"cloud:task",
+            "parts":[{"id":"saved-text","kind":"text","text":"Earlier saved work"}]})
+    }
+    fn answered() -> Vec<Value> {
+        vec![asked(), said("answer", "assistant", "KIWI 58", Some("complete"))]
+    }
+    /// The server's saved copy at `version`, of a computer that runs.
+    fn saved(version: i64, rows: Vec<Value>) -> Value {
+        let mut value = retained_history(true);
+        value["head"]["cursor"]["version"] = json!(version);
+        value["head"]["transcript"]["reset"] = json!(rows);
+        value
+    }
+    impl AccessFixture {
+        /// The live connection is up and showed `rows`; the turn has just
+        /// completed.
+        fn live(&self, cx: &mut TestAppContext, rows: Vec<Value>) {
+            self.view.update(cx, |view, cx| {
+                let engine = view.target.controller.engine();
+                view.history
+                    .start_live(view.state.read(cx).transcript_revision);
+                view.state.update(cx, |state, cx| {
+                    state.set_test_engine(engine);
+                    state.connection = ConnectionStatus::Ready;
+                    let update = serde_json::from_value(json!({"reset": rows})).unwrap();
+                    state.receive_transcript_update(update, cx).unwrap();
+                    let now = chrono::Utc::now();
+                    let session = serde_json::from_value(json!({
+                        "chatId":"session","deviceId":"cloud:task","status":"idle",
+                        "startedAt":null,"updatedAt":now,
+                        "lastCompletedTurn":"turn-1","lastCompletedTurnAt":now,
+                    }))
+                    .unwrap();
+                    state.apply_sessions(vec![session]);
+                    cx.notify();
+                });
+            });
+            self.pump(cx);
+        }
+        /// The computer's connection drops (an update, a server deploy, a
+        /// lost network): the attachment stays and waits for the next one.
+        fn cut(&self, cx: &mut TestAppContext) {
+            self.view.update(cx, |view, cx| {
+                view.state.update(cx, |state, cx| {
+                    state.connection = ConnectionStatus::Failed("Reconnecting".into());
+                    cx.notify();
+                })
+            });
+            self.pump(cx);
+        }
+        /// The server has `value` saved and says something changed.
+        fn server_saved(
+            &self,
+            cx: &mut TestAppContext,
+            events: &tokio::sync::mpsc::UnboundedSender<Value>,
+            value: Value,
+        ) {
+            use std::sync::atomic::Ordering::SeqCst;
+            *self.service.saved.lock().unwrap() = Some(value);
+            let reads = self.service.history_calls.load(SeqCst);
+            events
+                .send(feed_frame(json!({"type":"revalidate"})))
+                .unwrap();
+            self.pump(cx);
+            assert!(self.service.history_calls.load(SeqCst) > reads, "read");
+        }
+        fn rows(&self, cx: &mut TestAppContext) -> Vec<String> {
+            self.view.read_with(cx, |view, cx| {
+                let rows = &view.state.read(cx).transcript;
+                rows.iter().map(|row| row.id.clone()).collect()
+            })
+        }
+        /// The answer is on screen and nothing says a turn runs.
+        fn assert_answered(&self, cx: &mut TestAppContext, why: &str) {
+            assert_eq!(self.rows(cx), ["saved-user", "answer"], "{why}");
+            self.view.read_with(cx, |view, cx| {
+                assert_eq!(
+                    view.turn_activity(cx),
+                    crate::turn_activity::TurnActivity::default(),
+                    "{why}: no thinking line and no running turn"
+                );
+            });
+        }
+    }
+
+    /// Staging, 2026-12-24: a computer updated itself three seconds after
+    /// its answer. The server's saved copy, still from before the answer,
+    /// took its place and the thinking line came back under the question.
+    #[gpui::test]
+    fn an_answer_stays_when_its_computer_updates(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.live(cx, answered());
+        fixture.assert_answered(cx, "live");
+        fixture.cut(cx);
+        fixture.assert_answered(cx, "cut");
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.assert_answered(cx, "the copy read before");
+        fixture.server_saved(cx, &events, saved(3, vec![asked()]));
+        fixture.assert_answered(cx, "a later copy, still without the answer");
+        let begun = said("answer", "assistant", "KIW", Some("streaming"));
+        fixture.server_saved(cx, &events, saved(4, vec![asked(), begun]));
+        fixture.assert_answered(cx, "a copy with the start of the answer");
+        fixture.view.read_with(cx, |view, cx| {
+            let zuse_model::MessagePart::Text { text, .. } =
+                &view.state.read(cx).transcript[1].parts[0]
+            else {
+                panic!("text")
+            };
+            assert_eq!(text, "KIWI 58");
+        });
+        fixture.server_saved(cx, &events, saved(5, answered()));
+        fixture.assert_answered(cx, "the copy with the answer");
+    }
+
+    /// The same when the computer goes to sleep right after its answer, and
+    /// when a server deploy also drops the account's events (opening them
+    /// again reads the saved copy at once).
+    #[gpui::test]
+    fn an_answer_stays_through_a_sleep_and_a_deploy(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.live(cx, answered());
+        fixture.cut(cx);
+        *fixture.service.saved.lock().unwrap() = Some(saved(3, vec![asked()]));
+        let reopened = fixture.service.events();
+        drop(events);
+        fixture.wait(cx, 3);
+        fixture.assert_answered(cx, "a deploy");
+        let mut asleep = saved(4, vec![asked()]);
+        asleep["workspace"]["state"] = json!("paused");
+        asleep["workspace"]["desiredState"] = json!("paused");
+        fixture.server_saved(cx, &reopened, asleep);
+        fixture.view.read_with(cx, |view, cx| {
+            assert!(view.state.read(cx).engine().is_none(), "asleep: detached");
+        });
+        fixture.assert_answered(cx, "asleep");
+        fixture.server_saved(cx, &reopened, saved(5, vec![asked()]));
+        fixture.assert_answered(cx, "read again");
+    }
+
+    /// Another device went on in the chat, or the computer finished its
+    /// answer, while this app was cut off: the newer saved copy shows.
+    #[gpui::test]
+    fn a_newer_saved_copy_shows_while_cut_off(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        let begun = said("answer", "assistant", "KIW", Some("streaming"));
+        fixture.live(cx, vec![asked(), begun]);
+        fixture.cut(cx);
+        fixture.server_saved(cx, &events, saved(3, answered()));
+        fixture.assert_answered(cx, "finished while cut off");
+        let mut rows = answered();
+        rows.push(said("elsewhere", "user", "And this?", None));
+        rows.push(said("later", "assistant", "PEAR 4", Some("complete")));
+        fixture.server_saved(cx, &events, saved(4, rows));
+        assert_eq!(
+            fixture.rows(cx),
+            ["saved-user", "answer", "elsewhere", "later"]
+        );
+    }
+
+    /// A computer that was replaced starts a history of its own. When that
+    /// is shorter, it is what the chat holds now.
+    #[gpui::test]
+    fn a_replaced_computers_shorter_history_shows(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.live(cx, answered());
+        fixture.cut(cx);
+        let mut replaced = saved(1, vec![asked()]);
+        replaced["head"]["runtimeGeneration"] = json!(2);
+        replaced["head"]["cursor"]["epoch"] = json!("replacement");
+        fixture.server_saved(cx, &events, replaced);
+        assert_eq!(fixture.rows(cx), ["saved-user"]);
+    }
+
+    /// A long chat keeps the earlier messages it showed when a newer saved
+    /// page, which holds only the latest ones, takes over.
+    #[gpui::test]
+    fn a_saved_page_keeps_the_earlier_messages_shown(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.live(cx, answered());
+        fixture.cut(cx);
+        let mut page = saved(
+            3,
+            vec![
+                answered().remove(1),
+                said("elsewhere", "user", "And this?", None),
+            ],
+        );
+        page["head"]["olderMessageSequence"] = json!(1);
+        fixture.server_saved(cx, &events, page);
+        assert_eq!(fixture.rows(cx), ["saved-user", "answer", "elsewhere"]);
     }
 
     #[gpui::test]
