@@ -165,8 +165,11 @@ waits on the runtime socket and the relay waits on its consumer for up to two
 minutes (`CONSUMER_IDLE`), and the computer buffers about 8 MiB of reply frames
 per request. A consumer that disconnects, or takes nothing for `CONSUMER_IDLE`,
 is gone: the gateway cancels upstream at once and the request has no terminal
-usage, so it enters reconciliation and its hold is released. A reply the
-consumer never received is never charged. Stop works the same way. There is no
+usage, so it enters reconciliation, and its hold is released an hour after the
+request began. A reply the
+consumer never received is never charged. Stop works the same way:
+the computer tells the gateway which request lost its reader
+(`inference.cancel`), as its one connection stays up. There is no
 authoritative partial usage, so a cancelled request charges nothing rather than
 an estimate.
 
