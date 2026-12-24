@@ -4615,11 +4615,12 @@ impl DocHost {
         // lock next re-reads the queue and the status, so a drain that became
         // unnecessary while it waited simply finds nothing to do.
         let _drain = handle.drain_lock.lock().await;
-        if handle.queue_paused.load(Ordering::Acquire) {
-            return;
-        }
+        // Whether the budget let the row this pass may send go out.
+        let mut allowed = false;
         loop {
-            if sessions.execution_admission().is_closed() {
+            if sessions.execution_admission().is_closed()
+                || handle.queue_paused.load(Ordering::Acquire)
+            {
                 return;
             }
             // Failure is not a successful turn boundary. Do not let the next
@@ -4685,8 +4686,20 @@ impl DocHost {
                 self.arm_attachment_wait(handle);
                 return;
             }
-            if sessions.budget_refusal(&handle.chat_id).await.is_some() {
-                self.wait_for_budget(&handle.chat_id);
+            // Measuring what was spent can take seconds, in which a turn may
+            // start or fail, and the row be edited. Ask first, then look at
+            // all of it again without waiting for anything before the send.
+            if !std::mem::take(&mut allowed) {
+                if sessions.budget_refusal(&handle.chat_id).await.is_some() {
+                    self.wait_for_budget(&handle.chat_id);
+                    return;
+                }
+                allowed = true;
+                continue;
+            }
+            // A message sent meanwhile goes first. The queue is drained again
+            // once its outcome is written.
+            if self.prompt_executing(handle) {
                 return;
             }
             let send = QueueSend::NextTurn;
@@ -4705,6 +4718,20 @@ impl DocHost {
                 return;
             }
         }
+    }
+
+    /// Whether a prompt command of this chat is on its way to the agent.
+    fn prompt_executing(&self, handle: &ChatDocHandle) -> bool {
+        let commands = handle.doc.read_commands().unwrap_or_default();
+        let executing = lock(&self.inner.executing);
+        commands.iter().any(|command| {
+            command.status == SessionCommandStatus::Pending
+                && matches!(
+                    command.payload,
+                    SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+                )
+                && executing.contains(&command.id)
+        })
     }
 
     /// A Stop acts on everything sent before it, in the order the user sent
@@ -8427,8 +8454,79 @@ mod queue_drain_tests {
                 tokio::time::Instant::now() < deadline,
                 "timed out waiting for {what}"
             );
+
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+    }
+
+    /// Reading what was spent takes seconds. A message sent meanwhile starts
+    /// its own turn, and the queued one waits for that instead of joining it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_sent_while_the_budget_is_read_keeps_the_queue_waiting() {
+        const CHAT: &str = "chat-slow-budget";
+        let dir = tempfile::tempdir().unwrap();
+        let (fail, _) = tokio::sync::broadcast::channel(4);
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let registry = crate::HarnessRegistry::new();
+        registry.register(Arc::new(FailsOnCue {
+            fail: fail.clone(),
+            prompts: prompts.clone(),
+        }));
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        core.workspace
+            .create_chat(
+                CHAT,
+                None,
+                Some(&core.device_id),
+                None,
+                Some(dir.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+        let handle = core.doc_host.open(CHAT).unwrap();
+        let spent = Arc::new(std::sync::atomic::AtomicI64::new(5));
+        core.budgets.pause_at(5, spent.clone()).await;
+        core.doc_host.queue_message(CHAT, "queued", vec![]).unwrap();
+        wait_for("the budget to hold the queue", || core.budgets.holds(CHAT)).await;
+        let read = core.budgets.pause_next_reading().await;
+
+        // The queue asks the budget first, as it does when a turn ends, and
+        // the reading hangs.
+        let drain = tokio::spawn({
+            let (host, handle) = (core.doc_host.clone(), handle.clone());
+            async move { host.drain_queue(&handle).await }
+        });
+        wait_for("the queue to ask the budget", || {
+            handle.drain_lock.try_lock().is_err()
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // The message sent now shares that reading.
+        let request = core.doc_host.request_from_chat_row(CHAT, "sent").unwrap();
+        core.doc_host
+            .queue_command(
+                CHAT,
+                SessionCommandPayload::Run {
+                    request,
+                    message_id: "sent".into(),
+                },
+            )
+            .unwrap();
+        wait_for("the sent message to be on its way", || {
+            core.doc_host.prompt_executing(&handle)
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        read.add_permits(tokio::sync::Semaphore::MAX_PERMITS / 2);
+
+        wait_for("the sent message's turn", || !lock(&prompts).is_empty()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(*lock(&prompts), vec!["sent"]);
+        assert_eq!(handle.doc.read_queue().unwrap().len(), 1);
+        drain.await.unwrap();
+        core.shutdown().await;
     }
 
     /// 2026-12-23: `failed_turn_pauses_queue_until_an_explicit_send_then_preserves_order`

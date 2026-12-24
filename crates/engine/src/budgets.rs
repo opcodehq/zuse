@@ -788,6 +788,59 @@ impl Budgets {
     fn set_meter(&self, meter: Meter) {
         *lock(&self.inner.meter) = meter;
     }
+    /// A monthly budget of `dollars` that pauses new work, with the dollars
+    /// spent read from `spent`.
+    #[cfg(test)]
+    pub(crate) async fn pause_at(&self, dollars: i64, spent: Arc<std::sync::atomic::AtomicI64>) {
+        const DOLLAR: i64 = 1_000_000;
+        self.set_meter(Arc::new(move || {
+            let row = Spent {
+                chat: "spender".into(),
+                at: crate::now_ms(),
+                micros: Some(spent.load(Ordering::SeqCst) * DOLLAR),
+            };
+            Box::pin(async move { Ok(vec![row]) })
+        }));
+        self.forget();
+        self.update(BudgetsUpdate {
+            expected_revision: self.status().revision,
+            workspace: Some(Budget {
+                limit_micros: dollars * DOLLAR,
+                at_limit: AtLimit::Pause,
+            }),
+            members: vec![],
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Every later reading waits for a permit, then finds nothing spent.
+    #[cfg(test)]
+    pub(crate) async fn pause_next_reading(&self) -> Arc<tokio::sync::Semaphore> {
+        let read = Arc::new(tokio::sync::Semaphore::new(0));
+        let may_end = read.clone();
+        // One under way must not count as the next.
+        let _one = self.inner.measuring.lock().await;
+        self.set_meter(Arc::new(move || {
+            let may_end = may_end.clone();
+            Box::pin(async move {
+                may_end.acquire().await.unwrap().forget();
+                Ok(vec![Spent {
+                    chat: "spender".into(),
+                    at: crate::now_ms(),
+                    micros: Some(0),
+                }])
+            })
+        }));
+        self.forget();
+        read
+    }
+
+    /// Whether a message of `chat` waits for a budget.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, chat: &str) -> bool {
+        lock(&self.inner.saved).waiting.contains(chat)
+    }
 }
 
 impl Saved {
