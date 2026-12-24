@@ -162,6 +162,14 @@ fn account_selection(account: &Account) -> Option<(String, String)> {
         ),
     })
 }
+/// The binding of workspace `key` for one viewer's session.
+fn session_binding(session: &str, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{session}\0{key}"));
+    uuid::Uuid::from_slice(&digest[..16])
+        .expect("16 bytes")
+        .to_string()
+}
 impl NativeRuntimeHost {
     /// Host `runtime` and every workspace the account selects later.
     /// Selecting a workspace opens its folder beside the others; the engine
@@ -170,6 +178,20 @@ impl NativeRuntimeHost {
         config: EngineConfig,
         auth: Auth,
         runtime: EngineRuntime,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::new_in_session(config, auth, runtime, None).await
+    }
+
+    /// [`Self::new`] for an engine whose only viewer starts it again when it
+    /// ends (the engine in WSL). `session` is that viewer's own random name
+    /// for its run: the same workspace opened again for it answers with the
+    /// same binding, so the viewer continues instead of reopening it. Another
+    /// workspace, or another session, still answers with another binding.
+    pub async fn new_in_session(
+        config: EngineConfig,
+        auth: Auth,
+        runtime: EngineRuntime,
+        session: Option<&str>,
     ) -> anyhow::Result<Arc<Self>> {
         let mut boot = crate::boot_timing::BootPhases::start("runtime host");
         let key = runtime
@@ -195,7 +217,10 @@ impl NativeRuntimeHost {
                 generation: CancellationToken::new(),
                 actor: account.status().user.map(|user| user.id),
                 selection: graph_selection,
-                binding: uuid::Uuid::new_v4().to_string(),
+                binding: session.map_or_else(
+                    || uuid::Uuid::new_v4().to_string(),
+                    |session| session_binding(session, &key),
+                ),
             }),
             selection: Mutex::new(()),
             weak: std::sync::OnceLock::new(),

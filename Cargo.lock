@@ -14739,6 +14739,7 @@ dependencies = [
  "zuse-commands",
  "zuse-engine",
  "zuse-rpc",
+ "zuse-wsl",
 ]
 
 [[package]]
@@ -14955,10 +14956,12 @@ dependencies = [
  "zuse-i18n",
  "zuse-mcp",
  "zuse-protocol",
+ "zuse-providers",
  "zuse-remote",
  "zuse-rpc",
  "zuse-serve",
  "zuse-update",
+ "zuse-wsl",
 ]
 
 [[package]]
@@ -15670,6 +15673,7 @@ dependencies = [
  "zuse-voice",
  "zuse-voice-media",
  "zuse-voice-session",
+ "zuse-wsl",
 ]
 
 [[package]]
@@ -15845,6 +15849,22 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "zuse-remote",
+]
+
+[[package]]
+name = "zuse-wsl"
+version = "0.29.4"
+dependencies = [
+ "hex",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows-registry",
+ "zuse-rpc",
 ]
 
 [[package]]

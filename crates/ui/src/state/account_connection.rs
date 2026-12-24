@@ -20,6 +20,13 @@ pub enum RemoteTarget {
     Account(AccountTarget),
     /// One computer reached over its ordered routes.
     Routes(ComputerRoutes),
+    /// Not another computer: this one, with its engine in WSL.
+    WslOnly(Arc<super::WslOnly>),
+}
+
+/// What a WSL distribution is called among the computers.
+pub(crate) fn wsl_label(distro: &str) -> String {
+    format!("WSL ({distro})")
 }
 
 /// One way to reach a computer.
@@ -30,6 +37,9 @@ pub enum RouteTarget {
     Paired(zuse_remote::PairedTarget),
     /// The account route: a connection granted through this computer's engine.
     Account(AccountTarget),
+    /// The engine in a WSL distribution on this Windows computer, by the
+    /// distribution's name.
+    Wsl(String),
 }
 
 impl RouteTarget {
@@ -42,6 +52,7 @@ impl RouteTarget {
                 target.invitation().id.as_str()
             ),
             Self::Account(target) => format!("account:{}:{}", target.subject, target.environment),
+            Self::Wsl(distro) => format!("wsl:{distro}"),
         }
     }
 
@@ -49,13 +60,14 @@ impl RouteTarget {
         match self {
             Self::Paired(target) => target.origin().to_owned(),
             Self::Account(target) => target.label.clone(),
+            Self::Wsl(distro) => wsl_label(distro),
         }
     }
 
     /// The account route comes last: a direct link is tried first.
     fn rank(&self) -> u8 {
         match self {
-            Self::Paired(_) => 0,
+            Self::Paired(_) | Self::Wsl(_) => 0,
             Self::Account(_) => 1,
         }
     }
@@ -123,7 +135,7 @@ impl ComputerRoutes {
         self.device.as_deref().or_else(|| {
             self.routes.iter().find_map(|route| match route {
                 RouteTarget::Account(target) => Some(target.environment.as_str()),
-                RouteTarget::Paired(_) => None,
+                RouteTarget::Paired(_) | RouteTarget::Wsl(_) => None,
             })
         })
     }
@@ -143,7 +155,15 @@ impl ComputerRoutes {
     pub fn account(&self) -> Option<&AccountTarget> {
         self.routes.iter().find_map(|route| match route {
             RouteTarget::Account(target) => Some(target),
-            RouteTarget::Paired(_) => None,
+            RouteTarget::Paired(_) | RouteTarget::Wsl(_) => None,
+        })
+    }
+
+    /// The WSL distribution this computer is, if it is one.
+    pub fn wsl(&self) -> Option<&str> {
+        self.routes.iter().find_map(|route| match route {
+            RouteTarget::Wsl(distro) => Some(distro.as_str()),
+            RouteTarget::Paired(_) | RouteTarget::Account(_) => None,
         })
     }
 }
@@ -159,7 +179,7 @@ impl RemoteTarget {
                 Some(ComputerRoutes::single(RouteTarget::Account(target.clone())))
             }
             Self::Routes(routes) => Some(routes.clone()),
-            Self::Cloud(_) => None,
+            Self::Cloud(_) | Self::WslOnly(_) => None,
         }
     }
 }
@@ -171,6 +191,7 @@ impl std::fmt::Debug for RemoteTarget {
                 .field("workspace", &target.workspace)
                 .finish_non_exhaustive(),
             Self::Paired(_) => f.write_str("Paired"),
+            Self::WslOnly(engine) => f.debug_tuple("WslOnly").field(&engine.distro()).finish(),
             Self::Account(target) => f
                 .debug_struct("Account")
                 .field("environment", &target.environment)

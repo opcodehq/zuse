@@ -52,6 +52,7 @@ members = [
     "crates/remote",
     "crates/tailnet",
     "crates/web-link",
+    "crates/wsl",
     "crates/plugins",
     "crates/harness",
     "crates/harness-extensions",
@@ -105,6 +106,7 @@ zuse-commands = { path = "crates/commands" }
 zuse-viewport = { path = "crates/viewport" }
 zuse-model = { path = "crates/model" }
 zuse-plugins = { path = "crates/plugins" }
+zuse-wsl = { path = "crates/wsl" }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["compression-gzip", "fs", "set-header"] }
 subtle = "2"

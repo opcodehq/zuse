@@ -178,12 +178,31 @@ fn boot_unreachable(target: BootTarget, error: &anyhow::Error) -> bool {
         BootTarget::Cloud => !error
             .chain()
             .any(|cause| cause.is::<cloud_connection::CloudRefusal>()),
-        BootTarget::ThisComputer | BootTarget::Other => unreachable_error(error),
+        BootTarget::ThisComputer | BootTarget::Other | BootTarget::Wsl => unreachable_error(error),
     }
+}
+
+/// WSL only was on and this launch runs on Windows: say so, and turn it off
+/// when the next launch could not use it either.
+fn wsl_only_fell_back(reason: &str, refused: bool, cx: &mut App) {
+    let message = if refused {
+        crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
+            settings.wsl_only = None;
+        });
+        format!("{reason} Zuse is running on Windows, and WSL only is off now.")
+    } else {
+        format!("{reason} Zuse is running on Windows until you restart it.")
+    };
+    crate::toast::error(cx, message);
 }
 
 /// How long opening another computer may take before it shows as offline.
 const REMOTE_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The same for a WSL distribution, which may have to start Linux itself and
+/// put the engine there first. The steps inside have their own, shorter
+/// limits; this only bounds them all.
+const WSL_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(480);
 
 /// Which computer an engine boot opens. One answer for every boot, so a
 /// cloud computer is "another computer" exactly like a paired one: its
@@ -198,13 +217,16 @@ pub(crate) enum BootTarget {
     Cloud,
     /// A paired, account or routed computer.
     Other,
+    /// A WSL distribution on this computer.
+    Wsl,
 }
 
 impl BootTarget {
     pub(crate) fn of(config: &EngineBootConfig) -> Self {
-        match config.target {
-            None => Self::ThisComputer,
+        match &config.target {
+            None | Some(RemoteTarget::WslOnly(_)) => Self::ThisComputer,
             Some(RemoteTarget::Cloud(_)) => Self::Cloud,
+            Some(RemoteTarget::Routes(routes)) if routes.wsl().is_some() => Self::Wsl,
             Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_) | RemoteTarget::Routes(_)) => {
                 Self::Other
             }
@@ -219,7 +241,11 @@ impl BootTarget {
     /// offline. A cloud computer has none here: its controller reports ready
     /// or a typed stop, and a new one can take minutes to start.
     pub(crate) fn deadline(self) -> Option<std::time::Duration> {
-        (self == Self::Other).then_some(REMOTE_CONNECT_DEADLINE)
+        match self {
+            Self::ThisComputer | Self::Cloud => None,
+            Self::Other => Some(REMOTE_CONNECT_DEADLINE),
+            Self::Wsl => Some(WSL_CONNECT_DEADLINE),
+        }
     }
 }
 
@@ -297,7 +323,9 @@ pub(crate) use cloud_sidebar::{CloudArchive, CloudChatActivity, CloudLiveActivit
 pub use controller::Controller;
 pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
 mod remote_connection;
+mod wsl_connection;
 pub use account_connection::{AccountTarget, ComputerRoutes, RemoteTarget, RouteTarget};
+pub use wsl_connection::WslOnly;
 
 /// Everything needed to reach (or start) an engine.
 #[derive(Debug, Clone)]
@@ -358,6 +386,10 @@ trait EngineBackend: Send + Sync {
     }
     fn retry_connection(&self) -> bool {
         false
+    }
+    /// The distribution, when this is this computer's own engine in WSL.
+    fn wsl_only(&self) -> Option<&str> {
+        None
     }
     /// The connection ended for good and will not reconnect on its own.
     fn connection_stopped(&self) -> bool {
@@ -683,7 +715,13 @@ impl EngineHandle {
     /// Probe the IPC port and connect (daemon listening) or embed (nothing there).
     /// Must run on the tokio runtime (`Tokio::spawn`): both transports spawn
     /// tokio tasks.
-    pub async fn bootstrap(config: EngineBootConfig) -> anyhow::Result<EngineHandle> {
+    pub async fn bootstrap(mut config: EngineBootConfig) -> anyhow::Result<EngineHandle> {
+        if let Some(RemoteTarget::WslOnly(engine)) = &config.target {
+            if let Some(handle) = engine.bootstrap().await? {
+                return Ok(handle);
+            }
+            config.target = None;
+        }
         if let Some(target) = config.target {
             return match target {
                 RemoteTarget::Cloud(target) => cloud_connection::bootstrap(target).await,
@@ -1029,6 +1067,11 @@ impl EngineHandle {
     }
     pub(crate) fn on_this_machine(&self) -> bool {
         self.inner.remote_status().is_none()
+    }
+    /// The WSL distribution this computer's own engine runs in, if it does.
+    /// It is this computer's engine in every way but its files.
+    pub(crate) fn wsl_only(&self) -> Option<&str> {
+        self.inner.wsl_only()
     }
 
     pub async fn media_client(&self) -> Result<RpcClient, RpcError> {
@@ -3324,7 +3367,7 @@ impl AppState {
     }
 
     pub(crate) fn chat_is_local(&self, chat_id: &str) -> bool {
-        if self.hosted_on_cloud_computer {
+        if self.is_remote_host() {
             return false;
         }
         self.chats
@@ -5063,6 +5106,21 @@ impl AppState {
             .any(|deadline| from < deadline && deadline <= to)
     }
 
+    /// Sessions working or waiting for an answer on this computer's own
+    /// device: what stopping its engine now would interrupt.
+    pub(crate) fn busy_sessions(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|session| {
+                matches!(
+                    session.status,
+                    zuse_protocol::SessionStatus::Working
+                        | zuse_protocol::SessionStatus::AwaitingInput
+                )
+            })
+            .count()
+    }
+
     fn clock_deadlines(&self) -> impl Iterator<Item = DateTime<Utc>> + '_ {
         let stale = self
             .sessions
@@ -5857,7 +5915,11 @@ impl AppState {
     /// Kick off (or retry) the engine bootstrap: probe → connect-or-embed on
     /// tokio, then attach subscriptions. Safe to call again after `Failed`.
     pub fn bootstrap(state: Entity<AppState>, config: EngineBootConfig, cx: &mut App) {
-        let data_dir = config.data_dir.clone();
+        let data_dir = config.view_dir();
+        let wsl_only = config
+            .wsl_only()
+            .filter(|_| config.wsl_only_distro().is_some())
+            .map(|engine| (engine.clone(), config.clone()));
         let target = BootTarget::of(&config);
         let remote = target.another_computer();
         let preserve_sleep = state.read(cx).computer_asleep();
@@ -5935,6 +5997,12 @@ impl AppState {
                 match outcome {
                     Ok(handle) => {
                         tracing::info!(ms, remote, ?target, "engine attached");
+                        if let Some((engine, config)) = &wsl_only
+                            && let Some((reason, refused)) = engine.fell_back()
+                        {
+                            s.data_dir = Some(config.view_dir());
+                            wsl_only_fell_back(&reason, refused, cx);
+                        }
                         s.attach_engine(handle, cx)
                     }
                     Err((message, unreachable)) => {
@@ -6453,6 +6521,8 @@ impl AppState {
         }
         self.initial_cloud_chat = handle.inner.initial_chat();
         Self::offer_this_computer_engine(&handle, cx);
+        // Its paths are Linux ones, so none of them is on this disk.
+        self.hosted_on_remote_computer |= handle.wsl_only().is_some();
         self.set_engine(handle.clone());
         self.start_desktop_delivery(handle.clone(), cx);
         self.connection_tasks.clear();
@@ -6470,6 +6540,15 @@ impl AppState {
                             let was_down = matches!(state.connection, ConnectionStatus::Failed(_));
                             if !state.apply_remote_status(&active, &snapshot) {
                                 return;
+                            }
+                            // Signing out or in on this computer ends the
+                            // connection of the account before. Follow the
+                            // engine as one on Windows is followed, instead
+                            // of asking to open this computer again.
+                            if matches!(snapshot, remote_connection::Status::Blocked(_))
+                                && active.wsl_only().is_some()
+                            {
+                                state.workspace_switch_requested = true;
                             }
                             if matches!(snapshot, remote_connection::Status::Ready)
                                 && let Some(current) = state.engine.clone()
@@ -8577,7 +8656,7 @@ mod tests {
         assert!(REMOTE_CONNECT_DEADLINE <= std::time::Duration::from_secs(30));
     }
 
-    fn boot_config(target: Option<RemoteTarget>) -> EngineBootConfig {
+    pub(super) fn boot_config(target: Option<RemoteTarget>) -> EngineBootConfig {
         EngineBootConfig {
             target,
             data_dir: std::env::temp_dir(),

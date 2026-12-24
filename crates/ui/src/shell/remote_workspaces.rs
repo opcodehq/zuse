@@ -5390,7 +5390,7 @@ mod tests {
             assert!(shell.project_setup.is_some());
             assert_eq!(shell.project_owner(), &server);
             shell.close_add_space(cx);
-            shell.land_in_space("empty".into(), cx);
+            shell.land_in_owned_space(&shell.state.clone(), "empty".into(), cx);
             assert_eq!(shell.chat_surface.read(cx).computer_key(), "local");
             assert_eq!(local.read(cx).selected_space.as_deref(), Some("empty"));
             assert!(server.read(cx).selected_space.is_none());

@@ -15,7 +15,8 @@ import time
 from urllib.parse import urlencode
 
 EXPECTED = {'web-assets', 'unsigned-linux-x86_64', 'unsigned-linux-aarch64',
-            'unsigned-macos-aarch64', 'unsigned-macos-x86_64', 'unsigned-windows-x86_64'}
+            'unsigned-macos-aarch64', 'unsigned-macos-x86_64', 'unsigned-windows-x86_64',
+            'wsl-engine-x86_64'}
 PENDING = ('queued', 'in_progress', 'waiting', 'pending', 'requested')
 
 
@@ -49,8 +50,15 @@ def find_prebuild(repository, commit, request=api):
     return (str(partial[0]['id']) if partial else ''), False
 
 
+def platform_artifacts(platform, arch):
+    """What one platform's package is made from."""
+    names = {'web-assets', f'unsigned-{platform}-{arch}'}
+    # The Windows app carries the Linux engine it installs in WSL.
+    return names | {f'wsl-engine-{arch}'} if platform == 'windows' else names
+
+
 def platform_jobs(repository, run_id, platform, arch, request):
-    """The prebuild's web job and its compile job for this platform."""
+    """The prebuild's web job and its compile jobs for this platform."""
     jobs = []
     page = 1
     while True:
@@ -61,6 +69,7 @@ def platform_jobs(repository, run_id, platform, arch, request):
         page += 1
     # Matrix job names list os, platform, arch and target in that order.
     return [job for job in jobs if job['name'].startswith('binaries / web /') or
+            (platform == 'windows' and job['name'].startswith('binaries / wsl-engine /')) or
             (job['name'].startswith('binaries / build (') and f', {platform}, {arch}, ' in job['name'])]
 
 
@@ -69,7 +78,7 @@ def wait_for_platform(repository, commit, run_id, platform, arch, request=api,
     """Return run_id once this platform's artifacts exist, or '' if it must compile."""
     if not run_id:
         return ''
-    expected = {'web-assets', f'unsigned-{platform}-{arch}'}
+    expected = platform_artifacts(platform, arch)
     started = clock()
     deadline = started + timeout
     queued_since = None

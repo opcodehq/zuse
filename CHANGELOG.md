@@ -4,6 +4,7 @@
 
 ### Added
 
+- Zuse for Windows can run in WSL. Turn it on in Settings → Remote access, and agents, terminals and git for your WSL projects run inside Linux. If you only work there, turn on WSL only and nothing but the window runs on Windows.
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
 
 ### Changed

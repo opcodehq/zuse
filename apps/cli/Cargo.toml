@@ -31,3 +31,4 @@ reqwest.workspace = true
 tokio-tungstenite.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 futures.workspace = true
+zuse-wsl.workspace = true

@@ -138,7 +138,13 @@ pub(crate) fn home_of(state: &Entity<AppState>, cx: &App) -> Option<Home> {
             Some(_) => crate::state::workspace_name(read.cloud_organization_id()),
             None => "local".into(),
         },
-        computer: if crate::computers::is_this_computer(state.entity_id(), cx) {
+        // An engine in WSL is the same computer whether or not Windows runs
+        // one beside it.
+        computer: if crate::computers::is_this_computer(state.entity_id(), cx)
+            && read
+                .engine()
+                .is_none_or(|engine| engine.wsl_only().is_none())
+        {
             String::new()
         } else {
             read.local_device_id.clone()?

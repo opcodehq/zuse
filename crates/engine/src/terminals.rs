@@ -456,6 +456,13 @@ impl Terminals {
                 cmd.arg("-l"); // login shell — the user's real PATH/profile
             }
             cmd.cwd(cwd);
+            let windows = zuse_providers::shell_env::windows_dirs();
+            if !windows.is_empty() {
+                let own = std::env::var_os("PATH").unwrap_or_default();
+                if let Ok(path) = std::env::join_paths(std::env::split_paths(&own).chain(windows)) {
+                    cmd.env("PATH", path);
+                }
+            }
             cmd.env("TERM", "xterm-256color");
             cmd.env("COLORTERM", "truecolor");
             cmd.env("TERM_PROGRAM", "Zuse");

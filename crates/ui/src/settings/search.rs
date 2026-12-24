@@ -516,6 +516,22 @@ pub const ENTRIES: &[SettingEntry] = &[
             "devices",
         ],
     },
+    #[cfg(windows)]
+    SettingEntry {
+        section: SettingsSection::Devices,
+        group: "Windows Subsystem for Linux",
+        title: "Run in WSL",
+        description: "Run agents, terminals and git inside a Linux distribution on this computer.",
+        keywords: &["wsl", "wsl2", "linux", "ubuntu", "debian", "subsystem"],
+    },
+    #[cfg(windows)]
+    SettingEntry {
+        section: SettingsSection::Devices,
+        group: "Windows Subsystem for Linux",
+        title: "WSL only",
+        description: "Run only in WSL, with nothing on Windows but the window.",
+        keywords: &["wsl", "wsl2", "linux", "only", "windows", "restart"],
+    },
     // ---- Cloud ----
     SettingEntry {
         section: SettingsSection::Cloud,
