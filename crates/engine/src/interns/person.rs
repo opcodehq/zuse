@@ -127,6 +127,26 @@ pub(super) fn taken_on(db: &Connection, intern: &Intern, worker: &InternWorker) 
     Ok(worker.followups)
 }
 
+/// A stored message as it was sent, or `None` when it is marked as an update
+/// nobody typed. A coordinator's message can be stored with its brief in
+/// front; its source keeps the words.
+fn typed(parts: &[zuse_model::MessagePart]) -> Option<String> {
+    use zuse_model::MessagePart;
+    use zuse_protocol::slack::MessageSource;
+    let source = parts.iter().find_map(|part| match part {
+        MessagePart::MessageSource { source, .. } => Some(source),
+        _ => None,
+    });
+    match source {
+        Some(MessageSource::Intern { typed: false, .. }) => None,
+        Some(MessageSource::Intern { text, .. }) => Some(text.clone()),
+        _ => parts.iter().find_map(|part| match part {
+            MessagePart::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }),
+    }
+}
+
 impl Record {
     fn of_messages<'a>(messages: impl Iterator<Item = (&'a str, &'a str, i64)>) -> i64 {
         messages
@@ -148,13 +168,7 @@ impl Record {
         let messages: Vec<(&str, String, i64)> = entries
             .iter()
             .filter(|e| e.role == zuse_model::MessageRole::User)
-            .map(|e| {
-                let text = e.parts.iter().find_map(|part| match part {
-                    zuse_model::MessagePart::Text { text, .. } => Some(text.clone()),
-                    _ => None,
-                });
-                (e.id.as_str(), text.unwrap_or_default(), e.created_at)
-            })
+            .filter_map(|e| Some((e.id.as_str(), typed(&e.parts)?, e.created_at)))
             .collect();
         Ok(Self {
             stops,
