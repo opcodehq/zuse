@@ -366,3 +366,202 @@ async fn a_request_another_message_joined_on_an_older_computer_never_reads_as_a_
         finish(admin, pool, schema).await;
     }
 }
+
+/// An Intern of #tasks on `harness` whose turn for the [`MENTION`] stands at
+/// `question`, if it asked one; the mention's thread and the computer's key.
+async fn asking_intern(slack: &mut Slack, harness: &str, question: Option<Value>) -> String {
+    link(slack).await;
+    grant_all_scopes(slack).await;
+    launched_chat(slack).await;
+    publish_intern_on(slack, "user-bob", "team-bot", "Team Bot", CHAT.1, harness).await;
+    sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','user-bob','ws-bob','team-bot')")
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+    say(slack, "Ev_MENTION", "1793296800.000100", None, "Fix it").await;
+    let message = accepted(&slack.pool).await[0].1.clone();
+    let runtime = slack.app.runtime.clone().unwrap();
+    let data = runtime.command_data_key(CHAT.0, &bob()).await.unwrap();
+    let key = data["encodedKey"].as_str().unwrap().to_owned();
+    let mut said = vec![json!({"kind":"text","id":"t0","text":"Which color?"})];
+    said.extend(question.map(|question| {
+        json!({"kind":"input","id":"req-1","requestId":"req-1","resolved":false,"questions":[question]})
+    }));
+    let transcript = json!([
+        {"id":message,"role":"user","parts":[],"createdAt":1,"deviceId":"runtime"},
+        {"id":"reply","role":"assistant","parts":said,"createdAt":2,"deviceId":"runtime"}
+    ]);
+    publish_head(
+        slack,
+        CHAT.0,
+        CHAT.1,
+        &key,
+        1,
+        transcript,
+        Default::default(),
+    )
+    .await;
+    key
+}
+fn in_tasks(event: &str, ts: &str, thread: Option<&str>, text: &str) -> String {
+    let mut body: Value = serde_json::from_str(MENTION).unwrap();
+    body["event_id"] = json!(event);
+    body["event"]["channel"] = json!("C_TASKS");
+    body["event"]["text"] = json!(format!("<@U_ZUSE> {text}"));
+    body["event"]["ts"] = json!(ts);
+    if let Some(thread) = thread {
+        body["event"]["thread_ts"] = json!(thread);
+    }
+    body.to_string()
+}
+/// A mention in #tasks, until its request was handed over.
+async fn say(slack: &Slack, event: &str, ts: &str, thread: Option<&str>, text: &str) {
+    // Slack delivers it twice.
+    for _ in 0..2 {
+        ingress(slack, &in_tasks(event, ts, thread, text)).await;
+    }
+    for _ in 0..2 {
+        step(slack, event).await;
+    }
+}
+/// What the computer was told of its question, each time.
+async fn responses(slack: &Slack, key: &str) -> Vec<Value> {
+    let key = zuse_cloud_runtime::mailbox::CommandKey::parse(key).unwrap();
+    let envelopes: Vec<Value> = sqlx::query_scalar("SELECT envelope FROM zuse_rust_mailbox_commands WHERE envelope->>'kind'='zuse.session.respond-input' ORDER BY workspace_sequence")
+        .fetch_all(&slack.pool)
+        .await
+        .unwrap();
+    envelopes
+        .into_iter()
+        .map(|envelope| {
+            let plain = key.decrypt(&serde_json::from_value(envelope).unwrap());
+            let command: Value = serde_json::from_slice(&plain.unwrap()).unwrap();
+            command["payload"].clone()
+        })
+        .collect()
+}
+fn color() -> Value {
+    json!({"id":"q1","header":"Codex question","question":"Which color?","options":["Red","Blue"]})
+}
+
+/// SLACK-28: an Intern on Codex waits for an answer to one thread's question,
+/// maybe for good, and another thread mentions it. The mention is accepted
+/// and the question closes, once; an answer that comes after all is a message
+/// like any other, in its own words.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_mention_elsewhere_closes_an_unanswered_codex_question_once() {
+    let (admin, pool, schema, mut slack, _) = fixture().await;
+    let key = asking_intern(&mut slack, "codex", Some(color())).await;
+    say(&slack, "Ev_OTHER", "1793296850.000100", None, "Fix CI").await;
+    let dismissed = json!({"kind":"respondInput","requestId":"req-1","answers":[]});
+    assert_eq!(responses(&slack, &key).await, [dismissed.clone()]);
+    assert_eq!(accepted(&pool).await.len(), 2);
+
+    // The step is repeated, and somebody else asks too.
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET phase='enqueue' WHERE event_id='Ev_OTHER'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    step(&slack, "Ev_OTHER").await;
+    say(
+        &slack,
+        "Ev_THIRD",
+        "1793296860.000100",
+        None,
+        "And the docs",
+    )
+    .await;
+    assert_eq!(accepted(&pool).await.len(), 3);
+
+    // The computer has not said yet that the question is closed.
+    let root = Some("1793296800.000100");
+    say(&slack, "Ev_LATE", "1793296870.000100", root, "Red").await;
+    assert_eq!(responses(&slack, &key).await, [dismissed]);
+    let kept = accepted(&pool).await;
+    let late = format!("cloud-slack-{}", hash("T_WORKSPACE:Ev_LATE"));
+    assert_eq!(kept.len(), 4);
+    assert_eq!(
+        (kept[3].0.as_str(), kept[3].2.as_deref()),
+        (&*late, Some("chat"))
+    );
+    let payload: String =
+        sqlx::query_scalar("SELECT payload FROM zuse_rust_slack_jobs WHERE event_id='Ev_LATE'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let sent: Event = slack
+        .open(&job_context("T_WORKSPACE", "Ev_LATE"), &payload)
+        .unwrap();
+    let sent = zuse_protocol::slack::InternRequest::parse(&sent.text).unwrap();
+    assert_eq!(sent.text, "Red");
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// SLACK-28: what a mention elsewhere never closes. It waits, as before.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_mention_elsewhere_closes_nothing_else() {
+    let mut approval = color();
+    approval["approvalPrompt"] = json!({
+        "persistentAllowed":false,"action":{"kind":"command","command":"make","cwd":null},
+        "allowLabel":"Yes","denyLabel":"No"
+    });
+    for (harness, question) in [
+        ("claude-code", Some(color())),
+        ("codex", Some(approval)),
+        // Software from before 0.29.5 shows Codex's question as text.
+        ("codex", None),
+    ] {
+        let (admin, pool, schema, mut slack, _) = fixture().await;
+        let key = asking_intern(&mut slack, harness, question).await;
+        say(&slack, "Ev_OTHER", "1793296850.000100", None, "Fix CI").await;
+        assert_eq!(responses(&slack, &key).await, Vec::<Value>::new());
+        assert_eq!(accepted(&pool).await.len(), 2);
+        drop(slack);
+        finish(admin, pool, schema).await;
+    }
+}
+
+/// SLACK-28: a reply in the thread that was asked is the answer, and a
+/// mention that is not accepted closes nothing.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_question_closes_only_for_a_message_that_was_accepted() {
+    let (admin, pool, schema, mut slack, _) = fixture().await;
+    let key = asking_intern(&mut slack, "codex", Some(color())).await;
+    let config: Value = sqlx::query_scalar("UPDATE api_cloud_workspaces w SET request_config=w.request_config-'commandDeliveryMode'-'rustCommandAdmissionVersion' FROM api_cloud_workspaces old WHERE w.workspace_id='ws-bob' AND old.workspace_id=w.workspace_id RETURNING old.request_config")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    ingress(
+        &slack,
+        &in_tasks("Ev_OTHER", "1793296850.000100", None, "Fix CI"),
+    )
+    .await;
+    step(&slack, "Ev_OTHER").await;
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=0 WHERE event_id='Ev_OTHER'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(slack.work_once().await.is_err());
+    assert_eq!(accepted(&pool).await.len(), 1);
+    assert_eq!(responses(&slack, &key).await, Vec::<Value>::new());
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1 WHERE workspace_id='ws-bob'")
+        .bind(config)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let root = Some("1793296800.000100");
+    say(&slack, "Ev_ANSWER", "1793296870.000100", root, "2").await;
+    let answers = json!([{"questionId":"q1","labels":["Blue"]}]);
+    assert_eq!(
+        responses(&slack, &key).await,
+        [json!({"kind":"respondInput","requestId":"req-1","answers":answers})]
+    );
+    assert_eq!(accepted(&pool).await.len(), 1, "no message of its own");
+    drop(slack);
+    finish(admin, pool, schema).await;
+}

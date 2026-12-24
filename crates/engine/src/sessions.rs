@@ -7697,7 +7697,19 @@ async fn drive_run(
                 inner.remember_owned_harness_session(&chat_id, session_id, &run_cwd, harness_id);
                 note_fork_history_session(&doc, carried_history, session_id);
             }
-            AgentEvent::InputResolved { .. } => {
+            AgentEvent::InputResolved {
+                request_id,
+                answers,
+            } => {
+                // Closed by the message that split the entry, and heard of
+                // only after the split: the question stands in an entry that
+                // is no longer folded.
+                let folded_here = |part: &MessagePart| matches!(part, MessagePart::Input { request_id: id, .. } if id == request_id);
+                if !folded.iter().any(folded_here)
+                    && let Err(err) = doc.resolve_input(request_id, answers)
+                {
+                    tracing::warn!(chat = %chat_id, error = %err, "question close failed");
+                }
                 if let Some(message) = execution_message.as_deref() {
                     if !inner.observe_turn(&chat_id, message, Some(entry_id.clone()), |_| {
                         crate::execution_progress::State::Running

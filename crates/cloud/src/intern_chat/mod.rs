@@ -165,6 +165,52 @@ pub(crate) async fn answer_question(
     reply: &str,
     now: i64,
 ) -> Result<(), ApiError> {
+    let answers = questions::answers(&pending.questions, reply);
+    respond(
+        app, access, workspace, session, command, message, pending, answers, now,
+    )
+    .await
+}
+
+/// Close an agent's question without an answer, as the apps' Dismiss does.
+/// The command is named by the question, so it is closed once however many
+/// messages ask for it.
+pub(crate) async fn dismiss_question(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+    pending: questions::Pending,
+    now: i64,
+) -> Result<(), ApiError> {
+    let command = questions::dismissal(session, &pending.request_id);
+    let message = format!("{command}-message");
+    respond(
+        app,
+        access,
+        workspace,
+        session,
+        &command,
+        &message,
+        pending,
+        vec![],
+        now,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn respond(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+    command: &str,
+    message: &str,
+    pending: questions::Pending,
+    answers: Vec<zuse_protocol::UserInputAnswer>,
+    now: i64,
+) -> Result<(), ApiError> {
     let request = wire::Request {
         command_id: command.to_owned(),
         session_id: session.to_owned(),
@@ -172,7 +218,7 @@ pub(crate) async fn answer_question(
         action: wire::Action::Submit {
             message_id: message.to_owned(),
             payload: SessionCommandPayload::RespondInput {
-                answers: questions::answers(&pending.questions, reply),
+                answers,
                 request_id: pending.request_id,
             },
             attachments: vec![],
