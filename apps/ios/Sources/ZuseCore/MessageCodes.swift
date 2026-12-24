@@ -31,6 +31,7 @@ public enum MessageCodes {
     "runtime-execution-replaced": "The computer restarted while working on this.",
     "runtime_lost": "The computer was lost while working on this.",
     "stalled": "The agent stopped responding.",
+    "stopped": "Stop was pressed before the agent read it.",
     "harness_crash": "The agent stopped unexpectedly.",
     "launch_asset_released": "The files of this message are no longer stored. Send it again with its files.",
     "cloud_computer_recreate_required": "This computer is too old to bring back. Create a new computer to continue.",

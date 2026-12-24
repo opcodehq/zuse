@@ -309,6 +309,7 @@ data class MessageRecord(
                 "timeout" -> "Agent timed out"
                 "stalled" -> "Agent stopped responding"
                 "not_started" -> "Agent didn’t start"
+                "stopped" -> "Message stopped\nIt was stopped before the agent read it. Retry to send it again."
                 else ->
                     MessageCodes.texts[outcomeCode]
                         ?: if (state == State.Failed) "This message failed" else "This message was interrupted"

@@ -34,6 +34,7 @@ object MessageCodes {
             "runtime-execution-replaced" to "The computer restarted while working on this.",
             "runtime_lost" to "The computer was lost while working on this.",
             "stalled" to "The agent stopped responding.",
+            "stopped" to "Stop was pressed before the agent read it.",
             "harness_crash" to "The agent stopped unexpectedly.",
             "launch_asset_released" to "The files of this message are no longer stored. Send it again with its files.",
             "cloud_computer_recreate_required" to "This computer is too old to bring back. Create a new computer to continue.",
