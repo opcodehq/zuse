@@ -38,6 +38,7 @@ use super::intern;
 use super::team_intern;
 use super::*;
 use crate::shell::cloud_conversation::CloudConversation;
+use zuse_protocol::messages::MessageState;
 
 /// How long a sleeping computer may take to read as asleep, and to wake
 /// (about two minutes on Boxd).
@@ -659,6 +660,26 @@ fn six_in_order(gate: &mut Gate) -> Result<(), String> {
         "six messages show once each, in the order they were sent",
         shown == [1, 2, 3, 4, 5, 6] && queued == 0,
         format!("shown {shown:?}, {queued} still queued; queue {rows:?}, header {held:?}"),
+    )?;
+    // The reply shows a moment before the server hears that the turn is over;
+    // deleting the computer in between would cut the messages off.
+    gate.wait_clean(
+        "the server has each of the six messages as finished",
+        Duration::from_secs(15),
+        |gate| {
+            let open: Vec<_> = (1..=6)
+                .map(|at| (at, gate.record(&tag(at))))
+                .filter(|(_, record)| {
+                    record.as_ref().map(|record| record.state) != Some(MessageState::Finished)
+                })
+                .map(|(at, record)| format!("{at}: {}", super::faults::told(&record)))
+                .collect();
+            if open.is_empty() {
+                Ok(())
+            } else {
+                Err(open.join("; "))
+            }
+        },
     )?;
     gate.delivered("six messages in a row")
 }
