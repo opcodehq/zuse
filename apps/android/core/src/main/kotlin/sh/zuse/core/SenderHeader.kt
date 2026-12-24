@@ -23,6 +23,7 @@ data class SentMessage(
         private val contexts = listOf("Zapper", "Intern", "Zot").map { "\n\n[$it execution context]\n" }
         private const val CHAT = "[Message from Zuse chat "
         private const val REPLY = ". Reply to it with the Zuse `send_message` tool, chat "
+        private const val CLOUD = "[Message from cloud workspace "
         private const val DELEGATED = "[Delegated by cloud workspace "
 
         /** Null when [text] opens with no header: it shows as it is. */
@@ -38,6 +39,16 @@ data class SentMessage(
                 val chat = header.substring(at + REPLY.length).removeSuffix(".")
                 val name = header.substring(0, at).removeSuffix(" ($chat)")
                 return SentMessage(name, body).takeIf { chat.isNotEmpty() && name.isNotBlank() }
+            }
+            if (text.startsWith(CLOUD)) {
+                // It names the sending computer and chat by id only, so it reads as an Intern's.
+                val ids = text.substring(CLOUD.length, maxOf(end, CLOUD.length))
+                val workspace = ids.substringBefore(", session ", "")
+                val session = ids.substringAfter(", session ", "")
+                val whole = session.endsWith(".") && session.length > 1 && workspace.isNotEmpty()
+                if (!whole) return null
+                // An Intern's own header may follow, and says who it is.
+                return (if (prefixes.any(body::startsWith)) of(body) else null) ?: SentMessage("Intern", body)
             }
             val prefix = prefixes.firstOrNull(text::startsWith) ?: return null
             val sender =
