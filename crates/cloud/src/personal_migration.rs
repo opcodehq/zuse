@@ -239,6 +239,7 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
     col("api_cloud_github_users", "account_id", IDENTITY),
     col("api_cloud_auth_authorities", "account_id", IDENTITY),
     col("api_master_ownership", "account_id", IDENTITY),
+    col("zuse_workspace_sso_sign_ins", "account_id", IDENTITY),
     col(
         "api_organization_domain_enrollments",
         "account_id",
