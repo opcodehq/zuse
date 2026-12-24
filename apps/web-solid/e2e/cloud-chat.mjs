@@ -432,6 +432,9 @@ try {
     await shot("20-report");
     assert.equal(await page.eval("[...document.querySelectorAll('.t-entry')].at(-1).innerText.replace(/\\s+/g, ' ').trim()"), "Audit titles finished");
     assert.equal(await page.eval("/Message from Zapper|Turn: |Delivery: /.test(document.body.innerHTML)"), false);
+    // Nobody typed it, so neither Retry nor the list of sent prompts puts it in the composer.
+    assert.equal(await page.eval("import('/src/features/composer/send.ts').then(({ lastPrompt }) => lastPrompt())"), null);
+    assert.deepEqual(await page.eval("import('/src/features/composer/Lists.tsx').then(({ sentEntries }) => sentEntries().map(entry => entry.text))"), ["Start the audit"]);
     // A thread its Intern lists goes by its name there, and opens.
     const listed = on => page.eval(`(async () => {
       const [{ setInternsEnabled }, { setState }] = await Promise.all([import('/src/core/experiments.ts'), import('/src/core/store.ts')]);

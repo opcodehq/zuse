@@ -133,6 +133,14 @@ export function attribution(entry: SessionMessageEntry, raw: string): Attributio
   return message && { text: message.text, sender: message.sender, label: null };
 }
 
+/** A person's message, to send again; null for one an Intern, its thread or another chat sent. */
+export function typedText(entry: SessionMessageEntry): string | null {
+  const raw = entry.parts.flatMap(part => (part.kind === "text" ? [part.text] : [])).join("\n");
+  const from = attribution(entry, raw);
+  if (from?.sender || isIntroduction(entry)) return null;
+  return sourceOf(entry)?.typed && from ? from.text : raw;
+}
+
 /** The prompt that has a new Intern introduce itself: the engine wrote it, so nobody should see it. */
 export const isIntroduction = (entry: SessionMessageEntry) => {
   const source = sourceOf(entry);
