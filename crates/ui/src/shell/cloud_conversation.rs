@@ -667,7 +667,11 @@ impl CloudConversation {
     }
     /// Id of the stand-in for the launch prompt until history delivers it.
     fn launch_echo_id(&self) -> String {
-        format!("launch-echo:{}", self.target.workspace)
+        format!(
+            "{}{}",
+            crate::turn_activity::cloud::LAUNCH_ECHO,
+            self.target.workspace
+        )
     }
     /// Put progress where an ordinary chat shows it: the prompt as the first
     /// message right away and an issue with the computer or the agent in the

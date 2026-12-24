@@ -548,14 +548,6 @@ pub fn send_button_mode(run_live: bool, has_text: bool) -> SendButtonMode {
     }
 }
 
-fn begin_interrupt(pending: &mut HashSet<String>, chat_id: &str) -> bool {
-    pending.insert(chat_id.to_string())
-}
-
-fn retain_live_interrupts(pending: &mut HashSet<String>, mut is_live: impl FnMut(&str) -> bool) {
-    pending.retain(|chat_id| is_live(chat_id));
-}
-
 /// The user's sent messages in this transcript, oldest first, as editable
 /// draft text: attachment trailers, review-comment blocks and chips whose
 /// files are no longer staged are reduced to the words the user typed.
@@ -7062,11 +7054,10 @@ pub struct Composer {
     /// a send grinds" shape).
     action_task: Option<Task<()>>,
     answers_in_flight: HashMap<String, String>,
-    /// Chats whose durable Interrupt command has been accepted or is still
-    /// being queued. Kept independently so stopping one chat cannot replace
-    /// another chat's request when the user navigates quickly.
-    interrupting: HashSet<String>,
-    interrupt_tasks: HashMap<String, Task<()>>,
+    /// By chat: what its last Stop was pressed for, until that turn is over.
+    /// It only keeps a second press from asking twice; the Stop itself
+    /// belongs to no view and goes its way whatever becomes of this.
+    interrupting: HashMap<String, crate::submit::StopTarget>,
     /// Stable outer composer width supplied by the shell. Unlike Taffy's
     /// provisional input measurements, this changes only when the actual
     /// conversation column changes and can safely drive a follow-up render.
@@ -7987,8 +7978,7 @@ impl Composer {
             unarchiving: None,
             moved_placeholder: None,
             dismissed_prompt_suggestions: HashSet::new(),
-            interrupting: HashSet::new(),
-            interrupt_tasks: HashMap::new(),
+            interrupting: HashMap::new(),
             editing_queued: None,
             queue_edit_lease_id: None,
             queue_edit_record: None,
@@ -10529,7 +10519,6 @@ impl Composer {
         if let Some(task) = self.send_task.take() {
             task.detach();
         }
-        self.interrupt_tasks.clear();
         self.interrupting.clear();
         self.queue_full_preview = None;
         self.queue_previews.clear();
@@ -10605,22 +10594,16 @@ impl Composer {
             }
             self.configuration_notice_seen = notice;
         }
+        // AppState also notifies at clock-only transitions, so a run that
+        // goes stale lets go of its Stop at the cutoff.
+        let mut interrupting = std::mem::take(&mut self.interrupting);
+        interrupting.retain(|chat_id, _| self.stoppable(chat_id, cx));
+        self.interrupting = interrupting;
         {
             let state = self.state.read(cx);
-            // AppState also notifies at clock-only transitions, so a run that
-            // goes stale drops its interrupt at the cutoff.
-            let now = crate::state::clock_now();
-            retain_live_interrupts(&mut self.interrupting, |chat_id| {
-                matches!(
-                    state.indicator_for(chat_id, now),
-                    Indicator::Working | Indicator::AwaitingInput
-                )
-            });
             self.queue_removing
                 .retain(|id| state.queue.iter().any(|item| item.id == *id));
         }
-        self.interrupt_tasks
-            .retain(|chat_id, _| self.interrupting.contains(chat_id));
 
         let editing_id = self.editing_queued.clone();
         let (key, pending, edited_row_exists) = {
@@ -13350,7 +13333,7 @@ impl Composer {
             .read(cx)
             .selected_chat
             .as_deref()
-            .is_some_and(|chat_id| self.is_interrupting(chat_id));
+            .is_some_and(|chat_id| self.is_interrupting(chat_id, cx));
         (self.run_live(cx) || self.computers_running())
             && !interrupting
             && self.escape_unclaimed(cx)
@@ -13540,30 +13523,54 @@ impl Composer {
         let Some(route) = self.route(cx) else {
             return;
         };
-        if !begin_interrupt(&mut self.interrupting, &chat_id) {
+        if self.is_interrupting(&chat_id, cx) {
             return;
         }
-        let task_chat_id = chat_id.clone();
-        let failure_chat = chat_id.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let result = route
-                .control(&task_chat_id, SessionCommandPayload::Interrupt {})
-                .await;
-            if let Err(err) = result {
-                this.update(cx, |composer, cx| {
-                    composer.interrupting.remove(&task_chat_id);
-                    composer.failure = Some(format!("Stop failed: {err}").into());
-                    composer.failure_key = Some(failure_chat);
-                    cx.notify();
-                })
-                .ok();
-            }
-        });
-        self.interrupt_tasks.insert(chat_id, task);
+        let target = self.stop_target(&chat_id, cx);
+        self.interrupting.insert(chat_id.clone(), target.clone());
+        // Pressed is pressed: nothing the screen does, another chat, account
+        // or window, takes this back.
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let Err(error) = route.stop(&executor, &chat_id, &target).await else {
+                return;
+            };
+            tracing::warn!(chat = %chat_id, %error, "a Stop did not get through");
+            let _ = this.update(cx, |composer, cx| {
+                // Its turn ended anyway, or another account's chats show.
+                let pending = composer.interrupting.get(&chat_id) == Some(&target);
+                if pending {
+                    composer.interrupting.remove(&chat_id);
+                }
+                if !pending && !composer.stoppable(&chat_id, cx) {
+                    return;
+                }
+                composer.failure = Some(format!("Stop failed: {error}").into());
+                composer.failure_key = Some(chat_id);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    pub(crate) fn is_interrupting(&self, chat_id: &str) -> bool {
-        self.interrupting.contains(chat_id)
+    /// Whether the turn `chat_id` runs now has been stopped already.
+    pub(crate) fn is_interrupting(&self, chat_id: &str, cx: &App) -> bool {
+        self.interrupting
+            .get(chat_id)
+            .is_some_and(|stopped| stopped.is(&self.stop_target(chat_id, cx)))
+    }
+
+    /// Whether `chat_id` has a turn to stop. The one judgement the Stop
+    /// button, its shortcuts and a Stop on its way read.
+    pub(crate) fn stoppable(&self, chat_id: &str, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        if state.selected_chat.as_deref() == Some(chat_id) {
+            return self.run_live(cx);
+        }
+        matches!(
+            state.indicator_for(chat_id, crate::state::clock_now()),
+            Indicator::Working | Indicator::AwaitingInput
+        )
     }
 
     // ---- wizard glue ----
@@ -16554,7 +16561,7 @@ mod tests {
             assert_eq!(composer.button_mode(cx), SendButtonMode::Stop);
             composer.on_submit(cx);
             // interrupt_chat marks the chat before its RPC even flies.
-            assert!(!composer.interrupting.contains("c"));
+            assert!(!composer.interrupting.contains_key("c"));
         });
         // If Enter had dispatched an interrupt, the spawned call would have
         // written its frame into the channel by the time the executor parks.

@@ -28,6 +28,9 @@ use zuse_protocol::messages::{Intent, MessageRecord, MessageState, held};
 use super::{Line, Local, Turn, TurnActivity};
 use crate::state::Indicator;
 
+/// Before the id of the stand-in for a launch prompt: no message of the
+/// server's.
+pub(crate) const LAUNCH_ECHO: &str = "launch-echo:";
 /// The label of a turn waiting on the user.
 pub(crate) const NEEDS_INPUT: &str = "Agent needs your input";
 /// The label of a turn the agent is working on.
@@ -165,12 +168,33 @@ fn thinking(agent: Option<&Report>, computer_starting: bool) -> Option<Line> {
     }
 }
 
-/// What the server's records say the agent does about the newest message.
-pub(crate) fn command(
-    records: &[MessageRecord],
+/// The message whose turn runs or is about to, by the server's records: the
+/// one the working line is about.
+fn current<'a>(
+    records: &'a [MessageRecord],
     messages: &[zuse_model::SessionMessageEntry],
-) -> Option<Report> {
+) -> Option<&'a MessageRecord> {
     use MessageState::{Accepted, Delivered, Held, Started};
+    newest(records, messages, &[Delivered, Started])
+        .or_else(|| newest(records, messages, &[Accepted, Held]))
+}
+
+/// The message Stop is for: the one whose turn runs, before one that is only
+/// on its way to it.
+pub(crate) fn to_stop<'a>(
+    records: &'a [MessageRecord],
+    messages: &[zuse_model::SessionMessageEntry],
+) -> Option<&'a MessageRecord> {
+    newest(records, messages, &[MessageState::Started]).or_else(|| current(records, messages))
+}
+
+/// The newest message in one of `states` that has a turn or is about to.
+fn newest<'a>(
+    records: &'a [MessageRecord],
+    messages: &[zuse_model::SessionMessageEntry],
+    states: &[MessageState],
+) -> Option<&'a MessageRecord> {
+    use MessageState::{Held, Started};
     // A message placed in the queue is not inference. One placed to run is,
     // also while it is held for something that clears by itself; one a
     // person has to free shows its notice instead.
@@ -184,14 +208,20 @@ pub(crate) fn command(
             && !turn_ended(messages, id, Some(&record.input.text))
             && (record.state == Started || !zuse_viewport::cloud_response_started(messages, id))
     };
-    let newest = |states: &[MessageState]| {
-        records
-            .iter()
-            .filter(eligible)
-            .filter(|record| states.contains(&record.state))
-            .max_by_key(|record| record.accepted_at)
-    };
-    let record = newest(&[Delivered, Started]).or_else(|| newest(&[Accepted, Held]))?;
+    records
+        .iter()
+        .filter(eligible)
+        .filter(|record| states.contains(&record.state))
+        .max_by_key(|record| record.accepted_at)
+}
+
+/// What the server's records say the agent does about the newest message.
+pub(crate) fn command(
+    records: &[MessageRecord],
+    messages: &[zuse_model::SessionMessageEntry],
+) -> Option<Report> {
+    use MessageState::{Delivered, Started};
+    let record = current(records, messages)?;
     let (label, busy) = match record.state {
         Delivered => ("Starting agent turn…", true),
         Started if record.waiting_for_person => (NEEDS_INPUT, false),

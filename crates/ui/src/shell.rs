@@ -2058,7 +2058,7 @@ fn resolve_shell_escape(
     escape_stops_active_agent: bool,
     route: Route,
     selected_chat: Option<&str>,
-    indicator: Indicator,
+    stoppable: bool,
     interrupting: bool,
 ) -> ShellEscapeOutcome {
     if key != "escape" {
@@ -2067,7 +2067,7 @@ fn resolve_shell_escape(
         ShellEscapeOutcome::Blocked
     } else if !escape_stops_active_agent || !matches!(route, Route::Chat) || interrupting {
         ShellEscapeOutcome::Ignored
-    } else if matches!(indicator, Indicator::Working | Indicator::AwaitingInput) {
+    } else if stoppable {
         selected_chat
             .map(|chat_id| ShellEscapeOutcome::InterruptChat(chat_id.to_owned()))
             .unwrap_or(ShellEscapeOutcome::Ignored)
@@ -14212,13 +14212,12 @@ impl Shell {
             .map(|tab| (tab.state.clone(), tab.composer.clone()))
             .unwrap_or_else(|| (self.state.clone(), self.chat(cx).composer().clone()));
         let selected_chat = state.read(cx).selected_chat.clone();
-        let indicator = selected_chat
+        let stoppable = selected_chat
             .as_deref()
-            .map(|chat_id| state.read(cx).indicator_for(chat_id, Utc::now()))
-            .unwrap_or(Indicator::None);
+            .is_some_and(|chat_id| composer.read(cx).stoppable(chat_id, cx));
         let interrupting = selected_chat
             .as_deref()
-            .is_some_and(|chat_id| composer.read(cx).is_interrupting(chat_id));
+            .is_some_and(|chat_id| composer.read(cx).is_interrupting(chat_id, cx));
         let escape_stops_active_agent = self.settings.escape_stops_active_agent;
 
         match resolve_shell_escape(
@@ -14227,7 +14226,7 @@ impl Shell {
             escape_stops_active_agent,
             self.route,
             selected_chat.as_deref(),
-            indicator,
+            stoppable,
             interrupting,
         ) {
             ShellEscapeOutcome::Blocked => cx.stop_propagation(),
@@ -18848,7 +18847,7 @@ mod tests {
                 true,
                 Route::Chat,
                 Some("chat-a"),
-                Indicator::Working,
+                true,
                 false,
             ),
             ShellEscapeOutcome::InterruptChat("chat-a".to_owned())
@@ -18860,10 +18859,22 @@ mod tests {
                 true,
                 Route::Chat,
                 Some("chat-b"),
-                Indicator::AwaitingInput,
+                true,
                 false,
             ),
             ShellEscapeOutcome::InterruptChat("chat-b".to_owned())
+        );
+        assert_eq!(
+            resolve_shell_escape(
+                "escape",
+                false,
+                true,
+                Route::Chat,
+                Some("chat-c"),
+                false,
+                false,
+            ),
+            ShellEscapeOutcome::Ignored
         );
     }
 
