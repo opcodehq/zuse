@@ -574,19 +574,26 @@ mod capability_tests {
 }
 
 #[cfg(all(test, unix))]
+/// An enrolled computer holding `old-bearer`, generation 2, epoch 3.
+pub(crate) fn enrolled(root: &std::path::Path) -> Identity {
+    let binding = IdentityBinding {
+        workspace: "workspace-original".into(),
+        api_url: "https://api-rust.zuse.sh".into(),
+        incarnation: "original-storage".into(),
+        generation: 2,
+    };
+    let mut identity = Identity::open(root, &binding, Some("synthetic-boot")).unwrap();
+    identity.stored.bootstrap = Some(serde_json::from_value(json!({"workspaceId":"workspace-original","zuseAccountId":"user-original","chatId":"thread-original","initialSessionId":"conversation-original","runtimeCredential":"old-bearer","runtimeGeneration":2,"gatewayEpoch":3,"runtimeCredentialExpiresAt":9999999999999i64,"gatewayUrl":"wss://api-rust.zuse.sh/v1/cloud/workspaces/workspace-original/gateway","gatewayProtocol":"zuse-workspace-rust-v1","rpcProtocol":"zuse-rpc-v1","sealedTranscriptKey":"ciphertext","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"original-storage"}})).unwrap());
+    identity
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]
     fn a_renewal_that_cannot_be_saved_leaves_memory_matching_disk() {
         let root = tempfile::tempdir().unwrap();
-        let binding = IdentityBinding {
-            workspace: "workspace-original".into(),
-            api_url: "https://api-rust.zuse.sh".into(),
-            incarnation: "original-storage".into(),
-            generation: 2,
-        };
-        let mut identity = Identity::open(root.path(), &binding, Some("synthetic-boot")).unwrap();
-        identity.stored.bootstrap = Some(serde_json::from_value(json!({"workspaceId":"workspace-original","zuseAccountId":"user-original","chatId":"thread-original","initialSessionId":"conversation-original","runtimeCredential":"old-bearer","runtimeGeneration":2,"gatewayEpoch":3,"runtimeCredentialExpiresAt":9999999999999i64,"gatewayUrl":"wss://api-rust.zuse.sh/v1/cloud/workspaces/workspace-original/gateway","gatewayProtocol":"zuse-workspace-rust-v1","rpcProtocol":"zuse-rpc-v1","sealedTranscriptKey":"ciphertext","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"original-storage"}})).unwrap());
+        let mut identity = enrolled(root.path());
         let request = identity.begin_renewal().unwrap();
         let response = json!({
             "workspaceId": "workspace-original",
