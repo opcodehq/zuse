@@ -5,9 +5,10 @@ use zuse_protocol::interns::InternAction;
 type Introduction = (String, zuse_doc::SessionCommandEntry);
 
 impl EngineRpc {
-    /// Provision through the account authority, then call the computer's
-    /// engine through the server's relay. Stable create and command
-    /// identities let retries repair a partial launch.
+    /// A new Intern is asked of the account authority, which answers at once:
+    /// its computer creates the Intern and its first turn when it starts, and
+    /// the Intern's page shows that start or its failure. Every other call
+    /// goes to the computer's engine through the server's relay.
     pub(super) async fn cloud_intern(
         &self,
         method: &str,
@@ -52,7 +53,7 @@ impl EngineRpc {
             .as_object_mut()
             .ok_or_else(|| RpcError::Failed("This Intern request is invalid.".into()))?;
         object.remove("targetDeviceId");
-        let (workspace, computer) = match target {
+        let workspace = match target {
             CloudInternTarget::Create(create) => {
                 if method != zuse_protocol::control::INTERN_COMMAND {
                     return Err(RpcError::Failed(
@@ -63,16 +64,13 @@ impl EngineRpc {
                 let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
                     .await
                     .map_err(failed)?;
-                let (workspace, computer) = created_intern_computer(&result)?;
-                params["cloudInitialize"] = true.into();
-                (workspace, Some(computer))
+                return RpcReply::value(&accepted_intern(&params, &result)?);
             }
-            CloudInternTarget::Computer(workspace) => (workspace, None),
+            CloudInternTarget::Computer(workspace) => workspace,
         };
         // A cloud Intern lives on its own computer: deleting the Intern
         // deletes that computer, without waking it first.
-        if computer.is_none()
-            && method == zuse_protocol::control::INTERN_COMMAND
+        if method == zuse_protocol::control::INTERN_COMMAND
             && let Some(command) = zuse_protocol::interns::parse_command(params.clone())
                 .ok()
                 .filter(|command| matches!(command.action, InternAction::Delete))
@@ -112,9 +110,6 @@ impl EngineRpc {
         .map_err(failed)?;
         if value.is_object() {
             value["cloudWorkspaceId"] = serde_json::json!(workspace);
-            if let Some(computer) = computer {
-                value["cloudComputer"] = computer;
-            }
         }
         RpcReply::value(&value)
     }
@@ -812,21 +807,7 @@ impl EngineRpc {
 
 /// The Intern computer's launch, carrying the Intern itself: the server
 /// seals the command and the computer creates the Intern when it starts.
-/// `command` becomes that sealed command, so the request sent to the computer
-/// once it is up is the same one and returns the same Intern.
-/// The computer `cloud.create` made for a new Intern: its id and row.
-fn created_intern_computer(
-    reply: &serde_json::Value,
-) -> Result<(String, serde_json::Value), RpcError> {
-    let row = zuse_protocol::interns::created_computer(reply).ok_or_else(|| {
-        RpcError::Failed("The cloud computer for this Intern didn't start. Try again.".into())
-    })?;
-    Ok((
-        row["workspaceId"].as_str().unwrap_or_default().to_owned(),
-        row.clone(),
-    ))
-}
-
+/// `command` becomes that sealed command.
 fn cloud_create_request(
     command: &mut serde_json::Value,
     mut create: serde_json::Value,
@@ -885,6 +866,21 @@ fn cloud_create_request(
     create["pendingAttachments"] = serde_json::json!([]);
     create["idempotencyKey"] = serde_json::json!(key);
     Ok(create)
+}
+
+/// The answer for a new Intern the server accepted: the Intern `command` (the
+/// sealed one) makes, and the computer it makes it on.
+fn accepted_intern(
+    command: &serde_json::Value,
+    reply: &serde_json::Value,
+) -> Result<serde_json::Value, RpcError> {
+    let failed =
+        || RpcError::Failed("The cloud computer for this Intern didn't start. Try again.".into());
+    let row = zuse_protocol::interns::created_computer(reply).ok_or_else(failed)?;
+    let intern = zuse_protocol::interns::launch_placeholder(command).ok_or_else(failed)?;
+    let mut value = serde_json::to_value(intern).map_err(|e| RpcError::Failed(e.to_string()))?;
+    value["cloudWorkspaceId"] = row["workspaceId"].clone();
+    Ok(value)
 }
 
 fn sealed_id(sealed: &serde_json::Value) -> String {
