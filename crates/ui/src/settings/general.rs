@@ -396,6 +396,25 @@ impl ShortcutsPage {
                             }))
                             .on_click(|_, _, cx| crate::app_update::check_for_updates(cx)),
                         ),
+                )
+                .child(
+                    widgets::card_row(theme, false)
+                        .child(general_details(
+                            theme,
+                            "Diagnostics",
+                            "Recent times, codes and ids from this app's log, for support. No message text or file names.",
+                        ))
+                        .child(
+                            widgets::text_action(
+                                theme,
+                                widgets::ActionTone::Outlined,
+                                "Copy diagnostics",
+                            )
+                            .id("general-copy-diagnostics")
+                            .debug_selector(|| "general-copy-diagnostics".into())
+                            .tab_index(0)
+                            .on_click(|_, _, cx| crate::diagnostics::copy(None, cx)),
+                        ),
                 ),
         )
     }

@@ -108,6 +108,10 @@ pub enum Fault {
     Refuse { reason: String },
     /// Take a submit as held for this reason.
     Hold { reason: String },
+    /// Take a submit into the running turn without adopting the settings it
+    /// names, for this reason: its receipt and record say `settingsKept`,
+    /// and the conversation's settings stay what they were.
+    KeepSettings { reason: String },
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Rule {
@@ -198,6 +202,7 @@ impl State {
                 attempt: stored.record.attempt,
                 revision: stored.record.revision,
                 reference: None,
+                settings_kept: stored.record.settings_kept.clone(),
             }),
         )
     }
@@ -246,6 +251,7 @@ impl State {
             input: Content::default().into_input(None),
             origin: Some(crate::messages::origin::APP.to_owned()),
             intent: Default::default(),
+            settings_kept: None,
         }
     }
 
@@ -256,6 +262,7 @@ impl State {
         submit: &Submit,
         bytes: &str,
         hold: Option<&str>,
+        kept: Option<&str>,
     ) -> Reply {
         if let Some(stored) = self.find(workspace, session, &submit.message_id) {
             // Dedupe is the id alone: the stored receipt, whatever the bytes.
@@ -273,12 +280,14 @@ impl State {
             return reply;
         }
         let mut record = self.new_record(workspace, session, &submit.message_id);
-        record.input = submit.content.clone().into_input(submit.settings.clone());
+        let settings = submit.settings.clone().filter(|_| kept.is_none());
+        record.input = submit.content.clone().into_input(settings.clone());
+        record.settings_kept = kept.map(str::to_owned);
         if let Some(reason) = hold {
             record.state = MessageState::Held;
             record.held_reason = Some(reason.to_owned());
         }
-        if let Some(settings) = &submit.settings {
+        if let Some(settings) = &settings {
             self.settings.insert(
                 (workspace.to_owned(), session.to_owned()),
                 SettingsView {
@@ -642,10 +651,14 @@ impl State {
                     Some(Fault::Hold { reason }) => Some(reason.as_str()),
                     _ => None,
                 };
+                let kept = match &fault {
+                    Some(Fault::KeepSettings { reason }) => Some(reason.as_str()),
+                    _ => None,
+                };
                 let takes = Self::takes(&fault);
                 let mut reply = Reply::Nothing;
                 for _ in 0..takes {
-                    reply = self.apply_submit(workspace, session, &submit, &bytes, hold);
+                    reply = self.apply_submit(workspace, session, &submit, &bytes, hold, kept);
                 }
                 self.finish(fault, reply, Some((conversation, submit.message_id)))
             }
@@ -706,7 +719,8 @@ impl State {
             None
             | Some(Fault::ApplyThenDrop)
             | Some(Fault::Delay { .. })
-            | Some(Fault::Hold { .. }) => 1,
+            | Some(Fault::Hold { .. })
+            | Some(Fault::KeepSettings { .. }) => 1,
             Some(Fault::Duplicate) => 2,
             Some(_) => 0,
         }
@@ -718,7 +732,9 @@ impl State {
         answers: Option<((String, String), String)>,
     ) -> Taken {
         let (reply, delay_ms, answered) = match fault {
-            None | Some(Fault::Duplicate | Fault::Hold { .. }) => (taken, 0, true),
+            None | Some(Fault::Duplicate | Fault::Hold { .. } | Fault::KeepSettings { .. }) => {
+                (taken, 0, true)
+            }
             Some(Fault::Delay { ms }) => (taken, ms, true),
             Some(Fault::ApplyThenDrop | Fault::Drop) => (Reply::Nothing, 0, false),
             Some(Fault::Status { status }) => (

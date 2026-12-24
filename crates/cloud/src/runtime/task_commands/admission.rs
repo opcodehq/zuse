@@ -186,8 +186,7 @@ impl RuntimeControl {
         request: wire::Request,
         now: i64,
     ) -> Result<Value, ApiError> {
-        self.task_command_submit_with(id, access, request, Origin::App, now)
-            .await
+        self.released_app_submit(id, access, request, now).await
     }
     pub async fn task_command_submit_with(
         &self,
@@ -195,6 +194,18 @@ impl RuntimeControl {
         access: &Access,
         request: wire::Request,
         origin: Origin,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        self.task_command_submit_named(id, access, request, origin, messages::Named::Judged, now)
+            .await
+    }
+    pub(in crate::runtime) async fn task_command_submit_named(
+        &self,
+        id: &str,
+        access: &Access,
+        request: wire::Request,
+        origin: Origin,
+        named: messages::Named,
         now: i64,
     ) -> Result<Value, ApiError> {
         if !self.task_command_delivery_available().await? {
@@ -233,7 +244,7 @@ impl RuntimeControl {
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
         self.authorize_task_command_row(&row, authorized, true)?;
         let result = self
-            .task_command_submit_tx(&mut tx, &row, authorized, &request, origin, now)
+            .task_command_submit_tx(&mut tx, &row, authorized, &request, origin, named, now)
             .await?;
         tx.commit().await?;
         self.wrote("accept")?;
@@ -319,6 +330,7 @@ impl RuntimeControl {
         access: &Access,
         request: &wire::Request,
         origin: Origin,
+        named: messages::Named,
         now: i64,
     ) -> Result<Value, ApiError> {
         validation::request(request)?;
@@ -492,7 +504,7 @@ impl RuntimeControl {
         }
         let accepted = match &request.action {
             action if messages::is_message(action) => {
-                self.accept_tx(tx, row, access, request, origin, now)
+                self.accept_tx(tx, row, access, request, origin, named, now)
                     .await?
             }
             wire::Action::SendNow { .. } | wire::Action::SteerNow { .. } => {

@@ -4,7 +4,8 @@
 //! The rows live on the session doc ([`zuse_doc::QueuedMessage`]), so the phone
 //! shows the same queue and either device can reorder it.
 //!
-//! Text rows steer the live agent; attachment rows offer an explicit interrupt.
+//! A row's button sends it now: into the running turn, or next when the agent
+//! takes nothing mid-turn. It never stops a turn.
 //! Editing moves the message into the composer while its leased row reserves
 //! its position.
 
@@ -32,8 +33,7 @@ use crate::theme::Theme;
 fn queue_action_needs_host(method: &str) -> bool {
     matches!(
         method,
-        methods::SEND_QUEUED_MESSAGE_NOW
-            | methods::STEER_QUEUED_MESSAGE_NOW
+        methods::STEER_QUEUED_MESSAGE_NOW
             | methods::REMOVE_QUEUED_MESSAGE
             | methods::BEGIN_QUEUED_MESSAGE_EDIT
             | methods::RENEW_QUEUED_MESSAGE_EDIT
@@ -48,7 +48,7 @@ fn queue_mutation_acknowledged(method: &str, reply: &serde_json::Value) -> bool 
     let field = match method {
         methods::UPDATE_QUEUED_MESSAGE | methods::MOVE_QUEUED_MESSAGE => "changed",
         methods::REMOVE_QUEUED_MESSAGE => "removed",
-        methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW => "sent",
+        methods::STEER_QUEUED_MESSAGE_NOW => "sent",
         _ => return true,
     };
     reply.get(field).and_then(serde_json::Value::as_bool) == Some(true)
@@ -620,15 +620,9 @@ impl Composer {
                 this.remove_queued(drop_id.clone(), cx);
             }),
         );
-        let resolved_primary = available_queue_primary_action(
-            interaction_blocked,
-            host_supports_actions
-                && (self.queue_goes_to_server(cx)
-                    || self.pickers().read(cx).steering_capability(cx).is_some()),
-            !item.attachments.is_empty(),
-            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
-        );
-        let primary_action = resolved_primary.unwrap_or(QueuePrimaryAction::SendNow);
+        let resolved_primary =
+            self.queue_primary_action(interaction_blocked, host_supports_actions, cx);
+        let primary_action = resolved_primary.unwrap_or(QueuePrimaryAction::SendNext);
         let primary_id = item.id.clone();
         let primary = self.queue_primary_action_button(
             &key,
@@ -642,7 +636,7 @@ impl Composer {
             ),
             theme,
             cx.listener(move |this, _, _, cx| {
-                this.activate_queued_primary(primary_id.clone(), primary_action, true, cx);
+                this.send_queued_now(primary_id.clone(), cx);
             }),
         );
         let save = self.queue_action(
@@ -1187,6 +1181,24 @@ impl Composer {
             .into_any_element()
     }
 
+    /// How a row goes out when its button is pressed, files or not: into the
+    /// running turn or next. `None` while it can't be.
+    fn queue_primary_action(
+        &self,
+        blocked: bool,
+        host_supports_actions: bool,
+        cx: &gpui::App,
+    ) -> Option<QueuePrimaryAction> {
+        let server = self.queue_goes_to_server(cx);
+        let pickers = self.pickers().read(cx);
+        available_queue_primary_action(
+            blocked,
+            host_supports_actions && (server || pickers.steering_capability(cx).is_some()),
+            false,
+            server || pickers.steers_mid_turn(cx),
+        )
+    }
+
     /// Advertise the exact delivery action taken by the row.
     fn queue_primary_action_button(
         &self,
@@ -1259,13 +1271,7 @@ impl Composer {
                     .text_color(theme.text_muted)
                     .into_any_element()
             } else {
-                div()
-                    .child(match action {
-                        QueuePrimaryAction::Steer => "Steer",
-                        QueuePrimaryAction::SendNext => "Send next",
-                        QueuePrimaryAction::SendNow => "Send now",
-                    })
-                    .into_any_element()
+                div().child(action.label()).into_any_element()
             })
             .into_any_element()
     }
@@ -1436,49 +1442,29 @@ impl Composer {
         .detach();
     }
 
-    /// Send one now: the host stops the turn and hands this message over. Not
-    /// optimistic — the row leaves the queue when the host has actually taken
-    /// it, so a failed interrupt doesn't lose the text.
+    /// Send one now, by its button, the empty-composer shortcut or Resume: it
+    /// joins the running turn or runs next, and never stops a turn. Not
+    /// optimistic: the row leaves the queue when the host has taken it.
     pub(crate) fn send_queued_now(&mut self, id: String, cx: &mut Context<Self>) {
         if self.editing_queued.as_deref() == Some(id.as_str()) {
             self.clear_queue_edit(cx);
         }
         self.queue_rpc(
-            methods::SEND_QUEUED_MESSAGE_NOW,
-            serde_json::json!({ "id": id }),
+            methods::STEER_QUEUED_MESSAGE_NOW,
+            serde_json::json!({ "id": id, "explicit": true }),
             "Couldn't send that message",
             cx,
         );
     }
 
-    /// Execute the same resolved action advertised on the row. Both pointer
-    /// clicks and the empty-composer Enter gesture come through here.
-    fn activate_queued_primary(
-        &mut self,
-        id: String,
-        action: QueuePrimaryAction,
-        explicit: bool,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            QueuePrimaryAction::Steer | QueuePrimaryAction::SendNext => self.queue_rpc(
-                methods::STEER_QUEUED_MESSAGE_NOW,
-                serde_json::json!({ "id": id, "explicit": explicit }),
-                "Couldn't send that message",
-                cx,
-            ),
-            QueuePrimaryAction::SendNow => self.send_queued_now(id, cx),
-        }
-    }
-
-    /// Cmd/Ctrl+Enter on an empty composer activates the same action shown on
-    /// the most recently queued row: steer text, or send attachments with an interrupt.
-    /// An edit/review gate or an old chat host makes it a no-op.
+    /// Cmd/Ctrl+Enter on an empty composer sends the most recently queued row
+    /// now, as its button does. An edit/review gate or an old chat host makes
+    /// it a no-op.
     pub(crate) fn activate_latest_queued(&mut self, cx: &mut Context<Self>) {
         if self.editing_queued.is_some() {
             return;
         }
-        let (id, delivery_blocked, host_supports_actions, has_attachments) = {
+        let (id, delivery_blocked, host_supports_actions) = {
             let state = self.state.read(cx);
             let Some(chat_id) = state.selected_chat.as_deref() else {
                 return;
@@ -1494,20 +1480,14 @@ impl Composer {
                         chat_id,
                         zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
                     ),
-                !item.attachments.is_empty(),
             )
         };
-        let Some(action) = available_queue_primary_action(
-            delivery_blocked,
-            host_supports_actions
-                && (self.queue_goes_to_server(cx)
-                    || self.pickers().read(cx).steering_capability(cx).is_some()),
-            has_attachments,
-            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
-        ) else {
-            return;
-        };
-        self.activate_queued_primary(id, action, true, cx);
+        if self
+            .queue_primary_action(delivery_blocked, host_supports_actions, cx)
+            .is_some()
+        {
+            self.send_queued_now(id, cx);
+        }
     }
 
     /// Borrow the composer while the leased row reserves its queue position.
@@ -2257,10 +2237,8 @@ impl Composer {
         failure: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
-            method,
-            methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW
-        ) && self.state.read(cx).configuration_blocked()
+        if method == methods::STEER_QUEUED_MESSAGE_NOW
+            && self.state.read(cx).configuration_blocked()
         {
             self.failure = Some(
                 "Confirm this chat's saved choices before delivering a queued message.".into(),
@@ -2292,17 +2270,14 @@ impl Composer {
             cx.notify();
             return;
         }
-        let pending_message = matches!(
-            method,
-            methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW
-        )
-        .then(|| {
-            params
-                .get("id")
-                .and_then(|id| id.as_str())
-                .map(str::to_owned)
-        })
-        .flatten();
+        let pending_message = (method == methods::STEER_QUEUED_MESSAGE_NOW)
+            .then(|| {
+                params
+                    .get("id")
+                    .and_then(|id| id.as_str())
+                    .map(str::to_owned)
+            })
+            .flatten();
         if let Some(id) = &pending_message {
             self.state.update(cx, |state, cx| {
                 state.begin_pending_send(&chat_id, id, chrono::Utc::now());
@@ -2389,7 +2364,7 @@ impl Composer {
 
 /// A queued row as the desktop release gate (`crate::shell::release_gate`)
 /// sees it: its id, its text, and the primary action its row shows
-/// ("Send next", "Steer", "Send now"), or "Not sent" for a row that failed.
+/// ("Send next", "Steer"), or "Not sent" for a row that failed.
 #[cfg(all(test, feature = "release-gate"))]
 #[derive(Debug, Clone)]
 pub(crate) struct GateQueueRow {
@@ -2413,13 +2388,10 @@ impl Composer {
                 zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
             );
         let sending = self.state.read(cx).optimistic_queued(&item.id).is_some();
-        available_queue_primary_action(
+        self.queue_primary_action(
             item.delivery_gate.is_some() || self.queue_removing.contains(&item.id) || sending,
-            host_supports_actions
-                && (self.queue_goes_to_server(cx)
-                    || self.pickers().read(cx).steering_capability(cx).is_some()),
-            !item.attachments.is_empty(),
-            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
+            host_supports_actions,
+            cx,
         )
     }
 
@@ -2462,7 +2434,7 @@ impl Composer {
         let action = self
             .gate_primary_action(&item, cx)
             .ok_or("the row's primary action is disabled")?;
-        self.activate_queued_primary(item.id, action, true, cx);
+        self.send_queued_now(item.id, cx);
         Ok(action.label().to_owned())
     }
 }
@@ -2496,7 +2468,6 @@ mod tests {
 
     #[test]
     fn host_authoritative_queue_actions_route_to_the_host() {
-        assert!(queue_action_needs_host(methods::SEND_QUEUED_MESSAGE_NOW));
         assert!(queue_action_needs_host(methods::STEER_QUEUED_MESSAGE_NOW));
         assert!(queue_action_needs_host(methods::REMOVE_QUEUED_MESSAGE));
         assert!(queue_action_needs_host(methods::BEGIN_QUEUED_MESSAGE_EDIT));
@@ -2522,7 +2493,7 @@ mod tests {
             &serde_json::json!({})
         ));
         assert!(queue_mutation_acknowledged(
-            methods::SEND_QUEUED_MESSAGE_NOW,
+            methods::STEER_QUEUED_MESSAGE_NOW,
             &serde_json::json!({ "sent": true })
         ));
     }

@@ -105,6 +105,21 @@ pub(super) fn repeat(stored: &Value) -> Value {
 }
 
 impl RuntimeControl {
+    /// The request released apps send (`POST …/task-commands`). They queue a
+    /// message and then steer it by themselves, with whatever their composer
+    /// shows, so the settings it names are taken as sent: judged when the
+    /// message is sent, never when it is queued.
+    pub async fn released_app_submit(
+        &self,
+        id: &str,
+        access: &crate::access::Access,
+        request: wire::Request,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        self.task_command_submit_named(id, access, request, Origin::App, Named::AsSent, now)
+            .await
+    }
+
     /// Those apps review a lost message before they send past it: the notice
     /// closes, as a dismissal does.
     pub(in crate::runtime) async fn review_unknown_tx(

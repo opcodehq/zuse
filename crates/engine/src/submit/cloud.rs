@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use futures::{StreamExt as _, stream::BoxStream};
 use std::sync::Arc;
 use zuse_protocol::{
-    messages::{Answer, ReadQuery, Records, answer_of},
+    messages::{Answer, ReadQuery, Records, Refusal, answer_of},
     methods::outbox::{Conversation, LocalFile},
 };
 
@@ -41,10 +41,17 @@ impl Server for Cloud {
         let (status, reply) = api.act_on_message(&self.auth, to, message, body).await;
         answer_of(status, &reply)
     }
-    async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Records> {
+    async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Result<Records, Refusal>> {
         let api = self.api.as_ref()?;
         let (status, body) = api.read_messages(&self.auth, to, query).await;
-        serde_json::from_value(cloud::messages::records_of(status, &body)?).ok()
+        match (
+            cloud::messages::records_of(status, &body),
+            answer_of(status, &body),
+        ) {
+            (Some(records), _) => serde_json::from_value(records).ok().map(Ok),
+            (None, Answer::Refused(refusal)) => Some(Err(refusal)),
+            _ => None,
+        }
     }
     async fn upload(
         &self,

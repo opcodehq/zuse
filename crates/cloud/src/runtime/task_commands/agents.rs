@@ -11,6 +11,9 @@ pub(in crate::runtime) fn agent(harness: &HarnessId) -> Option<&'static str> {
         HarnessId::Grok => Some("grok"),
         HarnessId::Antigravity => Some("antigravity"),
         HarnessId::Zuse => Some("zuse"),
+        // The stand-in agent the guest acceptance tests run a real runtime with.
+        #[cfg(feature = "runtime-acceptance")]
+        HarnessId::Mock => Some("mock"),
         _ => None,
     }
 }

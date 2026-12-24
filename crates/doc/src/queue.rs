@@ -88,7 +88,7 @@ impl SessionDoc {
             return Ok(());
         }
         self.doc().get_map("meta").insert("queuePaused", paused)?;
-        self.doc().commit();
+        self.commit_whole();
         Ok(())
     }
     /// The original run settings travel with a row across runtime restarts.
@@ -142,7 +142,7 @@ impl SessionDoc {
         } else {
             requests.delete(id)?;
         }
-        self.doc().commit();
+        self.commit_whole();
         Ok(())
     }
 
@@ -171,7 +171,7 @@ impl SessionDoc {
         let queue = self.doc().get_movable_list("queue");
         let map = insert_queue_map(&queue, None)?;
         write_queued_map(&map, item)?;
-        self.doc().commit();
+        self.commit_whole();
         Ok(())
     }
 
@@ -189,7 +189,7 @@ impl SessionDoc {
         let queue = self.doc().get_movable_list("queue");
         let map = insert_queue_map(&queue, Some(index))?;
         write_queued_map(&map, item)?;
-        self.doc().commit();
+        self.commit_whole();
         Ok(())
     }
 
@@ -217,7 +217,7 @@ impl SessionDoc {
         }
         map.insert("text", text)?;
         map.insert("editedAt", now_ms)?;
-        self.doc().commit();
+        self.commit_whole();
         Ok(true)
     }
 
@@ -245,7 +245,7 @@ impl SessionDoc {
                 map.delete("deliveryGate")?;
             }
         }
-        self.doc().commit();
+        self.commit_whole();
         Ok(true)
     }
 
@@ -304,7 +304,7 @@ impl SessionDoc {
             map.insert("editedAt", now_ms)?;
         }
         map.delete("deliveryGate")?;
-        self.doc().commit();
+        self.commit_whole();
         Ok(true)
     }
 
@@ -320,7 +320,7 @@ impl SessionDoc {
             return Ok(false);
         }
         queue.mov(from, to)?;
-        self.doc().commit();
+        self.commit_whole();
         Ok(true)
     }
 
@@ -331,7 +331,7 @@ impl SessionDoc {
             return Ok(false);
         };
         queue.delete(index, 1)?;
-        self.doc().commit();
+        self.commit_whole();
         Ok(true)
     }
 
@@ -354,7 +354,7 @@ impl SessionDoc {
             return Ok(None);
         }
         queue.delete(index, 1)?;
-        self.doc().commit();
+        self.commit_whole();
         Ok(item)
     }
 

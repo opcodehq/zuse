@@ -342,7 +342,15 @@ impl RuntimeControl {
         }
 
         let result = self
-            .task_command_submit_tx(&mut tx, &target, authorized, &request, origin, now)
+            .task_command_submit_tx(
+                &mut tx,
+                &target,
+                authorized,
+                &request,
+                origin,
+                messages::Named::Judged,
+                now,
+            )
             .await?;
         tx.commit().await?;
         self.notify_task_drain();

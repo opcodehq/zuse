@@ -65,7 +65,7 @@ impl Server for Wire {
         let (status, reply) = self.exchange("POST", &target, body.as_bytes()).await;
         answer_of(status, &reply)
     }
-    async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Records> {
+    async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Result<Records, Refusal>> {
         let mut target = Self::messages(to);
         let pairs = [
             query.since.map(|since| format!("since={since}")),
@@ -76,7 +76,11 @@ impl Server for Wire {
             target = format!("{target}?{}", pairs.join("&"));
         }
         let (status, reply) = self.exchange("GET", &target, &[]).await;
-        (status == 200).then(|| serde_json::from_slice(&reply).ok())?
+        match answer_of(status, &reply) {
+            Answer::Refused(refusal) => Some(Err(refusal)),
+            _ if status == 200 => serde_json::from_slice(&reply).ok().map(Ok),
+            _ => None,
+        }
     }
     async fn upload(
         &self,
@@ -324,7 +328,8 @@ impl Client {
                         ids: Some(id.clone()),
                         ..ReadQuery::default()
                     };
-                    let read = self.wire.read(&to, &query).await.expect("its record");
+                    let read = self.wire.read(&to, &query).await.expect("an answer");
+                    let read = read.expect("its record");
                     let stale = i64::from(step["stale"] == true);
                     act["revision"] = json!(read.records[0].revision - stale);
                 }
@@ -377,7 +382,7 @@ impl Client {
                         };
                         let read = loop {
                             match self.wire.read(&to, &query).await {
-                                Some(read) => break read,
+                                Some(read) => break read.expect("its record"),
                                 None => tokio::time::sleep(Duration::from_millis(20)).await,
                             }
                         };
