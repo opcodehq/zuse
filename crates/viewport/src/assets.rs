@@ -36,6 +36,7 @@ assets!(
     "file-code",
     "git-branch",
     "git-lane-branch",
+    "git-state-review",
     "terminal",
     "arrow-up",
     "arrow-right",

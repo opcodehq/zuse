@@ -1,7 +1,7 @@
 //! The review loop's controls: the composer chip with its menu, and the
 //! default for new chats in Settings. The engine hosting the chat owns the loop.
 use crate::localization::message as tr;
-use crate::settings::{plugins::catalog_ui, widgets};
+use crate::settings::widgets;
 use crate::tooltip::TooltipExt as _;
 use crate::{icons, motion, popover, state::AppState, theme::Theme};
 use gpui::{prelude::*, *};
@@ -36,6 +36,9 @@ pub(crate) struct ReviewLoopControl {
     reviewers: Vec<Choice>,
     menu: popover::Popup<()>,
     reviewer_select: widgets::SelectState,
+    focus: FocusHandle,
+    /// Where typing continues when the menu closes: the message field.
+    pub(crate) return_focus: Option<FocusHandle>,
     engine: Option<crate::state::EngineHandle>,
     _load: Option<Task<()>>,
     _reviewers: Option<Task<()>>,
@@ -96,6 +99,8 @@ impl ReviewLoopControl {
             reviewers: Vec::new(),
             menu: Default::default(),
             reviewer_select: Default::default(),
+            focus: cx.focus_handle(),
+            return_focus: None,
             _load: None,
             _reviewers: None,
             _state: observe,
@@ -330,6 +335,15 @@ impl ReviewLoopControl {
             .iter()
             .map(|choice| {
                 let mut option = widgets::SelectOption::new(choice.label.clone());
+                let muted = theme.text_muted;
+                if choice.reviewer.is_none() {
+                    option = option.leading(move || {
+                        icons::icon(icons::BOT)
+                            .size(px(14.))
+                            .text_color(muted)
+                            .into_any_element()
+                    });
+                }
                 if let Some(reviewer) = &choice.reviewer {
                     let (mark, tint) = crate::pickers::agent_brand_icon(
                         reviewer.harness,
@@ -362,29 +376,56 @@ impl ReviewLoopControl {
         .into_any_element()
     }
 
-    /// One to five, for the chip's menu and Settings.
+    /// One to five, for the chip's menu and Settings. The track matches the
+    /// Reviewer dropdown beside it.
     fn rounds_tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let labels = (1..=MAX_ROUNDS).map(|n| n.to_string()).collect::<Vec<_>>();
-        let tabs = labels
-            .iter()
-            .map(|label| (label.as_str(), None))
-            .collect::<Vec<_>>();
-        let selected = self.status.settings.max_rounds.saturating_sub(1) as usize;
-        catalog_ui::segmented_tabs(
-            theme,
-            "review-loop-rounds",
-            &tabs,
-            selected,
-            |index, tab| {
-                tab.on_click(cx.listener(move |control, _, _, cx| {
-                    control.change(|settings| settings.max_rounds = index as u32 + 1, cx);
-                }))
-            },
-        )
-        .id("review-loop-rounds-list")
-        .role(Role::TabList)
-        .aria_label(tr(cx, msg::native::review_loop_rounds))
-        .into_any_element()
+        let rounds = self.status.settings.max_rounds;
+        div()
+            .id("review-loop-rounds")
+            .role(Role::TabList)
+            .aria_label(tr(cx, msg::native::review_loop_rounds))
+            .flex_none()
+            .h(px(28.))
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(widgets::select_fill(theme, false))
+            .flex()
+            .items_center()
+            .children((1..=MAX_ROUNDS).map(|round| {
+                let selected = round == rounds;
+                let (text, accent) = (theme.text, theme.accent);
+                div()
+                    .id(("review-loop-round", round as usize))
+                    .role(Role::Tab)
+                    .aria_selected(selected)
+                    .tab_index(0)
+                    .h(px(24.))
+                    .px(px(10.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .text_size(crate::typography::text_xs())
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .focus_visible(move |tab| tab.border_1().border_color(accent))
+                    .map(|tab| match selected {
+                        true => tab
+                            .bg(theme.pill_selected())
+                            .text_color(theme.text)
+                            .when(!theme.appearance.is_dark(), |tab| {
+                                tab.shadow(crate::theme::card_selected_shadows())
+                            }),
+                        false => tab
+                            .text_color(theme.text_muted)
+                            .hover(move |tab| tab.text_color(text)),
+                    })
+                    .child(round.to_string())
+                    .on_click(cx.listener(move |control, _, _, cx| {
+                        control.change(|settings| settings.max_rounds = round, cx);
+                    }))
+            }))
+            .into_any_element()
     }
 
     pub(crate) fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -444,6 +485,14 @@ impl ReviewLoopControl {
             popover::reap_popup(cx, |control: &mut Self| &mut control.menu);
         }
         cx.notify();
+    }
+
+    /// Close the menu and go back to typing.
+    fn leave_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(cx);
+        if let Some(focus) = &self.return_focus {
+            window.focus(focus, cx);
+        }
     }
 
     fn chip_label(&self, cx: &App) -> String {
@@ -509,18 +558,18 @@ impl ReviewLoopControl {
             .when(self.status.phase != ReviewLoopPhase::Idle, |menu| {
                 menu.child(
                     action("review-loop-stop", tr(cx, msg::native::review_loop_stop)).on_click(
-                        cx.listener(|control, _, _, cx| {
+                        cx.listener(|control, _, window, cx| {
                             control.send(methods::STOP_REVIEW_LOOP, serde_json::json!({}), cx);
-                            control.close_menu(cx);
+                            control.leave_menu(window, cx);
                         }),
                     ),
                 )
             })
             .child(
                 action("review-loop-off", tr(cx, msg::native::review_loop_off)).on_click(
-                    cx.listener(|control, _, _, cx| {
+                    cx.listener(|control, _, window, cx| {
                         control.set_enabled(false, cx);
-                        control.close_menu(cx);
+                        control.leave_menu(window, cx);
                     }),
                 ),
             );
@@ -557,9 +606,7 @@ impl ReviewLoopControl {
                 .child(widgets::toggle_switch(theme, on, "default-review-loop"))
                 .on_click(cx.listener(move |control, _, _, cx| control.set_enabled(!on, cx)));
             let row = |title: &str, description: &str| {
-                widgets::card_row(theme, false)
-                    .items_start()
-                    .child(widgets::row_copy(theme, title, description))
+                widgets::card_row(theme, false).child(widgets::row_copy(theme, title, description))
             };
             let mut rows = vec![
                 row(&label, &tr(cx, msg::native::review_loop_default))
@@ -575,6 +622,7 @@ impl ReviewLoopControl {
                     &tr(cx, msg::native::review_loop_reviewer),
                     &tr(cx, msg::native::review_loop_reviewer_default),
                 )
+                .items_start()
                 .child(reviewer)
                 .into_any_element(),
             );
@@ -584,6 +632,7 @@ impl ReviewLoopControl {
                     &tr(cx, msg::native::review_loop_rounds),
                     &tr(cx, msg::native::review_loop_rounds_default),
                 )
+                .items_start()
                 .child(rounds)
                 .into_any_element(),
             );
@@ -640,11 +689,12 @@ impl Render for ReviewLoopControl {
                     control.menu.note_trigger_press();
                 }),
             )
-            .on_click(cx.listener(|control, _, _, cx| {
+            .on_click(cx.listener(|control, _, window, cx| {
                 if control.menu.take_press_was_open() || control.menu.is_open() {
-                    control.close_menu(cx);
+                    control.leave_menu(window, cx);
                 } else {
                     control.menu.open(());
+                    window.focus(&control.focus, cx);
                     cx.notify();
                 }
             }))
@@ -662,6 +712,14 @@ impl Render for ReviewLoopControl {
         div()
             .relative()
             .flex_none()
+            .track_focus(&self.focus)
+            // The reviewer list takes its own Escape first.
+            .on_key_down(cx.listener(|control, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && control.menu.is_open() {
+                    cx.stop_propagation();
+                    control.leave_menu(window, cx);
+                }
+            }))
             .child(chip)
             .when_some(menu, |el, menu| {
                 el.child(div().absolute().top_0().left_0().size_0().child(menu))

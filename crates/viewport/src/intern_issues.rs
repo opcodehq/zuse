@@ -3500,6 +3500,9 @@ pub fn sender_header_labeled(
     // keeps the terminal mark so the two never read as the same author.
     let lead = match sender.avatar.as_ref().filter(|_| !sender.activity) {
         Some(avatar) => intern_face(&known_face(&sender.intern_id, avatar), 14.).into_any_element(),
+        None if sender.intern_id == "review" => {
+            icon("git-state-review").size(px(12.)).into_any_element()
+        }
         None => icon("terminal").size(px(12.)).into_any_element(),
     };
     let header = row()

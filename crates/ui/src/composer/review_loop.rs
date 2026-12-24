@@ -44,7 +44,12 @@ impl Composer {
             return;
         }
         let state = self.state.clone();
-        let control = cx.new(|cx| ReviewLoopControl::new(state, scope, target, cx));
+        let input = self.input.focus_handle(cx);
+        let control = cx.new(|cx| {
+            let mut control = ReviewLoopControl::new(state, scope, target, cx);
+            control.return_focus = Some(input);
+            control
+        });
         cx.observe(&control, |_, _, cx| cx.notify()).detach();
         self.review_loop = Some(control);
     }
