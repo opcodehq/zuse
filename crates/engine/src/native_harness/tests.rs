@@ -703,6 +703,64 @@ async fn stop_before_turn_admission_cannot_start_model_work_and_the_runtime_can_
     retired(&fixture).await;
 }
 
+/// A computer whose server doesn't answer when it is asked for the sign-ins.
+#[derive(Default)]
+struct Unanswered(Notify);
+impl Unanswered {
+    fn models(self: &Arc<Self>) -> HarnessModels {
+        let wire = zuse_harness::transport::NativeTransport::new().unwrap();
+        let endpoints = [String::new(), String::new()];
+        HarnessModels::configured(self.clone(), Arc::new(wire), endpoints).unwrap()
+    }
+    async fn asked(&self) {
+        tokio::time::timeout(Duration::from_secs(10), self.0.notified())
+            .await
+            .expect("the agent asks for the sign-ins");
+    }
+}
+#[async_trait]
+impl crate::harness_models::Accounts for Unanswered {
+    async fn before_turn(&self) -> Result<(), Error> {
+        self.0.notify_one();
+        std::future::pending().await
+    }
+    async fn list(&self) -> Result<Vec<crate::harness_models::Connection>, Error> {
+        Ok(vec![])
+    }
+}
+/// A Stop right after sending, with the agent of the last turn still there:
+/// it checks the sign-ins for the new message and must hear the Stop
+/// meanwhile, not when the server has answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_message_that_waits_for_the_sign_ins() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![]);
+    let models = Arc::new(Failing::new(fixture.clone()));
+    let harness = NativeHarness {
+        models: models.clone(),
+        ..harness(root.path(), fixture.clone())
+    };
+    let (controls, steering, _) = run_controls();
+    let stop = controls.interrupt.clone();
+    let mut stream = harness.run(request(root.path()), controls).await.unwrap();
+    turn(&mut stream).await;
+    let accounts = Arc::new(Unanswered::default());
+    *lock(&models.list) = Some(accounts.models());
+    steering
+        .send(SteerMessage {
+            config: Some(Box::new(request(root.path()))),
+            ..SteerMessage::text("stopped early")
+        })
+        .await
+        .unwrap();
+    accounts.asked().await;
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(10), stream.collect::<Vec<_>>())
+        .await
+        .expect("the agent ends by itself");
+    assert_eq!(lock(&fixture.seen).len(), 1, "the message never ran");
+}
+
 async fn doc_queue_stop_case(hard_stop: bool) {
     use sha2::{Digest, Sha256};
     use zuse_doc::SessionCommandPayload;
@@ -867,6 +925,18 @@ struct Failing {
     model: Arc<ModelFixture>,
     asked: std::sync::atomic::AtomicUsize,
     failures: Mutex<BTreeMap<usize, Error>>,
+    /// Where the model list comes from, if not from `model`.
+    list: Mutex<Option<HarnessModels>>,
+}
+impl Failing {
+    fn new(model: Arc<ModelFixture>) -> Self {
+        Self {
+            model,
+            asked: Default::default(),
+            failures: Default::default(),
+            list: Default::default(),
+        }
+    }
 }
 #[async_trait]
 impl Models for Failing {
@@ -875,7 +945,11 @@ impl Models for Failing {
         refresh: bool,
         stop: &CancellationToken,
     ) -> Result<Vec<HarnessModel>, Error> {
-        self.model.inventory(refresh, stop).await
+        let list = lock(&self.list).clone();
+        match list {
+            Some(list) => list.models(refresh, stop).await,
+            None => self.model.inventory(refresh, stop).await,
+        }
     }
     async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
         let number = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
@@ -914,11 +988,7 @@ impl Chat {
     }
     fn on(root: tempfile::TempDir, replies: Vec<ModelOutput>) -> Self {
         let fixture = ModelFixture::new(replies);
-        let failing = Arc::new(Failing {
-            model: fixture.clone(),
-            asked: Default::default(),
-            failures: Default::default(),
-        });
+        let failing = Arc::new(Failing::new(fixture.clone()));
         let facts = Arc::default();
         let core = Self::start(&root, &failing, &facts);
         let cwd = Some(root.path().to_string_lossy().into_owned());
@@ -1093,6 +1163,35 @@ impl Chat {
         let messages = serde_json::to_string(messages).unwrap();
         messages.matches(&Self::says(message)).count()
     }
+}
+
+/// A message stopped while the agent still checks the sign-ins for it ends as
+/// stopped, without reaching the model, and its Retry is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_stopped_while_it_waits_for_the_sign_ins_can_be_sent_again() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![]);
+    chat.send("first", 1).await;
+    assert_eq!(chat.ended("first", 1).await, State::Completed);
+    let accounts = Arc::new(Unanswered::default());
+    *lock(&chat.failing.list) = Some(accounts.models());
+    chat.send("early", 1).await;
+    accounts.asked().await;
+    let sessions = &chat.core.sessions;
+    assert!(
+        sessions
+            .stop_admitted_message("chat", "early")
+            .await
+            .unwrap()
+    );
+    assert_eq!(chat.ended("early", 1).await, State::Cancelled);
+    assert_eq!(chat.asked(), 1, "it never reached the model");
+    *lock(&chat.failing.list) = None;
+    chat.send("early", 2).await;
+    assert_eq!(chat.ended("early", 2).await, State::Completed);
+    assert_eq!(chat.heard("early"), 1);
+    assert_eq!(chat.asked(), 2);
+    chat.core.shutdown().await;
 }
 
 /// The turn fails, a person presses Retry: the model is asked once more, with
