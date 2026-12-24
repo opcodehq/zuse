@@ -43,6 +43,7 @@ struct Fixture {
     responses: Mutex<VecDeque<ModelOutput>>,
     events: Mutex<Vec<Event>>,
     models: Mutex<Vec<(String, Option<String>)>>,
+    requests: Mutex<Vec<(String, Messages)>>,
     executions: AtomicUsize,
     mode: AtomicUsize,
     barrier: Barrier,
@@ -56,6 +57,7 @@ impl Fixture {
             responses: Mutex::new(responses.into()),
             events: Mutex::new(vec![]),
             models: Mutex::new(vec![]),
+            requests: Mutex::new(vec![]),
             executions: AtomicUsize::new(0),
             mode: AtomicUsize::new(0),
             barrier: Barrier::new(2),
@@ -93,8 +95,7 @@ impl Host for Fixture {
         Ok(lock(&self.store).clone())
     }
     async fn save(&self, state: &Checkpoint) -> Result<(), Error> {
-        if self.mode.load(Ordering::Relaxed) == 7 && !state.reviews.is_empty()
-            || self.mode.load(Ordering::Relaxed) == 9 && !state.consumed_notifications.is_empty()
+        if self.mode.load(Ordering::Relaxed) == 9 && !state.consumed_notifications.is_empty()
             || self.mode.load(Ordering::Relaxed) == 10 && state.model == "unsaved-model"
             || self.mode.load(Ordering::Relaxed) == 11 && !state.cancelled_notifications.is_empty()
             || self.mode.load(Ordering::Relaxed) == 12 && state.notifications.contains("first")
@@ -111,6 +112,7 @@ impl Host for Fixture {
     }
     async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error> {
         lock(&self.models).push((input.model.clone(), input.reasoning.clone()));
+        lock(&self.requests).push((input.agent_id.clone(), input.messages.to_vec()));
         if self.mode.load(Ordering::Relaxed) == 14 {
             (input.thinking)("Visible reasoning".into());
             (input.text)("Answer".into());
@@ -156,59 +158,183 @@ async fn engine(f: Arc<Fixture>) -> Engine {
         .unwrap()
 }
 
+/// What the model is told about each call, in history order: the call, then
+/// its result's text.
+fn results(messages: &[Message]) -> Vec<(String, String)> {
+    messages
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .flat_map(|message| message.content.as_array().unwrap().clone())
+        .map(|part| {
+            (
+                part["toolCallId"].as_str().unwrap().to_owned(),
+                part["output"]["value"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+fn is_cut_off(result: &str) -> bool {
+    result.contains("was cut off")
+        && result.contains("may or may not have taken effect")
+        && result.contains("Check before you repeat it")
+}
+fn started(call: &Call) -> Receipt {
+    use sha2::{Digest, Sha256};
+    let signed = serde_json::to_vec(&json!([call.name, call.input])).unwrap();
+    Receipt {
+        status: ReceiptStatus::Started,
+        output: None,
+        signature: Some(format!("{:x}", Sha256::digest(signed))),
+    }
+}
+/// The state of a conversation whose last answer asked for `calls`.
+async fn asked_for(calls: Vec<Call>) -> Checkpoint {
+    let mut state = engine(Fixture::new(vec![])).await.snapshot().await;
+    let root = state.agent_mut("root").unwrap();
+    root.history.push(Message::text(Role::User, "work"));
+    root.history.extend(output("on it", calls.clone()).messages);
+    root.pending_calls = calls;
+    root.status = Status::Interrupted;
+    state
+}
+
 #[tokio::test]
-async fn unknown_tool_outcome_is_preserved_and_never_automatically_replayed() {
+async fn a_message_after_a_stop_runs_and_the_cut_off_call_never_does_again() {
     let f = Fixture::new(vec![output(
         "editing",
         vec![call("edit-1", "edit", json!({"path":"file"}))],
     )]);
     f.mode.store(1, Ordering::Relaxed);
-    let e = engine(f.clone()).await;
+    let stopped = engine(f.clone()).await;
     let running = {
-        let e = e.clone();
+        let e = stopped.clone();
         tokio::spawn(async move { e.send("work".into(), vec![]).await })
     };
     f.blocked.notified().await;
-    e.interrupt(None).await.unwrap();
+    stopped.interrupt(None).await.unwrap();
     running.await.unwrap().unwrap();
+    f.mode.store(0, Ordering::Relaxed);
+    let stuck = lock(&f.store).clone();
+    for reopened in [false, true] {
+        let e = if reopened {
+            lock(&f.store).clone_from(&stuck);
+            engine(f.clone()).await
+        } else {
+            stopped.clone()
+        };
+        for text in ["what happened?", "and now?"] {
+            lock(&f.responses).push_back(output("answered", vec![]));
+            e.send(text.into(), vec![]).await.unwrap();
+            let state = e.snapshot().await;
+            assert_eq!(state.agent("root").unwrap().status, Status::Completed);
+            let (_, messages) = lock(&f.requests).last().unwrap().clone();
+            let told = results(&messages);
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert_eq!(told[0].0, "edit-1");
+            assert!(is_cut_off(&told[0].1), "{told:?}");
+            assert_eq!(messages.last().unwrap().content, text);
+            let call = messages.iter().position(Message::has_tool_calls).unwrap();
+            assert_eq!(messages[call + 1].role, Role::Tool);
+        }
+    }
     assert_eq!(f.executions.load(Ordering::Relaxed), 1);
-    let before = e.snapshot().await;
-    assert!(matches!(
-        before.tools["root:edit-1"].status,
-        ReceiptStatus::Started
-    ));
-    let recovered = engine(f.clone()).await;
-    recovered
-        .send("Continue after inspection".into(), vec![])
+}
+
+#[tokio::test]
+async fn every_call_behind_a_cut_off_one_is_answered_in_order_and_none_runs() {
+    let calls = ["done", "cut", "waiting", "last"]
+        .map(|id| call(id, "edit", json!({"path":id})))
+        .to_vec();
+    let mut state = asked_for(calls.clone()).await;
+    let mut done = started(&calls[0]);
+    done.status = ReceiptStatus::Completed;
+    done.output = Some("already edited".to_owned().into());
+    state.tools.insert("root:done".into(), done);
+    state.tools.insert("root:cut".into(), started(&calls[1]));
+    let f = Fixture::new(vec![output("answered", vec![])]);
+    *lock(&f.store) = Some(state);
+    engine(f.clone())
+        .await
+        .send("do something else".into(), vec![])
+        .await
+        .unwrap();
+    let requests = lock(&f.requests);
+    assert_eq!(requests.len(), 1);
+    let told = results(&requests[0].1);
+    assert_eq!(
+        told.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["done", "cut", "waiting", "last"]
+    );
+    assert_eq!(told[0].1, "already edited");
+    assert!(is_cut_off(&told[1].1), "{told:?}");
+    for (_, result) in &told[2..] {
+        assert!(result.contains("did not run"), "{told:?}");
+    }
+    assert_eq!(f.executions.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn a_call_that_never_started_runs_when_nothing_before_it_was_cut_off() {
+    let state = asked_for(vec![call("fresh", "edit", json!({"path":"file"}))]).await;
+    let f = Fixture::new(vec![output("done", vec![])]);
+    *lock(&f.store) = Some(state);
+    engine(f.clone())
+        .await
+        .send("continue".into(), vec![])
         .await
         .unwrap();
     assert_eq!(f.executions.load(Ordering::Relaxed), 1);
     assert_eq!(
-        recovered.snapshot().await.agent("root").unwrap().status,
-        Status::Interrupted
+        results(&lock(&f.requests)[0].1),
+        [("fresh".to_owned(), "edited".to_owned())]
     );
-    assert!(
-        lock(&f.events)
-            .iter()
-            .any(|e| matches!(e,Event::Paused{reason,..} if reason.contains("unknown outcome")))
-    );
-    f.mode.store(0, Ordering::Relaxed);
-    lock(&f.responses).push_back(output("reviewed and completed", vec![]));
-    recovered
-        .resolve_unknown("root", "edit-1", RecoveryDecision::RetryAfterInspection)
-        .await
-        .unwrap();
-    assert_eq!(f.executions.load(Ordering::Relaxed), 1);
-    recovered
-        .send("Retry after reviewing the outcome".into(), vec![])
-        .await
-        .unwrap();
-    assert_eq!(f.executions.load(Ordering::Relaxed), 2);
-    assert_eq!(recovered.snapshot().await.reviews.len(), 1);
 }
 
 #[tokio::test]
-async fn interrupted_acknowledgement_resumes_only_with_the_same_signed_input() {
+async fn a_child_with_a_cut_off_call_goes_on_and_its_parent_answers() {
+    let spawn = call("spawn", "spawn_agent", json!({"message":"edit the file"}));
+    let mut state = asked_for(vec![spawn.clone()]).await;
+    let root = state.agent_mut("root").unwrap();
+    root.history.push(Message::tool(
+        &spawn,
+        &"{\"id\":\"child\"}".to_owned().into(),
+    ));
+    root.pending_calls.clear();
+    let edit = call("child-edit", "edit", json!({"path":"file"}));
+    let mut child = root.clone();
+    child.id = "child".into();
+    child.name = "child".into();
+    child.parent_id = Some("root".into());
+    child.parent_item_id = Some("spawn".into());
+    child.depth = 1;
+    child.history = vec![Message::text(Role::User, "edit the file")];
+    child
+        .history
+        .extend(output("editing", vec![edit.clone()]).messages);
+    child.pending_calls = vec![edit.clone()];
+    state.agents.push(child);
+    state
+        .tools
+        .insert("child:child-edit".into(), started(&edit));
+    // The child's answer, the root's, and the root's with the child's result.
+    let f = Fixture::new(vec![output("answered", vec![]); 3]);
+    *lock(&f.store) = Some(state);
+    let e = engine(f.clone()).await;
+    e.send("go on".into(), vec![]).await.unwrap();
+    let state = e.snapshot().await;
+    for agent in ["child", "root"] {
+        assert_eq!(state.agent(agent).unwrap().status, Status::Completed);
+    }
+    let requests = lock(&f.requests);
+    let (_, messages) = requests.iter().find(|(agent, _)| agent == "child").unwrap();
+    let told = results(messages);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(is_cut_off(&told[0].1), "{told:?}");
+    assert_eq!(f.executions.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn interrupted_acknowledgement_repeats_only_with_the_same_signed_input() {
     let f = Fixture::new(vec![output(
         "handling",
         vec![call("ack", "acknowledge", json!({"id":"one"}))],
@@ -232,13 +358,17 @@ async fn interrupted_acknowledgement_resumes_only_with_the_same_signed_input() {
             state.agent_mut("root").unwrap().pending_calls[0].input = json!({"id":"two"});
         }
         *lock(&f.store) = Some(state);
+        lock(&f.responses).push_back(output("answered", vec![]));
         let resumed = engine(f.clone()).await;
         resumed.send("continue".into(), vec![]).await.unwrap();
         assert_eq!(f.executions.load(Ordering::Relaxed), 1);
         assert_eq!(
             resumed.snapshot().await.agent("root").unwrap().status,
-            Status::Interrupted
+            Status::Completed
         );
+        let told = results(&lock(&f.requests).last().unwrap().1);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(is_cut_off(&told[0].1), "{told:?}");
     }
     *lock(&f.store) = Some(original);
     lock(&f.responses).push_back(output("done", vec![]));
@@ -981,4 +1111,43 @@ async fn journal_migration_rotation_and_recovery_receipts_preserve_state() {
         FileStore::new(&legacy).load(),
         Err(Error::InvalidCheckpoint)
     ));
+}
+
+/// The journal under `fixtures/cut-off-v0.29.4` was written by that release:
+/// a turn stopped during a call, then a message it refused because of it.
+#[tokio::test]
+async fn a_conversation_a_released_version_left_stuck_goes_on_with_the_next_message() {
+    use sha2::{Digest, Sha256};
+    let profile = tempfile::tempdir().unwrap();
+    let journal = profile
+        .path()
+        .join("harness")
+        .join(format!("{:x}", Sha256::digest("root")));
+    std::fs::create_dir_all(&journal).unwrap();
+    let saved =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cut-off-v0.29.4");
+    for file in std::fs::read_dir(saved).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), journal.join(file.file_name())).unwrap();
+    }
+    let f = Fixture::new(vec![output("answered", vec![])]);
+    let e = Engine::open_native(profile.path(), "root", Options::new("model"), f.clone())
+        .await
+        .unwrap();
+    e.send("third message".into(), vec![]).await.unwrap();
+    assert_eq!(
+        e.snapshot().await.agent("root").unwrap().status,
+        Status::Completed
+    );
+    let requests = lock(&f.requests);
+    let messages = &requests[0].1;
+    let told = results(messages);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(is_cut_off(&told[0].1), "{told:?}");
+    // The message that was refused reaches the model too, in its place.
+    assert_eq!(messages[messages.len() - 2].content, "refused message");
+    assert_eq!(messages[messages.len() - 1].content, "third message");
+    assert_eq!(f.executions.load(Ordering::Relaxed), 0);
+    drop(requests);
+    e.close().await.unwrap();
 }
