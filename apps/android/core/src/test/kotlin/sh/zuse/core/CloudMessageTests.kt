@@ -16,9 +16,9 @@ class CloudMessageTests {
 
     private fun held(reason: String) = record("state" to "held".json(), "heldReason" to reason.json())
 
-    /** The contract's own examples: crates/protocol/fixtures/messages, of the tag this app is built for. */
+    /** The contract's own examples: crates/protocol/fixtures/messages. */
     private fun fixture(name: String): Map<String, JsonElement> {
-        val directory = java.io.File(System.getenv("ZUSE_CONTRACT") ?: "../../../crates/protocol/fixtures/messages")
+        val directory = java.io.File("../../../crates/protocol/fixtures/messages")
         return json(directory.resolve("$name.json").readText()).jsonObject.filterKeys { it != "_about" }
     }
 
@@ -158,9 +158,9 @@ class CloudMessageTests {
         assertEquals("interrupted", known.notice?.messageId)
     }
 
-    /** The codes and references every part of Zuse shares: crates/message-trace/fixtures (ZUSE_TRACE until that tree is here). */
+    /** The codes and references every part of Zuse shares: crates/message-trace/fixtures. */
     private fun trace(name: String) =
-        json(java.io.File(System.getenv("ZUSE_TRACE") ?: "../../../crates/message-trace/fixtures").resolve("$name.json").readText()).jsonArray
+        json(java.io.File("../../../crates/message-trace/fixtures").resolve("$name.json").readText()).jsonArray
 
     @Test
     fun `a message's reference is the one every log names it by`() {

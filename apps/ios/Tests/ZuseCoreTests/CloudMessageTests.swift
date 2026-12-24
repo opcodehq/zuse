@@ -17,12 +17,9 @@ private func reply(_ status: Int, _ body: String) -> (status: Int, body: Data)? 
 }
 
 /// The files the Rust contract is held to (crates/protocol/fixtures/messages), so the two can't
-/// drift. `scripts/contract.sh` says where they are.
+/// drift.
 func contractFixture(_ name: String) throws -> JSONValue {
   var folders: [URL] = []
-  if let contract = ProcessInfo.processInfo.environment["ZUSE_CONTRACT"] {
-    folders.append(URL(fileURLWithPath: contract))
-  }
   var folder = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
   for _ in 0..<12 {
     folders.append(folder)
@@ -34,7 +31,7 @@ func contractFixture(_ name: String) throws -> JSONValue {
       return try JSONDecoder().decode(JSONValue.self, from: data)
     }
   }
-  throw ClientError("No fixture \(name): run through scripts/test-portable.sh")
+  throw ClientError("No fixture \(name)")
 }
 private func entries(_ fixture: JSONValue) -> [(name: String, value: JSONValue)] {
   guard case .object(let fields) = fixture else { return [] }
@@ -147,9 +144,6 @@ private func entries(_ fixture: JSONValue) -> [(name: String, value: JSONValue)]
 /// A file of crates/message-trace/fixtures. Missing is a failure, never a skip.
 private func traceFixture(_ name: String) throws -> [JSONValue] {
   var folders: [URL] = []
-  if let fixtures = ProcessInfo.processInfo.environment["ZUSE_TRACE_FIXTURES"] {
-    folders.append(URL(fileURLWithPath: fixtures))
-  }
   var folder = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
   for _ in 0..<12 {
     folders.append(folder.appendingPathComponent("crates/message-trace/fixtures"))
@@ -160,7 +154,7 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
       return try JSONDecoder().decode(JSONValue.self, from: data).array
     }
   }
-  throw ClientError("No \(name): run through scripts/test-portable.sh")
+  throw ClientError("No \(name)")
 }
 
 @Test func aReferenceIsWhatTheServersLogHas() throws {

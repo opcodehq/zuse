@@ -1,6 +1,6 @@
 # Sender suite driver
 
-`SenderSuiteTests` runs every scenario of the contract's sender suite (`$ZUSE_CONTRACT/sender-suite`) through the
+`SenderSuiteTests` runs every scenario of the contract's sender suite (`crates/protocol/fixtures/messages/sender-suite`) through the
 app's view model against the contract's own `fake-messages` (`$ZUSE_FAKE_MESSAGES`). No scenario is skipped.
 
 What settles an outbox row: only the row's own receipt or refusal. A read of the records never does, so nothing

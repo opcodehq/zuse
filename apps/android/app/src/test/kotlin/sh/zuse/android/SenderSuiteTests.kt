@@ -26,8 +26,7 @@ import sh.zuse.core.*
 /**
  * The sender suite every app that sends messages passes (crates/protocol/fixtures/messages/
  * sender-suite), driven through the app's view model and its one outbox against the contract's own
- * `fake-messages` server; needs `-PdeploymentProfile=staging`, `ZUSE_FAKE_MESSAGES` (the binary)
- * and, until the contract is in this tree, `ZUSE_CONTRACT` (its fixtures/messages directory).
+ * `fake-messages` server; needs `-PdeploymentProfile=staging` and `ZUSE_FAKE_MESSAGES` (the binary).
  *
  * A phone's files are on the chat's computer from the moment they are attached, so the app has no
  * upload to the server: a scenario's upload is this driver's step in front of the outbox (once per
@@ -43,8 +42,7 @@ import sh.zuse.core.*
 @Config(sdk = [35])
 class SenderSuiteTests(private val name: String, private val killAfter: Int) {
     companion object {
-        private val directory =
-            File(System.getenv("ZUSE_CONTRACT") ?: "../../../crates/protocol/fixtures/messages").resolve("sender-suite")
+        private val directory = File("../../../crates/protocol/fixtures/messages/sender-suite")
 
         private fun scenario(name: String) = WireJson.parseToJsonElement(directory.resolve("$name.json").readText())
 
@@ -52,7 +50,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0} killed after step {1}")
         fun runs(): List<Array<Any>> {
             val files = directory.listFiles { file -> file.extension == "json" }
-            check(!files.isNullOrEmpty()) { "No sender suite at $directory: set ZUSE_CONTRACT" }
+            check(!files.isNullOrEmpty()) { "No sender suite at $directory" }
             return files.map { it.nameWithoutExtension }.sorted().flatMap { name ->
                 val read = scenario(name)
                 val kills = if (read.flag("killAtEachStep")) read.array("client").indices else IntRange.EMPTY

@@ -155,11 +155,12 @@ import ZuseCore
       }
       return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    guard let contract = shell("contract.sh"), let binary = shell("fake-messages.sh") else {
-      return
-    }
-    let folder = URL(fileURLWithPath: contract).appendingPathComponent(
-      "crates/protocol/fixtures/messages/sender-suite")
+    // Built before the tests where there is a step for it (CI). Asked for again from in here,
+    // it took as long as a first build (run 51448257480: 4 minutes in the step, 6 in here).
+    let built = ProcessInfo.processInfo.environment["ZUSE_FAKE_MESSAGES"]
+    guard let binary = built ?? shell("fake-messages.sh") else { return }
+    let folder = scripts.appendingPathComponent(
+      "../../../crates/protocol/fixtures/messages/sender-suite")
     scenarios = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
       .filter { $0.hasSuffix(".json") }.sorted().compactMap {
         try? JSONDecoder().decode(
