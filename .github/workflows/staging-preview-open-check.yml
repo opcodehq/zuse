@@ -19,8 +19,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      BUILD_RUN: "51527277516"
-      BUILD_COMMIT: "ac536fc8c34fa0299d28a2378c7e3f3e3eac00cd"
+      BUILD_RUN: "51570346297"
+      OLD_RUN: "51527277516"
+      BUILD_COMMIT: "7ca0ebf8c803b90d5fdcbc5839249e807c0abba1"
       APP: /Applications/Zuse Preview.app
     steps:
       - name: The package comes from the expected build
@@ -36,6 +37,23 @@ jobs:
           path: download
           run-id: ${{ env.BUILD_RUN }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: zuse-macos-aarch64
+          path: old
+          run-id: ${{ env.OLD_RUN }}
+          github-token: ${{ github.token }}
+      - name: The earlier preview is installed and has been used
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/old"
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/old" old/*.dmg >/dev/null
+          ditto "$RUNNER_TEMP/old/Zuse Preview.app" "$APP"; hdiutil detach "$RUNNER_TEMP/old" >/dev/null
+          echo "earlier version: $(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+          open "$APP"; sleep 25; lsof -nP -iTCP:27675 -sTCP:LISTEN || echo "NOTE: the earlier preview did not answer"
+          osascript -e 'tell application id "sh.zuse.app.preview" to quit' || true; sleep 8
+          pkill -f "Zuse Preview.app/Contents" || true; sleep 2
+          ls -la ~/.zuse-preview; echo kept > ~/.zuse-preview/zz-kept
       - name: Check the download like Gatekeeper does
         run: |
           set -euo pipefail
@@ -53,7 +71,7 @@ jobs:
           ls -la "$RUNNER_TEMP/dmg"
           # Copy with Finder, like dragging it to Applications.
           if osascript -e "with timeout of 120 seconds
-            tell application \"Finder\" to duplicate (POSIX file \"$RUNNER_TEMP/dmg/Zuse Preview.app\" as alias) to (POSIX file \"/Applications\" as alias)
+            tell application \"Finder\" to duplicate (POSIX file \"$RUNNER_TEMP/dmg/Zuse Preview.app\" as alias) to (POSIX file \"/Applications\" as alias) with replacing
           end timeout" && [ -d "$APP" ]; then echo "copied with Finder"; else
             echo "NOTE: Finder could not be scripted, copied another way"; rm -rf "$APP"
             ditto "$RUNNER_TEMP/dmg/Zuse Preview.app" "$APP"; xattr -w com.apple.quarantine "$flag" "$APP"
@@ -61,13 +79,18 @@ jobs:
           echo "quarantine flag: $(xattr -p com.apple.quarantine "$APP")"
           hdiutil detach "$RUNNER_TEMP/dmg" >/dev/null
           codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv --verbose=2 "$APP" 2>&1 | grep -E "^(Identifier|TeamIdentifier|Timestamp|Runtime Version)" || true
           xcrun stapler validate "$APP" || echo "NOTE: no ticket stapled to the app itself"
           spctl --assess --type execute --verbose=2 "$APP"
           plist="$APP/Contents/Info.plist"
+          bin="$APP/Contents/MacOS/zuse"
+          echo "staging address in the app: $(strings -a "$bin" | grep -c "api-rust-stag.zuse.sh")"
+          echo "other API addresses:"; strings -a "$bin" | grep -oE "https://api[a-z0-9.-]*zuse\.sh" | sort | uniq -c
+          strings -a "$bin" | grep -q "api-rust-stag.zuse.sh"
           version=$(plutil -extract CFBundleShortVersionString raw "$plist")
           id=$(plutil -extract CFBundleIdentifier raw "$plist")
           echo "version $version, id $id"; lipo -archs "$APP/Contents/MacOS/zuse"; du -sh "$APP"
-          [ "$version" = 0.30.0 ]; [ "$id" = sh.zuse.app.preview ]
+          [ "$version" = 0.30.0-preview.2 ]; [ "$id" = sh.zuse.app.preview ]
           ! plutil -extract CFBundleURLTypes json -o - "$plist"
       - name: Open it
         run: |
@@ -104,6 +127,7 @@ jobs:
           echo "windows:"; osascript -e 'tell application "System Events" to get {name, size} of windows of (first process whose bundle identifier is "sh.zuse.app.preview")' 2>&1 || true
           echo "data folders:"; ls -d ~/.zuse* 2>/dev/null; ls -la ~/.zuse-preview
           [ -d ~/.zuse-preview ] && [ ! -e ~/.zuse ] || { echo "::error::data folder is not separate"; bad=1; }
+          [ "$(cat ~/.zuse-preview/zz-kept)" = kept ] || { echo "::error::the earlier preview's data is gone"; bad=1; }
           echo "log errors:"; find ~/.zuse-preview -name '*.log' -exec grep -hE ' ERROR |panicked' {} + | head -20
           exit "${bad:-0}"
       - name: Collect logs and any crash report
