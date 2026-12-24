@@ -382,12 +382,14 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   var choices = CloudChatChoices()
   choices.pick(.model, "gone", chat: "s", saved: "opus")
   #expect(choices.applied(to: saved, chat: "s")["model"].string == "gone")
-  #expect(!choices.drop(sent, chat: "other"))
-  #expect(choices.drop(sent, chat: "s"))
+  let elsewhere = choices.drop(sent, chat: "other")
+  let here = choices.drop(sent, chat: "s")
+  #expect(!elsewhere && here)
   #expect(choices.applied(to: saved, chat: "s") == saved)
   // Another model picked since stays picked.
   choices.pick(.model, "haiku", chat: "s", saved: "opus")
-  #expect(!choices.drop(sent, chat: "s"))
+  let since = choices.drop(sent, chat: "s")
+  #expect(!since)
   #expect(choices.applied(to: saved, chat: "s")["model"].string == "haiku")
 }
 
