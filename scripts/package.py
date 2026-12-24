@@ -99,8 +99,8 @@ def write_executable(path, source):
 def launcher(binary, macos=False):
     # These scripts live in bin/; all paths resolve relative to the package,
     # including when invoked through the installer's absolute symlink.
-    base = '"$root/Zuse.app/Contents/MacOS"' if macos else '"$root/libexec"'
-    assets = '"$root/Zuse.app/Contents/Resources/web"' if macos else '"$root/libexec/web"'
+    base = '"$root/Zuse Preview.app/Contents/MacOS"' if macos else '"$root/libexec"'
+    assets = '"$root/Zuse Preview.app/Contents/Resources/web"' if macos else '"$root/libexec/web"'
     script = '''#!/bin/sh
 set -eu
 script=$0
@@ -251,8 +251,8 @@ def assemble(destination, binaries, assets, system, arch, version, provenance, r
         raise ValueError("Browser assets must contain index.html and a built WASM module")
     destination.mkdir()
     macos = system == "macos"
-    resources = destination / "Zuse.app/Contents/Resources" if macos else destination / "share/zuse"
-    executable_dir = destination / "Zuse.app/Contents/MacOS" if macos else destination / "libexec"
+    resources = destination / "Zuse Preview.app/Contents/Resources" if macos else destination / "share/zuse"
+    executable_dir = destination / "Zuse Preview.app/Contents/MacOS" if macos else destination / "libexec"
     executable_dir.mkdir(parents=True)
     resources.mkdir(parents=True)
     windows = system == "windows"
@@ -288,7 +288,7 @@ def assemble(destination, binaries, assets, system, arch, version, provenance, r
         # the full preview version.
         info["CFBundleShortVersionString"] = version.split("-", 1)[0]
         info["CFBundleVersion"] = version.split("-", 1)[0]
-        (destination / "Zuse.app/Contents/Info.plist").write_bytes(plistlib.dumps(info))
+        (destination / "Zuse Preview.app/Contents/Info.plist").write_bytes(plistlib.dumps(info))
         png = (ROOT / "dist/app-icon.png").read_bytes()
         if png[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack_from(">II", png, 16) != (1024, 1024):
             raise ValueError("The macOS app icon must be a 1024px PNG")
@@ -303,7 +303,7 @@ def assemble(destination, binaries, assets, system, arch, version, provenance, r
     copy_legal(resources / "legal")
     if macos:
         # Everything inside the app must be in place before it is sealed.
-        sign_macos(destination / "Zuse.app", notarize=notarize)
+        sign_macos(destination / "Zuse Preview.app", notarize=notarize)
     (destination / "docs").mkdir()
     shutil.copyfile(ROOT / "internal-docs/development.md", destination / "docs/development.md")
     readme = (ROOT / "internal-docs/packaging.md").read_text().replace("(development.md)", "(docs/development.md)")
@@ -497,7 +497,7 @@ def main():
         app_stage = Path(temporary) / name
         cli_stage = Path(temporary) / cli_name
         # On macOS, sign both payloads first so notarization runs once in
-        # parallel (and covers Zuse.app through the DMG when --dmg is set).
+        # parallel (and covers Zuse Preview.app through the DMG when --dmg is set).
         defer_notarize = system == "macos"
         assemble(app_stage, list(executables.values()), args.assets,
                  system, arch, version, provenance, reviewer=reviewer, notarize=not defer_notarize)
@@ -506,10 +506,10 @@ def main():
         pending_dmg = None
         if args.dmg:
             pending_dmg = Path(temporary) / dmg_target.name
-            create_macos_dmg(app_stage / "Zuse.app", pending_dmg)
-        if defer_notarize and notarize_macos_release(app_stage / "Zuse.app", cli_stage / "bin/zuse",
+            create_macos_dmg(app_stage / "Zuse Preview.app", pending_dmg)
+        if defer_notarize and notarize_macos_release(app_stage / "Zuse Preview.app", cli_stage / "bin/zuse",
                                                      dmg_path=pending_dmg):
-            # Stapling adds Zuse.app/Contents/CodeResources; refresh checksums.
+            # Stapling adds Zuse Preview.app/Contents/CodeResources; refresh checksums.
             write_manifest(app_stage, {"format": 1, "version": version, "platform": system,
                                        "arch": arch, "provenance": provenance})
         for base, target in ((name, archive), (cli_name, cli_archive)):
