@@ -470,6 +470,11 @@ async fn a_stop_ends_a_rerun_a_running_agent_has_not_taken_up() {
         prompt.contains("interrupted before it finished"),
         "{prompt}"
     );
+    // The person reads their own words, never what only the agent is told.
+    let shown = rig.transcript();
+    assert!(shown.contains(&format!("{SILENT:?}")), "{shown}");
+    assert!(!shown.contains("interrupted before it finished"), "{shown}");
+    assert!(!shown.contains("An earlier attempt"), "{shown}");
     rig.over().await;
 }
 
