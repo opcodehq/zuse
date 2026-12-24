@@ -2770,8 +2770,26 @@ impl AppState {
             z.config.home_device_id != device && !listed.iter().any(|one| one.id == z.id)
         });
         next.extend(listed);
-        next.sort_by(|a, b| a.config.name.cmp(&b.config.name));
+        self.order_interns(&mut next);
         self.apply_interns(next)
+    }
+
+    /// The order the Interns are listed in, whoever changed the list: those
+    /// on this account's own devices by name, then the cloud ones by the age
+    /// of their computers.
+    fn order_interns(&self, interns: &mut [zuse_protocol::interns::Intern]) {
+        let since: HashMap<&str, i64> = self
+            .cloud_intern_computers
+            .values()
+            .filter_map(|row| Some((row["workspaceId"].as_str()?, row["createdAt"].as_i64()?)))
+            .collect();
+        interns.sort_by_cached_key(|z| {
+            let cloud = self.cloud_intern_workspaces.get(&z.id).map(|workspace| {
+                let since = since.get(workspace.as_str()).copied();
+                (since.unwrap_or(i64::MAX), workspace.clone())
+            });
+            (cloud, z.config.name.clone(), z.id.clone())
+        });
     }
 
     /// The account's Intern computers, read with what each one published
@@ -2860,6 +2878,9 @@ impl AppState {
                 self.interns.push(placeholder);
             }
         }
+        let mut interns = std::mem::take(&mut self.interns);
+        self.order_interns(&mut interns);
+        self.interns = interns;
     }
 
     /// The one answer to "is this conversation an Intern's thread, and whose":
@@ -8528,6 +8549,67 @@ mod tests {
             HashMap::new(),
         );
         assert!(state.interns.is_empty() && state.cloud_intern_workspaces.is_empty());
+    }
+
+    /// The list keeps its order whoever reports: a change to a local Intern
+    /// sorted all of them by name until the cloud ones were read again
+    /// (2026-12-24), so a click could open another Intern.
+    #[test]
+    fn no_intern_moves_when_one_of_them_changes() {
+        use zuse_protocol::interns::{Intern, InternSnapshot};
+        let intern = |id: &str, name: &str, home: &str| -> Intern {
+            serde_json::from_value(serde_json::json!({"id": id, "revision": 1,
+                "config": {"name": name, "purpose": "", "homeDeviceId": home,
+                    "workerDeviceId": home, "repositories": [],
+                    "coordinatorModel": {"harness": "codex", "model": null},
+                    "maxConcurrentWorkers": 4, "maxFollowups": 3},
+                "status": "active", "coordinatorChatId": format!("zapper-{id}-0"),
+                "previousCoordinatorChats": [], "workers": [], "decisions": []}))
+            .unwrap()
+        };
+        // As the server lists them: the oldest computer first.
+        let cloud = [("seo", "seo agent"), ("open", "zz open"), ("ask", "zz ask")];
+        let computers: Vec<_> = (1..)
+            .zip(cloud)
+            .map(|(at, (id, _))| {
+                serde_json::json!({"internId": id, "launch": null,
+                    "workspace": {"workspaceId": format!("w-{id}"), "createdAt": at,
+                        "state": "ready", "desiredState": "ready",
+                        "computerPurpose": "intern", "internId": id}})
+            })
+            .collect();
+        let listed = serde_json::json!({ "internComputers": computers });
+        let published = || {
+            let snapshot = |id: &str, name: &str| -> InternSnapshot {
+                serde_json::from_value(serde_json::json!({
+                    "intern": intern(id, name, ""), "files": [], "events": []}))
+                .unwrap()
+            };
+            HashMap::from(cloud.map(|(id, name)| (format!("w-{id}"), vec![snapshot(id, name)])))
+        };
+        let mut local = vec![intern("b", "zz loc", "mac"), intern("a", "zz two", "mac")];
+        let order = |state: &AppState| -> Vec<String> {
+            let name = |z: &Intern| z.config.name.clone();
+            state.interns.iter().map(name).collect()
+        };
+        let expected = ["zz loc", "zz two", "seo agent", "zz open", "zz ask"];
+
+        // Whichever is read first.
+        for cloud_first in [false, true] {
+            let mut state = AppState::new();
+            if cloud_first {
+                state.apply_cloud_intern_computers(&listed, published());
+            }
+            state.apply_device_interns("mac", local.clone());
+            state.apply_cloud_intern_computers(&listed, published());
+            assert_eq!(order(&state), expected, "{cloud_first}");
+            // A turn ends on the local one, then the cloud is read again.
+            local[0].activity_revision += 1;
+            assert!(state.apply_device_interns("mac", local.clone()));
+            assert_eq!(order(&state), expected, "{cloud_first}");
+            state.apply_cloud_intern_computers(&listed, published());
+            assert_eq!(order(&state), expected, "{cloud_first}");
+        }
     }
 
     /// A cloud conversation carries the Intern it belongs to, so the Intern
