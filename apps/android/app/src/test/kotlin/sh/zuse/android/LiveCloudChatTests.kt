@@ -1,6 +1,7 @@
 package sh.zuse.android
 
 import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.security.*
@@ -158,6 +159,24 @@ class LiveCloudChatTests {
         open()
         assertEquals("page=first open=first", onScreen())
         repeat(3) { drop("page=first open=first") }
+    }
+
+    /** A field that is disabled, even for a moment, loses the keyboard. */
+    @Test
+    fun theTextFieldStaysUsableWhileTheConnectionDrops() {
+        open()
+        model.updateDraft("half a")
+        val field = CopyOnWriteArrayList<Boolean>()
+        val watching = Snapshot.registerGlobalWriteObserver { field += model.canType }
+        try {
+            repeat(3) { drop("page=first open=first") }
+        } finally {
+            watching.dispose()
+        }
+        assertTrue("watched nothing", field.isNotEmpty())
+        assertFalse("the field was disabled", field.contains(false))
+        model.updateDraft("half a word")
+        assertEquals("half a word", model.draft)
     }
 
     /** A conversation added to the chat is a page of that same chat, after a reconnect too. */

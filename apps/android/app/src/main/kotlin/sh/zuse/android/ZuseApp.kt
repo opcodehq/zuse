@@ -8,7 +8,6 @@ package sh.zuse.android
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -32,7 +31,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.delay
@@ -1222,16 +1220,10 @@ private const val TRANSCRIPT_PAGE = 4_000
 private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    var follow by remember(session.id) { mutableStateOf(true) }
+    val following = rememberChatFollowing(list, workspace.sends)
+    val follow = following.active
     /** The first message shown once the reader has scrolled back or asked for more. */
     var oldest by remember(session.id) { mutableStateOf<String?>(null) }
-    val atLatest by remember {
-        derivedStateOf {
-            list.firstVisibleItemIndex == 0 &&
-                list.firstVisibleItemScrollOffset <= with(density) { 60.dp.roundToPx() }
-        }
-    }
     val start by remember {
         derivedStateOf {
             val all = workspace.shownMessages
@@ -1261,17 +1253,9 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
             workspace.loadOlder()
         }
     }
-    val dragging by list.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(dragging, atLatest) {
-        if (dragging) {
-            follow = atLatest
-            // What the reader is looking at stays shown as more arrives below.
-            if (oldest == null) oldest = workspace.shownMessages.getOrNull(start)?.id
-        }
-    }
-    // A fling that comes to rest at the end follows the chat again.
-    LaunchedEffect(list.isScrollInProgress, atLatest) {
-        if (!list.isScrollInProgress && atLatest) follow = true
+    // What the reader is looking at stays shown as more arrives below.
+    LaunchedEffect(follow) {
+        if (!follow && oldest == null) oldest = workspace.shownMessages.getOrNull(start)?.id
     }
     // Near the top, the next page comes in above.
     val nearTop by remember {
@@ -1280,19 +1264,11 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
             list.layoutInfo.totalItemsCount > 0 && last >= list.layoutInfo.totalItemsCount - 3
         }
     }
-    LaunchedEffect(nearTop, follow, start, workspace.paging) {
-        if (nearTop && !follow && hasEarlier && !workspace.paging) {
+    LaunchedEffect(nearTop, follow, following.atLatest, start, workspace.paging) {
+        if (nearTop && !follow && !following.atLatest && hasEarlier && !workspace.paging) {
             delay(150)
             showEarlier()
         }
-    }
-    LaunchedEffect(
-        workspace.messages.size,
-        workspace.messages.lastOrNull(),
-        workspace.pending.size,
-    ) {
-        withFrameNanos {}
-        if (follow && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(0)
     }
     val surface = MaterialTheme.colorScheme.surface
     Column(Modifier.fillMaxSize()) {
@@ -1540,16 +1516,13 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                 )
                 // Only once the reader has scrolled away from the latest message.
                 androidx.compose.animation.AnimatedVisibility(
-                    !follow && !atLatest && entries.isNotEmpty(),
+                    !follow && !following.atLatest && entries.isNotEmpty(),
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
                     enter = fadeIn() + scaleIn(initialScale = .85f),
                     exit = fadeOut() + scaleOut(targetScale = .85f),
                 ) {
                     Surface(
-                        onClick = {
-                            follow = true
-                            scope.launch { list.animateScrollToItem(0) }
-                        },
+                        onClick = { scope.launch { following.toLatest() } },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shadowElevation = 4.dp,
