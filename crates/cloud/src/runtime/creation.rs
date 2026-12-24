@@ -1,6 +1,7 @@
 //! Authenticated initial creation. Existing identities, billing rows and ciphertext remain authoritative.
 use super::task_commands::agents;
 use super::*;
+use crate::inference::LaunchCredits;
 use crate::{access::Access, store::Workspace};
 use zuse_protocol::cloud::CloudRuntimeMode;
 
@@ -842,22 +843,28 @@ impl RuntimeControl {
                 "cloud_task_command_admission_unavailable",
             ));
         }
-        let inference_catalog =
-            if server_admitted && build["settings"]["rustManagedInferenceVersion"] == 1 {
-                match self.inference.get() {
-                    Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
-                    None => None,
-                }
-            } else {
-                None
-            };
+        let LaunchCredits {
+            catalog: inference_catalog,
+            unread: credits_unread,
+        } = if server_admitted && build["settings"]["rustManagedInferenceVersion"] == 1 {
+            match self.inference.get() {
+                Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
+                None => Default::default(),
+            }
+        } else {
+            Default::default()
+        };
         if credits
             && inference_catalog
                 .as_ref()
                 .and_then(|catalog| catalog.resolve_model(&body.model))
                 .is_none()
         {
-            return Err(ApiError::forbidden("managed_inference_not_enabled"));
+            return Err(if credits_unread {
+                ApiError::unavailable(zuse_protocol::thread_launch::UNREAD)
+            } else {
+                ApiError::forbidden("managed_inference_not_enabled")
+            });
         }
         if access.membership.is_some() && build["settings"]["rustOrganizationExecutionVersion"] != 1
         {

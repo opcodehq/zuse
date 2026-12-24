@@ -1235,6 +1235,12 @@ mod tests {
                     Json(json!({"error": "launch_agent_not_connected"})),
                 );
             }
+            if body["request"]["action"]["requestId"] == "unread" {
+                return (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "thread_models_unread"})),
+                );
+            }
             let answer = Json(match body["request"]["action"]["type"].as_str() {
                 Some("create-thread") => {
                     json!({"workspace":{"workspaceId":"child"},"initialSessionId":"child-chat"})
@@ -1297,6 +1303,11 @@ mod tests {
             assert_eq!(
                 start("refused").unwrap_err().to_string(),
                 "launch_agent_not_connected"
+            );
+            // Not a refusal: the engine keeps the thread and tries again.
+            assert_eq!(
+                start("unread").unwrap_err().to_string(),
+                zuse_protocol::thread_launch::UNREAD
             );
         })
         .await
@@ -1446,7 +1457,7 @@ impl zuse_engine::interns::RemoteThreads for OrchestrationThreads {
     fn usable_models(
         &self,
         coordinator: &str,
-    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>> {
+    ) -> Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
         let context = self.call(
             coordinator,
             None,

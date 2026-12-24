@@ -172,19 +172,17 @@ impl ConnectionControl {
         owner: &str,
         connection: &str,
         agent: &str,
-    ) -> Result<Vec<zuse_protocol::Model>, ApiError> {
+    ) -> Result<Option<Vec<zuse_protocol::Model>>, ApiError> {
         // Claude's maintained full IDs are also accepted by older CLI versions.
         if agent == "claude" {
-            return Ok(zuse_providers::claude::catalog::static_models());
+            return Ok(Some(zuse_providers::claude::catalog::static_models()));
         }
         // Antigravity's list is what agy advertises on the account's own
         // computer; the server never uses its sign-in (see `advertised`).
-        // Before the first report the curated base list applies.
+        // Before the first report (`None`) the curated base list applies.
         if agent == "antigravity" {
             self.allowed(owner)?;
-            return super::advertised::read(&self.pool, owner, connection, agent)
-                .await?
-                .ok_or_else(failed);
+            return super::advertised::read(&self.pool, owner, connection, agent).await;
         }
         let driver = Arc::new(
             CommandDriver::new(
@@ -231,6 +229,6 @@ impl ConnectionControl {
         if self.delivery_binding(owner, connection, agent).await?.1 != epoch {
             return Err(failed());
         }
-        Ok(models)
+        Ok(Some(models))
     }
 }

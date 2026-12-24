@@ -216,6 +216,7 @@ impl crate::store::Store {
             return Ok(LaunchCatalogs {
                 offers: offers::build(sources, connections, &Default::default(), false),
                 catalogs,
+                unread: vec![],
             });
         }
         let records:Vec<(String,Value)>=sqlx::query_as("SELECT provider,runtime_manifest FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY created_at DESC,release_id DESC").fetch_all(&self.pool).await?;
@@ -226,8 +227,13 @@ impl crate::store::Store {
                     .launch_catalog(&mut *self.pool.acquire().await?, owner)
                     .await?
             }
-            _ => None,
+            _ => Default::default(),
         };
+        let mut unread = Vec::new();
+        if credits.unread {
+            unread.push(zuse_protocol::HarnessId::Zuse);
+        }
+        let credits = credits.catalog;
         for (provider, record) in records {
             let release: ManagedBaseRelease = serde_json::from_value(record)
                 .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
@@ -363,7 +369,23 @@ impl crate::store::Store {
             .await;
             for (connection, answer) in selected.into_iter().zip(answers) {
                 let agent = connection.agent.as_str();
-                if let Ok(Ok(models)) = answer {
+                if !matches!(answer, Ok(Ok(_))) {
+                    unread.push(match connection.agent {
+                        zuse_protocol::cloud_computers::AgentId::Claude => {
+                            zuse_protocol::HarnessId::ClaudeCode
+                        }
+                        zuse_protocol::cloud_computers::AgentId::Codex => {
+                            zuse_protocol::HarnessId::Codex
+                        }
+                        zuse_protocol::cloud_computers::AgentId::Grok => {
+                            zuse_protocol::HarnessId::Grok
+                        }
+                        zuse_protocol::cloud_computers::AgentId::Antigravity => {
+                            zuse_protocol::HarnessId::Antigravity
+                        }
+                    });
+                }
+                if let Ok(Ok(Some(models))) = answer {
                     live.insert(agent, models.clone());
                     for catalog in catalogs.values_mut() {
                         for provider in &mut catalog.providers {
@@ -389,6 +411,7 @@ impl crate::store::Store {
         Ok(LaunchCatalogs {
             offers: offers::build(sources, connections, &live, native),
             catalogs,
+            unread,
         })
     }
 }
@@ -397,6 +420,9 @@ pub(crate) struct LaunchCatalogs {
     pub offers: std::collections::BTreeMap<String, zuse_protocol::cloud_launch::Offers>,
     pub catalogs:
         std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
+    /// Agents whose current list could not be read, by who pays (`Zuse` for
+    /// credits): a model of theirs that is missing above may still be offered.
+    pub unread: Vec<zuse_protocol::HarnessId>,
 }
 impl ManagedBaseRelease {
     pub async fn register_url(&self, url: &str, now: i64) -> Result<(), ApiError> {

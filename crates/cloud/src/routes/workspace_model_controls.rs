@@ -452,6 +452,7 @@ mod tests {
             .launch_catalog(&mut *pool.acquire().await.unwrap(), "organization:team")
             .await
             .unwrap()
+            .catalog
             .unwrap();
         assert_eq!(
             running

@@ -107,7 +107,7 @@ pub trait RemoteThreads: Send + Sync {
     fn usable_models(
         &self,
         coordinator: &str,
-    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>>;
+    ) -> Result<Option<zuse_protocol::thread_launch::ThreadModels>>;
     /// Send a follow-up. The thread continues on the agent it started with.
     fn message(&self, thread: &CloudThread, request: &str, text: &str) -> Result<()>;
     fn stop(&self, thread: &CloudThread, request: &str) -> Result<()>;
@@ -135,13 +135,19 @@ fn start_error(
     reasoning: Option<zuse_protocol::ReasoningLevel>,
     error: anyhow::Error,
 ) -> anyhow::Error {
+    if error.to_string() == zuse_protocol::thread_launch::UNREAD {
+        return anyhow::anyhow!(
+            "The thread has not started yet: what {} offers could not be read just now. It is tried again by itself.",
+            model.harness
+        );
+    }
     let Some(refusal) = zuse_protocol::thread_launch::refused(&error.to_string()) else {
         return error;
     };
     match remote.usable_models(coordinator) {
         Ok(Some(usable)) => ThreadRefused(format!(
             "{} ({error})",
-            zuse_protocol::thread_launch::explain(&refusal, model, reasoning, &usable)
+            zuse_protocol::thread_launch::explain(&refusal, model, reasoning, &usable.catalog)
         ))
         .into(),
         _ => ThreadRefused(format!(
@@ -690,7 +696,7 @@ mod tests {
         fn usable_models(
             &self,
             _: &str,
-        ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>> {
+        ) -> Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
             Ok(Some(serde_json::from_value(
                 serde_json::json!({"providers": [
                 {"id": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5-5",

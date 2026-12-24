@@ -3,7 +3,9 @@
 use super::*;
 use crate::access::Access;
 use zuse_protocol::{
-    ChatConfig, SandboxLevel, cloud::CloudWorkspaceCreateRequest, cloud_catalog::CloudAgentCatalog,
+    ChatConfig, HarnessId, SandboxLevel,
+    cloud::CloudWorkspaceCreateRequest,
+    thread_launch::{ThreadModels, UNREAD, Undecided},
 };
 
 pub(super) struct SourceFence<'a> {
@@ -27,20 +29,29 @@ pub(crate) struct ThreadRequest<'a> {
     pub branch: Option<String>,
     pub intern_thread: Option<&'a zuse_protocol::cloud_orchestration::InternThread>,
     /// The Intern's choice. Software from before 2026-12-24 sends none and
-    /// the thread runs on the coordinator's own model; once no computer runs
-    /// it, a thread without a named model can be refused here instead.
+    /// the thread runs on what the coordinator itself runs on, unchecked
+    /// against any list: its own turns run on it now. Once no computer runs
+    /// that software, a thread without a named model can be refused instead.
     pub model: Option<&'a zuse_protocol::interns::InternModel>,
     pub reasoning: Option<zuse_protocol::ReasoningLevel>,
 }
 
+impl ThreadRequest<'_> {
+    /// Whether the Intern chose anything, so the lists decide.
+    pub fn chooses(&self) -> bool {
+        self.model.is_some() || self.reasoning.is_some()
+    }
+}
+
 /// What the thread launches on: the Intern's choice with the coordinator's
 /// own values for what it left out, or the refusal
-/// ([`zuse_protocol::thread_launch::choose`]).
+/// ([`zuse_protocol::thread_launch::choose`]). `usable` is `None` for a
+/// request that chooses nothing.
 fn launch_config(
     policy: &task_commands::Policy,
     source: &ChatConfig,
     request: &ThreadRequest<'_>,
-    usable: &CloudAgentCatalog,
+    usable: Option<&ThreadModels>,
 ) -> Result<ChatConfig, ApiError> {
     let mut own = source.clone();
     if own.model.is_none() && policy.catalog.id == own.harness {
@@ -51,8 +62,15 @@ fn launch_config(
             "cloud_orchestration_source_config_missing",
         ));
     }
-    zuse_protocol::thread_launch::choose(request.model, request.reasoning, &own, usable)
-        .map_err(|refusal| ApiError::conflict(refusal.code()))
+    let Some(usable) = usable else {
+        return Ok(own);
+    };
+    zuse_protocol::thread_launch::choose(request.model, request.reasoning, &own, usable).map_err(
+        |undecided| match undecided {
+            Undecided::Refused(refusal) => ApiError::conflict(refusal.code()),
+            Undecided::Unread => ApiError::unavailable(UNREAD),
+        },
+    )
 }
 
 fn thread_idempotency(row: &Value, request_id: &str) -> Result<String, ApiError> {
@@ -301,17 +319,33 @@ impl RuntimeControl {
         &self,
         row: &Value,
         launch: &crate::managed_bases::LaunchCatalogs,
-    ) -> Result<CloudAgentCatalog, ApiError> {
+    ) -> Result<ThreadModels, ApiError> {
         let mut tx = self.pool.begin().await?;
         let (policy, _) = self.task_policy_tx(&mut tx, row).await?;
         tx.commit().await?;
         let provider = required(row, "provider")?;
         let none = Default::default();
-        Ok(crate::managed_bases::offers::for_thread(
-            launch.offers.get(provider).unwrap_or(&none),
-            launch.catalogs.get(provider),
-            policy.catalogs.values().chain([&policy.catalog]),
-        ))
+        let offers = launch.offers.get(provider).unwrap_or(&none);
+        let mut unread = launch.unread.clone();
+        if offers.offers.is_empty() {
+            // No image to start from (one is being replaced): that says
+            // nothing about any agent.
+            unread = vec![
+                HarnessId::Zuse,
+                HarnessId::ClaudeCode,
+                HarnessId::Codex,
+                HarnessId::Grok,
+                HarnessId::Antigravity,
+            ];
+        }
+        Ok(ThreadModels {
+            catalog: crate::managed_bases::offers::for_thread(
+                offers,
+                launch.catalogs.get(provider),
+                policy.catalogs.values().chain([&policy.catalog]),
+            ),
+            unread,
+        })
     }
 
     /// Decide everything a thread launches on, before any computer exists.
@@ -323,7 +357,7 @@ impl RuntimeControl {
         source: &ChatConfig,
         session: &str,
         request: &ThreadRequest<'_>,
-        usable: &CloudAgentCatalog,
+        usable: Option<&ThreadModels>,
     ) -> Result<CloudWorkspaceCreateRequest, ApiError> {
         if request.prompt.trim().is_empty() || request.prompt.len() > 128 * 1024 {
             return Err(ApiError::bad_request("cloud_orchestration_create_invalid"));
@@ -361,7 +395,7 @@ impl RuntimeControl {
         session: &str,
         credential: &str,
         request: &ThreadRequest<'_>,
-        usable: &CloudAgentCatalog,
+        usable: Option<&ThreadModels>,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
         self.require_workspace_plan(&access.owner_id, now).await?;
@@ -446,7 +480,7 @@ mod tests {
                 .idempotency_key
         );
     }
-    fn usable() -> CloudAgentCatalog {
+    fn usable() -> ThreadModels {
         serde_json::from_value(json!({"providers":[
             {"id":"claude-code","name":"Claude","defaultModel":"claude-opus-5-5","models":[
                 {"id":"claude-opus-5-5","label":"Opus","reasoningLevels":["low","high"],"options":[
@@ -487,7 +521,7 @@ mod tests {
             &serde_json::from_value(sealed).unwrap(),
             &serde_json::from_value(source).unwrap(),
             &request,
-            &usable(),
+            request.chooses().then(usable).as_ref(),
         )?;
         inherited_request(&row, &launch, "request", "Inspect code", None)
     }
@@ -562,12 +596,37 @@ mod tests {
             let error = launched(antigravity_computer(), on_claude(), asks(Some(&choice)));
             assert_eq!(error.err().unwrap().code, code, "{harness} {name}");
         }
-        // The default is held to the same rule: a retired model of the
-        // coordinator starts no computer.
-        let mut retired = on_claude();
-        retired["model"] = json!("claude-opus-4");
-        let error = launched(antigravity_computer(), retired, asks(None));
-        assert_eq!(error.err().unwrap().code, "launch_model_unavailable");
+    }
+    /// Computers on released software name nothing. Their threads start on
+    /// what the coordinator runs on, as before the Intern could choose: no
+    /// list decides about them, whatever it holds or whether it could be read.
+    #[test]
+    fn a_thread_of_released_software_is_not_checked_against_a_list() {
+        assert!(!asks(None).chooses());
+        let mut unlisted = on_claude();
+        unlisted["model"] = json!("claude-opus-4");
+        let request = launched(antigravity_computer(), unlisted, asks(None)).unwrap();
+        assert_eq!(request.model, "claude-opus-4");
+        assert_eq!(request.reasoning, Some(zuse_protocol::ReasoningLevel::Low));
+        assert_eq!(request.model_options["contextWindow"], "1m");
+    }
+    /// A provider that is down must not cost the Intern its thread: the
+    /// answer is one the computer tries again.
+    #[test]
+    fn a_choice_missing_from_a_list_that_could_not_be_read_is_tried_again() {
+        let (_, base, source) = fixtures();
+        let choice = model("antigravity", "gemini-5");
+        let mut lists = usable();
+        let decide = |lists: &ThreadModels| {
+            launch_config(&base, &source, &asks(Some(&choice)), Some(lists)).err()
+        };
+        assert_eq!(decide(&lists).unwrap().code, "launch_model_unavailable");
+        lists.unread = vec![HarnessId::Antigravity];
+        let error = decide(&lists).unwrap();
+        assert_eq!(
+            (error.status, error.code),
+            (axum::http::StatusCode::SERVICE_UNAVAILABLE, UNREAD)
+        );
     }
     struct Fixture {
         admin: PgPool,
@@ -739,7 +798,15 @@ mod tests {
                 let mut tx = pool.begin().await.unwrap();
                 let (policy, _) = control.task_policy_tx(&mut tx, row).await.unwrap();
                 let body = control
-                    .thread_launch_tx(&mut tx, row, &policy, source, "chat", &request, usable)
+                    .thread_launch_tx(
+                        &mut tx,
+                        row,
+                        &policy,
+                        source,
+                        "chat",
+                        &request,
+                        Some(usable),
+                    )
                     .await
                     .map_err(|error| error.code)
                     .unwrap();
