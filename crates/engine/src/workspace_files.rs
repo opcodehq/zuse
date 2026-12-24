@@ -2739,20 +2739,14 @@ fn path_to_wire(path: &Path) -> Result<String, WorkspaceFilesError> {
         .map(|components| components.join("/"))
 }
 
+/// Which entries a folder has, in order. An edit to one of them moves no page, and a
+/// folder an agent is writing in would otherwise never get past its first.
 fn directory_fingerprint(entries: &[WorkspaceEntry]) -> String {
     let mut hasher = Sha256::new();
     for entry in entries {
         hasher.update(entry.path.as_bytes());
         hasher.update([0]);
         hasher.update([entry_group(entry.kind)]);
-        hasher.update(entry.size.unwrap_or_default().to_le_bytes());
-        hasher.update(
-            entry
-                .modified_at
-                .map(|time| time.timestamp_nanos_opt().unwrap_or_default())
-                .unwrap_or_default()
-                .to_le_bytes(),
-        );
     }
     hex(&hasher.finalize())
 }
@@ -2806,6 +2800,23 @@ mod tests {
 
     fn no_cancel() -> AtomicBool {
         AtomicBool::new(false)
+    }
+
+    #[test]
+    fn a_folder_lists_its_next_page_while_its_files_are_edited() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..=DIRECTORY_PAGE_SIZE {
+            std::fs::write(root.path().join(format!("f{n:03}")), "").unwrap();
+        }
+        let directory = WorkspaceRelativePath::directory("").unwrap();
+        let list = |cursor: Option<&str>| {
+            list_directory_blocking(root.path(), &directory, false, cursor, &no_cancel())
+        };
+        let cursor = list(None).unwrap().next_cursor.unwrap();
+        std::fs::write(root.path().join("f000"), "edited").unwrap();
+        assert_eq!(list(Some(&cursor)).unwrap().entries.len(), 1);
+        std::fs::write(root.path().join("a-new-file"), "").unwrap();
+        assert!(list(Some(&cursor)).is_err());
     }
 
     #[test]
