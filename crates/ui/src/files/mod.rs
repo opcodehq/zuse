@@ -1149,6 +1149,9 @@ impl FilesSurface {
         let generation = self.tree.generation();
         let shown = self.shown_entries(&directory);
         let shown = if cursor.is_none() { shown } else { 0 };
+        // A folder that keeps changing never settles for a page of its own, so the
+        // reload brings the page that was asked for.
+        let wanted = usize::from(cursor.is_none() && self.tree.wants_more(&directory));
         // A reload keeps its rows on screen, so it can retry quietly: the folder may be
         // changing between two pages, or be gone until its parent's listing says so.
         let reloading =
@@ -1179,7 +1182,7 @@ impl FilesSurface {
         let client = WorkspaceFilesClient::new(engine, request_context);
         let task = cx.spawn(async move |this, cx| {
             let mut result = client
-                .list_directory_snapshot(request.clone(), shown, None)
+                .list_directory_snapshot(request.clone(), shown + wanted, None)
                 .await;
             for wait in retries {
                 if !result
@@ -1192,7 +1195,7 @@ impl FilesSurface {
                     .timer(Duration::from_millis(*wait))
                     .await;
                 result = client
-                    .list_directory_snapshot(request.clone(), shown, None)
+                    .list_directory_snapshot(request.clone(), shown + wanted, None)
                     .await;
             }
             let _ = this.update(cx, |surface, cx| {
@@ -1206,6 +1209,9 @@ impl FilesSurface {
                         surface.mutation_capabilities = page.mutation_capabilities;
                         surface.error = None;
                         if cursor.is_none() {
+                            if wanted > 0 && page.entries.len() > shown {
+                                surface.tree.more_listed(&directory);
+                            }
                             surface.tree.apply_page(page, generation);
                         } else {
                             surface.tree.append_page(page, generation);

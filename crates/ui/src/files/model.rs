@@ -277,6 +277,18 @@ impl FileTreeModel {
         }
     }
 
+    /// Whether a page asked for earlier is still to come.
+    pub fn wants_more(&self, directory: &str) -> bool {
+        (self.nodes.get(directory)).is_some_and(|node| node.more_wanted)
+    }
+
+    /// The listing on the way brings the page that was asked for.
+    pub fn more_listed(&mut self, directory: &str) {
+        if let Some(node) = self.nodes.get_mut(directory) {
+            node.more_wanted = false;
+        }
+    }
+
     /// The cursor of a page that was asked for while the folder could not load it.
     pub fn take_wanted_page(&mut self, directory: &str) -> Option<String> {
         let node = self.nodes.get_mut(directory)?;
