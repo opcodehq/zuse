@@ -23,14 +23,16 @@ impl FilesSurface {
         self.watch_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 // Each attempt takes the current connection: a replaced one never recovers.
-                let Ok(client) = this.update(cx, |surface, cx| {
-                    let engine = surface.state.read(cx).engine().cloned()?;
-                    Some(WorkspaceFilesClient::new(engine, context.clone()))
-                }) else {
+                let Ok(engine) =
+                    this.update(cx, |surface, cx| surface.state.read(cx).engine().cloned())
+                else {
                     return;
                 };
-                let subscription = match client {
-                    Some(client) => client.watch().await.map_err(|error| error.to_string()),
+                let subscription = match engine.clone() {
+                    Some(engine) => WorkspaceFilesClient::new(engine, context.clone())
+                        .watch()
+                        .await
+                        .map_err(|error| error.to_string()),
                     None => Err("Workspace service is still starting.".into()),
                 };
                 let reason = match subscription {
@@ -51,7 +53,21 @@ impl FilesSurface {
                 else {
                     return;
                 };
-                cx.background_executor().timer(wait).await;
+                let executor = cx.background_executor().clone();
+                let reconnected = match engine {
+                    Some(engine) => engine.wait_to_reopen(wait, &executor).await,
+                    None => {
+                        executor.timer(wait).await;
+                        false
+                    }
+                };
+                if reconnected
+                    && this
+                        .update(cx, |surface, _| surface.watch_health.reconnected())
+                        .is_err()
+                {
+                    return;
+                }
             }
         }));
     }
@@ -233,7 +249,9 @@ pub(super) fn sequence_needs_resync(previous: Option<u64>, next: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::entry;
     use super::*;
+    use crate::state::watch_retry_tests::{RemoteComputer, pump, runtime};
     use gpui::TestAppContext;
     use serde_json::json;
 
@@ -262,6 +280,126 @@ mod tests {
         assert_eq!(notice(cx), Some("Thread not found.".into()));
         files.update(cx, |files, cx| files.receive_watch_frame(frame, cx));
         assert_eq!(notice(cx), None);
+    }
+
+    #[gpui::test]
+    fn updates_resume_as_soon_as_a_long_lost_computer_returns(cx: &mut TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (files, cx) = super::super::test_support::setup(cx);
+        let (mut computer, engine) = RemoteComputer::new();
+        let state = files.read_with(cx, |files, _| files.state().clone());
+        state.update(cx, |state, cx| state.attach_engine(engine, cx));
+        files.update(cx, |files, cx| files.ensure_watch(cx));
+        pump(&runtime, cx);
+        let frame = json!({ "sequence": 0, "resyncRequired": true, "changes": [] });
+        let notice = |cx: &mut gpui::VisualTestContext| {
+            pump(&runtime, cx);
+            files.read_with(cx, |files, _| files.watch_health.notice())
+        };
+        let watches = |computer: &mut RemoteComputer| {
+            computer.requests(zuse_rpc::methods::WATCH_WORKSPACE_FILES)
+        };
+        let first = watches(&mut computer)[0];
+        computer.rpc.item(first, frame.clone());
+        assert_eq!(notice(cx), None);
+
+        computer.lose();
+        computer.rpc.end(first);
+        for _ in 0..70 {
+            pump(&runtime, cx);
+            for id in watches(&mut computer) {
+                computer.rpc.reply(zuse_rpc::ServerFrame {
+                    id,
+                    err: Some("reconnecting".into()),
+                    ..Default::default()
+                });
+            }
+            pump(&runtime, cx);
+            cx.executor().advance_clock(Duration::from_millis(500));
+        }
+        assert!(notice(cx).is_some_and(|notice| notice.contains("reconnecting")));
+        for id in watches(&mut computer) {
+            computer.rpc.end(id);
+        }
+        pump(&runtime, cx);
+
+        // No time passes between its return and the new stream.
+        computer.restore();
+        pump(&runtime, cx);
+        let resumed = watches(&mut computer);
+        assert_eq!(resumed.len(), 1);
+        computer.rpc.item(resumed[0], frame);
+        assert_eq!(notice(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_reveal_during_a_reload_leaves_the_folder_loadable(cx: &mut TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (files, cx) = super::super::test_support::setup(cx);
+        let (mut computer, engine) = RemoteComputer::new();
+        let state = files.read_with(cx, |files, _| files.state().clone());
+        state.update(cx, |state, cx| state.attach_engine(engine, cx));
+        pump(&runtime, cx);
+        let listings = |computer: &mut RemoteComputer, cx: &mut gpui::VisualTestContext| {
+            pump(&runtime, cx);
+            computer.requests(zuse_rpc::methods::LIST_WORKSPACE_DIRECTORY)
+        };
+        let answer = |computer: &RemoteComputer, id: u64, names: &[&str]| {
+            let entries = names
+                .iter()
+                .map(|name| entry(name, zuse_protocol::WorkspaceEntryKind::File))
+                .collect::<Vec<_>>();
+            computer.rpc.reply(zuse_rpc::ServerFrame {
+                id,
+                ok: Some(json!({
+                    "directory": "", "entries": entries, "nextCursor": null,
+                    "truncated": false, "checkoutId": "checkout",
+                })),
+                ..Default::default()
+            });
+        };
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            pump(&runtime, cx);
+            files.read_with(cx, |files, _| files.tree.node("").unwrap().children.clone())
+        };
+        let changed = |cx: &mut gpui::VisualTestContext, sequence: u64| {
+            files.update(cx, |files, cx| {
+                files.watch_sequence = Some(sequence - 1);
+                files.apply_workspace_changes(
+                    serde_json::from_value(json!({
+                        "sequence": sequence, "resyncRequired": false,
+                        "changes": [{ "kind": "modified", "path": "a.txt" }],
+                    }))
+                    .unwrap(),
+                    cx,
+                );
+            });
+        };
+        // Whatever attaching asked for settles first.
+        for id in listings(&mut computer, cx) {
+            answer(&computer, id, &["a.txt"]);
+        }
+        assert_eq!(rows(cx), ["a.txt"]);
+
+        changed(cx, 1);
+        let reload = listings(&mut computer, cx)[0];
+        files.update(cx, |files, cx| files.reveal_file("b.txt".into(), cx));
+        let reveal = listings(&mut computer, cx)[0];
+        answer(&computer, reveal, &["a.txt", "b.txt"]);
+        assert_eq!(rows(cx), ["a.txt", "b.txt"]);
+        // The overtaken listing predates the file the reveal shows.
+        answer(&computer, reload, &["a.txt"]);
+        assert_eq!(rows(cx), ["a.txt", "b.txt"]);
+
+        for (sequence, names) in [(2, ["a.txt", "c.txt"]), (3, ["a.txt", "d.txt"])] {
+            changed(cx, sequence);
+            let reload = listings(&mut computer, cx);
+            assert_eq!(reload.len(), 1);
+            answer(&computer, reload[0], &names);
+            assert_eq!(rows(cx), names);
+        }
     }
 
     #[gpui::test]

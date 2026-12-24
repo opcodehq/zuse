@@ -8,7 +8,8 @@ use gpui::SharedString;
 /// one of those stays invisible too.
 pub(super) const NOTICE_AFTER: Duration = Duration::from_secs(10);
 const FIRST_RETRY: Duration = Duration::from_millis(250);
-const LAST_RETRY: Duration = Duration::from_secs(30);
+/// Well under [`NOTICE_AFTER`], so waiting for the next attempt never shows the notice.
+const LAST_RETRY: Duration = Duration::from_secs(5);
 /// A stream that ends sooner than this never settled, so the backoff continues.
 const SETTLED: Duration = Duration::from_secs(10);
 
@@ -31,11 +32,24 @@ impl StreamHealth {
         {
             self.attempts = 0;
         }
-        self.down_since.get_or_insert(now);
-        self.reason = reason;
+        self.missing(reason, now);
         let wait = FIRST_RETRY.saturating_mul(1 << self.attempts.min(16));
         self.attempts += 1;
         wait.min(LAST_RETRY)
+    }
+
+    /// Nothing usable is arriving, whether or not the stream is open. Returns
+    /// whether a visible notice changed.
+    pub(super) fn missing(&mut self, reason: SharedString, now: Instant) -> bool {
+        self.down_since.get_or_insert(now);
+        let changed = self.shown && self.reason != reason;
+        self.reason = reason;
+        changed
+    }
+
+    /// The lost connection is back, so earlier failures say nothing about the next attempt.
+    pub(super) fn reconnected(&mut self) {
+        self.attempts = 0;
     }
 
     /// A frame arrived. Returns whether a visible notice went away.
@@ -107,13 +121,10 @@ mod tests {
     fn attempts_back_off_until_a_stream_settles() {
         let start = Instant::now();
         let mut health = StreamHealth::default();
-        let waits: Vec<_> = (0..9)
+        let waits: Vec<_> = (0..7)
             .map(|_| health.failed("ended".into(), start).as_millis())
             .collect();
-        assert_eq!(
-            waits,
-            [250, 500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]
-        );
+        assert_eq!(waits, [250, 500, 1000, 2000, 4000, 5000, 5000]);
         // One frame followed by another end is still the same trouble.
         health.received(start);
         assert_eq!(health.failed("ended".into(), start + SECOND), LAST_RETRY);

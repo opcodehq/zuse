@@ -104,7 +104,8 @@ impl ChatSurface {
                                 include_ignored: true,
                                 cursor: None,
                             },
-                            &[intent.entry.path.clone()],
+                            0,
+                            Some(&intent.entry.path),
                         )
                         .await
                         .map_err(|e| e.to_string())?;

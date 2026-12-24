@@ -8,8 +8,8 @@ use zuse_protocol::{
     ListWorkspaceDirectoryRequest, ReadWorkspaceFileRequest, SearchWorkspaceContentRequest,
     SearchWorkspaceFilesRequest, WarmWorkspaceSearchRequest, WarmWorkspaceSearchResult,
     WatchWorkspaceFilesRequest, WorkspaceContentSearchResult, WorkspaceDirectoryPage,
-    WorkspaceFileSearchMatch, WorkspaceFileText, WorkspaceTarget, WriteWorkspaceFileOutcome,
-    WriteWorkspaceFileRequest,
+    WorkspaceEntry, WorkspaceFileSearchMatch, WorkspaceFileText, WorkspaceTarget,
+    WriteWorkspaceFileOutcome, WriteWorkspaceFileRequest,
 };
 use zuse_rpc::{RpcError, methods};
 
@@ -172,45 +172,39 @@ impl WorkspaceFilesClient {
         self.call(methods::LIST_WORKSPACE_DIRECTORY, &request).await
     }
 
-    /// Refresh through the cached children before publishing the new listing.
-    /// Usually this reads only the pages already visited. If a cached child is
-    /// missing, reach the end before treating it as deleted.
+    /// List from the start until `shown` entries and `required` are in the page, so a
+    /// refresh keeps as many rows as the last listing had. Counting rather than looking
+    /// for the old paths matters: a deleted one would be looked for to the very end.
     pub(crate) async fn list_directory_snapshot(
         &self,
         mut request: ListWorkspaceDirectoryRequest,
-        cached_paths: &[String],
+        shown: usize,
+        required: Option<&str>,
     ) -> Result<WorkspaceDirectoryPage, FilesClientError> {
+        let has_required = |entries: &[WorkspaceEntry]| {
+            required.is_none_or(|path| entries.iter().any(|entry| entry.path == path))
+        };
         let mut page = self.list_directory(request.clone()).await?;
-        if !cached_paths.is_empty() {
-            let mut remaining = cached_paths
-                .iter()
-                .map(String::as_str)
-                .collect::<std::collections::HashSet<_>>();
-            for entry in &page.entries {
-                remaining.remove(entry.path.as_str());
+        let mut found = has_required(&page.entries);
+        let mut cursors = std::collections::HashSet::new();
+        while !found || page.entries.len() < shown {
+            let Some(cursor) = page.next_cursor.take() else {
+                break;
+            };
+            if !cursors.insert(cursor.clone()) {
+                return Err(FilesClientError::Decode("Repeated directory cursor".into()));
             }
-            let mut cursors = std::collections::HashSet::new();
-            while !remaining.is_empty() {
-                let Some(cursor) = page.next_cursor.take() else {
-                    break;
-                };
-                if !cursors.insert(cursor.clone()) {
-                    return Err(FilesClientError::Decode("Repeated directory cursor".into()));
-                }
-                request.cursor = Some(cursor);
-                let next = self.list_directory(request.clone()).await?;
-                if next.checkout_id != page.checkout_id {
-                    return Err(FilesClientError::Decode(
-                        "Workspace changed between directory pages".into(),
-                    ));
-                }
-                for entry in &next.entries {
-                    remaining.remove(entry.path.as_str());
-                }
-                page.entries.extend(next.entries);
-                page.next_cursor = next.next_cursor;
-                page.truncated = next.truncated;
+            request.cursor = Some(cursor);
+            let next = self.list_directory(request.clone()).await?;
+            if next.checkout_id != page.checkout_id {
+                return Err(FilesClientError::Decode(
+                    "Workspace changed between directory pages".into(),
+                ));
             }
+            found = found || has_required(&next.entries);
+            page.entries.extend(next.entries);
+            page.next_cursor = next.next_cursor;
+            page.truncated = next.truncated;
         }
         Ok(page)
     }
@@ -734,6 +728,65 @@ mod tests {
             space_id: None,
             checkout_path: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_reads_only_as_many_pages_as_were_shown() {
+        let page = |names: &[&str], cursor: Option<&str>| {
+            let entries = names
+                .iter()
+                .map(|name| {
+                    super::super::test_support::entry(name, zuse_protocol::WorkspaceEntryKind::File)
+                })
+                .collect();
+            Ok(serde_json::to_value(WorkspaceDirectoryPage {
+                directory: "".into(),
+                checkout_id: None,
+                mutation_capabilities: None,
+                entries,
+                next_cursor: cursor.map(Into::into),
+                truncated: false,
+            })
+            .unwrap())
+        };
+        let list = async |shown: usize, required: Option<&str>| {
+            let pages = [
+                // "b" was on this page and has been deleted.
+                page(&["a", "c"], Some("2")),
+                page(&["d", "e"], Some("3")),
+                page(&["f"], None),
+            ];
+            let transport = Arc::new(DeterministicTransport {
+                scripted_responses: Mutex::new(pages.into()),
+                ..Default::default()
+            });
+            let client = WorkspaceFilesClient::with_transport(
+                transport.clone(),
+                FilesRequestContext {
+                    profile_id: None,
+                    target: target(),
+                    target_device_id: None,
+                    remote_host: false,
+                    cwd: "/workspace".into(),
+                    checkout_id: None,
+                },
+            );
+            let request = ListWorkspaceDirectoryRequest {
+                target: target(),
+                directory: "".into(),
+                include_ignored: false,
+                cursor: None,
+            };
+            let page = client
+                .list_directory_snapshot(request, shown, required)
+                .await
+                .unwrap();
+            let calls = transport.calls.lock().unwrap().len();
+            (calls, page.entries.len(), page.next_cursor)
+        };
+        assert_eq!(list(2, None).await, (1, 2, Some("2".into())));
+        assert_eq!(list(4, None).await, (2, 4, Some("3".into())));
+        assert_eq!(list(2, Some("f")).await, (3, 5, None));
     }
 
     #[tokio::test]

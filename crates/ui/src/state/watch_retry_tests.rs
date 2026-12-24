@@ -45,7 +45,7 @@ impl ScriptedRpc {
             .unwrap();
     }
 
-    fn item(&self, id: u64, item: Value) {
+    pub(crate) fn item(&self, id: u64, item: Value) {
         self.reply(ServerFrame {
             id,
             item: Some(item),
@@ -53,7 +53,7 @@ impl ScriptedRpc {
         });
     }
 
-    fn end(&self, id: u64) {
+    pub(crate) fn end(&self, id: u64) {
         self.reply(ServerFrame {
             id,
             done: true,
@@ -141,6 +141,48 @@ fn remote() -> (
         connection_revision: 1,
     };
     (rpc, handle, remote, status)
+}
+
+/// A remote computer whose link a test drops and restores.
+pub(crate) struct RemoteComputer {
+    pub(crate) rpc: ScriptedRpc,
+    handle: EngineHandle,
+    backend: Arc<Remote>,
+    status: watch::Sender<Status>,
+}
+
+impl RemoteComputer {
+    pub(crate) fn new() -> (Self, EngineHandle) {
+        let (rpc, handle, backend, status) = remote();
+        let computer = Self {
+            rpc,
+            handle: handle.clone(),
+            backend,
+            status,
+        };
+        (computer, handle)
+    }
+
+    pub(crate) fn lose(&self) {
+        self.status.send_replace(Status::Reconnecting);
+    }
+
+    /// The same engine, on a new connection.
+    pub(crate) fn restore(&self) -> EngineHandle {
+        self.backend.revision.fetch_add(1, Ordering::SeqCst);
+        self.status.send_replace(Status::Ready);
+        self.handle.current_connection()
+    }
+
+    /// Ids of the `method` requests made since the last call.
+    pub(crate) fn requests(&mut self, method: &str) -> Vec<u64> {
+        self.rpc
+            .requests()
+            .into_iter()
+            .filter(|request| request.method.as_deref() == Some(method))
+            .map(|request| request.id)
+            .collect()
+    }
 }
 
 fn chat(title: &str) -> Chat {

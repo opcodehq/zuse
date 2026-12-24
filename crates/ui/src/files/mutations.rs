@@ -249,7 +249,6 @@ impl FilesSurface {
         // applying the semantic transition, reconcile rather than destroying state.
         drop(frames);
         self.loads.clear();
-        self.superseded_loads.clear();
         self.tree.invalidate_loads();
         self.tree_list_generation = self.tree.generation();
         self.refresh(cx);
@@ -283,7 +282,6 @@ impl FilesSurface {
             }
         }
         self.loads.clear();
-        self.superseded_loads.clear();
         self.tree.invalidate_loads();
         match change.kind {
             zuse_protocol::WorkspaceFileChangeKind::Renamed => {

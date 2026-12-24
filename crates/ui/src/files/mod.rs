@@ -3,7 +3,7 @@
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -357,10 +357,6 @@ pub struct FilesSurface {
     line_navigation_generation: u64,
     editor_context_menu: crate::popover::Popup<EditorContextMenu>,
     loads: HashMap<(String, Option<String>), Task<()>>,
-    /// Directories whose in-flight listing a reveal overtook. That listing
-    /// was requested earlier and may predate the entry the reveal shows, so
-    /// its result is dropped instead of undoing the reveal.
-    superseded_loads: HashSet<String>,
     error: Option<SharedString>,
     started: bool,
     /// An editor tab waiting on a sleeping cloud computer.
@@ -756,7 +752,6 @@ impl FilesSurface {
             line_navigation_generation: 0,
             editor_context_menu: crate::popover::Popup::default(),
             loads: HashMap::new(),
-            superseded_loads: HashSet::new(),
             error: None,
             started: false,
             computer_wake: Default::default(),
@@ -1127,7 +1122,6 @@ impl FilesSurface {
             self.selected_editor_path = None;
             self.cancel_reveal();
             self.loads.clear();
-            self.superseded_loads.clear();
             self.error = None;
             self.sync_tree_list();
             self.started = false;
@@ -1153,14 +1147,8 @@ impl FilesSurface {
             return;
         };
         let generation = self.tree.generation();
-        let cached_paths = if cursor.is_none() {
-            self.tree
-                .node(&directory)
-                .map(|node| node.children.clone())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let shown = self.shown_entries(&directory);
+        let shown = if cursor.is_none() { shown } else { 0 };
         // A reload keeps its rows on screen, so it can retry quietly: the folder may be
         // changing between two pages, or be gone until its parent's listing says so.
         let reloading =
@@ -1191,7 +1179,7 @@ impl FilesSurface {
         let client = WorkspaceFilesClient::new(engine, request_context);
         let task = cx.spawn(async move |this, cx| {
             let mut result = client
-                .list_directory_snapshot(request.clone(), &cached_paths)
+                .list_directory_snapshot(request.clone(), shown, None)
                 .await;
             for wait in retries {
                 if !result
@@ -1204,23 +1192,24 @@ impl FilesSurface {
                     .timer(Duration::from_millis(*wait))
                     .await;
                 result = client
-                    .list_directory_snapshot(request.clone(), &cached_paths)
+                    .list_directory_snapshot(request.clone(), shown, None)
                     .await;
             }
             let _ = this.update(cx, |surface, cx| {
                 if surface.tree.generation() != generation {
                     return;
                 }
-                if cursor.is_none() && surface.superseded_loads.remove(&directory) {
-                    return;
-                }
-                let reload = surface.tree.node(&directory).is_some_and(|node| node.stale);
+                let stale = surface.tree.node(&directory).is_some_and(|node| node.stale);
                 match result {
                     Ok(page) => {
                         surface.effective_checkout_id = page.checkout_id.clone();
                         surface.mutation_capabilities = page.mutation_capabilities;
                         surface.error = None;
-                        surface.tree.apply_page(page, generation);
+                        if cursor.is_none() {
+                            surface.tree.apply_page(page, generation);
+                        } else {
+                            surface.tree.append_page(page, generation);
+                        }
                         if directory.is_empty() {
                             surface.ensure_watch(cx);
                         }
@@ -1230,20 +1219,38 @@ impl FilesSurface {
                         if directory.is_empty() {
                             surface.error = Some(message.clone().into());
                         }
+                        if stale && cursor.is_some() {
+                            // The folder changed under this cursor; the reload has a new one.
+                            surface.tree.want_more(&directory);
+                        }
                         surface
                             .tree
                             .fail_load(&directory, cursor, message, generation);
                     }
                 }
                 surface.sync_tree_list();
-                if reload {
-                    surface.load_directory(directory, None, cx);
-                }
+                surface.follow_listing(directory, stale, cx);
                 cx.notify();
             });
         });
         self.loads.insert(key, task);
         cx.notify();
+    }
+
+    fn shown_entries(&self, directory: &str) -> usize {
+        self.tree
+            .node(directory)
+            .map_or(0, |node| node.children.len())
+    }
+
+    /// Do what was asked of a folder while its listing was on the way: read it again
+    /// if it changed meanwhile, then load the page after it.
+    fn follow_listing(&mut self, directory: String, stale: bool, cx: &mut Context<Self>) {
+        if stale {
+            self.load_directory(directory, None, cx);
+        } else if let Some(cursor) = self.tree.take_wanted_page(&directory) {
+            self.load_directory(directory, Some(cursor), cx);
+        }
     }
 
     pub fn tree(&self) -> &FileTreeModel {
@@ -1388,7 +1395,6 @@ impl FilesSurface {
         self.suspend_images(cx);
         self.cancel_review_comment_flush(cx);
         self.loads.clear();
-        self.superseded_loads.clear();
         self.stop_watch();
         self.tree_context_menu = crate::popover::Popup::default();
         self.editor_context_menu = crate::popover::Popup::default();

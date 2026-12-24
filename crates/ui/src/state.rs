@@ -670,7 +670,7 @@ impl EngineHandle {
     pub(crate) fn same_connection(&self, other: &Self) -> bool {
         self.same_engine(other) && self.connection_revision == other.connection_revision
     }
-    fn same_engine(&self, other: &Self) -> bool {
+    pub(crate) fn same_engine(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
     /// A fresh binding key for cached view subscriptions, retaining the client.
@@ -678,6 +678,34 @@ impl EngineHandle {
         let mut current = self.clone();
         current.connection_revision = self.inner.connection_revision();
         current
+    }
+
+    /// Wait before opening an ended stream again: `delay`, or only until a lost
+    /// connection returns. Returns whether it returned.
+    pub(crate) async fn wait_to_reopen(
+        &self,
+        delay: std::time::Duration,
+        executor: &gpui::BackgroundExecutor,
+    ) -> bool {
+        let restored = async {
+            let Some(mut status) = self.inner.remote_status() else {
+                return std::future::pending().await;
+            };
+            status.borrow_and_update();
+            while status.changed().await.is_ok() {
+                if matches!(
+                    *status.borrow_and_update(),
+                    remote_connection::Status::Ready
+                ) {
+                    return;
+                }
+            }
+            std::future::pending().await
+        };
+        tokio::select! {
+            _ = restored => true,
+            _ = executor.timer(delay) => false,
+        }
     }
 
     /// Probe the IPC port and connect (daemon listening) or embed (nothing there).

@@ -467,6 +467,7 @@ impl FilesSurface {
         ancestors.reverse();
         let directories = std::iter::once(String::new())
             .chain(ancestors.clone())
+            .map(|directory| (self.shown_entries(&directory), directory))
             .collect::<Vec<_>>();
         let generation = self.tree.generation();
         let reveal_generation = self.search_state.reveal_generation;
@@ -475,7 +476,7 @@ impl FilesSurface {
         self.search_state.reveal_intent = intent;
         self.search_state.reveal_task = Some(cx.spawn(async move |this, cx| {
             let mut pages = Vec::with_capacity(directories.len());
-            for (index, directory) in directories.into_iter().enumerate() {
+            for (index, (shown, directory)) in directories.into_iter().enumerate() {
                 // Walk through pagination until the next ancestor (or file) is found.
                 let required = ancestors.get(index).unwrap_or(&path).clone();
                 match client
@@ -486,7 +487,8 @@ impl FilesSurface {
                             include_ignored,
                             cursor: None,
                         },
-                        &[required],
+                        shown,
+                        Some(&required),
                     )
                     .await
                 {
@@ -506,15 +508,19 @@ impl FilesSurface {
                 if !surface.accepts_reveal(&context, generation, reveal_generation) {
                     return;
                 }
+                let mut listed = Vec::with_capacity(pages.len());
                 for (index, page) in pages.into_iter().enumerate() {
-                    let overtaken = surface.tree.node(&page.directory).is_some_and(|node| {
-                        matches!(
-                            node.load,
-                            super::model::DirectoryLoadState::Loading { cursor: None }
-                        )
-                    });
-                    if overtaken {
-                        surface.superseded_loads.insert(page.directory.clone());
+                    let node = surface.tree.node(&page.directory);
+                    listed.push((page.directory.clone(), node.is_some_and(|node| node.stale)));
+                    // A listing still on the way was requested earlier and may predate
+                    // the entry this shows, so it is dropped instead of undoing the reveal.
+                    if let Some(super::model::DirectoryLoadState::Loading { cursor }) =
+                        node.map(|node| node.load.clone())
+                    {
+                        if cursor.is_some() {
+                            surface.tree.want_more(&page.directory);
+                        }
+                        surface.loads.remove(&(page.directory.clone(), cursor));
                     }
                     surface.tree.apply_page(page, generation);
                     if let Some(next) = ancestors.get(index) {
@@ -525,6 +531,9 @@ impl FilesSurface {
                 surface.sync_tree_list();
                 surface.search_state.reveal_intent = RevealIntent::default();
                 surface.finish_reveal(path, intent, cx);
+                for (directory, stale) in listed {
+                    surface.follow_listing(directory, stale, cx);
+                }
             });
         }));
     }

@@ -28,6 +28,8 @@ pub struct TreeNode {
     pub has_loaded: bool,
     /// Where the last listing stopped, kept while the folder reloads.
     pub next_cursor: Option<String>,
+    /// The next page was asked for while the folder reloads.
+    more_wanted: bool,
 }
 
 impl TreeNode {
@@ -44,6 +46,7 @@ impl TreeNode {
             stale: false,
             has_loaded: false,
             next_cursor: None,
+            more_wanted: false,
         }
     }
 }
@@ -85,7 +88,6 @@ pub struct FileTreeModel {
     anchor: Option<String>,
     include_ignored: bool,
     generation: u64,
-    listing_children: HashMap<String, HashSet<String>>,
 }
 
 impl Default for FileTreeModel {
@@ -111,7 +113,6 @@ impl FileTreeModel {
             anchor: None,
             include_ignored,
             generation: 0,
-            listing_children: HashMap::new(),
         }
     }
 
@@ -191,7 +192,6 @@ impl FileTreeModel {
     pub fn reset(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.nodes.clear();
-        self.listing_children.clear();
         self.nodes
             .insert(String::new(), TreeNode::new(root_entry()));
         self.expanded.clear();
@@ -217,7 +217,8 @@ impl FileTreeModel {
         let Some(node) = self.nodes.get_mut(directory) else {
             return false;
         };
-        if matches!(node.load, DirectoryLoadState::Loading { .. }) {
+        if let DirectoryLoadState::Loading { cursor: loading } = &node.load {
+            node.more_wanted |= cursor.is_some() && loading.is_none();
             return false;
         }
         node.load = DirectoryLoadState::Loading { cursor };
@@ -247,7 +248,45 @@ impl FileTreeModel {
         true
     }
 
+    /// Ask for the next page once the folder has a listing again.
+    pub fn want_more(&mut self, directory: &str) {
+        if let Some(node) = self.nodes.get_mut(directory) {
+            node.more_wanted = true;
+        }
+    }
+
+    /// The cursor of a page that was asked for while the folder could not load it.
+    pub fn take_wanted_page(&mut self, directory: &str) -> Option<String> {
+        let node = self.nodes.get_mut(directory)?;
+        match &node.load {
+            DirectoryLoadState::Loaded { next_cursor } if std::mem::take(&mut node.more_wanted) => {
+                next_cursor.clone()
+            }
+            DirectoryLoadState::Error { .. } => {
+                node.more_wanted = false;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Install a listing from the folder's start. Rows it does not have are gone, or
+    /// moved behind "Load more".
     pub fn apply_page(&mut self, page: WorkspaceDirectoryPage, generation: u64) -> bool {
+        self.install_page(page, false, generation)
+    }
+
+    /// Add the page after the ones already listed.
+    pub fn append_page(&mut self, page: WorkspaceDirectoryPage, generation: u64) -> bool {
+        self.install_page(page, true, generation)
+    }
+
+    fn install_page(
+        &mut self,
+        page: WorkspaceDirectoryPage,
+        append: bool,
+        generation: u64,
+    ) -> bool {
         if generation != self.generation {
             return false;
         }
@@ -259,35 +298,24 @@ impl FileTreeModel {
             return false;
         }
         let parent_ignored = parent.entry.ignored;
-
-        let append = matches!(parent.load, DirectoryLoadState::Loading { cursor: Some(_) });
-        if !append {
-            self.listing_children
-                .insert(directory.clone(), HashSet::new());
-        }
-        let seen = self.listing_children.entry(directory.clone()).or_default();
-        seen.extend(
-            page.entries
-                .iter()
-                .filter(|entry| is_direct_child(&entry.path, &directory))
-                .map(|entry| entry.path.clone()),
-        );
         let next_cursor = page.next_cursor;
-        if next_cursor.is_none() {
-            let incoming = self.listing_children.remove(&directory).unwrap_or_default();
-            let previous = parent.children.clone();
-            for child in previous {
-                // A partial listing cannot establish that an unseen child was deleted.
-                if !incoming.contains(&child) {
-                    self.remove_subtree(&child);
-                    self.move_selection_out_of(&child);
-                }
-            }
-            self.nodes
-                .get_mut(&directory)
-                .unwrap()
+
+        if !append {
+            let listed = page
+                .entries
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<HashSet<_>>();
+            let (kept, gone): (Vec<_>, Vec<_>) = parent
                 .children
-                .retain(|path| incoming.contains(path));
+                .iter()
+                .cloned()
+                .partition(|child| listed.contains(child.as_str()));
+            for child in gone {
+                self.remove_subtree(&child);
+                self.move_selection_out_of(&child);
+            }
+            self.nodes.get_mut(&directory).unwrap().children = kept;
         }
 
         let mut known_children = self
@@ -579,7 +607,6 @@ impl FileTreeModel {
         self.selected = self.selected.as_deref().map(remap);
         self.selection = self.selection.iter().map(|p| remap(p)).collect();
         self.anchor = self.anchor.as_deref().map(remap);
-        self.listing_children.clear();
         if let Some(parent) = self.nodes.get_mut(&new_parent) {
             if !parent.children.iter().any(|p| p == new) {
                 parent.children.push(new.into());
@@ -611,7 +638,6 @@ impl FileTreeModel {
     /// Invalidate asynchronous listings without resetting the visible tree.
     pub fn invalidate_loads(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.listing_children.clear();
         for node in self.nodes.values_mut() {
             if matches!(node.load, DirectoryLoadState::Loading { .. }) {
                 node.load = DirectoryLoadState::Unloaded;
@@ -709,7 +735,6 @@ impl FileTreeModel {
             self.remove_subtree(&child);
         }
         self.nodes.remove(path);
-        self.listing_children.remove(path);
         self.expanded.remove(path);
     }
 
@@ -943,6 +968,33 @@ mod tests {
             },
             tree.generation(),
         );
+    }
+
+    #[test]
+    fn a_reload_drops_deleted_rows_while_more_remain_unlisted() {
+        let mut tree = FileTreeModel::new();
+        list(&mut tree, "", &["a.txt", "b.txt"], Some("page-2"));
+        list(&mut tree, "", &["b.txt", "c.txt"], Some("page-2"));
+        let paths = tree.node("").unwrap().children.clone();
+        assert_eq!(paths, ["b.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn more_asked_for_during_a_reload_loads_after_it() {
+        let mut tree = FileTreeModel::new();
+        list(&mut tree, "", &["a.txt"], Some("old"));
+        let generation = tree.generation();
+        assert_eq!(tree.take_wanted_page(""), None);
+        assert!(tree.begin_load("", None, generation));
+        assert!(!tree.begin_load("", Some("old".into()), generation));
+        assert_eq!(
+            tree.take_wanted_page(""),
+            None,
+            "not before the reload settles"
+        );
+        list(&mut tree, "", &["a.txt"], Some("new"));
+        assert_eq!(tree.take_wanted_page(""), Some("new".into()));
+        assert_eq!(tree.take_wanted_page(""), None, "once");
     }
 
     #[test]
