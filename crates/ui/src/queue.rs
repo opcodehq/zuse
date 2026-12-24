@@ -245,6 +245,9 @@ fn queue_row_text(
     text: &str,
     attachments: &[String],
 ) -> (SharedString, Vec<crate::composer::SentMentionSpan>) {
+    // Another agent's or a teammate's message says who sent it in a header
+    // for the agent.
+    let text = zuse_protocol::presentation::intern_message::without_envelope(text);
     let visible = queue_visible_text(text, attachments);
     match crate::composer::sent_mention_display(&visible) {
         // Line breaks become spaces of the same size, so the chips' spans

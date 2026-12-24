@@ -91,6 +91,8 @@ impl Composer {
             .iter()
             .map(|record| (record.message_id.clone(), record.message_id.clone()))
             .collect();
+        let internal = waiting.iter().filter(|record| record.internal());
+        let internal = internal.map(|record| record.message_id.clone()).collect();
         let paused = self.cloud.sending.paused();
         let recorded: HashSet<&str> = records
             .iter()
@@ -99,7 +101,8 @@ impl Composer {
         self.state.update(cx, |state, cx| {
             let before = (state.queue.clone(), state.selected_queue_paused());
             state.set_queue_paused(chat, paused);
-            state.apply_cloud_queue(chat, rows, sends, |message| recorded.contains(message));
+            let known = |message: &str| recorded.contains(message);
+            state.apply_cloud_queue(chat, rows, sends, internal, known);
             if before != (state.queue.clone(), state.selected_queue_paused()) {
                 cx.notify();
             }

@@ -1525,6 +1525,9 @@ pub struct AppState {
     /// records of its waiting messages); [`Self::queue`] adds the messages
     /// this app sent that it doesn't list yet.
     host_queue: Vec<zuse_doc::QueuedMessage>,
+    /// Those of its rows nobody wrote: delivered like the others, never
+    /// listed as this person's.
+    internal_queued: HashSet<String>,
     /// Cloud messages queued from this app, per chat, until the server's
     /// records know them (see [`OptimisticQueued`]).
     optimistic_queue: HashMap<String, Vec<OptimisticQueued>>,
@@ -1783,6 +1786,7 @@ impl AppState {
             transcript: Vec::new(),
             queue: Vec::new(),
             host_queue: Vec::new(),
+            internal_queued: HashSet::new(),
             optimistic_queue: HashMap::new(),
             message_notes: HashMap::new(),
             removed_queued: HashMap::new(),
@@ -4297,14 +4301,18 @@ impl AppState {
     /// A send the host held for the next turn shows as its queue row, not
     /// as an echo: drop echoes (and the pending-send overlay) for queued ids.
     pub fn apply_queue(&mut self, items: Vec<zuse_doc::QueuedMessage>) {
-        self.host_queue_read(items, HashMap::new());
+        // A device's queue has no origins: the id and the header tell.
+        let internal = items.iter().filter(|row| is_internal_queued(row));
+        let internal = internal.map(|row| row.id.clone()).collect();
+        self.host_queue_read(items, HashMap::new(), internal);
     }
 
     /// [`Self::apply_queue`] for cloud chat `chat`, whose waiting messages
     /// are the server's records, in the order they will be sent.
     /// `message_ids` names the transcript message each row sends, by queue
     /// id: a row whose message is already in the transcript was sent and
-    /// isn't shown, whichever of the two arrives first. `recorded` says
+    /// isn't shown, whichever of the two arrives first. `internal` are the
+    /// rows whose record says nobody wrote them. `recorded` says
     /// whether the records know a message: one queued from this app then
     /// shows from its record alone. Nothing happens while another chat is
     /// selected.
@@ -4313,6 +4321,7 @@ impl AppState {
         chat: &str,
         items: Vec<zuse_doc::QueuedMessage>,
         message_ids: HashMap<String, String>,
+        internal: HashSet<String>,
         recorded: impl Fn(&str) -> bool,
     ) {
         if self.selected_chat.as_deref() != Some(chat) {
@@ -4321,15 +4330,17 @@ impl AppState {
         if let Some(rows) = self.optimistic_queue.get_mut(chat) {
             rows.retain(|row| !recorded(&row.message_id));
         }
-        self.host_queue_read(items, message_ids);
+        self.host_queue_read(items, message_ids, internal);
     }
 
     fn host_queue_read(
         &mut self,
         items: Vec<zuse_doc::QueuedMessage>,
         message_ids: HashMap<String, String>,
+        internal: HashSet<String>,
     ) {
         self.queued_message_ids = message_ids;
+        self.internal_queued = internal;
         if let Some(chat_id) = self.selected_chat.as_deref() {
             if let Some(echoes) = self.echoes.get_mut(chat_id) {
                 let before = echoes.len();
@@ -4376,7 +4387,7 @@ impl AppState {
         // they are delivered as usual and never listed as the user's.
         let mut queue: Vec<_> = host
             .iter()
-            .filter(|row| !hidden(&row.id) && !is_internal_queued(row))
+            .filter(|row| !hidden(&row.id) && !self.internal_queued.contains(&row.id))
             .cloned()
             .collect();
         if let Some(chat) = self.selected_chat.as_deref()
@@ -7870,8 +7881,9 @@ fn watches_queue(handle: &EngineHandle) -> bool {
             .supports(zuse_protocol::capabilities::MESSAGE_QUEUE_V1)
 }
 
-/// A queued row an Intern delivers by itself, such as a worker thread's report
-/// or a coordinator wake, rather than one a person typed.
+/// A row of a device's own queue an Intern delivers by itself, such as a
+/// worker thread's report or a coordinator wake, rather than one a person
+/// typed. A cloud chat's records say it themselves (`MessageRecord::internal`).
 fn is_internal_queued(row: &zuse_doc::QueuedMessage) -> bool {
     zuse_protocol::presentation::intern_message::is_internal_delivery(&row.id, &row.text)
 }
@@ -9480,7 +9492,7 @@ mod tests {
         state.push_optimistic_queued("session", optimistic("first", "first"));
         assert_eq!(queue_ids(&state), vec!["first"]);
         // A read of the records from before it was accepted keeps it.
-        state.apply_cloud_queue("session", vec![], HashMap::new(), nothing);
+        state.apply_cloud_queue("session", vec![], HashMap::new(), HashSet::new(), nothing);
         assert_eq!(queue_ids(&state), vec!["first"]);
         let waiting =
             |ids: &[&str]| -> Vec<_> { ids.iter().map(|id| queued_row(id, id)).collect() };
@@ -9488,6 +9500,7 @@ mod tests {
             "session",
             waiting(&["first", "yo"]),
             message_ids(&["first", "yo"]),
+            HashSet::new(),
             |message| ["message-first", "message-yo"].contains(&message),
         );
         assert_eq!(queue_ids(&state), vec!["first", "yo"]);
@@ -9500,6 +9513,7 @@ mod tests {
             "session",
             waiting(&["yo"]),
             message_ids(&["yo"]),
+            HashSet::new(),
             |message| ["message-first", "message-yo"].contains(&message),
         );
         assert_eq!(queue_ids(&state), vec!["yo", "third"]);
@@ -9509,11 +9523,12 @@ mod tests {
             "session",
             waiting(&["yo"]),
             message_ids(&["yo"]),
+            HashSet::new(),
             |message| ["message-yo", "message-third"].contains(&message),
         );
         assert_eq!(queue_ids(&state), vec!["yo"]);
         // Another chat's records never touch this queue.
-        state.apply_cloud_queue("other", vec![], HashMap::new(), nothing);
+        state.apply_cloud_queue("other", vec![], HashMap::new(), HashSet::new(), nothing);
         assert_eq!(queue_ids(&state), vec!["yo"]);
     }
 
@@ -9570,6 +9585,7 @@ mod tests {
             "zapper-ded8f0df-0",
             rows(),
             message_ids(&["mine", "wake", "zapper-report-4f2a", "teammate"]),
+            ["wake", "zapper-report-4f2a"].map(String::from).into(),
             |_| true,
         );
         assert_eq!(queue_ids(&state), vec!["mine", "teammate"]);
@@ -9591,11 +9607,18 @@ mod tests {
         // The read that no longer lists it first, then the chat.
         let mut state = AppState::new();
         state.selected_chat = Some("session".into());
-        state.apply_cloud_queue("session", rows(), message_ids(&["a", "b", "c"]), |_| true);
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         state.apply_cloud_queue(
             "session",
             rows()[1..].to_vec(),
             message_ids(&["b", "c"]),
+            HashSet::new(),
             |_| true,
         );
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
@@ -9604,16 +9627,29 @@ mod tests {
         // The chat first, then the read.
         let mut state = AppState::new();
         state.selected_chat = Some("session".into());
-        state.apply_cloud_queue("session", rows(), message_ids(&["a", "b", "c"]), |_| true);
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         state.apply_transcript(vec![user_entry("message-a")]);
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
         // Records read before the message ran still list it: it stays out.
-        state.apply_cloud_queue("session", rows(), message_ids(&["a", "b", "c"]), |_| true);
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
         state.apply_cloud_queue(
             "session",
             rows()[1..].to_vec(),
             message_ids(&["b", "c"]),
+            HashSet::new(),
             |_| true,
         );
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
@@ -9632,6 +9668,7 @@ mod tests {
             "one",
             vec![queued_row("one-a", "a")],
             message_ids(&["one-a"]),
+            HashSet::new(),
             |_| true,
         );
         state.apply_transcript(vec![user_entry("message-one-a")]);
@@ -9644,6 +9681,7 @@ mod tests {
             "two",
             vec![queued_row("two-a", "a")],
             message_ids(&["two-a"]),
+            HashSet::new(),
             |message| message == "message-two-a",
         );
         assert_eq!(queue_ids(&state), vec!["two-a"]);

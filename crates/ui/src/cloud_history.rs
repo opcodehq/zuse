@@ -220,7 +220,11 @@ impl CloudHistory {
             | MessageState::Held
             | MessageState::Delivered
             | MessageState::Started => !crate::turn_activity::cloud::queued(record),
-            MessageState::Interrupted => record.notice_open,
+            // One that never ran stands where it was sent instead
+            // (`AppState::unrun`).
+            MessageState::Interrupted => {
+                record.notice_open && record.started_at.is_some() && !record.internal()
+            }
             _ => false,
         };
         // Every sent message still claims its transcript copy, oldest first,
@@ -280,6 +284,8 @@ impl CloudHistory {
         let rows = Self::record_rows(&self.page_head, &self.records, self.page_rows.clone());
         self._state.update(cx, |state, cx| {
             state.apply_transcript(rows);
+            let chat = &self.page_head.session_id;
+            crate::composer::cloud::show_unrun(state, chat, &self.records);
             cx.notify();
         });
     }
