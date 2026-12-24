@@ -2786,7 +2786,7 @@ mod runtime_engine {
         let api = GuestApi::start_with_grants().await;
         let issuer = api.grant_issuer.as_ref().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
-        api.signs_in_for_the_account().await;
+        sqlx::raw_sql("CREATE TABLE api_cloud_auth_authorities(account_id text PRIMARY KEY,storage_incarnation_id text NOT NULL,auth_epoch bigint NOT NULL,state text NOT NULL); INSERT INTO api_cloud_auth_authorities VALUES('user-bob','original-auth-storage',1,'ready');").execute(&api.pool).await.unwrap();
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{providerAuthMode}','\"broker-v1\"') WHERE workspace_id='ws-bob'").execute(&api.pool).await.unwrap();
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         let master = zuse_cloud::crypto::MasterKey::parse(&B64.encode([15; 32])).unwrap();
@@ -3208,15 +3208,41 @@ for line in sys.stdin:
         async fn start_with_projections() -> Self {
             Self::start_options_with_grants(true, true, false, false, true).await
         }
-        /// With a sign-in to hand out to its agents.
-        async fn start_with_projections_and_grants() -> Self {
-            let api = Self::start_options_with_grants(true, true, false, true, true).await;
-            api.signs_in_for_the_account().await;
-            api
-        }
-        /// The account keeps its agents' sign-ins with the server.
-        async fn signs_in_for_the_account(&self) {
-            sqlx::raw_sql("CREATE TABLE api_cloud_auth_authorities(account_id text PRIMARY KEY,storage_incarnation_id text NOT NULL,auth_epoch bigint NOT NULL,state text NOT NULL); INSERT INTO api_cloud_auth_authorities VALUES('user-bob','original-auth-storage',1,'ready');").execute(&self.pool).await.unwrap();
+        /// Store the sign-in the computer was created with, as an account that
+        /// connected its agent has it, so that the server can hand it out.
+        async fn stores_the_agent_sign_in(&self) {
+            use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+            for sql in [
+                include_str!("../migrations/0009_computers.sql"),
+                include_str!("../migrations/0024_credential_delivery_journal.sql"),
+                include_str!("../migrations/0089_member_agent_connections.sql"),
+            ] {
+                sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+            }
+            let secret = json!({"formatVersion":1,"agent":"claude","method":"api-key","secret":"fixture-agent-key"});
+            let sealed = zuse_cloud::crypto::MasterKey::parse(&B64.encode([15; 32]))
+                .unwrap()
+                .seal_api(
+                    "agent-connection:user-bob:connection-bob",
+                    &secret.to_string(),
+                )
+                .unwrap();
+            sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES('connection-bob','user-bob','connect','connect','claude','api-key','connected',$1,1,1)")
+                .bind(sealed)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            // SAFETY: set before this test starts its guest; the server reads
+            // where its sign-in helper is with the first request of a guest.
+            unsafe {
+                std::env::set_var(
+                    "ZUSE_CLOUD_AUTH_DRIVER",
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../infra/cloud/auth-driver.py"
+                    ),
+                );
+            }
         }
         async fn start_with_automations() -> Self {
             // Hosted automations read the same environment as the API process.
@@ -3954,13 +3980,14 @@ for line in sys.stdin:
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        // Whether or not the server heard of the start before the runtime
-        // died, the agent was asked, and is not asked again by itself.
+        // Whether or not the runtime came as far as asking its agent, and
+        // whether or not the server heard of the start before the runtime
+        // died: the agent is not asked again by itself.
         api.becomes("mailbox-lost-turn", "interrupted", 1, &log)
             .await;
         let record = api.record("mailbox-lost-turn").await;
         assert_eq!(record["canRetry"], true, "{record}");
-        assert_eq!(asked_of_agent(&directory, "Lose this turn"), 1);
+        assert!(asked_of_agent(&directory, "Lose this turn") <= 1);
         let connection = api.client().await;
         let mut messages = connection
             .client

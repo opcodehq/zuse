@@ -732,6 +732,47 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
             sqlx::query(&format!("INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},to_jsonb(t)||$2)).* FROM {table} t WHERE t.workspace_id=$1"))
                 .bind(WS).bind(own).execute(&f.pool).await.unwrap();
         }
+        // What is sealed names its computer.
+        for (table, column, session, kind, key) in [
+            (
+                "zuse_rust_task_command_policies",
+                "ciphertext",
+                "",
+                "policy",
+                "1",
+            ),
+            (
+                "zuse_rust_task_command_sessions",
+                "metadata_ciphertext",
+                SESSION,
+                "session",
+                "metadata",
+            ),
+        ] {
+            let context = |id| {
+                crate::runtime::task_commands::context(&access().owner_id, id, session, kind, key)
+            };
+            let sealed: String = sqlx::query_scalar(&format!(
+                "SELECT {column} FROM {table} WHERE workspace_id=$1"
+            ))
+            .bind(INTERN)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+            let master = &f.control.master;
+            let open = master.open_api(&context(WS), &sealed).unwrap();
+            let sealed = master
+                .seal_api(&context(INTERN), std::str::from_utf8(&open).unwrap())
+                .unwrap();
+            sqlx::query(&format!(
+                "UPDATE {table} SET {column}=$2 WHERE workspace_id=$1"
+            ))
+            .bind(INTERN)
+            .bind(sealed)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        }
         sqlx::query("UPDATE zuse_rust_zapper_threads SET parent_workspace=$1")
             .bind(INTERN)
             .execute(&f.pool)
