@@ -78,6 +78,10 @@
   font-size: var(--text-xs); text-align: right; color: var(--text-muted);
 }
 .t-ended strong { font-weight: 500; color: var(--text); }
+.t-report { display: block; max-width: 100%; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: var(--text-sm); color: var(--text-muted); }
+.t-report strong { font-weight: 400; color: var(--text); }
+button.t-report { background: none; border: 0; cursor: pointer; }
+button.t-report:hover { color: var(--text); }
 .t-kept { padding-top: 6px; font-size: var(--text-xs); text-align: right; color: var(--text-muted); }
 .t-bubble {
   min-width: 0; max-width: 80%; padding: 8px 14px; border-radius: 12px 4px 12px 12px;

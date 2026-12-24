@@ -1,6 +1,7 @@
 // Find in chat (desktop transcript/find.rs): "n of m" over the store's messages, since rows outside the
 // virtualized window are not in the page. Highlights use the CSS highlight registry, so no row DOM changes.
 import { internMessage } from "@/features/interns/messages";
+import { shownReport } from "@/features/interns/state";
 import { registerShortcut } from "@/core/keys";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
@@ -87,7 +88,9 @@ export function FindBar(props: { host: FindHost }) {
       let n = 0;
       if (entry.role === "user") {
         const written = userRawText(entry);
-        const raw = internMessage(written)?.text ?? written;
+        const message = internMessage(written);
+        const report = message?.sender.activity ? shownReport(message.sender, message.text) : null;
+        const raw = report ? `${report.name} ${report.what}` : message?.text ?? written;
         n = partCount(entry.id, raw, () => parseAttachments(raw).text, q);
         next.set(entry.id, counts.get(entry.id)!);
       } else {
@@ -213,7 +216,7 @@ export function FindBar(props: { host: FindHost }) {
     let current: Range | undefined;
     const hit = matches()[activeIndex()];
     for (const row of props.host.inner().querySelectorAll<HTMLElement>(".t-row[data-entry]")) {
-      const roots = row.querySelectorAll(".t-bubble-text, .t-item[data-kind='text'] .md");
+      const roots = row.querySelectorAll(".t-bubble-text, .t-report > span, .t-item[data-kind='text'] .md");
       const ranges = Array.from(roots).flatMap((root) => rangesIn(root, q));
       if (hit && row.dataset.entry === hit.id) current = ranges[Math.min(hit.ordinal, ranges.length - 1)];
       all.push(...ranges);

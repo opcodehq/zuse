@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { SessionMessageEntry } from "@/core/protocol";
-import { attribution, isEnvelopeTitle, isIntroduction, reactionReply, internMessage } from "./messages";
+import { attribution, isEnvelopeTitle, isIntroduction, messageLine, reactionReply, internMessage } from "./messages";
 
 const sender = { internId: "z", chatId: "c", name: "Release" };
 const entry = (over: Partial<SessionMessageEntry> & { source?: unknown; text?: string }): SessionMessageEntry => {
@@ -53,8 +53,8 @@ test("reads messages saved before Zappers were renamed Interns", () => {
 const headers: Record<string, { text: string; shown: { name: string; text: string; report?: string } | null }> =
   JSON.parse(readFileSync(new URL("../../../../../crates/protocol/fixtures/messages/sender-headers.json", import.meta.url), "utf8"));
 for (const [name, { text, shown }] of Object.entries(headers).filter(([key]) => !key.startsWith("_")))
-  // An activity notice's one line (`report`) is not drawn on the web: it shows the notice itself, under its sender.
   test(`names a message's sender as every app does: ${name}`, () => {
     const read = internMessage(text);
-    assert.deepEqual(read && { name: read.sender.name, text: read.text, activity: !!read.sender.activity }, shown && { name: shown.name, text: shown.text, activity: !!shown.report });
+    const report = read?.sender.activity ? { report: messageLine(text) } : {};
+    assert.deepEqual(read && { name: read.sender.name, text: read.text, ...report }, shown);
   });

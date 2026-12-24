@@ -53,10 +53,37 @@ export function internMessage(text: string): { sender: InternSender; text: strin
   }
 }
 
-/** A message as one line of text: its sender's name and its words. */
+const OUTCOMES: Record<string, string> = {
+  completed: "finished", "waiting-input": "needs you", failed: "failed", "outcome-unknown": "failed", cancelled: "stopped",
+  settled: "finished", needsInput: "needs you", interrupted: "stopped",
+};
+/** What a report or a wake says happened (`report_outcome` of crates/protocol/src/presentation/intern_message.rs). */
+function outcome(body: string) {
+  const lines = body.split(/\r?\n/);
+  const words = (kind: string | undefined) => (kind && Object.hasOwn(OUTCOMES, kind) ? OUTCOMES[kind]! : "sent an update");
+  const status = lines.find(line => line.startsWith("Status: "));
+  if (status) return { what: words(status.slice(8).split(/[ (]/)[0]), updates: 1 };
+  const entries = lines.filter(line => line.startsWith("## "));
+  if (entries.length > 1) return { what: `${entries.length} updates`, updates: entries.length };
+  const at = entries[0]?.lastIndexOf(" (") ?? -1;
+  return { what: words(at < 0 ? undefined : entries[0]!.slice(at + 2).split(/[,)]/)[0]), updates: 1 };
+}
+/** The thread's name without who delegated it: a name cut inside that is all header. */
+function reporter(name: string) {
+  let source = name.replace(/ · Activity$/, "");
+  if (source.trimStart().startsWith("[Delegated by cloud workspace ")) source = source.includes("]") ? source.slice(source.indexOf("]") + 1) : "";
+  return [...source.trim().split(/\s+/).join(" ")].slice(0, 60).join("") || "A thread";
+}
+/** An activity notice as its one line. The report itself, with its ids, is for the Intern's agent. */
+export const threadReport = (sender: InternSender, body: string) => ({ name: reporter(sender.name), ...outcome(body) });
+
+/** A message as one line of text: its sender's name and its words, or what a report says. */
 export const messageLine = (text: string) => {
   const message = internMessage(text);
-  return message ? `${message.sender.name}: ${message.text}` : text;
+  if (!message) return text;
+  if (!message.sender.activity) return `${message.sender.name}: ${message.text}`;
+  const report = threadReport(message.sender, message.text);
+  return `${report.name} ${report.what}`;
 };
 
 /** A chat title that is only the envelope of its first message. */
