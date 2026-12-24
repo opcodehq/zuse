@@ -372,6 +372,48 @@ async fn interrupt_escalates_to_sigterm_and_ends_with_interrupted_done() {
     );
 }
 
+/// A Stop is for everything the agent was given: it never starts the message
+/// that waited behind the stopped turn, and that message doesn't read as taken
+/// up, so the host still knows what to do with it. The turn ends with the
+/// program's own word, long before the program would be ended by force.
+#[tokio::test]
+async fn a_stop_never_starts_the_message_that_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = ClaudeHarness::new()
+        .with_executable(fixture_path())
+        .with_graces(Duration::from_secs(60), Duration::from_secs(60));
+    let (controls, steer, token) = controls("A");
+    let mut request = request("scenario:stop-with-a-message-waiting");
+    request.cwd = dir.path().to_string_lossy().into_owned();
+    let mut stream = harness.run(request, controls).await.expect("run starts");
+    let events = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            let event = event.expect("stream event");
+            match &event {
+                AgentEvent::ToolCall { .. } => {
+                    let waits = SteerMessage::text("waits");
+                    steer.send(waits).await.expect("the agent takes messages");
+                }
+                AgentEvent::TextDelta { text } if text == "one waits" => token.cancel(),
+                _ => {}
+            }
+            events.push(event);
+        }
+        events
+    })
+    .await
+    .expect("the turn ends before any grace is over");
+    let started = dir.path().join("started-the-waiting-message");
+    assert!(!started.exists(), "the stopped agent went on: {events:?}");
+    let taken_up = |event: &AgentEvent| matches!(event, AgentEvent::Steered { .. });
+    assert!(!events.iter().any(taken_up), "{events:?}");
+    let Some(AgentEvent::Done { status, .. }) = events.last() else {
+        panic!("no end: {events:?}");
+    };
+    assert_eq!(*status, DoneStatus::Interrupted);
+}
+
 #[tokio::test]
 async fn captured_live_background_subagent_frames_replay_correctly() {
     // Frames captured VERBATIM from claude 2.1.228 (2026-08-17): a turn that
