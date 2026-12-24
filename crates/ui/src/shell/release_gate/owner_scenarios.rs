@@ -682,7 +682,9 @@ fn six_in_order(gate: &mut Gate) -> Result<(), String> {
                 // An Intern's turn also lists the owner's recent messages; the
                 // one it is given stands last.
                 let text = text.as_str()?;
-                let last = (1..=6).filter_map(|at| Some((text.rfind(&tag(at))?, at))).max();
+                let last = (1..=6)
+                    .filter_map(|at| Some((text.rfind(&tag(at))?, at)))
+                    .max();
                 last.map(|(_, at)| at)
             })
             .collect();
