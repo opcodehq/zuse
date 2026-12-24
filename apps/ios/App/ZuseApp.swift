@@ -1327,7 +1327,7 @@ struct WorkspaceView: View {
             // Placed to run, and only a person can get it going: it says why, never just waits.
             ForEach(workspace.heldMessages) { held in
               VStack(alignment: .leading, spacing: 5) {
-                Text(held.text).lineLimit(2)
+                if let words = held.shownWords { Text(words).lineLimit(2) }
                 Text(held.waitText ?? "").lineLimit(3).foregroundStyle(.secondary)
                   .textSelection(.enabled)
               }.font(.caption).padding(10).frame(maxWidth: 320).background(

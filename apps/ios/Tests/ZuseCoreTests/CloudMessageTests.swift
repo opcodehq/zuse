@@ -492,11 +492,11 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   let others = [
     "app", "chat", "launch", "thread", "automation", "pull-request", "a-new-word", "none",
   ]
-  func read(_ state: String, _ more: String) -> CloudConversation {
+  func read(_ state: String, _ more: String, intent: String = "queue") -> CloudConversation {
     let records = (hidden + others).enumerated().map { index, origin in
       let word = origin == "none" ? "" : #","origin":"\#(origin)""#
       return
-        #"{"messageId":"\#(origin)","state":"\#(state)","intent":"queue","position":\#(index),"revision":1,"acceptedAt":\#(index + 1)\#(word)\#(more),"input":{"text":"[Message from Zapper {}]\n\nDone"}}"#
+        #"{"messageId":"\#(origin)","state":"\#(state)","intent":"\#(intent)","position":\#(index),"revision":1,"acceptedAt":\#(index + 1)\#(word)\#(more),"input":{"text":"[Message from Zapper {}]\n\nDone"}}"#
     }
     var chat = CloudConversation()
     chat.merge(json(#"{"records":[\#(records.joined(separator: ","))],"revision":1}"#))
@@ -509,4 +509,10 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
     #expect(shown == others)
     #expect(ended.notices.map(\.messageID) == others)
   }
+  // Held for a person, or on its way: why is said, and its words never are.
+  let held = read("held", #","heldReason":"plan-or-credits-needed""#, intent: "run")
+  #expect(held.held.map(\.messageID) == hidden + others)
+  #expect(held.held.allSatisfy { $0.waitText != nil })
+  #expect(held.held.filter { $0.shownWords != nil }.map(\.messageID) == others)
+  #expect(held.onTheirWay.map(\.messageID) == others)
 }
