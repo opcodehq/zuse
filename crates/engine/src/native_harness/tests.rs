@@ -861,7 +861,7 @@ async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
     let root = tempfile::tempdir().unwrap();
     let fixture = ModelFixture::new(vec![]);
     let harness = harness(root.path(), fixture.clone());
-    let run = |message: &str, prompt: &str| {
+    let run = |message: &str, prompt: &str, resume: Option<String>| {
         let (controls, steering, _) = run_controls();
         let identity = RunIdentity {
             chat_id: "chat-a".into(),
@@ -869,11 +869,12 @@ async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
         };
         let request = RunRequest {
             prompt: prompt.into(),
+            resume,
             ..request(root.path())
         };
         (request, controls, identity, steering)
     };
-    let (request, controls, identity, _steering) = run("first", "hello");
+    let (request, controls, identity, _steering) = run("first", "hello", None);
     let stream = harness.run_delivery(request, controls, identity).await;
     let mut stream = stream.unwrap();
     let first = turn(&mut stream).await;
@@ -884,7 +885,7 @@ async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
     drop(stream);
     retired(&fixture).await;
     {
-        let store = RootStore::acquire(&harness.profile, &session.unwrap()).unwrap();
+        let store = RootStore::acquire(&harness.profile, session.as_ref().unwrap()).unwrap();
         let mut state = store.load().unwrap().unwrap();
         for id in ["stopped", "steered"] {
             state.notifications.insert(id.into());
@@ -908,7 +909,7 @@ async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
             })
         )
     };
-    let (request, controls, identity, steering) = run("stopped", "sent once more");
+    let (request, controls, identity, steering) = run("stopped", "sent once more", session);
     let stream = harness.run_delivery(request, controls, identity).await;
     let mut stream = stream.unwrap();
     assert!(answered(&turn(&mut stream).await));
