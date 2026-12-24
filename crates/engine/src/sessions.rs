@@ -3840,6 +3840,16 @@ impl Inner {
         };
         lock(&self.turns).insert(chat.to_owned(), turn);
     }
+    /// The computer goes to sleep and the agent has not read these: they are
+    /// lost with the computer, not stopped by anybody, and never ran. The
+    /// server sends them again.
+    fn lost_to_sleep(&self, chat: &str, unread: impl IntoIterator<Item = RoutedSteer>) {
+        use crate::execution_progress::{FailureClass, State};
+        for steer in unread {
+            let state = State::OutcomeUnknown(FailureClass::RuntimeLost);
+            self.observe_execution(chat, &steer.message_id, None, state);
+        }
+    }
     fn turn_over(&self, chat: &str) {
         lock(&self.turns).remove(chat);
     }
@@ -7527,7 +7537,7 @@ async fn drive_run(
             // completed turn. Steers it had accepted but not yet delivered
             // were cancelled with the turn (never delivered, never
             // confirmed) — drop them, or they would hold the parked session
-            // Working forever.
+            // Working forever. Only a memory sleep stops a turn like this.
             let stopped_in_place =
                 *status == DoneStatus::Interrupted && stops_turn_in_place && !interrupted;
             if stopped_in_place
@@ -7539,7 +7549,15 @@ async fn drive_run(
                 let epoch = turn.steering_epoch();
                 // The receiver may still hold a cancelled frame in transit.
                 // Keep its cancellation record until the driver discards it.
-                lock(&ledger).retain(|steer| steer.epoch >= epoch);
+                let unread: std::collections::VecDeque<_> = {
+                    let mut ledger = lock(&ledger);
+                    let (kept, unread) = std::mem::take(&mut *ledger)
+                        .into_iter()
+                        .partition(|steer| steer.epoch >= epoch);
+                    *ledger = kept;
+                    unread
+                };
+                inner.lost_to_sleep(&chat_id, unread);
             }
             // An accepted steer awaiting its boundary owns the continuation:
             // the previous Done is an internal handoff, not a completion ping.
@@ -7746,8 +7764,6 @@ async fn drive_run(
             }
         }
     }
-    inner.remove_run(&chat_id, &run_id);
-    inner.set_status_with_completion(&chat_id, final_status, false, final_completed_turn);
     // A Stop cancels the messages it found waiting; one accepted after it
     // began is still the user's next message and must run.
     let orphans: Vec<RoutedSteer> = if inner
@@ -7777,6 +7793,15 @@ async fn drive_run(
     } else {
         orphans
     };
+    // A computer going to sleep starts nothing more.
+    let orphans = if inner.execution.enter().is_ok() {
+        orphans
+    } else {
+        inner.lost_to_sleep(&chat_id, orphans);
+        Vec::new()
+    };
+    inner.remove_run(&chat_id, &run_id);
+    inner.set_status_with_completion(&chat_id, final_status, false, final_completed_turn);
     if !orphans.is_empty() {
         // The dying run accepted these into its mailbox but never confirmed a
         // Steered boundary (idle-reaper race, a mid-turn error discarding

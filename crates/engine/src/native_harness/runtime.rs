@@ -559,9 +559,18 @@ pub(super) async fn start(
                     admission.cancel();
                     stopped = true;
                     if engine.stop_turn().await.is_err() { break; }
-                    let pending = mapper.steers.iter().chain(initial_delivery.iter()).filter(|id| controls.turn.steer_cancelled(id)).cloned().collect::<Vec<_>>();
-                    match engine.cancel_deliveries(&pending).await {
-                        Ok(cancelled) => for id in cancelled { mapper.steers.remove(&id); controls.turn.forget_steer(&id); },
+                    let unread = |id: &&String| controls.turn.steer_cancelled(id);
+                    let steers = mapper.steers.iter().filter(unread).cloned().collect::<Vec<_>>();
+                    let initial = initial_delivery.iter().filter(unread).cloned().collect::<Vec<_>>();
+                    // Only a computer going to sleep stops a turn like this:
+                    // the turn is over, and a message the agent has not read
+                    // is sent again.
+                    let taken_back = match engine.withdraw_deliveries(&steers).await {
+                        Ok(steers) => engine.cancel_deliveries(&initial).await.map(|initial| [steers, initial].concat()),
+                        Err(error) => Err(error),
+                    };
+                    match taken_back {
+                        Ok(ids) => for id in ids { mapper.steers.remove(&id); controls.turn.forget_steer(&id); },
                         Err(error) => { let _ = emit(&tx, Err(failure(error)), &stop).await; break; }
                     }
                 },
@@ -596,7 +605,11 @@ pub(super) async fn start(
                     let result = async {
                         let id = steer.message_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                         controls.turn.register_steer(&id);
-                        if controls.turn.steer_cancelled(&id) || engine.delivery_cancelled(&id).await {
+                        if controls.turn.steer_cancelled(&id) {
+                            controls.turn.forget_steer(&id);
+                            return Ok(());
+                        }
+                        if engine.delivery_cancelled(&id).await {
                             engine.cancel_deliveries(std::slice::from_ref(&id)).await.map_err(failure)?;
                             controls.turn.forget_steer(&id);
                             return Ok(());

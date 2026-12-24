@@ -20,8 +20,9 @@ pub enum FailureClass {
     AuthFailed,
     /// The agent process exited or its stream ended without finishing.
     HarnessCrash,
-    /// The computer lost the turn (its runtime restarted under it). Only the
-    /// server and the cloud runtime's restart recovery report it.
+    /// The computer lost the turn (its runtime restarted under it, or it went
+    /// to sleep before the agent read the message). Only the server, the cloud
+    /// runtime's restart recovery and the engine's memory sleep report it.
     RuntimeLost,
     /// The agent could not reach its provider.
     Network,

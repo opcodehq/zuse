@@ -513,7 +513,15 @@ impl Engine {
             .cancelled_notifications
             .contains(id)
     }
+    /// Take these back for good: the same id is never accepted again.
     pub async fn cancel_deliveries(&self, ids: &[String]) -> Result<Vec<String>, Error> {
+        self.take_back(ids, true).await
+    }
+    /// Take these back unread; each may be sent again under its id.
+    pub async fn withdraw_deliveries(&self, ids: &[String]) -> Result<Vec<String>, Error> {
+        self.take_back(ids, false).await
+    }
+    async fn take_back(&self, ids: &[String], for_good: bool) -> Result<Vec<String>, Error> {
         let mut state = self.0.state.lock().await;
         let cancelled = ids
             .iter()
@@ -522,7 +530,14 @@ impl Engine {
             .collect::<std::collections::BTreeSet<_>>();
         let mut added_notifications = vec![];
         let mut added_cancelled = vec![];
+        let mut withdrawn = vec![];
         for id in &cancelled {
+            if !for_good {
+                if !state.cancelled_notifications.contains(id) && state.notifications.remove(id) {
+                    withdrawn.push(id.clone());
+                }
+                continue;
+            }
             if state.notifications.insert(id.clone()) {
                 added_notifications.push(id.clone());
             }
@@ -551,6 +566,7 @@ impl Engine {
             for id in added_cancelled {
                 state.cancelled_notifications.remove(&id);
             }
+            state.notifications.extend(withdrawn);
             for (agent, mail) in removed {
                 for (index, message) in mail {
                     state.agent_mut(&agent)?.mailbox.insert(index, message);

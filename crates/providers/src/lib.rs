@@ -243,13 +243,15 @@ impl TurnControl {
         let epoch = state.epoch;
         *state.deliveries.entry(id.into()).or_insert(epoch)
     }
+    /// A message sent again after a stop took it back is a new delivery.
     pub fn admit_steer(&self, id: &str) -> Option<u64> {
         let mut state = self.steering.lock().unwrap_or_else(|e| e.into_inner());
         if state.settled < state.epoch {
             return None;
         }
         let epoch = state.epoch;
-        Some(*state.deliveries.entry(id.into()).or_insert(epoch))
+        state.deliveries.insert(id.into(), epoch);
+        Some(epoch)
     }
     pub async fn wait_for_stop(&self) {
         loop {

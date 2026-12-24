@@ -779,7 +779,8 @@ async fn doc_queue_stop_case(hard_stop: bool) {
     let state = zuse_harness::journal::JournalStore::inspect(&journal)
         .unwrap()
         .unwrap();
-    assert!(state.cancelled_notifications.contains(&id));
+    // A sleep only takes it back: it is sent again under the same id.
+    assert_eq!(state.cancelled_notifications.contains(&id), hard_stop);
     assert!(
         state
             .agents
@@ -787,6 +788,7 @@ async fn doc_queue_stop_case(hard_stop: bool) {
             .all(|agent| agent.mailbox.iter().all(|mail| mail.id != id))
     );
     fixture.block_root.store(false, Ordering::Release);
+    let mut again = request.clone();
     request.prompt = "deliberate continuation".into();
     core.doc_host
         .queue_command(
@@ -819,6 +821,28 @@ async fn doc_queue_stop_case(hard_stop: bool) {
         let messages = serde_json::to_string(&last.messages).unwrap();
         assert!(messages.contains("deliberate continuation"));
         assert!(!messages.contains("cancelled constraint"));
+    }
+    if !hard_stop {
+        again.prompt = "cancelled constraint".into();
+        core.doc_host
+            .queue_command(
+                "chat",
+                SessionCommandPayload::Run {
+                    request: again,
+                    message_id: id.clone(),
+                },
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !lock(&fixture.seen).last().is_some_and(|seen| {
+                let messages = serde_json::to_string(&seen.messages).unwrap();
+                messages.contains("cancelled constraint")
+            }) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the message sent again reaches the model");
     }
     core.shutdown().await;
 }
