@@ -1040,6 +1040,7 @@ impl<'a> World<'a> {
                         attempt: record.attempt,
                         revision: record.revision,
                         reference: None,
+                        settings_kept: record.settings_kept,
                     });
                 }
                 let heard = match &reply {

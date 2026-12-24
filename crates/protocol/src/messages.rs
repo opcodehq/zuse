@@ -73,6 +73,12 @@ pub enum Intent {
     /// no turn runs, the turn changed, or the message brings attachments
     /// (with attachments it runs as the next turn). It is never refused for
     /// that. A record never reads `join-turn`: see [`MessageRecord::intent`].
+    ///
+    /// The turn it joins keeps what it runs with. When the settings it names
+    /// are ones this computer does not offer and it joins, it is taken all
+    /// the same, the conversation keeps its own settings, and its receipt
+    /// and record say so in `settingsKept`. When it does not join, it would
+    /// run with them: it is refused, as a `run` or `queue` message is.
     JoinTurn,
 }
 /// What a message says. Files are already uploaded: references, never bytes.
@@ -221,6 +227,9 @@ pub struct Receipt {
     /// sender can derive it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// See [`MessageRecord::settings_kept`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_kept: Option<String>,
 }
 /// Why a message or act was not taken. There is no record of a refused
 /// message; the sender keeps the text.
@@ -368,6 +377,14 @@ pub struct MessageRecord {
     /// turn runs and `run` when it is simply next.
     #[serde(default)]
     pub intent: Intent,
+    /// The settings this message named were not adopted: it joined the
+    /// running turn, and the conversation kept its own, which are
+    /// [`Records::settings`]. Says why, as a [`RefusalReason`] word
+    /// (`model-not-offered`), or a word this reader does not know. Show it
+    /// ("model not available, kept the current one"); the settings never
+    /// change silently. `input.runSelection` is absent on such a record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_kept: Option<String>,
 }
 
 /// Who sent a message ([`MessageRecord::origin`]), as the server stores it.

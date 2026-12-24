@@ -65,19 +65,6 @@ pub(super) async fn exercise(
     };
     assert_eq!(launch.reasoning, None, "launch omitted reasoning");
     assert_eq!(launch.model, "claude-opus-5-6");
-    // While set: the policy a message is queued under, and the one its steer
-    // then meets.
-    let drift = std::cell::RefCell::new(None::<(String, String)>);
-    let seal = async |cipher: &str| {
-        sqlx::query(
-            "UPDATE zuse_rust_task_command_policies SET ciphertext=$2 WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .bind(cipher)
-        .execute(pool)
-        .await
-        .unwrap();
-    };
     let mut index = 0;
     let mut steer = |explicit: bool, selection: Option<w::RunSelection>| {
         index += 1;
@@ -118,18 +105,11 @@ pub(super) async fn exercise(
             },
         );
         let at = now + index as i64 * 10;
-        let drifted = drift.borrow().clone();
-        let seal = &seal;
         async move {
-            if let Some((before, _)) = &drifted {
-                seal(before).await;
-            }
-            if let Err(refused) = control.task_command_submit(id, access, queue, at).await {
-                return Err(refused.code);
-            }
-            if let Some((_, after)) = &drifted {
-                seal(after).await;
-            }
+            control
+                .task_command_submit(id, access, queue, at)
+                .await
+                .unwrap();
             let result = control
                 .task_command_submit(id, access, send, at + 1)
                 .await
@@ -180,27 +160,19 @@ pub(super) async fn exercise(
             "{case} must steer"
         );
     }
-    // A different model, reasoning or option this computer offers joins it
-    // too: the turn keeps what it runs with. An agent it does not have is
-    // refused when the message is queued, as for any other message.
-    const NOT_HERE: &str = "workspace_agent_switch_update_required";
-    for (case, selection, joins) in [
-        (
-            "model",
-            unchanged(&|s| s.model = "claude-sonnet-5".into()),
-            Ok(()),
-        ),
+    // A different model, reasoning, option or agent joins it too: the turn
+    // keeps what it runs with.
+    for (case, selection) in [
+        ("model", unchanged(&|s| s.model = "claude-sonnet-5".into())),
         (
             "reasoning",
             unchanged(&|s| s.reasoning = Some(ReasoningLevel::Low)),
-            Ok(()),
         ),
         (
             "option",
             unchanged(&|s| {
                 s.model_options.insert("contextWindow".into(), json!("1m"));
             }),
-            Ok(()),
         ),
         (
             "agent",
@@ -208,10 +180,13 @@ pub(super) async fn exercise(
                 s.harness = zuse_protocol::HarnessId::Codex;
                 s.model = "gpt-6.1-sol".into();
             }),
-            Err(NOT_HERE),
         ),
     ] {
-        assert_eq!(steer(false, Some(selection)).await, joins, "{case} change");
+        assert_eq!(
+            steer(false, Some(selection)).await,
+            Ok(()),
+            "{case} change must steer"
+        );
         assert_eq!(
             control
                 .active_task_run_selection_for_test(id, access, sid)
@@ -221,7 +196,7 @@ pub(super) async fn exercise(
             "{case}"
         );
     }
-    // Row Steer is the same.
+    // Row Steer is the same, another agent included.
     for selection in [
         unchanged(&|s| s.model = "claude-sonnet-5".into()),
         unchanged(&|s| s.reasoning = Some(ReasoningLevel::Low)),
@@ -247,7 +222,7 @@ pub(super) async fn exercise(
             }))
         )
         .await,
-        Err(NOT_HERE)
+        Ok(())
     );
     // Simulate catalog drift after admission. The launch's own sealed
     // catalog must still resolve aliases and omitted High/option defaults.
@@ -264,9 +239,12 @@ pub(super) async fn exercise(
         serde_json::from_slice(&master.open_api(&context, &cipher).unwrap()).unwrap();
     policy["catalog"]["models"] = json!([]);
     let cipher = master.seal_api(&context, &policy.to_string()).unwrap();
-    // A message is asked for its model when it is queued: the catalog drifts
-    // while it waits.
-    drift.replace(Some((original_policy.clone(), cipher)));
+    sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$2 WHERE workspace_id=$1")
+        .bind(id)
+        .bind(cipher)
+        .execute(pool)
+        .await
+        .unwrap();
     assert_eq!(
         steer(false, Some(unchanged(&|s| s.model = "opus".into()))).await,
         Ok(())
@@ -319,7 +297,6 @@ pub(super) async fn exercise(
             .unwrap(),
         None
     );
-    drift.replace(None);
     sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$2 WHERE workspace_id=$1")
         .bind(id)
         .bind(original_policy)

@@ -231,7 +231,16 @@ impl RuntimeControl {
             ),
         );
         let accepted = self
-            .accept_labelled_tx(tx, row, access, &request, origin, source, now)
+            .accept_labelled_tx(
+                tx,
+                row,
+                access,
+                &request,
+                origin,
+                messages::Named::Judged,
+                source,
+                now,
+            )
             .await?;
         let held = accepted.queue_error();
         let mut acceptance = accepted.acceptance;
