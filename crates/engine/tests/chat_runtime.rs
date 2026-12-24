@@ -976,90 +976,15 @@ fn answer(id: &str, request_id: &str) -> SessionCommandEntry {
 /// conversation exactly once, however often it is delivered.
 #[test]
 fn update_carries_a_question_and_its_answer_resumes_the_turn_once() {
+    if let Some(dir) = std::env::var_os(OLD_PROCESS) {
+        ask_and_end(Path::new(&dir));
+    }
     let dir = tempfile::tempdir().unwrap();
-    let requests: Arc<Mutex<Vec<RunRequest>>> = Default::default();
-    let before = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let (core, request_id, swap, delivered) = before.block_on(async {
-        let core = asking_core(dir.path(), requests.clone());
-        let rig = Rig {
-            core,
-            prompts: Default::default(),
-            finish: tokio::sync::broadcast::channel(1).0,
-        };
-        let client = zuse_rpc::memory_client(rig.core.rpc_service());
-        client
-            .call(
-                zuse_rpc::methods::MUTATE,
-                serde_json::json!({
-                    "op": "createChat",
-                    "chatId": CHAT,
-                    "deviceId": rig.core.device_id,
-                    "cwd": dir.path(),
-                    "config": {"harness": "mock", "model": "fixture", "sandbox": "workspace-write"},
-                }),
-            )
-            .await
-            .expect("createChat");
-        rig.core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
-        let runtime = &rig.core.chat_runtime;
-        runtime
-            .admit(
-                CHAT,
-                mailbox("ask", run("ask-message", "plan the work"), None),
-                None,
-            )
-            .await
-            .unwrap();
-        runtime.drain(CHAT).await.unwrap();
-        wait_for(|| open_question(&rig.entries()).is_some(), "the question").await;
-        wait_for(
-            || {
-                rig.core.sessions.session_status(CHAT).map(|s| s.status)
-                    == Some(zuse_protocol::SessionStatus::AwaitingInput)
-            },
-            "the turn to wait for its answer",
-        )
-        .await;
-        let request_id = open_question(&rig.entries()).unwrap();
-        assert!(runtime.turn_in_flight(CHAT));
-        assert!(
-            runtime.try_park_idle().is_none(),
-            "an idle boundary still waits for the answer"
-        );
-        assert!(
-            !runtime.update_would_interrupt(),
-            "a question waiting for its answer does not hold the update"
-        );
-        let swap = granted("the update to carry the waiting question", || {
-            runtime.try_park_for_update()
-        })
-        .await;
-        // An update that does not happen leaves the live turn as it was.
-        runtime.resume(swap).unwrap();
-        assert_eq!(runtime.carried_question_message(CHAT), None);
-        let swap = granted("the update to carry the waiting question", || {
-            runtime.try_park_for_update()
-        })
-        .await;
-        assert_eq!(
-            runtime.carried_question_message(CHAT).as_deref(),
-            Some("ask-message")
-        );
-        // The answer arrives during the swap: closed admission refuses it
-        // whole, and the mailbox keeps it for the restarted runtime.
-        let delivered = answer("answer", &request_id);
-        assert!(runtime.admit(CHAT, delivered.clone(), None).await.is_err());
-        (rig.core, request_id, swap, delivered)
-    });
-    // The restart: every task of the old process ends where it stands, the
-    // agent waiting on its question included.
-    before.shutdown_timeout(Duration::from_secs(1));
-    drop(swap);
-    drop(core);
+    let (request_id, delivered, asked) = old_process(
+        "update_carries_a_question_and_its_answer_resumes_the_turn_once",
+        dir.path(),
+    );
+    let requests = Arc::new(Mutex::new(asked));
 
     let after = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -1197,6 +1122,119 @@ fn update_carries_a_question_and_its_answer_resumes_the_turn_once() {
         assert_eq!(runtime.carried_question_message(CHAT), None);
         rig.core.shutdown().await;
     });
+}
+
+/// What the process that asked leaves for the one after it: the question's
+/// request id, the answer its mailbox still holds, and what its agent was sent.
+type Left = (String, SessionCommandEntry, Vec<RunRequest>);
+const OLD_PROCESS: &str = "ZUSE_TEST_OLD_PROCESS";
+const LEFT: &str = "left.json";
+
+/// Run `test` in a process of its own, up to where that process ends. An
+/// update replaces the process at once. Ending its tasks one by one instead
+/// let a dying one record that the agent had stopped.
+fn old_process(test: &str, dir: &Path) -> Left {
+    let old = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(OLD_PROCESS, dir)
+        .output()
+        .unwrap();
+    let left = std::fs::read(dir.join(LEFT)).unwrap_or_else(|_| {
+        panic!(
+            "the old process failed first:\n{}{}",
+            String::from_utf8_lossy(&old.stdout),
+            String::from_utf8_lossy(&old.stderr)
+        )
+    });
+    serde_json::from_slice(&left).unwrap()
+}
+
+/// End this process where it stands: nothing in it runs after this.
+fn end_process(dir: &Path, left: &Left) -> ! {
+    std::fs::write(dir.join(LEFT), serde_json::to_vec(left).unwrap()).unwrap();
+    std::process::abort()
+}
+
+fn ask_and_end(dir: &Path) -> ! {
+    let requests: Arc<Mutex<Vec<RunRequest>>> = Default::default();
+    let before = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    before.block_on(async {
+        let core = asking_core(dir, requests.clone());
+        let rig = Rig {
+            core,
+            prompts: Default::default(),
+            finish: tokio::sync::broadcast::channel(1).0,
+        };
+        let client = zuse_rpc::memory_client(rig.core.rpc_service());
+        client
+            .call(
+                zuse_rpc::methods::MUTATE,
+                serde_json::json!({
+                    "op": "createChat",
+                    "chatId": CHAT,
+                    "deviceId": rig.core.device_id,
+                    "cwd": dir,
+                    "config": {"harness": "mock", "model": "fixture", "sandbox": "workspace-write"},
+                }),
+            )
+            .await
+            .expect("createChat");
+        rig.core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+        let runtime = &rig.core.chat_runtime;
+        runtime
+            .admit(
+                CHAT,
+                mailbox("ask", run("ask-message", "plan the work"), None),
+                None,
+            )
+            .await
+            .unwrap();
+        runtime.drain(CHAT).await.unwrap();
+        wait_for(|| open_question(&rig.entries()).is_some(), "the question").await;
+        wait_for(
+            || {
+                rig.core.sessions.session_status(CHAT).map(|s| s.status)
+                    == Some(zuse_protocol::SessionStatus::AwaitingInput)
+            },
+            "the turn to wait for its answer",
+        )
+        .await;
+        let request_id = open_question(&rig.entries()).unwrap();
+        assert!(runtime.turn_in_flight(CHAT));
+        assert!(
+            runtime.try_park_idle().is_none(),
+            "an idle boundary still waits for the answer"
+        );
+        assert!(
+            !runtime.update_would_interrupt(),
+            "a question waiting for its answer does not hold the update"
+        );
+        let swap = granted("the update to carry the waiting question", || {
+            runtime.try_park_for_update()
+        })
+        .await;
+        // An update that does not happen leaves the live turn as it was.
+        runtime.resume(swap).unwrap();
+        assert_eq!(runtime.carried_question_message(CHAT), None);
+        let _swap = granted("the update to carry the waiting question", || {
+            runtime.try_park_for_update()
+        })
+        .await;
+        assert_eq!(
+            runtime.carried_question_message(CHAT).as_deref(),
+            Some("ask-message")
+        );
+        // The answer arrives during the swap: closed admission refuses it
+        // whole, and the mailbox keeps it for the restarted runtime.
+        let delivered = answer("answer", &request_id);
+        assert!(runtime.admit(CHAT, delivered.clone(), None).await.is_err());
+        let left = (request_id, delivered, requests.lock().unwrap().clone());
+        end_process(dir, &left)
+    })
 }
 
 /// A wait the answer cannot bring back still holds the update: here the
