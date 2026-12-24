@@ -52,6 +52,38 @@ impl Gate<'_> {
         Ok(())
     }
 
+    /// Scroll the cloud conversation up, as with a wheel, until `target` is
+    /// in view: the newest message is held at the top, so an older one is out
+    /// of sight and not painted.
+    fn scroll_up_to(&mut self, target: &'static str) -> Result<(), String> {
+        let shell = self.shell.clone();
+        let mut seen = String::from("no cloud conversation");
+        for _ in 0..40 {
+            let view = self.cx.update(|_, cx| {
+                let cloud = shell.read(cx).chat(cx).front.cloud().cloned()?;
+                let transcript = cloud.read(cx).transcript_for_test().clone();
+                Some(transcript.read(cx).gate_viewport())
+            });
+            let Some(view) = view else {
+                break;
+            };
+            let at = self.cx.debug_bounds(target);
+            seen = format!("it is at {at:?}, the conversation at {view:?}");
+            // Clear of the title bar, which fades the first rows.
+            let top = view.top() + gpui::px(crate::theme::Theme::TRANSCRIPT_FADE_BAND);
+            if at.is_some_and(|at| at.top() > top && at.bottom() < view.bottom()) {
+                return Ok(());
+            }
+            self.cx.simulate_event(gpui::ScrollWheelEvent {
+                position: view.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(40.))),
+                ..Default::default()
+            });
+            self.tick();
+        }
+        Err(self.failure("scrolling up brings it into view", &seen))
+    }
+
     /// The failed turn in front and whether its Retry is painted.
     fn failed_turn(&mut self) -> (Option<String>, bool) {
         let shell = self.shell.clone();
@@ -273,10 +305,10 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         )?;
         gate.note(told(&lost));
         gate.wait_beside_outcome(
-            "the interrupted message shows with Retry while the chat is idle",
+            "the interrupted message says so under itself while the chat is idle",
             Duration::from_secs(30),
             |gate| match (gate.outcome(&first), gate.screen()) {
-                ((Some(_), true), screen) if !screen.working() => Ok(()),
+                ((Some(_), _), screen) if !screen.working() => Ok(()),
                 (seen, screen) => Err(format!(
                     "the message's row and whether its Retry is painted {seen:?}; failed turn {:?}; {}",
                     gate.failed_turn(),
@@ -284,6 +316,7 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
                 )),
             },
         )?;
+        gate.scroll_up_to(RETRY)?;
         let over = gate.outcome_notice();
         gate.expect(
             "a newer message was sent, so nothing over the composer speaks of the interrupted one",
@@ -313,12 +346,8 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
             ran_second == 1,
             format!("{ran_second} times"),
         )?;
-        let Some(retry) = gate.cx.debug_bounds(RETRY) else {
-            return Err(gate.failure("Retry stays on screen", "it is gone"));
-        };
-        gate.cx
-            .simulate_click(retry.center(), gpui::Modifiers::default());
-        gate.note("clicked Retry");
+        gate.scroll_up_to(RETRY)?;
+        gate.click(RETRY)?;
         gate.wait_asked(
             "Retry runs the interrupted message again as its second attempt",
             &first,

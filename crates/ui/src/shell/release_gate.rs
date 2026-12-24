@@ -433,6 +433,9 @@ impl Gate<'_> {
         self.cx.executor().advance_clock(TICK);
         self.cx.run_until_parked();
         self.cx.update(|window, cx| {
+            // The test window delivers no display frames of its own; without
+            // them a scroll or a glide stays where it began.
+            window.simulate_next_frame(cx);
             window.refresh();
             window.draw(cx).clear();
         });

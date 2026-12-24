@@ -5537,6 +5537,12 @@ impl Transcript {
         }
     }
 
+    /// What of the conversation is in view, on the window.
+    #[cfg(all(test, feature = "release-gate"))]
+    pub(crate) fn gate_viewport(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
     pub(crate) fn state_entity(&self) -> &Entity<AppState> {
         &self.state
     }
