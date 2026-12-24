@@ -2312,13 +2312,6 @@ impl SessionsEngine {
             && self.take_cancelled_message(chat_id, id)
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
-            // No run will say how it ended.
-            self.inner.observe_execution(
-                chat_id,
-                id,
-                None,
-                crate::execution_progress::State::Cancelled,
-            );
             // It never ran, so it isn't an open request either.
             if let Some(interns) = self.inner.interns.get()
                 && let Err(error) = interns.drop_request(chat_id, id)
@@ -2896,6 +2889,21 @@ impl SessionsEngine {
         }
     }
 
+    /// Report the end of a message whose dispatch came to `run`, when a Stop
+    /// kept it from starting. For a dispatch no command reports for.
+    pub(crate) fn report_if_stopped(&self, chat_id: &str, message: &str, run: &str) {
+        if run == STOPPED_BEFORE_DISPATCH {
+            // Nor does the next message continue it.
+            lock(&self.inner.continuing_turns).remove(chat_id);
+            self.inner.observe_execution(
+                chat_id,
+                message,
+                None,
+                crate::execution_progress::State::Cancelled,
+            );
+        }
+    }
+
     /// Let go of a cancellation meant for an earlier attempt at `message`.
     pub(crate) fn forget_cancelled_message(&self, chat_id: &str, message: &str) {
         if let Some(ids) = lock(&self.inner.cancelled_sends).get_mut(chat_id) {
@@ -3451,11 +3459,12 @@ impl SessionsEngine {
                         &chat_id,
                         harness_id,
                         request,
-                        Some(user_id),
+                        Some(user_id.clone()),
                     )
                     .await
                 {
-                    Ok(_) => {
+                    Ok(run) => {
+                        sessions.report_if_stopped(&chat_id, &user_id, &run);
                         sessions.inner.journal.clear_update_restart(&chat_id);
                         tracing::info!(chat = %chat_id, attempt, "auto-resumed interrupted run")
                     }
@@ -7723,7 +7732,7 @@ async fn drive_run(
                     tracing::warn!(chat = %chat, "orphaned steer lost: doc host unavailable");
                     break;
                 };
-                if let Err(err) = host
+                match host
                     .dispatch_with_source_context_and_protection(
                         &engine,
                         &chat,
@@ -7734,11 +7743,14 @@ async fn drive_run(
                     )
                     .await
                 {
-                    tracing::warn!(chat = %chat, error = %err, "orphaned steer re-dispatch failed");
-                    engine
-                        .inner
-                        .set_status(&chat, SessionStatus::Errored, false);
-                    break;
+                    Ok(run) => engine.report_if_stopped(&chat, &steer.message_id, &run),
+                    Err(err) => {
+                        tracing::warn!(chat = %chat, error = %err, "orphaned steer re-dispatch failed");
+                        engine
+                            .inner
+                            .set_status(&chat, SessionStatus::Errored, false);
+                        break;
+                    }
                 }
             }
         });

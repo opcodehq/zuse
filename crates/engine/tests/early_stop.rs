@@ -4,6 +4,7 @@
 //! handed to one still running from the last turn that hasn't taken it up.
 //! It never hits another turn or a later attempt.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -267,6 +268,18 @@ impl Rig {
         let entries = self.core.doc_host.open(CHAT).unwrap();
         format!("{:?}", entries.writer().read_entries().unwrap())
     }
+    /// Every message ended, and was reported over exactly once.
+    async fn over(self) {
+        self.core.shutdown().await;
+        let facts = self.facts.lock().unwrap();
+        let messages: BTreeSet<_> = facts.iter().map(|(message, _)| message).collect();
+        for message in messages {
+            let ends = facts.iter().filter(|(id, state)| {
+                id == message && !matches!(state, State::Running | State::WaitingInput)
+            });
+            assert_eq!(ends.count(), 1, "{message}: {facts:?}");
+        }
+    }
     fn told(&self) -> usize {
         self.agent.told.load(Ordering::SeqCst)
     }
@@ -348,7 +361,7 @@ async fn a_stop_between_the_last_look_and_the_run_ends_the_turn() {
     rig.core.chat_runtime.drain(CHAT).await.unwrap();
     assert_eq!(rig.ended("message-2").await, State::Completed);
     assert_eq!(rig.prompts(), ["next"]);
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// A message cancelled on its way starts no run that could report its end:
@@ -364,7 +377,7 @@ async fn a_message_cancelled_on_its_way_ends_as_stopped() {
     rig.core.chat_runtime.drain(CHAT).await.unwrap();
     assert_eq!(rig.ended("message-1").await, State::Cancelled);
     assert!(rig.prompts().is_empty());
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// A Stop is for one attempt: the same message tried again later runs.
@@ -387,7 +400,7 @@ async fn a_stop_never_hits_a_later_attempt_at_its_message() {
     runtime.drain(CHAT).await.unwrap();
     assert_eq!(rig.ended("message-1").await, State::Completed);
     assert_eq!(rig.prompts(), ["again"]);
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// An agent that is still starting is not waited for.
@@ -405,7 +418,7 @@ async fn a_stop_ends_a_turn_whose_agent_never_gets_started() {
     rig.admit("run-2", "message-2", "next").await;
     rig.core.chat_runtime.drain(CHAT).await.unwrap();
     assert_eq!(rig.ended("message-2").await, State::Completed);
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// An agent that took the message and hasn't said a word yet.
@@ -417,7 +430,7 @@ async fn a_stop_ends_a_turn_whose_agent_has_said_nothing_yet() {
         .await;
     assert_eq!(rig.ended("message-1").await, State::Cancelled);
     assert_eq!(rig.told(), 1);
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// The usual case in a conversation: the agent of the last turn still runs
@@ -435,7 +448,7 @@ async fn a_stop_ends_a_message_a_running_agent_has_not_taken_up() {
     rig.send("message-3", "next").await;
     assert_eq!(rig.ended("message-3").await, State::Completed);
     assert_eq!(rig.prompts(), [STAYS, SILENT, "next"]);
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// The same for a message that runs again after its first attempt was cut
@@ -454,7 +467,7 @@ async fn a_stop_ends_a_rerun_a_running_agent_has_not_taken_up() {
         prompt.contains("interrupted before it finished"),
         "{prompt}"
     );
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// The Stop looks for the message while it is being handed to the running
@@ -477,7 +490,7 @@ async fn a_stop_while_a_running_agent_is_given_the_message_ends_it() {
     assert_eq!(rig.ended("message-2").await, State::Cancelled);
     drained.await.unwrap().unwrap();
     assert_eq!(rig.told(), 1);
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// A Stop of a turn that is over leaves the next message alone.
@@ -494,7 +507,7 @@ async fn a_late_stop_never_hits_the_next_message() {
     rig.stop_once("message-2", |rig| rig.prompts().len() == 2)
         .await;
     assert_eq!(rig.ended("message-2").await, State::Cancelled);
-    rig.core.shutdown().await;
+    rig.over().await;
 }
 
 /// What an agent still says once it has been told to stop is not shown. What
@@ -512,5 +525,5 @@ async fn nothing_more_of_the_answer_appears_after_a_stop() {
     assert!(!shown.contains("the rest"), "{shown}");
     assert_eq!(rig.told(), 1);
     assert!(shown.contains("touch a-file"), "{shown}");
-    rig.core.shutdown().await;
+    rig.over().await;
 }

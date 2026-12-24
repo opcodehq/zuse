@@ -47,7 +47,8 @@ pub(super) enum Gap {
     /// reads the last report the server took; a turn that acted and whose
     /// computer was lost before that report arrived would run again. Closed
     /// by the runtime saying that it acts before it does (the model's
-    /// computer does); a runtime from before `acted` keeps the plan's rule.
+    /// computer does); nothing a runtime from before `acted` took runs again
+    /// by itself.
     ActedUnreported,
     /// Liveness: the computer's lease is answered. Today, when a computer
     /// that started again reports a command it kept before the server handed

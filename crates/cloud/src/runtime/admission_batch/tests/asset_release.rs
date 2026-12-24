@@ -583,6 +583,10 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
     let input: w::Input =
         serde_json::from_value(json!({"text":"later","attachments":[queued]})).unwrap();
     control
+        .task_command_submit(WS, &access(), run("run:d", &[&queued]), now)
+        .await
+        .unwrap();
+    control
         .task_command_submit(
             WS,
             &access(),
@@ -600,10 +604,6 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
             },
             now,
         )
-        .await
-        .unwrap();
-    control
-        .task_command_submit(WS, &access(), run("run:d", &[&queued]), now)
         .await
         .unwrap();
     execute(&control, "run:d", &[Starting, Running, Completed], now).await;

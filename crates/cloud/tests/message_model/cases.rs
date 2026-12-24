@@ -1024,10 +1024,11 @@ case!(
 
 // --------------------------------- the open gaps, one failing case for each
 
-// Finding 2. A turn that never ran is lost with its runtime: it runs again by
-// itself, also on a runtime that says nothing of `acted`.
+// Finding 2. A turn that a runtime from before `acted` took is lost with it:
+// the agent may have been asked, so it does not run again by itself. A
+// person's Retry is its next attempt.
 case!(
-    gap_turn_lost_before_it_ran_runs_again_on_an_old_runtime,
+    gap_turn_an_old_runtime_took_is_not_run_again_by_itself,
     old = true,
     |world| {
         launch_done(world).await?;
@@ -1036,13 +1037,14 @@ case!(
         kill_and_restart(world).await?;
         expect(
             world,
-            attempt(world, &m1) == 2,
+            state(world, &m1) == Some(S::Interrupted) && attempt(world, &m1) == 1,
             &format!(
-                "M1 to run again by itself: its turn never ran; it is {:?}, attempt {}",
+                "M1 to end interrupted on attempt 1; it is {:?}, attempt {}",
                 state(world, &m1),
                 attempt(world, &m1)
             ),
         )?;
+        press(world, 0, &m1, 0).await?;
         bring(world, &m1, Phase::Ended).await?;
     }
 );
@@ -1815,7 +1817,8 @@ async fn reads_paused(world: &World<'_>) -> Result<bool, String> {
 
 // A person pauses the queue (a released app's request). The read says so,
 // nothing that waits is sent when the turn ends, and the next message a
-// person sends ends the pause: everything runs, in order.
+// person sends ends the pause and goes first, as after a Stop. What waited
+// follows.
 case!(
     paused_queue_sends_nothing_until_a_person_sends,
     old = false,
@@ -1857,12 +1860,12 @@ case!(
             !reads_paused(world).await?,
             "a message a person sends to end the pause",
         )?;
-        bring(world, &m2, Phase::Ended).await?;
         bring(world, &m3, Phase::Ended).await?;
+        bring(world, &m2, Phase::Ended).await?;
         expect(
             world,
             state(world, &m2) == Some(S::Finished) && state(world, &m3) == Some(S::Finished),
-            "M2, then M3, to run once the pause ended",
+            "M3, then M2, to run once the pause ended",
         )?;
     }
 );

@@ -4920,8 +4920,16 @@ impl DocHost {
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
-        self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
+        let run = self
+            .dispatch_with_source_context(
+                &sessions,
+                chat_id,
+                harness,
+                request,
+                Some(message_id.clone()),
+            )
             .await?;
+        sessions.report_if_stopped(chat_id, &message_id, &run);
         // Cleanup follows successful admission; failure must not put an admitted turn back in the queue.
         if let Err(error) = handle.doc.set_queued_run_request(&item.id, None) {
             tracing::warn!(chat=%chat_id,%error,"queued request cleanup failed");

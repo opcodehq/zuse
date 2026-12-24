@@ -102,6 +102,11 @@ pub(super) fn may_start(world: &World<'_>, command: &str) -> Result<(), String> 
     if !gaps::open(Gap::RetryRule)
         && let Some(acted) = world.model.last_acted(message)
         && known.retries_asked == 0
+        && !world
+            .last
+            .messages
+            .get(message)
+            .is_some_and(|seen| seen.origin.as_deref() == Some("report"))
     {
         return Err(format!(
             "I4: {message} acted in attempt {acted} and starts attempt {attempt} with no person's Retry"

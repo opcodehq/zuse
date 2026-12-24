@@ -15,9 +15,15 @@ pub(crate) async fn serve<F, Fut>(
 {
     let id = request.id.clone();
     let result = async {
-        if !channel.runtime || channel.expires_at <= chrono::Utc::now().timestamp_millis() {
+        // The credential the connection was opened with lasts minutes and is
+        // renewed while it stays open, so its expiry (`channel.expires_at`)
+        // says nothing here. Each request brings a grant that is checked
+        // against the computer as it is now (`InferenceGrant::validate_tx`);
+        // the grant must be for the computer that holds this connection.
+        if !channel.runtime {
             return Err(ApiError::unauthorized("inference_gateway_rejected"));
         }
+        control.require_grant_of_channel(&request.token, &channel)?;
         control.revalidate_gateway_peer(&channel).await?;
         let store = control
             .inference_store
@@ -64,7 +70,10 @@ pub(crate) async fn serve<F, Fut>(
     .await;
     let response = match result {
         Ok(response) => response,
-        Err(error) => error.into_response(),
+        Err(error) => {
+            tracing::warn!(workspace = %channel.workspace, code = error.code, "Credit request refused");
+            error.into_response()
+        }
     };
     if !send(InferenceReply {
         id: id.clone(),

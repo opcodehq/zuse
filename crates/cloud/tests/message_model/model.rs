@@ -92,6 +92,8 @@ pub(super) struct Snapshot {
     /// File id to its stored state.
     pub files: BTreeMap<String, String>,
     pub settings: Value,
+    /// A person paused the queue.
+    pub paused: bool,
 }
 
 impl Snapshot {
@@ -123,6 +125,8 @@ impl Snapshot {
         let wakes: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='resume'")
             .bind(&ids.workspace).fetch_one(&mut *tx).await.unwrap();
         let settings: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('revision',settings_revision,'by',settings_actor_id,'metadata',md5(metadata_ciphertext)) FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2")
+            .bind(&ids.workspace).bind(&ids.session).fetch_optional(&mut *tx).await.unwrap();
+        let paused: Option<bool> = sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2")
             .bind(&ids.workspace).bind(&ids.session).fetch_optional(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
         let mut messages = BTreeMap::new();
@@ -156,6 +160,7 @@ impl Snapshot {
             messages,
             doubled,
             strays,
+            paused: paused.unwrap_or(false),
             wakes,
             files: files.into_iter().collect(),
             settings: settings.unwrap_or(Value::Null),
@@ -267,11 +272,10 @@ impl Model {
     /// Whether `attempt` of `id` acted. The plan's I4 means what the turn
     /// did; its retry rule reads what the server was told. A runtime that
     /// knows `acted` says that it acts before it does, so there the two are
-    /// one. A runtime from before `acted` cannot: for it the plan's rule
-    /// stands as written (a turn that never reported running runs again), and
-    /// the model follows the rule.
+    /// one. A runtime from before `acted` cannot, so nothing it took runs
+    /// again by itself.
     fn as_told(&self) -> bool {
-        self.old || gaps::open(Gap::ActedUnreported)
+        gaps::open(Gap::ActedUnreported)
     }
     pub(super) fn acted(&self, id: &str, attempt: i64) -> bool {
         self.known.get(id).is_some_and(|known| {
@@ -296,19 +300,27 @@ impl Model {
         attempt - 1 - self.known.get(id).map_or(0, |known| known.retries_asked)
     }
 
-    /// The plan's retry rule for an attempt that was lost with `cause`.
+    /// The plan's retry rule for an attempt that was lost with `cause`. A
+    /// worker's `report` to its Intern is the one exception: nobody can be
+    /// asked about it, so it runs again also after it started, on any runtime.
     pub(super) fn may_retry_itself(
         &self,
         id: &str,
         attempt: i64,
         cause: Option<&str>,
         ran: bool,
+        report: bool,
     ) -> bool {
         // Amended: only an attempt that never started on the computer.
         // Whatever it said of `acted` cannot make a started turn run again.
         let lost = cause.is_some_and(|cause| LOST.contains(&cause));
         let never_started = gaps::open(Gap::RetryRule) || !ran;
-        lost && never_started && self.automatic_retries(id, attempt) < 3
+        let runs_again = if report {
+            lost || !ran
+        } else {
+            lost && never_started && !self.old
+        };
+        runs_again && self.automatic_retries(id, attempt) < 3
     }
 
     /// The same rule read as a duty: a turn the plan says runs again by
@@ -327,6 +339,7 @@ impl Model {
             .get(id)
             .is_some_and(|known| known.acted.contains(&attempt) || known.told.contains(&attempt));
         cause.is_some_and(|cause| LOST.contains(&cause))
+            && !self.old
             && !ran
             && !acted
             && self.automatic_retries(id, attempt) < 3
@@ -465,8 +478,13 @@ impl Model {
                     if !matches!(
                         was.state,
                         S::Sealed | S::Delivered | S::Started | S::Interrupted | S::Failed
-                    ) || !self.may_retry_itself(id, was.attempt, cause, was.ran)
-                    {
+                    ) || !self.may_retry_itself(
+                        id,
+                        was.attempt,
+                        cause,
+                        was.ran,
+                        now.origin.as_deref() == Some("report"),
+                    ) {
                         let known = &self.known[id];
                         return Err(format!(
                             "I4: {id} runs again by itself as attempt {} (was {:?}, cause {:?}, ran={}, acted={}, automatic retries before={}); the rule allows it only for an attempt lost before it started on the computer, three times",
@@ -515,7 +533,9 @@ impl Model {
             }
         }
         // I5: the order of the waiting messages changes only by a person's
-        // move of one of them, and a new message goes to the end.
+        // move of one of them, and a new message goes to the end. One a
+        // person types while the queue is paused ends the pause and goes
+        // ahead: it is what they want now.
         let waiting = |snapshot: &Snapshot| -> Vec<(String, i64)> {
             snapshot
                 .messages
@@ -552,6 +572,10 @@ impl Model {
         }
         for (id, seen) in &after.messages {
             if before.messages.contains_key(id) || seen.state != S::Waiting {
+                continue;
+            }
+            let typed = matches!(seen.origin.as_deref(), None | Some("app" | "launch"));
+            if before.paused && !after.paused && typed {
                 continue;
             }
             if let Some((ahead, _)) = was.iter().find(|(_, at)| *at >= seen.position) {

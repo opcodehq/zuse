@@ -47,4 +47,5 @@ pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0116_message_record.sql"),
     include_str!("../../migrations/0117_conversation_settings.sql"),
     include_str!("../../migrations/0119_workspace_turns.sql"),
+    include_str!("../../migrations/0120_messages_that_join.sql"),
 );

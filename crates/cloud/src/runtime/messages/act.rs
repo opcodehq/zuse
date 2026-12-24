@@ -274,33 +274,8 @@ impl RuntimeControl {
                 sqlx::query("UPDATE zuse_rust_task_command_queue SET edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
                     .bind(id).bind(session).bind(message).execute(&mut **tx).await?;
             }
-            // A savepoint: a message that can't join the turn leaves nothing
-            // of the try behind.
-            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-            match self
-                .task_command_submit_tx(
-                    &mut attempt,
-                    row,
-                    sender,
-                    &request,
-                    Origin::App,
-                    Named::Judged,
-                    now,
-                )
-                .await
-            {
-                Ok(_) => attempt.commit().await?,
-                Err(refused)
-                    if matches!(act.verb, Verb::SendNow | Verb::JoinTurn)
-                        && refused.code.starts_with("cloud_task_steer_") =>
-                {
-                    attempt.rollback().await?;
-                    // The act is not kept as done: sent again, it tries again.
-                    self.send_next_tx(tx, row, sender, session, &queue_id, now)
-                        .await?;
-                }
-                Err(refused) => return Err(refused),
-            }
+            self.task_command_submit_tx(tx, row, sender, &request, Origin::App, Named::Judged, now)
+                .await?;
         }
         self.receipt_tx(tx, id, session, message).await
     }

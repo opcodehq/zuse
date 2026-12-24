@@ -100,18 +100,21 @@ async fn worker_is(f: &Fixture, state: &str, config: Value) {
 }
 /// The worker stored its conversation, with the turn's reply as `status`.
 async fn stores_reply(f: &Fixture, status: &str) {
+    stores_reply_of(f, WORKER, TURN, status).await;
+}
+async fn stores_reply_of(f: &Fixture, worker: &str, turn: &str, status: &str) {
     let owner = access().owner_id;
     sqlx::query("INSERT INTO zuse_rust_task_history_sessions(workspace_id,session_id,runtime_generation,stream_epoch,stream_version,message_count,ciphertext,updated_at) VALUES($1,$2,1,'epoch',1,1,'not-opened',$3) ON CONFLICT DO NOTHING")
-        .bind(WORKER).bind(SESSION).bind(f.now).execute(&f.pool).await.unwrap();
-    let entry = json!({"id":TURN,"role":"assistant","status":status,"parts":[{"kind":"text","text":"Done"}]});
-    let context = crate::runtime::task_history::history_context(&owner, WORKER, SESSION, Some(1));
+        .bind(worker).bind(SESSION).bind(f.now).execute(&f.pool).await.unwrap();
+    let entry = json!({"id":turn,"role":"assistant","status":status,"parts":[{"kind":"text","text":"Done"}]});
+    let context = crate::runtime::task_history::history_context(&owner, worker, SESSION, Some(1));
     let sealed = f
         .control
         .master
         .seal_api(&context, &entry.to_string())
         .unwrap();
     sqlx::query("INSERT INTO zuse_rust_task_history_messages(workspace_id,session_id,message_sequence,projection_cursor,ciphertext) VALUES($1,$2,1,'1:epoch:1',$3) ON CONFLICT(workspace_id,session_id,message_sequence) DO UPDATE SET ciphertext=EXCLUDED.ciphertext")
-        .bind(WORKER).bind(SESSION).bind(sealed).execute(&f.pool).await.unwrap();
+        .bind(worker).bind(SESSION).bind(sealed).execute(&f.pool).await.unwrap();
 }
 /// The reports not posted yet.
 async fn due(f: &Fixture) -> i64 {
@@ -125,9 +128,12 @@ async fn due(f: &Fixture) -> i64 {
 }
 /// What the Intern's conversation was told, report by report.
 async fn told(f: &Fixture) -> Vec<String> {
+    told_on(f, WS).await
+}
+async fn told_on(f: &Fixture, intern: &str) -> Vec<String> {
     let query = zuse_protocol::messages::ReadQuery::default();
     f.control
-        .message_records(WS, &access(), SESSION, &query)
+        .message_records(intern, &access(), SESSION, &query)
         .await
         .unwrap()
         .records
@@ -330,7 +336,7 @@ async fn a_thread() -> Fixture {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
-    use super::message_record::{asked, drain, lease, progress, restarted};
+    use super::message_record::{asked, drain, lease, progress, restarted, starts};
     const WINDOW: i64 = 600_000;
     let gone = Some("runtime-process-lost");
     let mut wrong = vec![];
@@ -372,9 +378,7 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
         match case {
             "refused" | "delivery unknown" | "stopped" => {}
             // Its computer took it and never started it.
-            "runs again" => {
-                super::asset_release::execute(&f.control, COMMAND, &[E::Starting], now).await
-            }
+            "runs again" => starts(&f, COMMAND, now).await,
             _ => runs(&f, COMMAND, now + 1).await,
         }
         match case {
@@ -586,4 +590,334 @@ async fn a_report_that_ended_unheard_runs_again() {
         assert_eq!((heard.state, heard.attempt), (w::MessageState::Finished, 2));
     }
     f.close().await;
+}
+
+/// MSG-30 for an Intern: computers up to 0.29.4 end a thread's message as
+/// stopped when another one joins its turn, and the turn goes on. The Intern
+/// must not read that as a stop and hand the work out again. It hears once how
+/// the turn ends, for the message it sent, and before that when the thread
+/// asks something. The computer names the joining message only in its next
+/// report, so a report due in between waits for it. A turn that a person
+/// stopped, or that stopped with nobody joining, is told as stopped at once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends() {
+    use super::message_record::{drain, in_turn, progress, queue, restarted, send, stored};
+    let status = |report: &String| {
+        let line = report.lines().find(|line| line.starts_with("Status: "));
+        line.unwrap_or_default().to_owned()
+    };
+    for case in ["late", "early", "asks", "lost", "stopped", "alone"] {
+        let f = a_thread().await;
+        restarted(&f, 2, false).await;
+        let mut now = f.now + 10;
+        send(&f, queue("work", "Fix the login"), now).await.unwrap();
+        drain(&f, now).await;
+        runs(&f, "work:1", now).await;
+        let mut joins = String::new();
+        if case != "alone" {
+            submit(&f, "more", "join-turn", None, now + 1).await;
+            joins = stored(&f, "more").await["claimed_command_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            super::asset_release::execute(&f.control, &joins, &[E::Starting], now + 1).await;
+        }
+        if case == "stopped" {
+            let mut stop = queue("stop", "");
+            stop.action = serde_json::from_value(json!({
+                "type": "submit", "messageId": "m:stop", "payload": {"kind": "interrupt"},
+                "basedOn": {"turnId": "turn-of-work:1"},
+            }))
+            .unwrap();
+            send(&f, stop, now + 2).await.unwrap();
+        }
+        now += 3;
+        in_turn(&f, "work:1", 4, E::Cancelled, "turn-of-work:1", now).await;
+        if matches!(case, "stopped" | "alone") {
+            sweep(&f, now).await;
+            let told = told(&f).await;
+            assert_eq!(told.len(), 1, "{case}");
+            assert_eq!(status(&told[0]), "Status: cancelled (turn-interrupted)");
+            assert_eq!(reports(&f).await, [], "{case}");
+            f.close().await;
+            continue;
+        }
+        if case != "early" {
+            sweep(&f, now).await;
+            assert_eq!(told(&f).await, Vec::<String>::new(), "{case}: not said yet");
+        }
+        in_turn(&f, &joins, 2, E::Running, "reply-2", now + 1).await;
+        now += 60_000;
+        sweep(&f, now).await;
+        assert_eq!(told(&f).await, Vec::<String>::new(), "{case}: it goes on");
+        let mut expected = vec![];
+        let mut revision = 3;
+        if case == "asks" {
+            in_turn(&f, &joins, 3, E::WaitingInput, "reply-2", now).await;
+            for later in [60_000, 120_000] {
+                sweep(&f, now + later).await;
+            }
+            now += 120_000;
+            expected.push("Status: waiting-input");
+            revision = 4;
+        }
+        if case == "lost" {
+            let gone = Some("runtime-process-lost");
+            progress(&f, &joins, revision, E::OutcomeUnknown, gone, now)
+                .await
+                .unwrap();
+            expected.push("Status: outcome-unknown (runtime-process-lost)");
+        } else {
+            in_turn(&f, &joins, revision, E::Completed, "reply-2", now).await;
+            stores_reply_of(&f, WS, "reply-2", "complete").await;
+            expected.push("Status: completed");
+        }
+        for later in [60_000, 120_000] {
+            sweep(&f, now + later).await;
+        }
+        let told = told(&f).await;
+        assert_eq!(told.iter().map(status).collect::<Vec<_>>(), expected);
+        let last = told.last().unwrap();
+        assert!(last.contains(&format!("\nTurn: {joins}\n")), "{last}");
+        assert!(!last.contains("\nDelivery: \n"), "the Intern's own: {last}");
+        assert_eq!(
+            last.contains("\nReply: reply-2\n"),
+            case != "lost",
+            "{last}"
+        );
+        assert_eq!(reports(&f).await, [], "{case}: told once");
+        f.close().await;
+    }
+}
+
+/// The report that waits always ends, once: when the message that might join
+/// ends without starting, whichever way; at the last of several that joined;
+/// and when the thread is archived meanwhile. While it waits, other reports
+/// go out, and a pass comes to an end (`sweep`).
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
+    use super::message_record::{in_turn, progress, restarted, stored};
+    const INTERN: &str = "intern-computer";
+    let gone = Some("runtime-process-lost");
+    let cut = "Status: cancelled (turn-interrupted)";
+    for (case, expected) in [
+        ("lost", cut),
+        ("asleep", cut),
+        ("deleted", cut),
+        ("deleted after weeks", cut),
+        ("refused", cut),
+        ("cancelled", cut),
+        ("twice", "Status: completed"),
+        ("at once", "Status: completed"),
+        ("archived", "Status: outcome-unknown (runtime-process-lost)"),
+    ] {
+        let f = a_thread().await;
+        restarted(&f, 2, false).await;
+        // The Intern's own computer, which the thread's end does not touch.
+        for (table, own) in [
+            (
+                "api_cloud_workspaces",
+                json!({"workspace_id":INTERN,"chat_id":"chat-intern","idempotency_key":"key:intern","branch":"task/intern","provider_sandbox_id":"intern-machine"}),
+            ),
+            (
+                "zuse_rust_task_command_policies",
+                json!({"workspace_id":INTERN}),
+            ),
+            (
+                "zuse_rust_task_command_sessions",
+                json!({"workspace_id":INTERN}),
+            ),
+        ] {
+            sqlx::query(&format!("INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},to_jsonb(t)||$2)).* FROM {table} t WHERE t.workspace_id=$1"))
+                .bind(WS).bind(own).execute(&f.pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO zuse_rust_control_owners SELECT (jsonb_populate_record(NULL::zuse_rust_control_owners,to_jsonb(o)||jsonb_build_object('resource_id',$2::text))).* FROM zuse_rust_control_owners o WHERE resource_kind='workspace' AND resource_id=$1")
+            .bind(WS).bind(INTERN).execute(&f.pool).await.unwrap();
+        // What is sealed names its computer.
+        for (table, column, session, kind, key) in [
+            (
+                "zuse_rust_task_command_policies",
+                "ciphertext",
+                "",
+                "policy",
+                "1",
+            ),
+            (
+                "zuse_rust_task_command_sessions",
+                "metadata_ciphertext",
+                SESSION,
+                "session",
+                "metadata",
+            ),
+        ] {
+            let context = |id| {
+                crate::runtime::task_commands::context(&access().owner_id, id, session, kind, key)
+            };
+            let sealed: String = sqlx::query_scalar(&format!(
+                "SELECT {column} FROM {table} WHERE workspace_id=$1"
+            ))
+            .bind(INTERN)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+            let master = &f.control.master;
+            let open = master.open_api(&context(WS), &sealed).unwrap();
+            let sealed = master
+                .seal_api(&context(INTERN), std::str::from_utf8(&open).unwrap())
+                .unwrap();
+            sqlx::query(&format!(
+                "UPDATE {table} SET {column}=$2 WHERE workspace_id=$1"
+            ))
+            .bind(INTERN)
+            .bind(sealed)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE zuse_rust_zapper_threads SET parent_workspace=$1")
+            .bind(INTERN)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let mut now = f.now + 10;
+        let work = Some(settings("codex", "fixture"));
+        submit(&f, "work", "run", work, now).await;
+        runs(&f, COMMAND, now).await;
+        let join = async |id: &str, now: i64| {
+            submit(&f, id, "join-turn", None, now).await;
+            stored(&f, id).await["claimed_command_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let joins = join("more", now + 1).await;
+        let given = super::message_record::lease(&f, now + 1).await;
+        assert_eq!(given.len(), 1, "{case}");
+        let answer = |state: &str| {
+            serde_json::from_value(json!({
+                "commandId": joins, "leaseToken": given[0].lease_token,
+                "fingerprint": given[0].command.fingerprint, "state": state
+            }))
+            .unwrap()
+        };
+        if case != "refused" {
+            f.control
+                .command_ack(WS, "runtime-fixture", &answer("applied"), now + 1)
+                .await
+                .unwrap();
+            progress(&f, &joins, 1, E::Starting, None, now + 1)
+                .await
+                .unwrap();
+        }
+        now += 3;
+        in_turn(&f, COMMAND, 4, E::Cancelled, TURN, now).await;
+        // Another report, due after the one that waits.
+        sqlx::query("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) VALUES($1,'other:failed','failed','runtime_lost',$2,$2)")
+            .bind(WS).bind(now).execute(&f.pool).await.unwrap();
+        sweep(&f, now).await;
+        let others = told_on(&f, INTERN).await;
+        assert_eq!(others.len(), 1, "{case}: only the other one: {others:?}");
+        assert!(others[0].contains("\nTurn: other\n"), "{case}");
+
+        match case {
+            "lost" => {
+                progress(&f, &joins, 2, E::OutcomeUnknown, gone, now)
+                    .await
+                    .unwrap();
+            }
+            "asleep" => {
+                now += 3_600_000 + 600_000;
+                assert!(f.control.backstop_sleep_once(now).await.unwrap());
+            }
+            "deleted" | "deleted after weeks" => {
+                // The computer sleeps on: hardly anything is looked at.
+                let weeks = if case == "deleted" {
+                    0
+                } else {
+                    21 * 86_400_000
+                };
+                let (until, mut looks) = (now + weeks, 0);
+                while now < until {
+                    sweep(&f, now).await;
+                    looks += 1;
+                    now = sqlx::query_scalar(
+                        "SELECT min(due_at) FROM zuse_rust_zapper_thread_reports",
+                    )
+                    .fetch_one(&f.pool)
+                    .await
+                    .unwrap();
+                }
+                assert!(looks < 650, "{looks} looks in three weeks");
+                let mut tx = f.pool.begin().await.unwrap();
+                let ended = crate::runtime::messages::transitions::deleted_tx(&mut tx, WS, now)
+                    .await
+                    .unwrap();
+                f.control
+                    .queue_intern_reports_tx(&mut tx, WS, &ended, now)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+            "refused" => f
+                .control
+                .command_ack(WS, "runtime-fixture", &answer("rejected"), now)
+                .await
+                .map(|_| ())
+                .unwrap(),
+            "cancelled" => {
+                progress(&f, &joins, 2, E::Cancelled, None, now)
+                    .await
+                    .unwrap();
+            }
+            "twice" | "at once" => {
+                // The second one joins the turn too, in the same moment the
+                // first one ends or later.
+                let later = if case == "twice" { 5 } else { 0 };
+                in_turn(&f, &joins, 2, E::Running, "reply-2", now).await;
+                let last = join("last", now).await;
+                super::asset_release::execute(&f.control, &last, &[E::Starting], now).await;
+                in_turn(&f, &joins, 3, E::Cancelled, "reply-2", now + later).await;
+                sweep(&f, now + 20_000).await;
+                in_turn(&f, &last, 2, E::Running, "reply-3", now + later).await;
+                sweep(&f, now + 40_000).await;
+                assert_eq!(told_on(&f, INTERN).await.len(), 1, "{case}: it goes on");
+                stores_reply_of(&f, WS, "reply-3", "complete").await;
+                in_turn(&f, &last, 3, E::Completed, "reply-3", now + 40_000).await;
+                now += 40_000;
+            }
+            _ => {
+                in_turn(&f, &joins, 2, E::Running, "reply-2", now).await;
+                sqlx::query("UPDATE api_cloud_workspaces SET desired_state='archived' WHERE workspace_id=$1")
+                    .bind(WS).execute(&f.pool).await.unwrap();
+                sweep(&f, now + 20_000).await;
+                assert_eq!(told_on(&f, INTERN).await.len(), 1, "{case}: it goes on");
+                now += 20_000;
+                progress(&f, &joins, 3, E::OutcomeUnknown, gone, now)
+                    .await
+                    .unwrap();
+            }
+        }
+        // At once, not when it would have been looked at next.
+        for later in [0, 20_000, 3_600_000] {
+            sweep(&f, now + later).await;
+            let told = told_on(&f, INTERN).await;
+            assert_eq!(told.len(), 2, "{case}: {later}: {told:?}");
+        }
+        let told = told_on(&f, INTERN).await;
+        let report = told.iter().find(|told| !told.contains("\nTurn: other\n"));
+        let report = report.unwrap();
+        assert!(
+            report.contains(&format!("\n{expected}\n")),
+            "{case}: {report}"
+        );
+        assert_eq!(
+            report.contains("archived before its turn ended"),
+            case == "archived",
+            "{report}"
+        );
+        assert_eq!(reports(&f).await, [], "{case}: nothing waits");
+        f.close().await;
+    }
 }

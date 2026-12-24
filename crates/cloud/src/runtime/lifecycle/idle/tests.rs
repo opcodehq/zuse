@@ -125,6 +125,58 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
         "coalesced input gets the full ten minutes"
     );
     let quiet = control.idle_ms + grace;
+    // A window opened an hour ago; its ticket was over after a minute.
+    let window = |epoch, permission: &str| crate::gateway::Grant {
+        workspace: "ws-bob".into(),
+        generation: 2,
+        epoch,
+        runtime: false,
+        protocol: zuse_protocol::cloud_gateway::RUST_PROTOCOL.into(),
+        actor: "user-bob".into(),
+        permission: permission.into(),
+        expires_at: now - 59 * 60_000,
+    };
+    let frame = async |window: crate::gateway::Grant, method: &str| {
+        let frame = zuse_protocol::cloud_gateway::Payload::Text(
+            json!({"id":1,"method":method,"params":{}}).to_string(),
+        );
+        crate::runtime::activity::meaningful_rpc(&frame)
+            && control.record_gateway_activity(&window, now).await.unwrap()
+    };
+    let untouched = Some(now - 600_000 + quiet);
+    for method in [
+        "WatchDocMessages",
+        "WatchSessions",
+        "ListTerminals",
+        "ReadWorkspaceFile",
+        "EngineReady",
+    ] {
+        assert!(!frame(window(2, "edit"), method).await, "{method}");
+    }
+    assert!(
+        !frame(window(1, "edit"), "WriteTerminal").await,
+        "an earlier start's window"
+    );
+    assert!(
+        !frame(window(2, "view"), "WriteTerminal").await,
+        "a reader's window"
+    );
+    assert_eq!(
+        control.idle_sleep_due(now).await.unwrap(),
+        untouched,
+        "a window that is only open does not keep its computer awake"
+    );
+    for method in ["WriteTerminal", "WriteWorkspaceFile"] {
+        assert!(frame(window(2, "edit"), method).await, "{method}");
+        assert_eq!(
+            control.idle_sleep_due(now).await.unwrap(),
+            Some(now + quiet),
+            "{method}: a person at work keeps it awake"
+        );
+        assert!(!control.idle_sleep_once(now + quiet - 1).await.unwrap());
+        sqlx::query("UPDATE api_cloud_workspaces SET last_activity_at=$1,next_action_at=$2 WHERE workspace_id='ws-bob'")
+            .bind(now - 600_000).bind(now - 1).execute(&pool).await.unwrap();
+    }
     assert_eq!(
         control.idle_sleep_due(now).await.unwrap(),
         Some(now - 600_000 + quiet),
