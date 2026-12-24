@@ -295,21 +295,37 @@ impl Rig {
         }
     }
     async fn send(&self, message: &str, prompt: &str) {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.admit(message, self.run(message, prompt), now).await;
+        self.core.chat_runtime.drain("chat").await.unwrap();
+    }
+    fn run(&self, message: &str, prompt: &str) -> serde_json::Value {
+        json!({"kind":"run","messageId":message,"request":{
+            "prompt": prompt, "cwd": self.dir.path(), "harness": self.harness,
+            "model": "fixture", "sandbox": "workspace-write", "autoApprove": false,
+            "attachments": [],
+        }})
+    }
+    async fn admit(&self, id: &str, payload: serde_json::Value, at: i64) {
         let entry = serde_json::from_value(json!({
-            "id": format!("send-{message}"),
+            "id": format!("send-{id}"),
             "issuedBy": "cloud-mailbox:hmac-sha256:fixture",
-            "issuedAt": chrono::Utc::now().timestamp_millis(),
+            "issuedAt": at,
             "expiresAt": 9_007_199_254_740_991i64,
             "status": "pending",
-            "payload": {"kind":"run","messageId":message,"request":{
-                "prompt": prompt, "cwd": self.dir.path(), "harness": self.harness,
-                "model": "fixture", "sandbox": "workspace-write", "autoApprove": false,
-                "attachments": [],
-            }},
-        }))
-        .unwrap();
+            "payload": payload,
+        }));
         let chats = &self.core.chat_runtime;
-        chats.admit("chat", entry, None).await.unwrap();
+        chats.admit("chat", entry.unwrap(), None).await.unwrap();
+    }
+    /// A Stop for the turn of `message`, as the server sends it.
+    async fn stop(&self, message: &str, at: i64) {
+        let chats = &self.core.chat_runtime;
+        let target = format!("send-{message}");
+        chats
+            .bind_interrupt("chat", "send-stop", Some((&target, message)))
+            .unwrap();
+        self.admit("stop", json!({"kind":"interrupt"}), at).await;
         chats.drain("chat").await.unwrap();
     }
     /// How the turn of `message` ended, each time somebody said so.
@@ -607,4 +623,83 @@ async fn a_stop_the_agent_answers_at_once_is_no_crash() {
         assert_eq!(rig.ends("1"), [State::Cancelled], "managed: {managed}");
         assert_eq!(*asked.lock().unwrap(), ["1"], "managed: {managed}");
     }
+}
+
+/// INVARIANT MSG-43: messages on their way into a turn when a Stop ends it end
+/// with it, unrun: the server has them as stopped. `joins`: they were sent
+/// into the turn. One sent after the Stop runs, wherever it stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_ends_what_was_on_its_way_into_the_stopped_turn() {
+    for joins in [true, false] {
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let hold = Arc::<Hold>::default();
+        let agent = Failing {
+            hold: hold.clone(),
+            end: End::AfterReceipts,
+            release: Arc::default(),
+            asked: Arc::clone(&asked),
+        };
+        let rig = Rig::new(true, |_| Arc::new(agent)).await;
+        rig.send("1", "1 long").await;
+        rig.until("asked", || !asked.lock().unwrap().is_empty())
+            .await;
+        *hold.at.lock().unwrap() = Some(Place::Join);
+        let now = chrono::Utc::now().timestamp_millis();
+        // The first is being handed over, the second waits for that.
+        for message in ["2", "3"] {
+            let sent = if joins {
+                json!({"kind":"steer","messageId":message,"prompt":message})
+            } else {
+                rig.run(message, message)
+            };
+            rig.admit(message, sent, now).await;
+        }
+        rig.admit("4", rig.run("4", "4"), now + 2).await;
+        tokio::time::timeout(Duration::from_secs(10), hold.held.notified())
+            .await
+            .expect("the message is handed over");
+        rig.stop("1", now + 1).await;
+        rig.until("stopped", || !rig.ends("1").is_empty()).await;
+        hold.release();
+        let over = || ["2", "3", "4"].iter().all(|id| !rig.ends(id).is_empty());
+        rig.until("over", over).await;
+        rig.core.shutdown().await;
+        for message in ["1", "2", "3"] {
+            let ends = rig.ends(message);
+            assert_eq!(ends, [State::Cancelled], "{message}, joins: {joins}");
+        }
+        for message in ["2", "3"] {
+            let started = (message.into(), State::Running);
+            let started = rig.facts.lock().unwrap().contains(&started);
+            assert!(!started, "{message}, joins: {joins}");
+        }
+        assert_eq!(rig.ends("4"), [State::Completed], "joins: {joins}");
+        assert_eq!(*asked.lock().unwrap(), ["1 long", "4"], "joins: {joins}");
+    }
+}
+
+/// MSG-43: a Stop for a turn that is over ends nothing on its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_came_too_late_ends_nothing_on_its_way() {
+    let hold = Arc::<Hold>::default();
+    let agent = Failing {
+        hold: hold.clone(),
+        end: End::ReadAlong,
+        release: Arc::default(),
+        asked: Arc::default(),
+    };
+    let rig = Rig::new(true, |_| Arc::new(agent)).await;
+    rig.send("1", "1").await;
+    rig.until("over", || !rig.ends("1").is_empty()).await;
+    *hold.at.lock().unwrap() = Some(Place::Join);
+    let now = chrono::Utc::now().timestamp_millis();
+    rig.admit("2", rig.run("2", "2"), now).await;
+    tokio::time::timeout(Duration::from_secs(10), hold.held.notified())
+        .await
+        .expect("the message is handed over");
+    rig.stop("1", now + 1).await;
+    hold.release();
+    rig.until("over", || !rig.ends("2").is_empty()).await;
+    rig.core.shutdown().await;
+    assert_eq!(rig.ends("2"), [State::Completed]);
 }
