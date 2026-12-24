@@ -55,10 +55,6 @@ pub const LAUNCH_SLACK_SOURCE: &str = "slackSource";
 /// [`RuntimeBinding::cut_off`]. The server keeps what such a computer already
 /// had across its restarts, and retries what was interrupted by itself.
 pub const MESSAGE_LIFECYCLE_CAPABILITY: &str = "rust-message-lifecycle-v1";
-/// The computer keeps its chats' settings in step with the server's: it takes
-/// changes with its lease poll and sends the server a pick made on it. Without
-/// it, an Intern's own turns see a pick only once a message carries it.
-pub const CONVERSATION_SETTINGS_CAPABILITY: &str = "rust-conversation-settings-v1";
 /// In a computer's bootstrap: the server keeps messages it already delivered
 /// here, so one no agent got may run after a crash too. Without it the server
 /// may have given such a message up, and running it could run it twice.
@@ -199,19 +195,6 @@ impl RunSelection {
         let catalog = catalog.filter(|catalog| catalog.id == active.harness);
         self.normalized(catalog) == active.normalized(catalog)
     }
-    /// Compare against the immutable catalog sealed when the turn started.
-    /// A refreshed catalog may have removed this model or changed its defaults.
-    pub fn steers_into_with_catalog(
-        &self,
-        active: &RunSelection,
-        current: Option<&crate::cloud_catalog::CloudAgentModels>,
-        sealed: Option<&crate::cloud_catalog::CloudAgentModels>,
-    ) -> bool {
-        let catalog = sealed
-            .filter(|c| c.id == active.harness && c.resolve_model(&active.model).is_some())
-            .or(current);
-        self.steers_into(active, catalog)
-    }
     fn normalized(
         &self,
         catalog: Option<&crate::cloud_catalog::CloudAgentModels>,
@@ -291,7 +274,7 @@ impl Input {
         }
     }
 }
-pub use crate::messages::{MESSAGE_RECORD_VERSION, MessageRecord, MessageState};
+pub use crate::messages::{MessageRecord, MessageState};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -418,6 +401,12 @@ pub struct Progress {
     pub turn_id: Option<String>,
     #[serde(default)]
     pub error_code: Option<String>,
+    /// Whether this attempt has done anything yet: true from its first tool
+    /// call or first output on, false until then. A runtime from before this
+    /// field sends none, which reads as acted: the server retries a lost
+    /// attempt by itself only when it provably did nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted: Option<bool>,
 }
 /// Unresolved paths are private operational binding, not part of the rendered
 /// transcript. The original envelope/fingerprint is checked before resolution.
@@ -440,6 +429,10 @@ pub struct RuntimeBinding {
     /// of the work: the agent is told, the transcript is not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_off: bool,
+    /// Which attempt at its message this command is, from 1, for the
+    /// computer's log lines. Servers before it send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<i32>,
     #[serde(default)]
     pub attachments: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -486,7 +479,7 @@ mod steer_selection_tests {
     }
 
     #[test]
-    fn running_model_uses_its_sealed_defaults_after_catalog_refresh() {
+    fn a_model_the_catalog_no_longer_lists_is_compared_as_written() {
         let sealed: CloudAgentModels = serde_json::from_value(json!({"id":"codex","name":"Codex","defaultModel":"gpt-6.1-sol","models":[
             {"id":"gpt-6.1-sol","label":"GPT-6.1-Sol","reasoningLevels":["low","medium","high"],"options":[
                 {"id":"serviceTier","label":"Tier","defaultChoice":"default","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}]}]}]})).unwrap();
@@ -507,11 +500,11 @@ mod steer_selection_tests {
             .model_options
             .insert("serviceTier".into(), json!("default"));
         assert!(!followup.steers_into(&active, Some(&current)));
-        assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(followup.steers_into(&active, Some(&sealed)));
         followup
             .model_options
             .insert("serviceTier".into(), json!("fast"));
-        assert!(!followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(!followup.steers_into(&active, Some(&sealed)));
     }
 
     #[test]
@@ -558,10 +551,8 @@ mod steer_selection_tests {
     }
 
     #[test]
-    fn alias_defaults_and_option_spellings_use_sealed_catalog() {
+    fn alias_defaults_and_option_spellings_use_the_catalog() {
         let sealed = claude();
-        let mut current = sealed.clone();
-        current.models.clear();
         let active = selection(|s| s.reasoning = None);
         let followup = selection(|s| {
             s.model = "opus".into();
@@ -570,7 +561,7 @@ mod steer_selection_tests {
                 .insert("contextWindow".into(), json!("200k"));
             s.model_options.insert("fastMode".into(), json!("off"));
         });
-        assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(followup.steers_into(&active, Some(&sealed)));
     }
 
     #[test]

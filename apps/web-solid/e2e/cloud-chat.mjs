@@ -87,12 +87,22 @@ try {
     await press("Retry original start");
     await page.waitFor("chat.asked('CloudAllocationRetry').length === 1");
   });
+  await step("the home page, with no computer open, sends what another page left unanswered", async () => {
+    const left = { messageId: "left-1", conversation: "ws1/chat1", createdAt: 1, content: { text: "Left behind", attachments: [], fileRefs: [], skillRefs: [], annotations: [], asGoal: false }, settings: null, intent: "run", draft: null, pick: null, files: [] };
+    const account = await page.eval("chat.account()");
+    await page.eval(`localStorage.setItem(${JSON.stringify(`zuse.web.outbox.v2:${account}:org_acme`)}, ${JSON.stringify(JSON.stringify([left]))})`);
+    await page.eval("location.reload()");
+    await new Promise(done => setTimeout(done, 500));
+    await page.waitFor("!!window.chat && chat.asked('SubmitMessage').some(c => c.submit.messageId === 'left-1' && c.workspaceId === 'ws1' && c.sessionId === 'chat1')", 60000);
+    await page.waitFor("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length === 0");
+    assert.deepEqual(await page.eval("chat.server.messages.map(item => item.input.text)"), ["Left behind"]);
+  });
   await page.close?.();
 
   await open(`?computer-frame=task-ws1#cloud=${encodeURIComponent(JSON.stringify({ workspaceId: "ws1", accountId: "user_ada", organizationId: "org_acme" }))}`);
   await page.waitFor(has("I fixed the sum"));
-  const commands = async () => (await asked("CloudTaskCommand")).map(call => call.request);
-  const sends = async () => (await commands()).filter(request => ["queue", "submit"].includes(request.action.type));
+  const sends = async () => (await asked("SubmitMessage")).map(call => call.submit);
+  const acts = async () => (await asked("ActOnMessage")).map(call => ({ messageId: call.messageId, ...call.act }));
   const refresh = change => page.eval(`(() => { ${change}; chat.server.queue.items = []; chat.publishQueue(); chat.live(true); chat.live(false); })()`);
   const pending = "document.querySelectorAll('[data-pending]').length";
   await step("a message is shown at once, thinks while its computer sleeps, and hands over to the transcript", async () => {
@@ -101,12 +111,12 @@ try {
     await press("Send message");
     await page.waitFor(`${pending} === 1 && !!document.querySelector('.t-working')`);
     await shot("08-asleep");
-    const [request] = await sends();
-    assert.deepEqual([request.action.type, request.wake, request.action.holdForTurnEnd, request.commandId === request.action.messageId], ["queue", "explicit-resume", false, true]);
-    assert.deepEqual([request.action.input.text, request.action.input.runSelection.model, request.action.input.runSelection.plan], ["Now the tax", "gpt-5.5", false]);
-    await page.eval(`chat.transcript({ reset: [{ id: ${JSON.stringify(request.action.messageId)}, role: 'user', parts: [{ kind: 'text', id: 't', text: 'Now the tax' }], createdAt: 1, deviceId: 'box' }] })`);
+    const [submit] = await sends();
+    assert.deepEqual([submit.intent, submit.content.text, submit.settings.model, submit.settings.plan], ["run", "Now the tax", "gpt-5.5", false]);
+    assert.equal(await page.eval("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length"), 0, "answered, so nothing is left to send");
+    await page.eval(`chat.transcript({ reset: [{ id: ${JSON.stringify(submit.messageId)}, role: 'user', parts: [{ kind: 'text', id: 't', text: 'Now the tax' }], createdAt: 1, deviceId: 'box' }] })`);
     await page.waitFor(`${pending} === 0`);
-    await page.eval("(() => { chat.server.held = null; chat.server.messages = []; })()");
+    await refresh("chat.server.held = null; chat.settle()");
   });
   await step("a message written without a connection waits for one, and goes as the same message", async () => {
     await page.eval("chat.connected(false)");
@@ -116,94 +126,152 @@ try {
     await page.waitFor(`${pending} === 1`);
     await shot("09-offline");
     assert.equal((await sends()).length, before);
+    const saved = await page.eval("JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key => key.startsWith('zuse.web.outbox.'))))[0].messageId");
     await page.eval("chat.connected(true)");
-    await page.waitFor(`chat.asked('CloudTaskCommand').filter(c => c.request.action.type === 'queue').length === ${before + 1}`);
-    await refresh("chat.server.messages = []");
+    await page.waitFor(`chat.asked('SubmitMessage').length === ${before + 1}`);
+    assert.equal((await sends()).at(-1).messageId, saved);
+    await refresh("chat.settle()");
   });
   await step("text alone joins the running turn; a file waits for the next one", async () => {
     await page.eval("chat.live(true)");
     await write("Also check rounding");
     await press("Queue message");
-    await page.waitFor("chat.asked('CloudTaskCommand').some(c => c.request.action.joinTurn)");
+    await page.waitFor("chat.asked('SubmitMessage').some(c => c.submit.intent === 'join-turn')");
     await attach("a.txt", 20);
     await page.waitFor("!!document.querySelector('.cmp-thumb[data-state=ready]')");
     assert.equal((await asked("UploadChunk"))[0].computer, true);
     await press("Queue message");
-    await page.waitFor("chat.asked('CloudTaskCommand').some(c => c.request.action.holdForTurnEnd)");
-    const last = (await sends()).at(-1);
-    assert.match(last.action.input.computerFiles[0], /^\/data\/uploads\//);
-    await refresh("chat.server.messages = []");
+    await page.waitFor("chat.asked('SubmitMessage').some(c => c.submit.intent === 'queue')");
+    assert.match((await sends()).at(-1).content.computerFiles[0], /^\/data\/uploads\//);
+    await refresh("chat.settle()");
   });
-  await step("a changed model is saved for everyone in the chat and goes with the message", async () => {
+  await step("a changed model is the composer's own until a message carries it", async () => {
+    const before = (await sends()).length;
     await page.eval("document.querySelector('.cmp-model').click()");
     await page.waitFor(has("GPT-5.5 Mini"));
     await shot("10-chat-models");
     await page.eval("[...document.querySelectorAll('.cmp-model-row')].find(r => r.textContent.includes('GPT-5.5 Mini')).click()");
-    await page.waitFor("document.querySelector('.cmp-model').getAttribute('aria-label').includes('Mini') && chat.asked('PickConversationSettings').length > 0");
-    assert.equal((await asked("PickConversationSettings"))[0].pick.model.model, "gpt-5.5-mini");
-    assert.equal((await asked("Mutate")).filter(call => call.op === "setChatConfig").length, 0);
+    await page.waitFor("document.querySelector('.cmp-model').getAttribute('aria-label').includes('Mini')");
+    assert.equal(await page.eval("chat.server.settings.settings.model"), "gpt-5.5", "nobody else sees a pick");
+    assert.deepEqual([(await sends()).length, (await asked("Mutate")).filter(call => call.op === "setChatConfig").length], [before, 0]);
     await write("Use the new model");
     await press("Send message");
     await page.waitFor(`${pending} === 1`);
-    assert.equal((await sends()).at(-1).action.input.runSelection.model, "gpt-5.5-mini");
-    // Somebody else in the chat picked another one.
-    await refresh("chat.server.messages = []; chat.server.settings = { ...chat.server.settings, revision: 9, settings: { ...chat.server.settings.settings, model: 'gpt-5.5' } }");
+    assert.equal((await sends()).at(-1).settings.model, "gpt-5.5-mini");
+    await page.waitFor("chat.server.settings.settings.model === 'gpt-5.5-mini' && document.querySelector('.cmp-model').getAttribute('aria-label').includes('Mini')");
+    // Somebody else in the chat sent a message with another one.
+    await refresh("chat.settle(); chat.server.settings = { ...chat.server.settings, revision: ++chat.server.revision, settings: { ...chat.server.settings.settings, model: 'gpt-5.5' } }");
     await page.waitFor("!document.querySelector('.cmp-model').getAttribute('aria-label').includes('Mini')");
   });
-  const waiting = "[{ messageId: 'm1', queueId: 'q1', sessionId: 'chat1', state: 'held', heldReason: 'turn-running', attempt: 1, position: 1, acceptedAt: 1, input: { text: 'Then update the changelog', attachments: [] }, revision: 4 }]";
-  await step("the queue names the row's version and says why it waits", async () => {
-    await refresh(`chat.server.messages = ${waiting}`);
+  const waiting = reason => `chat.put('m1', { queueId: 'q1', state: 'held', intent: 'queue', heldReason: '${reason}', position: 1, input: { text: 'Then update the changelog', attachments: [] } })`;
+  await step("the queue changes a message at the version on screen and says why it waits", async () => {
+    await refresh(waiting("turn-running"));
     await page.waitFor(has("Then update the changelog"));
     await shot("11-queue");
+    const revision = await page.eval("chat.server.messages.find(item => item.messageId === 'm1').revision");
     await press("Edit");
     await page.waitFor(has("Editing in composer"));
-    assert.equal((await asked("BeginQueuedMessageEdit"))[0].revision, 4);
     await press("Save to queue");
-    await page.waitFor("chat.asked('FinishQueuedMessageEdit').length === 1");
+    await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'edit')");
+    const edit = (await acts()).find(act => act.verb === "edit");
+    assert.deepEqual([edit.messageId, edit.revision, edit.content.text], ["m1", revision, "Then update the changelog"]);
+    await page.waitFor(`!${has("Editing in composer")}`);
+    // Nothing is locked for an edit: the revision alone guards it.
+    for (const lease of ["BeginQueuedMessageEdit", "RenewQueuedMessageEdit", "FinishQueuedMessageEdit"]) assert.deepEqual(await asked(lease), []);
     await press("Remove");
-    await page.waitFor("chat.asked('CloudTaskCommand').some(c => c.request.action.type === 'delete')");
-    const removed = (await commands()).find(request => request.action.type === "delete");
-    assert.deepEqual([removed.action.queueId, removed.action.revision, removed.wake], ["q1", 4, "preserve-sleep"]);
+    await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'cancel')");
+    assert.deepEqual((await acts()).at(-1), { messageId: "m1", verb: "cancel" });
+    // Removed, it is gone: nothing comes back to the composer.
     await page.waitFor(`!${has("Then update the changelog")}`);
-    await refresh(`chat.server.messages = ${waiting.replace("turn-running", "plan-or-credits-needed")}`);
-    await page.waitFor(has("needs a paid plan or credits"));
+    assert.equal(await page.eval("document.querySelector('.cmp-input').value"), "");
+    await refresh(waiting("plan-or-credits-needed").replace("'m1'", "'m2'").replace("'q1'", "'q2'"));
+    await page.waitFor(has("A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "));
+    await page.waitFor(`!!${button("Copy reference")}`);
     await shot("12-held");
+    // Placed to run and held for a person: no queue row, and its reason under the message, to copy.
+    await refresh("chat.settle(); chat.put('m3', { state: 'held', intent: 'run', heldReason: 'computer-needs-attention', input: { text: 'And the footer', attachments: [] } })");
+    await page.waitFor(has("Waiting for you") + " && " + has("(computer-needs-attention) Reference: "));
+    await page.waitFor(`!!${button("Copy reference")} && !${button("Edit")} && !${button("Remove")}`);
+    await shot("12-needs-person");
   });
   await step("an interrupted message offers Retry, as the same message", async () => {
-    await refresh("chat.server.messages = [{ messageId: 'gone', sessionId: 'chat1', state: 'interrupted', outcomeCode: 'runtime_lost', attempt: 4, noticeOpen: true, canRetry: true, revision: 7, acceptedAt: 5, input: { text: 'Now the tax', attachments: [] } }]");
-    await page.waitFor(has("Computer lost this turn"));
+    await refresh("chat.settle(); chat.put('gone', { state: 'interrupted', outcomeCode: 'runtime_lost', attempt: 4, noticeOpen: true, canRetry: true, input: { text: 'Now the tax', attachments: [] } })");
+    await page.waitFor(has("Computer lost this turn") + " && " + has("(runtime_lost) Reference: "));
+    await page.waitFor(`!!${button("Copy reference")}`);
     await shot("13-interrupted");
     await press("Retry");
-    await page.waitFor("chat.asked('CloudTaskCommand').some(c => c.request.action.type === 'retry')");
-    assert.equal((await commands()).at(-1).action.messageId, "gone");
+    await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'retry')");
+    assert.deepEqual((await acts()).at(-1), { messageId: "gone", verb: "retry" });
     await page.waitFor(`!${has("Computer lost this turn")}`);
-    await refresh("chat.server.messages = []");
+    await refresh("chat.settle()");
   });
-  await step("a refused message comes back to the composer", async () => {
-    await page.eval("chat.server.fail.CloudTaskCommand = 'capability error: cloud_task_rejected:Pick another model.'");
+  await step("a refused message comes back to the composer with the reason", async () => {
+    await page.eval("chat.server.refuse = { reason: 'model-not-offered', code: 'cloud_task_model_not_installed' }");
     await write("Refuse this");
     await press("Send message");
-    await page.waitFor(`${has("Pick another model.")} && document.querySelector('.cmp-input').value === 'Refuse this'`);
+    await page.waitFor(`${has("not available on this computer. (model-not-offered) Reference: ")} && document.querySelector('.cmp-input').value === 'Refuse this'`);
+    await page.waitFor(`!!${button("Copy reference")}`);
     await shot("14-refused");
-    await page.eval("(() => { chat.server.fail.CloudTaskCommand = undefined; const e = document.querySelector('.cmp-input'); e.focus(); e.select(); document.execCommand('delete'); })()");
+    assert.equal(await page.eval("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length"), 0);
+    await page.eval("(() => { chat.server.refuse = null; const e = document.querySelector('.cmp-input'); e.focus(); e.select(); document.execCommand('delete'); })()");
   });
-  await step("a server without records still takes, reviews and retries messages", async () => {
-    await refresh("chat.server.records = false; chat.server.admissions = [{ commandId: 'lost', messageId: 'gone2', text: 'And the tip', attachments: [], executionState: 'outcome-unknown', createdAt: 5 }]");
-    await page.waitFor(has("This message was interrupted"));
-    await press("Retry");
-    await page.waitFor("chat.asked('CloudTaskCommand').some(c => c.request.action.type === 'review-unknown')");
-    await write("Hello again");
+  await step("a cancelled message's draft keeps its file, and sending it again uploads nothing", async () => {
+    // Without its computer a chat's file waits here and goes to the cloud with the message.
+    await page.eval("chat.connected(false)");
+    await write("With a picture");
+    await attach("shot.png", 300);
+    await page.waitFor("!!document.querySelector('.cmp-thumb[data-state=ready]')");
+    await page.eval("chat.server.hang = true; chat.server.holdUploads = false; chat.connected(true)");
     await press("Send message");
-    await page.waitFor("chat.asked('CloudTaskCommand').some(c => c.request.action.type === 'submit')");
-    const run = (await sends()).at(-1);
-    assert.deepEqual([run.action.payload.kind, run.action.payload.request.cwd, run.wake, "plan" in run.action.payload.request], ["run", ".", "explicit-resume", false]);
-    await refresh("chat.server.records = true; chat.server.admissions = []");
+    await page.waitFor("chat.asked('SubmitMessage').some(c => c.submit.content.text === 'With a picture')");
+    const first = (await sends()).at(-1);
+    const commits = (await asked("CloudTaskAsset")).filter(call => call.method === "UploadCommit").length;
+    assert.equal(first.content.attachments[0].originalName, "shot.png");
+    // No answer comes; after a while the person takes the message back.
+    await page.waitFor(has("Still sending"), 60000);
+    await page.waitFor(`!!${button("Copy reference")}`);
+    await shot("15-still-sending");
+    await page.eval("chat.server.hang = false");
+    await press("Cancel");
+    await page.waitFor("document.querySelector('.cmp-input').value === 'With a picture' && !!document.querySelector('.cmp-thumb[data-state=ready]')");
+    await page.waitFor("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length === 0");
+    await shot("15-draft-with-file");
+    await press("Send message");
+    await page.waitFor(`chat.asked('SubmitMessage').some(c => c.submit.messageId !== ${JSON.stringify(first.messageId)} && c.submit.content.text === 'With a picture')`);
+    const second = (await sends()).at(-1);
+    assert.deepEqual(second.content.attachments, first.content.attachments, "the same file, named again");
+    assert.equal((await asked("CloudTaskAsset")).filter(call => call.method === "UploadCommit").length, commits, "nothing uploaded again");
+    await page.waitFor("!document.querySelector('.cmp-thumb')");
+    await refresh("chat.settle()");
+  });
+  await step("a message outlives its tab: the page reloads mid-send and sends it once, as the same message", async () => {
+    await page.eval("chat.server.hang = true");
+    await write("Before the tab closed");
+    await press("Send message");
+    await page.waitFor("chat.asked('SubmitMessage').some(c => c.submit.content.text === 'Before the tab closed')");
+    const before = (await sends()).at(-1);
+    await page.eval("location.reload()");
+    await new Promise(done => setTimeout(done, 500));
+    await page.waitFor("!!window.chat && chat.asked('SubmitMessage').length === 1", 60000);
+    assert.deepEqual((await sends())[0], before, "the same bytes after the reload");
+    await page.waitFor(`${pending} === 1 && Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length === 0`);
+    assert.equal(await page.eval("chat.server.messages.length"), 1);
+    await shot("15-reloaded");
+    await refresh("chat.settle()");
+  });
+  await step("a conversation the server does not know says so instead of looking empty", async () => {
+    await refresh("chat.settle(); chat.server.gone = { reason: 'conversation-unavailable', code: 'cloud_task_session_not_registered' }");
+    await page.waitFor(has("(conversation-unavailable)"));
+    assert.equal(await page.eval(has("Reference:")), false, "a read is about no message");
+    await shot("15-unavailable");
+    await refresh("chat.server.gone = null");
+    await page.waitFor(`!${has("(conversation-unavailable)")}`);
   });
   await step("a credits failure can be retried", async () => {
     await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Hi' }], createdAt: 1, deviceId: 'box' }, { id: 'e', role: 'assistant', parts: [{ kind: 'error', id: 'x', message: 'Zuse credits are temporarily unavailable. Try again.' }], createdAt: 2, deviceId: 'box', status: 'complete' }] })");
     await page.waitFor(has("Run failed"));
     await page.waitFor(`!!${button("Retry")}`);
-    await shot("15-credits");
+    await shot("16-credits");
   });
   console.log(`Photographs in ${out}`);
 } catch (error) {

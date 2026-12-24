@@ -64,10 +64,10 @@ impl WorkspaceView {
         update: TranscriptUpdate,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.clear_cloud_admission_overlay();
+        self.clear_cloud_record_overlay();
         let applied =
             apply_transcript_frame(&mut self.messages, update.frame).map_err(|e| e.to_string());
-        self.restore_cloud_admission_overlay();
+        self.show_cloud_records();
         applied?;
         self.transcript_state.ready = true;
         self.context_usage = update.context_usage;
@@ -94,7 +94,7 @@ impl WorkspaceView {
         chat.archived = true;
         self.selected = serde_json::to_value(chat).ok();
         self.queue_paused = head.queue_paused;
-        self.clear_cloud_admission_overlay();
+        self.clear_cloud_record_overlay();
         self.messages.clear();
         if apply_transcript_frame(&mut self.messages, head.transcript.frame.clone()).is_ok() {
             self.transcript_state.ready = true;
@@ -283,9 +283,9 @@ impl WorkspaceView {
             let follow = !self.transcript_state.loading_earlier
                 && self.transcript_scroll.max_offset().y + self.transcript_scroll.offset().y
                     <= px(24.);
-            self.clear_cloud_admission_overlay();
+            self.clear_cloud_record_overlay();
             let applied = apply_transcript_frame(&mut self.messages, update.frame);
-            self.restore_cloud_admission_overlay();
+            self.show_cloud_records();
             if let Err(error) = applied {
                 self.recover_transcript(error.to_string(), cx);
                 return;
@@ -425,7 +425,7 @@ mod tests {
             view.receive(json!({"id":first,"item":{"reset":[],"contextUsage":{"tokens":12,"window":100}}}), cx);
             view.error = Some("Unrelated upload failure".into());
             view.input.update(cx, |input, cx| input.set_value("Keep my draft".into(), cx));
-            view.uncertain_drafts.push(Draft { text: "confirmed".into(), attachments: vec![], key: "chat".into(), chat_id: Some("chat".into()), host_id: Some("host".into()), message_id: Some("outgoing".into()), not_sent: false });
+            view.uncertain_drafts.push(Draft { text: "confirmed".into(), attachments: vec![], key: "chat".into(), chat_id: Some("chat".into()), host_id: Some("host".into()), message_id: Some("outgoing".into()), not_sent: false, submit: None });
             view.receive(json!({"id":first,"item":{"upsert":[{"after":null,"entry":entry()}],"count":99,"contextUsage":{"tokens":99,"window":100}}}), cx);
             assert!(view.messages.is_empty());
             assert_eq!(view.uncertain_drafts.len(), 1);

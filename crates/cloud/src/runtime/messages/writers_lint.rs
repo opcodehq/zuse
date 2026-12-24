@@ -6,6 +6,8 @@ use std::{
 };
 use syn::visit::Visit;
 
+/// This file, which names what it looks for.
+const LINT: &str = "runtime/messages/writers_lint.rs";
 const TABLES: [&str; 2] = [
     "zuse_rust_task_command_queue",
     "zuse_rust_task_command_execution",
@@ -32,7 +34,7 @@ fn writes(sql: &str) -> Vec<(&'static str, String)> {
                         .split(['(', ','])
                         .any(|column| column.trim() == "state")
                     {
-                        let state = ["'queued'", "'claimed'"]
+                        let state = ["'queued'", "'claimed'", "'deleted'"]
                             .into_iter()
                             .find(|s| rest.contains(s));
                         found.push((
@@ -61,7 +63,7 @@ struct Writers {
     function: String,
     found: Vec<(String, &'static str, String)>,
 }
-fn test_only(attrs: &[syn::Attribute]) -> bool {
+pub(super) fn test_only(attrs: &[syn::Attribute]) -> bool {
     use syn::__private::ToTokens;
     attrs.iter().any(|a| {
         let text = a.to_token_stream().to_string();
@@ -119,7 +121,7 @@ impl Writers {
     }
 }
 
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -169,14 +171,23 @@ fn each_message_transition_has_exactly_one_writer() {
         (
             "queue",
             "claimed",
-            &["LAUNCH", "sent_at_once_tx", "sent_tx"],
+            &["self_started_tx", "sent_at_once_tx", "sent_tx"],
         ),
         ("queue", "carried", &["carry_tx"]),
-        ("queue", "deleted", &["carried_away_tx", "remove_tx"]),
-        ("execution", "queued", &["LAUNCH", "attempt_tx"]),
+        (
+            "queue",
+            "deleted",
+            &["carried_away_tx", "remove_tx", "tombstone_tx"],
+        ),
+        ("execution", "queued", &["attempt_tx"]),
         ("execution", "cancelled", &["cancel_tx"]),
-        // The computer's answer and its reports carry the state they name.
-        ("execution", "?", &["delivered_tx", "report_tx"]),
+        // The computer's answer and its reports carry the state they name; a
+        // turn it started itself begins where it says it is.
+        (
+            "execution",
+            "?",
+            &["delivered_tx", "report_tx", "self_started_tx"],
+        ),
         ("execution", "outcome-unknown", &["INTERRUPTED"]),
         ("execution", "failed", &["lost_tx", "unsendable_tx"]),
     ];
@@ -210,4 +221,78 @@ fn the_check_sees_writes_and_ignores_reads() {
     ] {
         assert!(writes(&read).is_empty(), "{read}");
     }
+}
+
+/// I6: a computer is started for a message by the wake rule
+/// (`messages/wake.rs`) and by nothing else. Every other file that names the
+/// lifecycle's wake is listed here with its reason.
+#[test]
+fn only_the_wake_rule_starts_a_computer_for_a_message() {
+    const RULE: &str = "runtime/messages/wake.rs";
+    let allowed: [(&str, &[&str]); 2] = [
+        (
+            "task_command_wake_tx(",
+            // Where it is defined. The rule's file also wakes for an answer,
+            // which resumes a turn and is not a message.
+            &[RULE, "runtime/lifecycle/task_wake.rs"],
+        ),
+        (
+            "start_task_wake_tx(",
+            // Where it is defined, and the computer's own controller, which
+            // reads no message.
+            &[
+                RULE,
+                "runtime/lifecycle/task_wake.rs",
+                "runtime/controller.rs",
+            ],
+        ),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    sources(&root, &mut paths);
+    let mut elsewhere = BTreeSet::new();
+    let mut rule = String::new();
+    for path in paths {
+        let file = path.strip_prefix(&root).unwrap().display().to_string();
+        if file == LINT {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (call, files) in allowed {
+            if text.contains(call) && !files.contains(&file.as_str()) {
+                elsewhere.insert(format!("{file} calls {call}..)"));
+            }
+        }
+        if file == RULE {
+            rule = text;
+        }
+    }
+    assert!(
+        elsewhere.is_empty(),
+        "only runtime/messages/wake.rs starts a computer for a message: {elsewhere:#?}"
+    );
+    assert!(rule.contains("task_command_wake_tx("), "the rule wakes");
+}
+
+/// How often a message has asked for its computer, and why it waits, are
+/// written by [`super::transitions`] only.
+#[test]
+fn only_transitions_write_a_messages_wakes_and_why_it_waits() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    sources(&root, &mut paths);
+    let mut elsewhere = BTreeSet::new();
+    for path in paths {
+        let file = path.strip_prefix(&root).unwrap().display().to_string();
+        if file == "runtime/messages/transitions.rs" || file == LINT {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for column in ["wake_attempts=", "wake_next_at=", "held_reason="] {
+            if text.contains(column) {
+                elsewhere.insert(format!("{file} writes {column}"));
+            }
+        }
+    }
+    assert!(elsewhere.is_empty(), "{elsewhere:#?}");
 }

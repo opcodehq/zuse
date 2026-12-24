@@ -75,30 +75,6 @@ pub fn response_started(messages: &[zuse_model::SessionMessageEntry], message: &
                 })
         })
 }
-pub(crate) fn awaiting_response(
-    session: &str,
-    admissions: &[Value],
-    messages: &[zuse_model::SessionMessageEntry],
-    bridge: Option<&Value>,
-) -> bool {
-    admissions
-        .iter()
-        .chain(bridge.filter(|bridge| {
-            !admissions
-                .iter()
-                .any(|row| row["commandId"] == bridge["commandId"])
-        }))
-        .any(|command| {
-            command["sessionId"] == session
-                && matches!(
-                    command["executionState"].as_str(),
-                    Some("accepted" | "queued" | "starting" | "running")
-                )
-                && command["messageId"]
-                    .as_str()
-                    .is_some_and(|message| !response_started(messages, message))
-        })
-}
 /// Project only observed stage states. Unreported work remains pending, and
 /// concurrent receipts stay concurrent rather than becoming a fictional order.
 pub fn progress(status: &Value, awaiting_response: bool) -> Progress {

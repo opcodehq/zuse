@@ -29,15 +29,11 @@ pub(super) async fn exercise(
     let intent = json!({"runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":"","title":"Agent switch fixture","attachments":[]});
     actual["initialTaskCommand"] = serde_json::to_value(
         control
-            .prepare_initial_task_command(&row, access, &intent, &release, now)
+            .prepare_initial_task_command(&row, access, &intent, &release)
             .unwrap(),
     )
     .unwrap();
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(actual)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    new_computer(control, pool, access, actual, &intent).await;
     for agent in ["claude", "grok"] {
         sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES($1,$2,$1,'fixture',$3,'api-key','connected','synthetic-not-opened',$4,$4)")
             .bind(format!("switch-{agent}")).bind(&access.owner_id).bind(agent).bind(now).execute(pool).await.unwrap();
@@ -392,7 +388,8 @@ async fn queued_selection(
     assert_eq!(run.reasoning, selected.reasoning);
     assert_eq!(run.model_options, selected.model_options);
     assert_eq!(run.sandbox, selected.sandbox);
-    // Final admission revalidates actual catalog, permissions and bound authority.
+    // The model is asked for when it is queued; final admission revalidates
+    // permissions and bound authority.
     for (suffix, mut choice, expected) in [
         ("model", selected.clone(), "cloud_task_model_not_installed"),
         (
@@ -405,7 +402,7 @@ async fn queued_selection(
             choice.model = "not-installed".into();
         }
         let q = format!("denied-{suffix}");
-        control
+        let queued = control
             .task_command_submit(
                 id,
                 access,
@@ -421,8 +418,23 @@ async fn queued_selection(
                 ),
                 now + 3,
             )
+            .await;
+        if suffix == "model" {
+            // A model this computer does not offer never waits: it is
+            // refused when it is queued, as when it is sent.
+            assert_eq!(queued.err().map(|refused| refused.code), Some(expected));
+            let kept: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND queue_id=$2",
+            )
+            .bind(id)
+            .bind(&q)
+            .fetch_one(pool)
             .await
             .unwrap();
+            assert_eq!(kept, 0);
+            continue;
+        }
+        queued.unwrap();
         if suffix == "revoked" {
             sqlx::query("UPDATE cloud_agent_connections SET state='revoked' WHERE connection_id='switch-grok'").execute(pool).await.unwrap();
         }
@@ -482,7 +494,8 @@ async fn queued_selection(
             sqlx::query("UPDATE cloud_agent_connections SET state='connected' WHERE connection_id='switch-grok'").execute(pool).await.unwrap();
         }
     }
-    // Exact active evidence wins over later mutable registered defaults.
+    // A message with other settings joins the running turn like one with the
+    // same: the turn keeps what it runs with.
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
     )
@@ -514,7 +527,7 @@ async fn queued_selection(
         )
         .await
         .unwrap();
-    let denied = control
+    control
         .task_command_submit(
             id,
             access,
@@ -529,22 +542,20 @@ async fn queued_selection(
             ),
             now + 7,
         )
-        .await;
-    assert_eq!(
-        denied.err().unwrap().code,
-        "cloud_task_steer_selection_changed"
-    );
+        .await
+        .unwrap();
     control
         .task_command_submit(
             id,
             access,
             req(
-                "steer-selected-edit",
-                w::Action::Edit {
-                    queue_id: "steer-selected".into(),
-                    revision: 1,
+                "steer-same-q",
+                w::Action::Queue {
+                    queue_id: "steer-same".into(),
+                    message_id: "steer-same-mid".into(),
                     input: input(Some(selected.clone())),
-                    lease_id: None,
+                    hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             now + 8,
@@ -559,8 +570,8 @@ async fn queued_selection(
                 "steer-selection-same",
                 w::Action::SteerNow {
                     explicit: false,
-                    queue_id: "steer-selected".into(),
-                    revision: 2,
+                    queue_id: "steer-same".into(),
+                    revision: 1,
                     based_on: None,
                 },
             ),

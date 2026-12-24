@@ -92,10 +92,7 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         actor: None,
         author: None,
     };
-    control
-        .command_enqueue("task", &member, envelope("before-departure"), now())
-        .await
-        .unwrap();
+    sealed(pool, &member, envelope("before-departure")).await;
     let lease_request = commands::LeaseRequest {
         complete_swap_token: None,
         storage_incarnation_id: "disk".into(),
@@ -131,10 +128,8 @@ async fn departure_closes_gateway_and_rejects_queued_author(
     // A team member's Slack request reaches the team computer. Its actor is
     // the nested Slack sender, which the lease check once read as no member
     // and rejected as revoked on its first lease.
-    control
-        .command_enqueue_slack("task", &member, envelope("slack-request"), now())
-        .await
-        .unwrap();
+    sealed(pool, &member, envelope("slack-request")).await;
+    sent_from_slack(pool, &member, "slack-request").await;
     let slack = control
         .command_lease("task", "runtime-fixture", &lease_request, now())
         .await
@@ -169,18 +164,10 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         )
         .await
         .unwrap();
-    control
-        .command_enqueue("task", &member, envelope("pending-departure"), now())
-        .await
-        .unwrap();
-    control
-        .command_enqueue_slack("task", &member, envelope("slack-pending-departure"), now())
-        .await
-        .unwrap();
-    control
-        .command_enqueue("task", &admin, envelope("admin-survives"), now())
-        .await
-        .unwrap();
+    sealed(pool, &member, envelope("pending-departure")).await;
+    sealed(pool, &member, envelope("slack-pending-departure")).await;
+    sent_from_slack(pool, &member, "slack-pending-departure").await;
+    sealed(pool, &admin, envelope("admin-survives")).await;
     let cached_checks = fixture.membership_reads.load(Ordering::SeqCst);
     let mut tickets = std::collections::HashMap::new();
     for access in [&member, &admin] {
@@ -300,12 +287,6 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         }
         _ => panic!("new departed-member gateway connection must fail before upgrade"),
     }
-    assert!(
-        control
-            .command_enqueue("task", &member, envelope("forbidden-new"), now())
-            .await
-            .is_err()
-    );
     let delivered = control
         .command_lease("task", "runtime-fixture", &lease_request, now())
         .await
@@ -439,4 +420,43 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         .await
         .unwrap();
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1,state='starting' WHERE workspace_id='task'").bind(original_config).execute(pool).await.unwrap();
+}
+
+/// A member's command as the server seals one that came from Slack: the
+/// nested Slack sender as its actor.
+/// A command in the computer's mailbox, sealed for `sender` as the server
+/// seals one after its access check.
+async fn sealed(
+    pool: &PgPool,
+    sender: &crate::access::Access,
+    mut command: zuse_protocol::cloud_commands::CommandEnvelope,
+) {
+    command.actor = sender
+        .command_principal()
+        .map(|member| zuse_protocol::cloud_commands::CommandActor::Member(member).to_value());
+    sqlx::query("INSERT INTO zuse_rust_mailboxes(workspace_id) VALUES('task') ON CONFLICT DO NOTHING")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("WITH next AS (UPDATE zuse_rust_mailboxes SET sequence=sequence+1,revision=revision+1 WHERE workspace_id='task' RETURNING sequence,revision) INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) SELECT 'task',$1,sequence,revision,$2,$3,$4,1,'accepted',$5,$5 FROM next")
+        .bind(&command.command_id)
+        .bind(format!("session:{}", command.session_id))
+        .bind(&command.fingerprint)
+        .bind(serde_json::to_value(&command).unwrap())
+        .bind(now())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+async fn sent_from_slack(pool: &PgPool, member: &crate::access::Access, command: &str) {
+    let actor = zuse_protocol::cloud_commands::CommandActor::Slack {
+        member: member.command_principal(),
+    }
+    .to_value();
+    sqlx::query("UPDATE zuse_rust_mailbox_commands SET envelope=jsonb_set(envelope,'{actor}',$2) WHERE workspace_id='task' AND command_id=$1")
+        .bind(command)
+        .bind(actor)
+        .execute(pool)
+        .await
+        .unwrap();
 }

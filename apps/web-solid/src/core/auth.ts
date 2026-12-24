@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { clearOutboxes } from "@/features/composer/messages/outbox";
 
 // Set only by the server’s isolated browser-controller bootstrap.
 export const [hostedBrowser, setHostedBrowser] = createSignal(false);
@@ -56,6 +57,7 @@ export async function checkSession(): Promise<SessionCheck> {
 
 export async function signOut() {
   await fetch("/api/session", { method: "DELETE", credentials: "same-origin" });
+  clearOutboxes();
 }
 
 /** Remove the short-lived authorization code before analytics or UI startup. */

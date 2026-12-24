@@ -226,6 +226,11 @@ async fn database() -> (PgPool, PgPool, String) {
         include_str!("../../migrations/0020_staging_managed_base_candidates.sql"),
         include_str!("../../migrations/0023_managed_base_admission_lock.sql"),
         include_str!("../../migrations/0025_admission_read_batch.sql"),
+        include_str!("../../migrations/0017_account_events.sql"),
+        include_str!("../../migrations/0021_runtime_repairs.sql"),
+        include_str!("../../migrations/0026_task_command_admission.sql"),
+        crate::runtime::messages::MIGRATION,
+        include_str!("../../migrations/0034_runtime_releases.sql"),
         // Billing terms from 0054 are part of the paid-workspace contract.
         "ALTER TABLE api_cloud_billing_periods ADD COLUMN plan_id text",
     ] {
@@ -279,7 +284,7 @@ async fn run_organization_fixture(candidate_mode: bool) {
     let body = || {
         serde_json::from_value::<crate::runtime::creation::CreateWorkspace>(json!({"projectId":"project","providerId":"boxd","baseRef":"main","branch":"task/org","agent":"codex","model":"fixture","agentConnectionId":"connection","firstMessage":"Organization task","idempotencyKey":"org-task-key"})).unwrap()
     };
-    let mut original = super::tests::release();
+    let mut original = super::tests::admitted();
     original.manifest.rust_github_credentials_version = Some(1);
     original.register(&pool, now).await.unwrap();
     assert!(
@@ -561,6 +566,7 @@ async fn run_organization_fixture(candidate_mode: bool) {
     let caps = vec![
         "rust-rpc-v1".to_owned(),
         "rust-session-commands-v1".into(),
+        zuse_protocol::cloud_task_commands::CAPABILITY.into(),
         "rust-workspace-lifecycle-v1".into(),
         "rust-memory-sleep-v1".into(),
         "rust-transcript-projection-v1".into(),

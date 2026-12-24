@@ -1,147 +1,96 @@
-// The message contract (crates/protocol/src/messages.rs), held to the same fixtures by contract.test.ts
-// (crates/protocol/fixtures/messages). Every set of strings here can grow: an unknown held reason reads as waiting, an
-// unknown state as sent, an unknown refusal keeps its own code.
+// The message contract (crates/protocol/src/messages.rs) as the web uses it, and what its records mean on screen. What
+// the server says is typed by wire.ts, generated from the contract's fixtures; contract.test.ts holds what the web
+// writes to the same fixtures. Every set of strings can grow: an unknown held reason reads as waiting, an unknown state
+// as sent, an unknown refusal keeps the general wording.
+import { failureClass, failureWording } from "../failureClass";
+import { CODES } from "./codes";
+import type { Act, Receipt, Records, Refusal } from "./wire";
 
-export const MESSAGE_RECORD_VERSION = 1;
-export const CONVERSATION_SETTINGS_VERSION = 1;
-
+export type { Receipt, Refusal, Records } from "./wire";
+export type MessageRecord = Records["records"][number];
+export type SettingsView = Records["settings"];
 type Json = Record<string, unknown>;
 
 /** What a message runs with, as the composer showed it. */
 export interface RunSelection { harness: string; model: string; reasoning?: string | null; modelOptions: Json; sandbox: string; payer?: Json; plan?: boolean }
-export interface Input { runSelection?: RunSelection; text: string; attachments: Json[]; computerFiles?: string[]; fileRefs: string[]; skillRefs: string[]; annotations: string[]; asGoal: boolean }
-export const inputOf = (text: string, runSelection?: RunSelection, attachments: Json[] = [], computerFiles: string[] = []): Input => ({
-  ...(runSelection ? { runSelection } : {}), text, attachments, ...(computerFiles.length ? { computerFiles } : {}), fileRefs: [], skillRefs: [], annotations: [], asGoal: false,
-});
-
-const STATES = ["accepted", "held", "delivered", "started", "finished", "failed", "cancelled", "interrupted"] as const;
-export type MessageState = (typeof STATES)[number] | "other";
-const stateOf = (value: unknown): MessageState => (STATES as readonly unknown[]).includes(value) ? (value as MessageState) : "other";
-
-export interface MessageRecord {
-  messageId: string; sessionId: string; state: MessageState; heldReason?: string; outcomeCode?: string; waitingForPerson: boolean;
-  attempt: number; retryCause?: string; noticeOpen: boolean; canRetry: boolean; revision: number; position?: number; queueId?: string;
-  turnId?: string; acceptedAt: number; input: Input;
-}
-export interface MessageReceipt { messageId: string; state: MessageState; heldReason?: string; attempt: number; revision: number }
-
-const object = (value: unknown): Json | null => (value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null);
-const text = (value: unknown) => (typeof value === "string" ? value : undefined);
-const number = (value: unknown) => (typeof value === "number" ? value : undefined);
-const list = <T>(value: unknown) => (Array.isArray(value) ? (value as T[]) : []);
-
-export function readInput(value: unknown): Input {
-  const row = object(value) ?? {};
-  const selection = object(row.runSelection);
-  return { ...inputOf(text(row.text) ?? "", selection ? (selection as unknown as RunSelection) : undefined, list(row.attachments), list(row.computerFiles)), fileRefs: list(row.fileRefs), skillRefs: list(row.skillRefs), annotations: list(row.annotations), asGoal: row.asGoal === true };
-}
-export function readRecord(value: unknown): MessageRecord | null {
-  const row = object(value);
-  const messageId = text(row?.messageId);
-  if (!row || !messageId) return null;
-  return {
-    messageId, sessionId: text(row.sessionId) ?? "", state: stateOf(row.state), heldReason: text(row.heldReason), outcomeCode: text(row.outcomeCode),
-    waitingForPerson: row.waitingForPerson === true, attempt: number(row.attempt) ?? 1, retryCause: text(row.retryCause), noticeOpen: row.noticeOpen === true,
-    canRetry: row.canRetry === true, revision: number(row.revision) ?? 0, position: number(row.position), queueId: text(row.queueId), turnId: text(row.turnId),
-    acceptedAt: number(row.acceptedAt) ?? 0, input: readInput(row.input),
-  };
-}
-/** Null from a server that keeps no message records. */
-export function readReceipt(reply: unknown): MessageReceipt | null {
-  const row = object(object(reply)?.message);
-  const messageId = text(row?.messageId);
-  return row && messageId ? { messageId, state: stateOf(row.state), heldReason: text(row.heldReason), attempt: number(row.attempt) ?? 1, revision: number(row.revision) ?? 0 } : null;
-}
-
-export interface SettingsView { sessionId: string; settings: RunSelection | null; revision: number; changedBy?: string; changedAt?: number; fixed: string[] }
-export function readSettings(value: unknown): SettingsView | null {
-  const row = object(value);
-  if (!row || typeof row.sessionId !== "string" || typeof row.revision !== "number") return null;
-  return { sessionId: row.sessionId, settings: object(row.settings) as RunSelection | null, revision: row.revision, changedBy: text(row.changedBy), changedAt: number(row.changedAt), fixed: list(row.fixed) };
-}
-export interface ModelPick { harness: string; model: string; reasoning?: string; modelOptions: Json; payer?: Json }
-/** Names only what changed, so two people changing different things don't undo each other. */
-export interface SettingsPick { model?: ModelPick; access?: string; plan?: boolean }
-
-/**
- * What one history read says. A part the server doesn't name, or has turned off, is null: records and settings are each
- * read every time, never remembered from an earlier read.
- */
-export function readHistory(page: unknown): { records: MessageRecord[] | null; settings: SettingsView | null; settingsKept: boolean } {
-  const row = object(page) ?? {};
-  const settingsKept = (number(row.conversationSettingsVersion) ?? 0) >= CONVERSATION_SETTINGS_VERSION;
-  return {
-    records: (number(row.messageRecordVersion) ?? 0) >= MESSAGE_RECORD_VERSION ? list(row.messages).flatMap(item => readRecord(item) ?? []) : null,
-    settings: settingsKept ? readSettings(row.conversationSettings) : null,
-    settingsKept,
-  };
-}
-/** A reply that names none of these says nothing of messages or settings: what an earlier one said still holds. */
-export const saysNothing = (page: unknown) => {
-  const row = object(page) ?? {};
-  return ["commandAdmissions", "registeredConversations", "queuePaused", "messageRecordVersion", "conversationSettingsVersion"].every(field => row[field] === undefined || row[field] === null);
-};
-
-// ---- requests
-
-export interface Request { commandId: string; sessionId: string; wake: "preserve-sleep" | "explicit-resume"; action: Json & { type: string } }
+export interface Content { text: string; attachments: Json[]; computerFiles?: string[]; fileRefs: string[]; skillRefs: string[]; annotations: string[]; asGoal: boolean }
+export const contentOf = (text: string, computerFiles: string[] = [], attachments: Json[] = []): Content => ({ text, attachments, fileRefs: [], skillRefs: [], annotations: [], asGoal: false, ...(computerFiles.length ? { computerFiles } : {}) });
 export type Intent = "run" | "queue" | "join-turn";
-
 /** The one request a message is sent as. */
-export const messageRequest = (sessionId: string, messageId: string, input: Input, intent: Intent): Request => ({
-  commandId: messageId, sessionId, wake: "explicit-resume",
-  action: { type: "queue", queueId: messageId, messageId, input, holdForTurnEnd: intent === "queue", ...(intent === "join-turn" ? { joinTurn: true } : {}) },
+export const submitOf = (messageId: string, content: Content, settings: RunSelection | null, intent: Intent) => ({ messageId, content, ...(settings ? { settings } : {}), intent });
+export type Verb = { verb: "cancel" | "retry" | "dismiss" | "send-now" | "join-turn" } | { verb: "edit"; content: Content } | { verb: "move"; toIndex: number };
+/** An act names the record's revision only where the server compares it. */
+export const actOf = (verb: Verb, revision: number | undefined): Act => ({ ...verb, ...((verb.verb === "edit" || verb.verb === "move") && revision !== undefined ? { revision } : {}) });
+
+/** What the person changed in the composer and no message has carried yet. */
+export interface SettingsPick { model?: { harness: string; model: string; reasoning?: string; modelOptions: Json; payer?: Json }; access?: string; plan?: boolean }
+export const applyPick = <T extends { harness: string; model?: string | null; sandbox?: string | null }>(settings: T, pick: SettingsPick | null): T => ({
+  ...settings,
+  ...(pick?.model ? { payer: undefined, ...pick.model, reasoning: pick.model.reasoning ?? null } : {}),
+  ...(pick?.access !== undefined ? { sandbox: pick.access } : {}),
+  ...(pick?.plan !== undefined ? { plan: pick.plan } : {}),
 });
 
-export type Verb = { verb: "retry" | "dismiss" | "remove" | "send-now" | "join-turn" } | { verb: "edit"; input: Input } | { verb: "move"; toIndex: number };
-/** The one request an act is sent as. `commandId` is minted once per click and kept while the request is sent again. */
-export function actRequest(commandId: string, record: MessageRecord, verb: Verb): Request {
-  const { messageId, revision, sessionId } = record;
-  const row = { queueId: record.queueId ?? messageId, revision };
-  const action = (): Request["action"] => {
-    switch (verb.verb) {
-      case "retry": case "dismiss": return { type: verb.verb, messageId };
-      case "remove": return { type: "delete", ...row };
-      case "edit": return { type: "edit", ...row, input: verb.input };
-      case "move": return { type: "move", ...row, toIndex: verb.toIndex };
-      case "send-now": return { type: "send-now", ...row };
-      case "join-turn": return { type: "steer-now", ...row, explicit: true };
-    }
-  };
-  return { commandId, sessionId, wake: verb.verb === "retry" || verb.verb === "send-now" ? "explicit-resume" : "preserve-sleep", action: action() };
+/** What came back for a request: the status and the body, read as JSON when it is. */
+export interface Reply { status: number; body: unknown }
+const object = (value: unknown): Json | null => (value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null);
+const reply = (value: unknown) => { const row = object(value); return { status: typeof row?.status === "number" ? row.status : 0, body: object(row?.body) }; };
+/** A receipt is a 200 that names the message and its state. Anything else is no answer. */
+export function readReceipt(value: unknown): Receipt | null {
+  const { status, body } = reply(value);
+  return status === 200 && typeof body?.messageId === "string" && typeof body.state === "string" ? (body as unknown as Receipt) : null;
+}
+/** A refusal is a 4xx whose body names a reason and a code. It is final; anything else is no answer. */
+export function readRefusal(value: unknown): Refusal | null {
+  const { status, body } = reply(value);
+  return status >= 400 && status < 500 && typeof body?.reason === "string" && typeof body.code === "string" ? (body as unknown as Refusal) : null;
+}
+export function readRecords(value: unknown): Records | null {
+  const { status, body } = reply(value);
+  if (status !== 200 || !Array.isArray(body?.records) || typeof body.revision !== "number") return null;
+  return { ...(body as unknown as Records), records: (body.records as MessageRecord[]).filter(record => typeof record?.messageId === "string") };
 }
 
-// ---- held and refused
+// ---- what a record means on screen
 
-/** Accepted and waiting. None of these is ever a refusal. */
-export type HeldKind = "computer" | "turn" | "attention";
-/** What a held message waits for: its computer (nothing to show but the thinking indicator), its turn, or a person. */
-export function heldKind(reason: string | undefined): HeldKind {
-  switch (reason) {
-    case "computer-asleep": case "computer-waking": case "computer-updating": case "agent-updating": case "computer-restarting":
-    case "computer-recreating": case "computer-starting": case "moving-to-another-computer": return "computer";
-    case "computer-needs-attention": case "plan-or-credits-needed": case "sender-access-changed": return "attention";
-    default: return "turn";
-  }
+/** What a code says to a person, with the code: every failed or waiting message shows both, and its reference. */
+export const codeWords = (code: string) => `${CODES[code]?.text ?? "Something went wrong."} (${code})`;
+/** The reference a person can quote for a message: the first 40 bits of its id's SHA-256, as on the server and the computer. */
+export async function referenceOf(messageId: string) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(messageId)));
+  let bits = 0n;
+  for (const byte of digest.subarray(0, 5)) bits = (bits << 8n) | BigInt(byte);
+  return Array.from({ length: 8 }, (_, index) => "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[Number((bits >> BigInt(35 - 5 * index)) & 31n)]).join("");
+}
+/**
+ * Whether a held message goes on without anybody doing anything about it: the reasons the shared code table classes
+ * as waiting, and the two the queue itself shows. Every other reason, also one this app has never heard of, is said
+ * to the person. A held message is never a refusal.
+ */
+export const clearsByItself = (reason: string | undefined) => !reason || CODES[reason]?.class === "waiting" || reason === "being-edited" || reason === "paused-by-person";
+/** What a held queue waits for, when that isn't simply the running turn. */
+export const heldLabel = (reason: string | undefined) => (reason && (!clearsByItself(reason) || reason === "paused-by-person") ? codeWords(reason) : null);
+/**
+ * On its way to the computer, or there and not in the transcript yet. The server says where a message is placed
+ * (`intent`): one placed `run` is about to run, also while it waits for its computer, and is never a queue row.
+ */
+export const onItsWay = (record: MessageRecord) => ["accepted", "delivered", "started"].includes(record.state) || (record.state === "held" && record.intent !== "queue");
+/** About to run, and held for something that does not clear by itself: its reason is shown, never only a thinking indicator. */
+export const needsPerson = (records: MessageRecord[]) => records.find(record => record.state === "held" && record.intent !== "queue" && !clearsByItself(record.heldReason)) ?? null;
+/** Waiting in the queue: for the turn before it, or for a person. */
+export const queuedRecords = (records: MessageRecord[]) => records.filter(record => record.state === "held" && record.intent === "queue")
+  .sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity) || a.acceptedAt - b.acceptedAt);
+
+export interface Notice { messageId: string; title: string; subtitle?: string; retry: boolean; failed: boolean; code: string }
+/** The newest message that ended failed or interrupted with nobody having dealt with it. */
+export function notice(records: MessageRecord[]): Notice | null {
+  const record = records.filter(item => item.noticeOpen).sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
+  if (!record) return null;
+  const wording = failureWording(failureClass(record.outcomeCode));
+  const failed = record.state === "failed";
+  const quoted = record.input.text.trim() ? `“${record.input.text.trim()}”` : undefined;
+  return { messageId: record.messageId, title: wording?.title ?? (failed ? "This message failed" : "This message was interrupted"), subtitle: wording?.next ?? quoted, retry: record.canRetry, failed, code: record.outcomeCode ?? record.state };
 }
 
-export type RefusalReason = "invalid" | "not-allowed" | "conversation-unavailable" | "model-not-offered" | "agent-not-connected" | "file-missing" | "same-id-different-content" | "plan-or-credits-needed" | "message-changed" | "other";
-export interface Refusal { reason: RefusalReason; code: string }
-const REFUSALS: Record<string, RefusalReason> = {
-  cloud_task_input_invalid: "invalid", cloud_task_input_too_large: "invalid", cloud_task_command_too_large: "invalid", cloud_task_command_identity_invalid: "invalid",
-  cloud_task_message_invalid: "invalid", cloud_task_assets_too_large: "invalid", cloud_task_queue_identity_invalid: "invalid", cloud_task_queue_full: "invalid",
-  cloud_task_message_source_not_allowed: "not-allowed", workspace_sharing_changed: "not-allowed", agent_connection_personal_only: "not-allowed", cloud_task_settings_fixed: "not-allowed",
-  cloud_task_session_not_registered: "conversation-unavailable", cloud_workspace_unavailable: "conversation-unavailable",
-  cloud_handoff_in_progress: "conversation-unavailable", cloud_chat_moved: "conversation-unavailable",
-  cloud_task_model_not_installed: "model-not-offered", cloud_task_model_required: "model-not-offered", cloud_task_model_reasoning_invalid: "model-not-offered",
-  cloud_task_model_option_invalid: "model-not-offered", cloud_task_agent_required: "model-not-offered", cloud_task_agent_not_installed: "model-not-offered", workspace_agent_switch_update_required: "model-not-offered",
-  agent_connection_required: "agent-not-connected", workspace_model_connection_required_for_shared_edit: "agent-not-connected",
-  cloud_task_queue_identity_conflict: "same-id-different-content", cloud_task_command_idempotency_conflict: "same-id-different-content",
-  workspace_plan_required: "plan-or-credits-needed", cloud_entitlement_required: "plan-or-credits-needed", cloud_billing_hold: "plan-or-credits-needed",
-  cloud_billing_period_missing: "plan-or-credits-needed", cloud_usage_hold: "plan-or-credits-needed", cloud_usage_plan_required: "plan-or-credits-needed",
-  cloud_member_limit_reached: "plan-or-credits-needed", workspace_machine_limit_reached: "plan-or-credits-needed", workspace_agreement_expired: "plan-or-credits-needed",
-  cloud_task_queue_not_found: "message-changed", cloud_task_queue_already_claimed: "message-changed", cloud_task_queue_changed: "message-changed",
-  cloud_task_queue_edit_locked: "message-changed", cloud_task_message_not_retryable: "message-changed",
-};
-export const refusalOf = (code: string): Refusal => ({ reason: Object.hasOwn(REFUSALS, code) ? REFUSALS[code]! : "other", code });
-export const REFUSAL_TABLE: Readonly<Record<string, RefusalReason>> = REFUSALS;
+/** The words for a refusal. The server names the reason; an unknown one still says something went wrong, and which. */
+export const refusalWords = (refusal: Refusal) => codeWords(refusal.reason);

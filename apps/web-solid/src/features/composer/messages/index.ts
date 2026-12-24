@@ -1,143 +1,189 @@
-// The open cloud chat's messages, for the composer, its tray and the transcript.
+// The open cloud workspace's messages, for the composer, its tray and the transcript.
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import type { SessionMessageEntry } from "@/core/protocol";
-import { RpcError, type RpcClient } from "@/core/rpc";
+import type { RpcClient } from "@/core/rpc";
 import { state } from "@/core/store";
-import { uuid } from "@/core/util";
 import { view as page } from "@/core/view";
-import { cloudController, PICK_CONVERSATION_SETTINGS } from "@/features/connection/cloud";
+import { hostedBrowser } from "@/core/auth";
+import { cloudController, MESSAGES } from "@/features/connection/cloud";
+import { owner, ownerKey, type Owner } from "@/features/plugins-cloud/account";
 import { createEffect, createRoot, createStore, untrack } from "solid-js";
+import { deleteAttachments, loadAttachments } from "../attachmentStore";
 import { cloudParams, openCloud } from "../cloudTarget";
-import { readFailure } from "../cloudSend";
+import { digest, startProgress, uploadFiles } from "../cloudUpload";
 import type { QueuedMessage } from "../queueEdit";
-import { Conversation, SendError, type Outgoing, type Port, type View } from "./client";
-import { readSettings, type Input, type Intent, type RunSelection, type SettingsPick, type Verb } from "./contract";
-import { liveOnServer, pendingMessages, queuedRecords } from "./shown";
+import { onItsWay, queuedRecords, referenceOf, type Content, type Reply, type SettingsPick, type Verb } from "./contract";
+import { Outbox, OUTBOX, type Port, type Row, type View } from "./outbox";
 
-export type { Outgoing, View } from "./client";
+export type { Row } from "./outbox";
 
-const NOTHING: View = { recordsKept: false, records: [], outgoing: [], settings: null, pick: null };
+const NOTHING: View = { records: [], sending: [], settings: null, pick: null, paused: false, unavailable: null };
 const [views, setViews] = createStore<Record<string, View>>({});
 export const conversation = (chatId: string | null | undefined): View => (chatId && views[chatId]) || NOTHING;
 
-/** What the composer does with a message or pick the server refused, and what the chat runs with. */
-interface Handlers { refused(chatId: string, message: Outgoing, reason: string): void; pickRefused(chatId: string, reason: string): void; selection(chatId: string): RunSelection | null }
-let handlers: Handlers = { refused: () => {}, pickRefused: () => {}, selection: () => null };
-export const composerHandles = (next: Handlers) => { handlers = next; };
+/** The references of the messages on screen that failed, wait or are still being sent, for a person to quote. */
+const [refs, setRefs] = createStore<Record<string, string>>({});
+export const reference = (messageId: string | undefined) => (messageId && refs[messageId] ? ` Reference: ${refs[messageId]}` : "");
+/** One line a log reader can find a message by. */
+const log = (event: string, messageId: string, more: Record<string, unknown> = {}) => void referenceOf(messageId).then(ref => console.info(JSON.stringify({ event, message_id: messageId, ref, ...more })));
+
+/** Puts a message the cloud didn't take back in the composer. `why` is empty when the person cancelled it. */
+let handBack: (row: Row, why: string) => void = () => {};
+/** The messages with files of their own: the files while this page lives, null when only the attachment store has them. */
+const held = new Map<string, { id: string; name: string; file: Blob }[] | null>();
+/** Where a sent message's files wait in the attachment store. */
+export const fileKey = (messageId: string) => `outbox:${messageId}`;
 
 const link = (): RpcClient | null => untrack(() => cloudController() ?? (state.connection.kind === "connected" ? rpc : null));
 const waiting = new Set<() => void>();
-
-const outboxKey = (chatId: string) => `zuse.web.outbox.v1:${openCloud!.accountId}:${openCloud!.organizationId ?? ""}:${openCloud!.workspaceId}:${chatId}`;
-/** Survives a reload of this tab, no longer: the text is the person's. */
-function load(chatId: string): Outgoing[] {
-  try {
-    const saved: unknown = JSON.parse(sessionStorage.getItem(outboxKey(chatId)) ?? "[]");
-    return Array.isArray(saved) ? (saved as Outgoing[]).filter(row => typeof row?.messageId === "string" && !!row.input) : [];
-  } catch { return []; }
-}
-function save(chatId: string, messages: Outgoing[]) {
-  try {
-    if (messages.length) sessionStorage.setItem(outboxKey(chatId), JSON.stringify(messages));
-    else sessionStorage.removeItem(outboxKey(chatId));
-  } catch { /* Without storage it lasts as long as the page. */ }
-}
-
-const call = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+/** A conversation as the outbox names it: any workspace of the account, then the chat. */
+const at = (chatId: string) => `${openCloud!.workspaceId}/${chatId}`;
+const chatOf = (conversation: string) => conversation.slice(conversation.indexOf("/") + 1);
+/** The controller hands the server's answer on as it is: a receipt, a refusal, or an error for anything else. */
+const answer = ({ receipt, refusal }: { receipt?: unknown; refusal?: unknown }): Reply => (receipt ? { status: 200, body: receipt } : { status: refusal ? 409 : 0, body: refusal });
+const call = <T>(method: string, params: Record<string, unknown>, timeoutMs?: number) => {
   const to = link();
-  if (!to) throw new SendError({ kind: "no-answer" });
-  try { return await to.call<T>(method, params); } catch (error) {
-    throw new SendError(readFailure(error instanceof Error ? error.message : String(error), error instanceof RpcError && error.outcomeUnknown));
-  }
+  return to ? to.call<T>(method, params, timeoutMs ? { timeoutMs } : undefined) : Promise.reject(new Error("not connected"));
 };
-let picksApart = true;
-const port = (chatId: string): Port => ({
-  online: () => !!link(),
-  whenOnline: () => (link() ? Promise.resolve() : new Promise(resolve => waiting.add(resolve))),
-  history: () => call(M.CLOUD_HISTORY, { ...cloudParams(openCloud!), sessionId: chatId }),
-  command: async request => (await call<{ data?: unknown }>(M.CLOUD_TASK_COMMAND, { ...cloudParams(openCloud!), queueWhileWaiting: true, request }))?.data,
-  pick: async pick => {
-    if (!picksApart) return null;
-    const { accountId, organizationId, workspaceId } = openCloud!;
-    try {
-      return readSettings(await call(PICK_CONVERSATION_SETTINGS, { conversation: { chatId, cloud: { accountId, organizationId, workspaceId } }, pick }));
-    } catch (error) {
-      if (!(error instanceof SendError && error.failure.kind === "refused" && /unknown method|not supported|this controller supports/i.test(error.message))) throw error;
-      picksApart = false;
-      return null;
-    }
-  },
-  now: () => Date.now(),
-  wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
-  id: uuid,
-  selection: () => handlers.selection(chatId),
-  load: () => load(chatId),
-  save: messages => save(chatId, messages),
-  refused: (message, reason) => handlers.refused(chatId, message, reason),
-  pickRefused: reason => handlers.pickRefused(chatId, reason),
-  changed: () => setViews(draft => { draft[chatId] = conversations.get(chatId)?.view() ?? NOTHING; }),
-});
 
-const conversations = new Map<string, Conversation>();
-function of(chatId: string): Conversation {
-  let found = conversations.get(chatId);
-  if (!found) {
-    found = new Conversation(chatId, port(chatId));
-    conversations.set(chatId, found);
-    const first = found.view();
-    if (first.outgoing.length) setViews(draft => { draft[chatId] = first; });
-  }
-  return found;
+/** The account whose messages this page sends, and the workspace it shows, if any. */
+type Who = Owner & { workspaceId: string | null };
+let who: Who | null = null;
+let outbox: Outbox | null = null;
+/**
+ * Sends the account's unanswered messages from this page, whichever page it is: a workspace's own, or the home page
+ * with none open. Signing out or changing the account ends it; what it saved stays for that account.
+ */
+function begin(mine: Who | null) {
+  who = mine;
+  outbox = null;
+  if (!mine) return;
+  const key = `${OUTBOX}${mine.accountId}:${mine.organizationId ?? ""}`;
+  const live = () => who === mine;
+  const here = (conversation: string) => mine.workspaceId !== null && conversation.startsWith(`${mine.workspaceId}/`);
+  const of = (conversation: string) => { const cut = conversation.indexOf("/"); return { ...cloudParams({ ...mine, workspaceId: conversation.slice(0, cut) }), sessionId: conversation.slice(cut + 1) }; };
+  const port: Port = {
+    online: () => live() && !!link(),
+    whenOnline: () => (live() && link() ? Promise.resolve() : new Promise(resolve => waiting.add(resolve))),
+    submit: async (conversation, bytes) => {
+      const submit = JSON.parse(bytes) as { messageId: string };
+      log("submit_sent", submit.messageId);
+      return answer(await call(MESSAGES.submit, { ...of(conversation), submit }));
+    },
+    act: async (conversation, messageId, bytes) => answer(await call(MESSAGES.act, { ...of(conversation), messageId, act: JSON.parse(bytes) })),
+    // Records as they are, or the server's refusal of the read, whose own code is only logged.
+    read: async (conversation, since) => (body => {
+      if (!body?.refusal) return { status: 200, body };
+      console.info(JSON.stringify({ event: "read_refused", session: conversation, code: (body.refusal as { code?: unknown }).code }));
+      return answer(body);
+    })(await call<{ refusal?: unknown } | null>(MESSAGES.read, { ...of(conversation), ...(since === null ? {} : { since }) })),
+    upload: async row => {
+      const stored = held.get(row.messageId) ?? (await loadAttachments()).filter(file => file.key === fileKey(row.messageId));
+      const files = await Promise.all(row.files.map(async id => {
+        const file = stored.find(item => item.id === id);
+        if (!file) throw { status: 409, body: { reason: "file-missing", code: "file_not_on_this_device" } } satisfies Reply;
+        return { uploadId: id.replace(/-/g, ""), name: file.name, file: file.file, sha256: await digest(file.file) };
+      }));
+      log("upload_started", row.messageId, { files: files.length });
+      try {
+        const assets = await uploadFiles(async (method, params, timeoutMs) => (await call<{ data?: unknown } | null>(M.CLOUD_TASK_ASSET, { ...of(row.conversation), method, params }, timeoutMs))?.data, files, startProgress(files), () => {});
+        log("upload_finished", row.messageId, { files: files.length });
+        return files.map(file => assets.get(file.uploadId)!);
+      } catch (error) {
+        log("upload_failed", row.messageId, { code: "upload-failed" });
+        // The cloud gave this upload's place away: that is final, and the file goes up again as a new one.
+        if (String((error as Error)?.message).includes("launch_asset_released")) throw { status: 409, body: { reason: "file-missing", code: "launch_asset_released" } } satisfies Reply;
+        throw error;
+      }
+    },
+    wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    load: () => {
+      try {
+        const saved: unknown = live() ? JSON.parse(localStorage.getItem(key) ?? "[]") : [];
+        return Array.isArray(saved) ? (saved as Row[]).filter(row => typeof row?.messageId === "string" && typeof row.conversation === "string" && !!row.content) : [];
+      } catch { return []; }
+    },
+    save: rows => {
+      if (!live()) return;
+      try { if (rows.length) localStorage.setItem(key, JSON.stringify(rows)); else localStorage.removeItem(key); } catch { /* Without storage it lasts as long as the page. */ }
+    },
+    here: row => here(row.conversation),
+    back: (row, why) => handBack({ ...row, conversation: chatOf(row.conversation) }, why),
+    changed: conversation => {
+      if (!live() || !here(conversation)) return;
+      const now = outbox!.view(conversation);
+      for (const id of held.keys()) if (!outbox!.sending(id)) { held.delete(id); void deleteAttachments(fileKey(id)); }
+      setViews(draft => { draft[chatOf(conversation)] = now; });
+      for (const id of [...now.sending.map(row => row.messageId), ...now.records.filter(record => record.noticeOpen || record.state === "held").map(record => record.messageId)])
+        if (!untrack(() => refs[id])) void referenceOf(id).then(ref => setRefs(draft => { draft[id] = ref; }));
+    },
+  };
+  for (const row of port.load()) if (here(row.conversation)) held.set(row.messageId, null);
+  outbox = new Outbox(port);
+  for (const conversation of new Set(port.load().map(row => row.conversation))) port.changed(conversation);
+}
+/** The composer says how a refused message gets back to it; a workspace's page then starts sending what an earlier page left. */
+export function startMessages(back: typeof handBack) {
+  handBack = back;
+  if (openCloud && !outbox) begin(openCloud);
 }
 
-export const sendCloudMessage = (chatId: string, input: Input, intent: Intent, messageId: string) => of(chatId).send(input, intent, messageId);
-export const sendAgain = (chatId: string, messageId: string) => of(chatId).sendAgain(messageId);
-export const forget = (chatId: string, messageId: string) => of(chatId).forget(messageId);
-export const act = (chatId: string, messageId: string, verb: Verb) => of(chatId).act(messageId, verb);
-export const pickSettings = (chatId: string, pick: SettingsPick) => of(chatId).pick(pick);
-export const settlePick = (chatId: string) => of(chatId).settlePick();
+export function sendCloudMessage(message: Parameters<Outbox["send"]>[0], files: { id: string; name: string; file: Blob }[]) {
+  if (files.length) held.set(message.messageId, files);
+  outbox!.send({ ...message, conversation: at(message.conversation) });
+}
+/** `revision` is the version an edit began from, when that isn't the one on screen now. */
+export const act = (chatId: string, messageId: string, verb: Verb, revision?: number) => outbox!.act(at(chatId), messageId, verb, revision);
+/** Removes a message for good: unlike a cancel, its text does not come back to the composer. */
+export const remove = (chatId: string, messageId: string) => outbox!.act(at(chatId), messageId, { verb: "cancel" }, undefined, true);
+export const pickSettings = (chatId: string, pick: SettingsPick) => outbox!.pick(at(chatId), pick);
+export const refreshConversation = (chatId: string) => outbox!.read(at(chatId));
 export async function resumeQueue(chatId: string) {
-  await call(M.CLOUD_TASK_COMMAND, { ...cloudParams(openCloud!), request: { commandId: uuid(), sessionId: chatId, action: { type: "pause-queue", paused: false } } });
+  await call(M.CLOUD_TASK_COMMAND, { ...cloudParams(openCloud!), request: { commandId: crypto.randomUUID(), sessionId: chatId, action: { type: "pause-queue", paused: false } } });
   void refreshConversation(chatId);
 }
-export const refreshConversation = (chatId: string) => of(chatId).refresh().catch(() => {});
 
 const shownIds = (chatId: string) => new Set(state.transcript?.chatId === chatId ? state.transcript.messages.map(entry => entry.id) : []);
+const live = (chatId: string) => { const shown = shownIds(chatId); return conversation(chatId).records.filter(record => onItsWay(record) && !shown.has(record.messageId)).sort((a, b) => a.acceptedAt - b.acceptedAt); };
 /** Sent and not in the transcript yet: shown at its end, like any message a computer is about to read. */
 export function pendingEntries(chatId: string): SessionMessageEntry[] {
-  return pendingMessages(conversation(chatId), shownIds(chatId)).map(row => ({
-    id: row.messageId, role: "user", createdAt: row.at, deviceId: "",
-    parts: [{ kind: "text", id: "t0", text: row.text }],
-  }));
+  const known = new Set(conversation(chatId).records.map(record => record.messageId));
+  return [
+    ...live(chatId).map(record => ({ id: record.messageId, text: record.input.text, at: record.acceptedAt })),
+    ...conversation(chatId).sending.filter(row => !known.has(row.messageId)).map(row => ({ id: row.messageId, text: row.content.text, at: row.createdAt })),
+  ].map(row => ({ id: row.id, role: "user", createdAt: row.at, deviceId: "", parts: [{ kind: "text", id: "t0", text: row.text }] }));
 }
-/** The messages waiting for their turn; null when the server keeps no records and its queue has to say. */
-export function queuedMessages(chatId: string): QueuedMessage[] | null {
-  const now = conversation(chatId);
-  if (!now.recordsKept) return null;
-  const live = (state.queue[chatId] ?? []) as QueuedMessage[];
-  return queuedRecords(now).map(record => {
+/** The messages waiting for their turn or for a person. */
+export function queuedMessages(chatId: string): QueuedMessage[] {
+  const rows = (state.queue[chatId] ?? []) as QueuedMessage[];
+  return queuedRecords(conversation(chatId).records).map(record => {
     const id = record.queueId ?? record.messageId;
+    const input = record.input as Content;
     return {
       id, messageId: record.messageId, text: record.input.text, revision: record.revision, heldReason: record.heldReason,
-      attachments: [...(record.input.computerFiles ?? []), ...record.input.attachments.map(asset => String(asset.originalName ?? ""))],
-      deliveryGate: record.heldReason === "being-edited" ? live.find(row => row.id === id)?.deliveryGate ?? { kind: "editing" } : null,
+      attachments: [...(input.computerFiles ?? []), ...input.attachments.map(asset => String(asset.originalName ?? ""))],
+      deliveryGate: record.heldReason === "being-edited" ? rows.find(row => row.id === id)?.deliveryGate ?? { kind: "editing" } : null,
     };
   });
 }
 
-if (openCloud) createRoot(() => {
+createRoot(() => {
   createEffect(() => !!cloudController() || state.connection.kind === "connected", online => {
     if (!online) return;
     const go = [...waiting];
     waiting.clear();
     for (const resolve of go) resolve();
   });
+  // The hosted home page has no workspace open and still sends: a message never waits for its own page.
+  if (!openCloud) createEffect(() => (hostedBrowser() ? ownerKey(owner()) : ""), key => { const mine = key ? untrack(owner) : null; begin(mine && { ...mine, workspaceId: null }); });
+});
+if (openCloud) createRoot(() => {
   // Read when the chat opens, its turn starts or ends, or its queue changes: that is when the server's word on a
   // message changes.
   createEffect(() => {
     const id = page.selectedChatId;
-    if (!id || !(cloudController() || state.connection.kind === "connected")) return "";
+    if (!id || !outbox || !(cloudController() || state.connection.kind === "connected")) return "";
     const status = state.sessions[id]?.status;
     const queue = ((state.queue[id] ?? []) as QueuedMessage[]).map(row => `${row.id}:${row.revision}:${!!row.deliveryGate}`);
     return [id, state.epoch, status === "working" || status === "awaitingInput", ...queue].join("|");
@@ -145,7 +191,7 @@ if (openCloud) createRoot(() => {
   // Nothing announces a message on its way to a computer that isn't connected, so it is read until it arrives.
   createEffect(() => {
     const id = page.selectedChatId;
-    return id && liveOnServer(conversation(id), shownIds(id)) ? id : null;
+    return id && live(id).length ? id : null;
   }, id => {
     if (!id) return;
     let timer: ReturnType<typeof setTimeout>;

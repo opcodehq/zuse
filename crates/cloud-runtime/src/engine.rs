@@ -9,11 +9,9 @@ mod binding;
 pub use binding::TaskContext;
 mod handoff_rpc;
 mod preparation_rpc;
-mod settings;
 pub use crate::rpc_guard::CanonicalTaskRpc;
 pub use handoff_rpc::{Checkout, HandoffRpc};
 pub use preparation_rpc::PreparationRpc;
-pub use settings::SettingsRpc;
 
 pub struct EngineExecutor {
     pub core: Arc<EngineCore>,
@@ -43,6 +41,12 @@ impl EngineExecutor {
 }
 #[async_trait::async_trait]
 impl crate::mailbox::Executor for EngineExecutor {
+    async fn never_launched(&self, command: &str) -> Result<bool> {
+        match &self.progress {
+            Some(progress) => progress.never_launched(command),
+            None => Ok(false),
+        }
+    }
     async fn quarantine(&self, session: &str, command: &str, fingerprint: &str) -> Result<()> {
         let Some(chat) = self.core.workspace.chat(session)? else {
             return Ok(());
@@ -137,6 +141,22 @@ impl crate::mailbox::Executor for EngineExecutor {
         {
             request.prompt = zuse_protocol::cloud_task_commands::mark_cut_off(&request.prompt);
         }
+        // The agent launches only for a start the server has taken
+        // ([`crate::task_progress::Publisher::started`]).
+        if matches!(
+            payload.payload,
+            zuse_protocol::session_commands::SessionCommandPayload::Run { .. }
+        ) && let (Some(progress), Some(context)) = (&self.progress, &self.task_context)
+        {
+            let (authority, updates) = context.server();
+            if !progress
+                .started(&payload.command_id, authority, updates)
+                .await?
+            {
+                tracing::info!(command = %payload.command_id, "Not launched: the server says this attempt is over");
+                return Ok(());
+            }
+        }
         let entry = zuse_doc::SessionCommandEntry {
             id: payload.command_id.clone(),
             payload: run,
@@ -158,14 +178,7 @@ impl crate::mailbox::Executor for EngineExecutor {
         call: &zuse_protocol::intern_relay::Call,
         _fingerprint: &str,
     ) -> Result<zuse_protocol::intern_relay::Reply> {
-        let mut rpc: Arc<dyn zuse_rpc::RpcService> = self.core.rpc_service();
-        if let Some(context) = &self.task_context {
-            rpc = context.sends_picks_on(rpc, self.core.clone());
-        }
-        crate::mailbox::run_intern_call(&*rpc, call).await
-    }
-    async fn apply_settings(&self, view: &zuse_protocol::messages::SettingsView) -> Result<bool> {
-        self.write_settings(view).await
+        crate::mailbox::run_intern_call(&*self.core.rpc_service(), call).await
     }
     async fn admitted(
         &self,

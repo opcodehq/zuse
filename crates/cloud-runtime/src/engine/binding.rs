@@ -52,13 +52,9 @@ impl TaskContext {
             advertised_reported: Default::default(),
         })
     }
-    /// `rpc`, with the picks made through it also sent to the server.
-    pub(super) fn sends_picks_on(
-        &self,
-        rpc: Arc<dyn zuse_rpc::RpcService>,
-        core: Arc<zuse_engine::EngineCore>,
-    ) -> Arc<dyn zuse_rpc::RpcService> {
-        SettingsRpc::new(rpc, core, self.authority.clone(), self.updates.clone())
+    /// Where this computer reports to, with the credential it holds now.
+    pub(super) fn server(&self) -> (&crate::Authority, &watch::Receiver<CloudRuntimeBootstrap>) {
+        (&self.authority, &self.updates)
     }
     pub(super) fn effective_boot(&self) -> CloudRuntimeBootstrap {
         let mut boot = self.updates.borrow().clone();

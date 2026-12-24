@@ -283,7 +283,7 @@ impl QueueStore for PgQueue<'_, '_> {
             },
         )
         .await?;
-        self.added = added.ok_or_else(|| error("cloud_task_queue_identity_conflict"))?;
+        self.added = added.ok_or_else(|| error(crate::runtime::messages::ID_TAKEN))?;
         if !row.input.attachments.is_empty() {
             // Held until this message is sent or removed.
             self.control
@@ -539,10 +539,7 @@ impl RuntimeControl {
                 let run = self
                     .queued_run_tx(tx, workspace, session, message, &input)
                     .await?;
-                let result = if let wire::Action::SteerNow {
-                    based_on, explicit, ..
-                } = &request.action
-                {
+                let result = if let wire::Action::SteerNow { based_on, .. } = &request.action {
                     let current:Option<String>=sqlx::query_scalar("SELECT e.turn_id FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input'))) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1").bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_optional(&mut **tx).await?;
                     if current.is_none() {
                         let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL)) AND e.state IN ('queued','starting','running','waiting-input'))")
@@ -552,31 +549,19 @@ impl RuntimeControl {
                         }
                     }
                     if let Some(turn) = current {
-                        if let Some(selected) = &input.run_selection {
-                            let (_, actual, sealed) = self
-                                .active_task_turn_evidence_tx(tx, workspace, session)
-                                .await?
-                                .ok_or_else(|| error("cloud_task_active_selection_unavailable"))?;
-                            let (policy, _) = self.task_policy_tx(tx, workspace).await?;
-                            if *explicit && selected.harness != actual.harness {
-                                return Err(error("cloud_task_steer_harness_changed"));
-                            }
-                            if !*explicit
-                                && !selected.steers_into_with_catalog(
-                                    &actual,
-                                    policy.catalog_for(&actual.harness).ok(),
-                                    sealed.as_ref(),
-                                )
-                            {
-                                return Err(error("cloud_task_steer_selection_changed"));
-                            }
-                        }
                         if based_on
                             .as_ref()
                             .and_then(|v| v.turn_id.as_ref())
                             .is_some_and(|v| v != &turn)
                         {
                             return Err(error("cloud_task_steer_turn_changed"));
+                        }
+                        // It joins the turn whatever settings it carries: the
+                        // steer is only its text, so the turn keeps its own.
+                        // The message's are the conversation's from here on.
+                        if let Some(selection) = &input.run_selection {
+                            self.record_settings_tx(tx, workspace, access, session, selection, now)
+                                .await?;
                         }
                         let mut based_on = based_on.clone().unwrap_or_default();
                         based_on.turn_id = Some(turn);

@@ -107,10 +107,11 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     sqlx::query("INSERT INTO api_cloud_projects(project_id,account_id,repository_identity,repository_url,display_name,default_branch,visibility,git_connection_kind,configuration_digest,state,idempotency_key,created_at,updated_at) VALUES('project','user-test','github.com/example/repo','https://github.com/example/repo.git','repo','main','public','github-app','fixture','connected','project-key',$1,$1)").bind(now).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,created_at,updated_at) VALUES('connection','user-test','auth-key','fixture','codex','api-key','connected',$1,$1)").bind(now).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO api_cloud_project_builds(build_id,project_id,account_id,provider,template_version,configuration_digest,state,snapshot_id,settings,idempotency_key,next_action_at,created_at,updated_at) VALUES('legacy-image','project','user-test','boxd','fixture','fixture','ready','fixture-snapshot','{}','legacy-key',0,$1,$1)").bind(now).execute(&pool).await.unwrap();
-    let plan = |id: &str, command: bool| {
+    // The flag is kept for the callers below; the batch writes no message.
+    let plan = |id: &str, _message: bool| {
         json!({
             "workspaceId":id,"ownerId":"user-test","projectId":"project","buildId":"legacy-image","provider":"boxd","chatId":format!("chat:{id}"),"sessionId":format!("session:{id}"),"branch":format!("task/{id}"),"baseRef":"main","wrappedTranscriptKey":"fixture-ciphertext","idempotencyKey":format!("key:{id}"),"requestConfig":{"runtimeGeneration":1,"gatewayEpoch":1,"commandDeliveryMode":"server-admitted-v2","rustCommandAdmissionVersion":2},"bootTokenHash":"fixture-hash","bootExpiresAt":now+60000,"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"launchCiphertext":"fixture-ciphertext","launchExpiresAt":now+60000,"admissionCiphertext":"fixture-ciphertext","operationId":format!("allocate:{id}"),"snapshotId":"fixture-snapshot","machineName":format!("machine-{id}"),"storageIncarnationId":format!("disk:{id}"),"sealedBootToken":"fixture-ciphertext","jobId":format!("job:{id}"),"now":now,
-            "initialTaskCommand":{"policyCiphertext":"fixture-ciphertext","sessionCiphertext":"fixture-ciphertext","actorId":"user-test","command":if command {json!({"requestDigest":"fixture-request-digest","envelope":{"fingerprint":"fixture-fingerprint","ciphertext":"fixture-ciphertext"},"envelopeBytes":128,"presentationCiphertext":"fixture-ciphertext","messageCiphertext":"fixture-ciphertext","acceptance":{"commandId":format!("launch:{id}"),"durablyAdmitted":true}})}else{Value::Null}}
+            "initialTaskCommand":{"policyCiphertext":"fixture-ciphertext","sessionCiphertext":"fixture-ciphertext"}
         })
     };
     let committed = plan("atomic", true);
@@ -121,8 +122,8 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         .await
         .unwrap();
     assert_eq!(created["workspace_id"], "atomic");
-    // The first message, policy, registry, receipt and execution are visible only
-    // with their workspace/allocation, and commit as a single statement/transaction.
+    // The computer, its conversation and its allocation are visible only
+    // together, and commit as a single statement/transaction.
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM api_cloud_workspaces WHERE workspace_id='atomic'"
@@ -133,18 +134,16 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         0
     );
     tx.commit().await.unwrap();
-    let counts:Value=sqlx::query_scalar("SELECT jsonb_build_object('workspace',(SELECT count(*) FROM api_cloud_workspaces WHERE workspace_id='atomic'),'history',(SELECT count(*) FROM zuse_rust_task_admissions WHERE workspace_id='atomic'),'session',(SELECT count(*) FROM zuse_rust_task_command_sessions WHERE workspace_id='atomic'),'action',(SELECT count(*) FROM zuse_rust_task_command_actions WHERE workspace_id='atomic'),'mailbox',(SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id='atomic'),'execution',(SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id='atomic'),'allocation',(SELECT count(*) FROM zuse_rust_allocations WHERE workspace_id='atomic'),'job',(SELECT count(*) FROM zuse_rust_jobs WHERE resource_id='atomic'))").fetch_one(&application).await.unwrap();
+    let counts:Value=sqlx::query_scalar("SELECT jsonb_build_object('workspace',(SELECT count(*) FROM api_cloud_workspaces WHERE workspace_id='atomic'),'history',(SELECT count(*) FROM zuse_rust_task_admissions WHERE workspace_id='atomic'),'policy',(SELECT count(*) FROM zuse_rust_task_command_policies WHERE workspace_id='atomic'),'session',(SELECT count(*) FROM zuse_rust_task_command_sessions WHERE workspace_id='atomic'),'mailbox',(SELECT count(*) FROM zuse_rust_mailboxes WHERE workspace_id='atomic'),'allocation',(SELECT count(*) FROM zuse_rust_allocations WHERE workspace_id='atomic'),'job',(SELECT count(*) FROM zuse_rust_jobs WHERE resource_id='atomic'))").fetch_one(&application).await.unwrap();
     for count in counts.as_object().unwrap().values() {
         assert_eq!(count, 1);
     }
-    let action: Value = sqlx::query_scalar(
-        "SELECT acceptance FROM zuse_rust_task_command_actions WHERE workspace_id='atomic'",
-    )
-    .fetch_one(&application)
-    .await
-    .unwrap();
-    assert_eq!(action["commandId"], "launch:atomic");
-    assert_eq!(action["durablyAdmitted"], true);
+    // The batch writes no message: the first one is accepted after it, like
+    // any other (`launch::exercise`).
+    let messages:Value=sqlx::query_scalar("SELECT jsonb_build_object('action',(SELECT count(*) FROM zuse_rust_task_command_actions WHERE workspace_id='atomic'),'command',(SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id='atomic'),'execution',(SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id='atomic'),'message',(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id='atomic'))").fetch_one(&application).await.unwrap();
+    for count in messages.as_object().unwrap().values() {
+        assert_eq!(count, 0);
+    }
     let duplicate = sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
         .bind(&committed)
         .fetch_one(&application)
@@ -154,9 +153,9 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         duplicate.as_database_error().unwrap().code().as_deref(),
         Some("23505")
     );
-    // Failure in the final execution record must roll back the preceding CTEs.
+    // Failure in a later record must roll back the preceding CTEs.
     let mut broken = plan("broken", true);
-    broken["initialTaskCommand"]["command"]["presentationCiphertext"] = Value::Null;
+    broken["initialTaskCommand"]["policyCiphertext"] = Value::Null;
     let failure = sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
         .bind(broken)
         .fetch_one(&application)
@@ -172,9 +171,6 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         "zuse_rust_task_command_policies",
         "zuse_rust_task_command_sessions",
         "zuse_rust_mailboxes",
-        "zuse_rust_mailbox_commands",
-        "zuse_rust_task_command_actions",
-        "zuse_rust_task_command_execution",
         "zuse_rust_allocations",
     ] {
         assert_eq!(
@@ -188,30 +184,6 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
             "partial row in {table}"
         );
     }
-    let empty = plan("empty", false);
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(empty)
-        .fetch_one(&application)
-        .await
-        .unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM zuse_rust_task_command_sessions WHERE workspace_id='empty'"
-        )
-        .fetch_one(&application)
-        .await
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id='empty'"
-        )
-        .fetch_one(&application)
-        .await
-        .unwrap(),
-        0
-    );
     use base64::Engine as _;
     // A second fixture path exercises real preparation/encryption and a fresh
     // device's API presentation without claiming a certified managed base.
@@ -221,18 +193,15 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     .unwrap();
     let signing = ed25519_dalek::SigningKey::from_bytes(&[49; 32]);
     let jwk = json!({"kty":"OKP","crv":"Ed25519","d":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([49u8;32]),"x":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
-    let control = std::sync::Arc::new(
-        RuntimeControl::from_pool(
-            application.clone(),
-            crate::crypto::MasterKey::parse(
-                &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([48u8; 32]),
-            )
-            .unwrap(),
-            crate::tickets::TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test")
-                .unwrap(),
+    let control = std::sync::Arc::new(RuntimeControl::from_pool(
+        application.clone(),
+        crate::crypto::MasterKey::parse(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([48u8; 32]),
         )
-        .with_task_command_creation(true),
-    );
+        .unwrap(),
+        crate::tickets::TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test")
+            .unwrap(),
+    ));
     let access = crate::access::Access {
         actor: crate::auth::Principal {
             account_id: "user-test".into(),
@@ -253,7 +222,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     let intent = json!({"workspaceId":"crypto","chatId":"chat:crypto","sessionId":"session:crypto","commandId":"launch:crypto","turnId":"turn:crypto","runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":"Real encrypted initial user message","title":"Fixture task","attachments":[]});
     let release = json!({"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
     let initial = control
-        .prepare_initial_task_command(&row, &access, &intent, &release, now)
+        .prepare_initial_task_command(&row, &access, &intent, &release)
         .unwrap();
     actual["initialTaskCommand"] = serde_json::to_value(initial).unwrap();
     actual["admissionCiphertext"] = json!(
@@ -261,11 +230,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
             .seal_api("task-admission:user-test:crypto", &intent.to_string())
             .unwrap()
     );
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(actual)
-        .fetch_one(&application)
-        .await
-        .unwrap();
+    new_computer(&control, &application, &access, actual, &intent).await;
     let envelope: Value = sqlx::query_scalar(
         "SELECT envelope FROM zuse_rust_mailbox_commands WHERE workspace_id='crypto'",
     )
@@ -301,9 +266,9 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         .ok()
         .expect("fixture control has no outstanding dispatch");
     rollback.creation_accounts = crate::access_policy::Accounts::listed(["user-test".to_owned()]);
-    let control = std::sync::Arc::new(rollback.with_task_command_creation(false));
-    assert!(!control.task_command_creation_available().await.unwrap());
-    let request:super::super::creation::CreateWorkspace=serde_json::from_value(json!({"projectId":"project","providerId":"boxd","baseRef":"main","agent":"codex","model":"fixture","idempotencyKey":"new-after-creation-rollback","firstMessage":"Must not allocate","initialMessageDelivery":"server-admitted-v2"})).unwrap();
+    // Without the authority it reads admissions through, it creates nothing.
+    let control = std::sync::Arc::new(rollback);
+    let request:super::super::creation::CreateWorkspace=serde_json::from_value(json!({"projectId":"project","providerId":"boxd","baseRef":"main","agent":"codex","model":"fixture","idempotencyKey":"new-after-creation-rollback","firstMessage":"Must not allocate"})).unwrap();
     assert_eq!(
         control
             .create_workspace(&access, request, now)
@@ -314,7 +279,6 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     );
     let leaked:i64=sqlx::query_scalar("SELECT count(*) FROM api_cloud_workspaces WHERE idempotency_key='new-after-creation-rollback'").fetch_one(&application).await.unwrap();
     assert_eq!(leaked, 0);
-    // All queue/direct-dispatch assertions now run with creation disabled.
     queue_drain::exercise(&control, &application, &access, now).await;
     agent_switch::exercise(
         &control,
@@ -331,6 +295,15 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         &access,
         &master,
         plan("launch-steer", false),
+        now,
+    )
+    .await;
+    launch::exercise(
+        &control,
+        &application,
+        &access,
+        &master,
+        |id| plan(id, false),
         now,
     )
     .await;
@@ -519,6 +492,38 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         .unwrap();
 }
 
+/// Write a new computer and accept its first message in one transaction, as
+/// creation does. Returns the computer's row.
+pub(super) async fn new_computer(
+    control: &RuntimeControl,
+    pool: &PgPool,
+    access: &crate::access::Access,
+    plan: Value,
+    intent: &Value,
+) -> Value {
+    let now = plan["now"].as_i64().unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let row: Value = sqlx::query_scalar(WRITE_V2.as_str())
+        .bind(plan)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    control
+        .accept_launch_tx(
+            &mut tx,
+            &row,
+            access,
+            intent,
+            crate::runtime::messages::Origin::Launch,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    row
+}
+
 mod object_io;
 
 mod queue_drain;
@@ -529,8 +534,11 @@ mod conversations;
 
 mod agent_switch;
 
+mod launch;
 mod launch_steer;
 mod message_record;
+mod routes;
+mod timeline;
 
 mod runtime_outdated;
 
@@ -540,13 +548,18 @@ mod harness_updates;
 mod intern_sends;
 mod runtime_updates;
 mod runtime_wait_queue;
+mod self_started;
 mod send_wake;
+mod steer_settings;
 mod turn_liveness;
 
 mod publications;
 mod update_contracts;
 
 mod intern_calls;
+mod old_computers;
+mod read_only;
+mod released_app_interrupted;
 mod review_contracts;
 
 #[test]

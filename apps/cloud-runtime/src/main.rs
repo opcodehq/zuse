@@ -781,14 +781,7 @@ async fn run() -> Result<()> {
         zuse_cloud_runtime::updates::locally_proven();
         authority.commit_storage(&bootstrap, &enrollment).await?;
         let rpc = if canonical_task {
-            zuse_cloud_runtime::engine::CanonicalTaskRpc::new(
-                zuse_cloud_runtime::engine::SettingsRpc::new(
-                    core.rpc_service(),
-                    core.clone(),
-                    authority.clone(),
-                    updates.clone(),
-                ),
-            )
+            zuse_cloud_runtime::engine::CanonicalTaskRpc::new(core.rpc_service())
         } else {
             core.rpc_service()
         };
@@ -2033,6 +2026,15 @@ async fn adopt(
     identity_only: bool,
 ) -> Result<()> {
     let Some(intent) = &bootstrap.launch_intent else {
+        if zuse_cloud_runtime::lifecycle::history_missing(core, bootstrap)? {
+            zuse_cloud_runtime::lifecycle::restore_lost_history(
+                core,
+                bootstrap,
+                checkout,
+                lost_chat_config(bootstrap, allow_test),
+            )
+            .await?;
+        }
         zuse_cloud_runtime::lifecycle::reopen_conversations(core, bootstrap)?;
         return Ok(());
     };
@@ -2082,6 +2084,10 @@ async fn adopt(
         &bootstrap.initial_session_id,
         &intent.title,
     )?;
+    // On disk before the server hears the chat is ready and drops the launch
+    // it could be made again from: a computer killed in this second would
+    // otherwise come back without its chat (KILL-13).
+    core.workspace.flush_checked()?;
     if identity_only {
         return Ok(());
     }
@@ -2205,6 +2211,38 @@ fn launch_choice(
         .and_then(|value| serde_json::from_value(value.clone()).ok())
 }
 
+/// What a chat restored without its saved row starts from; every message
+/// carries its own model and access level.
+fn lost_chat_config(bootstrap: &CloudRuntimeBootstrap, allow_test: bool) -> serde_json::Value {
+    let choice = launch_choice(bootstrap);
+    let agent = bootstrap
+        .extra
+        .get("agent")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("claude");
+    let harness = match &choice {
+        Some(choice) => choice.harness(),
+        None if allow_test => HarnessId::Mock,
+        None if legacy_native_execution(bootstrap) => HarnessId::Zuse,
+        None => HarnessId::try_from(
+            if agent == "claude" {
+                "claude-code"
+            } else {
+                agent
+            }
+            .to_owned(),
+        )
+        .unwrap_or(HarnessId::ClaudeCode),
+    };
+    serde_json::json!({
+        "harness": harness,
+        "model": choice.as_ref().map_or("", |c| c.model.as_str()),
+        "reasoning": choice.as_ref().and_then(|c| c.reasoning),
+        "modelOptions": choice.as_ref().map_or(serde_json::json!({}), |c| serde_json::json!(c.model_options)),
+        "sandbox": SandboxLevel::WorkspaceWrite,
+    })
+}
+
 /// The bootstrap's agent key for a chosen agent.
 fn agent_key(agent: HarnessId) -> &'static str {
     match agent {
@@ -2233,4 +2271,64 @@ fn legacy_native_execution(bootstrap: &CloudRuntimeBootstrap) -> bool {
                 })
             })
         })
+}
+
+#[cfg(test)]
+mod adoption_tests {
+    use super::*;
+
+    fn core(root: &std::path::Path) -> EngineCore {
+        EngineCore::assemble_with_profile(
+            EngineProfile::legacy_personal(root, "owner")
+                .with_durable_command_commits()
+                .with_managed_recovery(),
+            Arc::new(zuse_engine::HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap()
+    }
+
+    /// INVARIANT KILL-13: the server drops the launch once the chat is
+    /// adopted, so adopting ends with the chat on disk. A computer killed in
+    /// that second comes back with it.
+    #[tokio::test]
+    async fn an_adopted_chat_survives_a_kill_in_the_same_second() {
+        for session in ["chat", "conversation"] {
+            let dir = tempfile::tempdir().unwrap();
+            let boot: CloudRuntimeBootstrap = serde_json::from_value(serde_json::json!({
+                "workspaceId":"task","zuseAccountId":"owner","chatId":"chat","initialSessionId":session,
+                "runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,
+                "runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid",
+                "gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic",
+                "launchIntent":{"commandId":"command","turnId":"turn","title":"Fixture","agent":"mock","model":"fixture","permissions":[]}
+            }))
+            .unwrap();
+            let key = zuse_cloud_runtime::mailbox::CommandKey::parse(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )
+            .unwrap();
+            let authority = zuse_cloud_runtime::Authority::new("http://127.0.0.1:9/").unwrap();
+            let first = core(dir.path());
+            adopt(&first, &boot, dir.path(), true, &key, &authority, true)
+                .await
+                .unwrap();
+            // Killed: no shutdown and no debounced save, only what is on disk.
+            let killed = tempfile::tempdir().unwrap();
+            let copied = std::process::Command::new("cp")
+                .arg("-a")
+                .arg(dir.path().join("."))
+                .arg(killed.path())
+                .status()
+                .unwrap();
+            assert!(copied.success());
+            let again = core(killed.path());
+            assert!(
+                !zuse_cloud_runtime::lifecycle::history_missing(&again, &boot).unwrap(),
+                "{session}"
+            );
+            again.shutdown().await;
+            first.shutdown().await;
+        }
+    }
 }

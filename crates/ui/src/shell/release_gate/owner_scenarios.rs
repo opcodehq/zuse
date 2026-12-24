@@ -13,7 +13,9 @@
 //!     into that turn: never left queued, never "Not delivered".
 //! 15. An Intern's question waits while its computer goes to sleep; the card
 //!     is still there, the answer is accepted, the computer wakes and the
-//!     Intern replies.
+//!     Intern replies. Asleep again, a message with an image is taken like
+//!     any message (never held for the computer): the computer wakes and
+//!     the Intern answers it.
 //! 16. With a cloud chat's computer asleep, the model picker lists its models
 //!     (never an endless "Checking available agents…"), takes another one,
 //!     and the next message runs on it, checked as in flow 12.
@@ -22,7 +24,7 @@
 //!
 //! At every step the window must not show "Cloud access ended", "Chat
 //! choices unavailable", "Couldn't send" or "The queue changed", and the
-//! working line must never read Not delivered, Not sent or Refused. Each
+//! working line must never read Not delivered or Refused. Each
 //! flow deletes what it made (chat computer or Intern), however it ends.
 //!
 //! Where a chat's model lives differs by surface. An Intern's computer keeps
@@ -47,10 +49,11 @@ ask your first question with your question tool, as you always do. After that, d
 each message asks, in as few words as possible, and never ask another question. Do not start any \
 work of your own.";
 
-/// The working line when it says a message did not go: Not delivered, Not
-/// sent or Refused.
+/// The working line when it says a message did not go: Not delivered or
+/// Refused. One that was not sent is back in the draft under "Couldn't send",
+/// a forbidden notice ([`Gate::forbidden`]).
 fn undelivered(screen: &Screen) -> Option<String> {
-    ["NotDelivered", "NotSent", "Refused"]
+    ["NotDelivered", "Refused"]
         .iter()
         .any(|kind| screen.line.starts_with(kind))
         .then(|| screen.line.clone())
@@ -164,7 +167,7 @@ impl Gate<'_> {
         let screen = self.screen();
         if let Some(line) = undelivered(&screen) {
             return Err(self.failure(
-                &format!("{step}, never Not delivered, Not sent or Refused"),
+                &format!("{step}, never Not delivered or Refused"),
                 &format!("working line {line}; {}", screen.brief()),
             ));
         }
@@ -260,9 +263,7 @@ fn on_cloud_chat(
 fn model_change(gate: &mut Gate, cloud: Option<Entity<CloudConversation>>) -> Result<(), String> {
     let (chat, row_before) = gate.chat_model();
     let chip_before = gate.chip();
-    let saved_before = cloud
-        .as_ref()
-        .map(|view| gate.cx.update(|_, cx| view.read(cx).gate_models()));
+    let saved_before = cloud.as_ref().map(|view| models(gate, view));
     gate.note(format!(
         "before the change: chat {chat:?}; chip {chip_before:?}; its computer's row {row_before:?}; chat settings and server's record {saved_before:?}"
     ));
@@ -377,6 +378,20 @@ fn history_read(
     )
 }
 
+/// The model in the chat's settings, which the picker shows and the next
+/// message uses, and the one in the server's record of the conversation. A
+/// pick still waiting to be saved doesn't count: this is what is on record.
+fn models(gate: &mut Gate, view: &Entity<CloudConversation>) -> (Option<String>, Option<String>) {
+    gate.cx.update(|_, cx| {
+        let view = view.read(cx);
+        let (target, server) = (view.target.clone(), view.gate_server_model());
+        let settings = crate::cloud_settings::CloudSettings::of(&target, cx);
+        let saved = settings.unsaved().is_none();
+        let settings = settings.current().filter(|_| saved);
+        (settings.and_then(|config| config.model), server)
+    })
+}
+
 /// A plain cloud chat's saved model, once its history has been read: the
 /// server's record of the conversation holds the pick, the chat's settings
 /// read from that record hold it, and the chip they seed shows it. `view`
@@ -387,11 +402,8 @@ fn saved_model(
     picked: &str,
     when: &str,
 ) -> Result<(), String> {
-    let (settings, server, error) = gate.cx.update(|_, cx| {
-        let view = view.read(cx);
-        let (settings, server) = view.gate_models();
-        (settings, server, view.gate_error())
-    });
+    let (settings, server) = models(gate, view);
+    let error = gate.cx.update(|_, cx| view.read(cx).gate_error());
     gate.expect(
         &format!("the server's record of the conversation holds the picked model {when}"),
         is_model(&server, picked),
@@ -403,7 +415,7 @@ fn saved_model(
         &format!("the chat's settings, read from that record, hold the picked model {when}"),
         is_model(&settings, picked),
         format!(
-            "store: the chat's settings (its config, which seeds the composer); they hold model {settings:?}; picked {picked:?}; the server's record holds {server:?}; history error {error:?}"
+            "store: the chat's settings (cloud_settings.rs, which the picker shows), once no pick is unsaved; they hold model {settings:?}; picked {picked:?}; the server's record holds {server:?}; history error {error:?}"
         ),
     )?;
     gate.chip_shows(picked, when)
@@ -557,12 +569,6 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
                 return Ok(Err(format!("working line {line}; {}", screen.brief())));
             }
             let (rows, held) = gate.queue();
-            if let Some(row) = rows
-                .iter()
-                .find(|row| row.text.contains(&code) && row.action.starts_with("Not sent"))
-            {
-                return Ok(Err(format!("queue row {:?}: {}", row.text, row.action)));
-            }
             let queued = rows.iter().any(|row| row.text.contains(&code));
             let shown = gate.sent().iter().any(|sent| sent.text.contains(&code));
             if !queued && shown {
@@ -584,10 +590,7 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
     let (working, finished_first) = match outcome {
         Ok(seen) => seen,
         Err(seen) => {
-            return Err(gate.failure(
-                "the steer is accepted (never Not delivered or Not sent)",
-                &seen,
-            ));
+            return Err(gate.failure("the steer is accepted (never Not delivered)", &seen));
         }
     };
     gate.note(format!(
@@ -695,7 +698,170 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
         "the Intern continued after waking: {:?}",
         reply.chars().take(120).collect::<String>()
     ));
-    Ok(())
+    image_while_asleep(gate, id, &workspace, &coordinator, &key)
+}
+
+/// A message with an image sent to the Intern while its computer sleeps is
+/// a message like any other: in the conversation at once and out of the
+/// draft, never held for the computer ("Sends when this computer is back").
+/// The computer wakes for it and the Intern answers it, once. (ZUSE-317)
+fn image_while_asleep(
+    gate: &mut Gate,
+    id: &str,
+    workspace: &str,
+    coordinator: &str,
+    key: &str,
+) -> Result<(), String> {
+    use zuse_protocol::interns::ComputerStatus;
+    let shell = gate.shell.clone();
+    let state = gate.state.clone();
+    let said = gate.screen().assistant.join("\n");
+    let latest: String = {
+        let chars: Vec<char> = said.chars().collect();
+        chars[chars.len().saturating_sub(40)..].iter().collect()
+    };
+    // Away and asleep, as before the question was answered.
+    shell.update(gate.cx, |shell, cx| shell.open_threads(cx));
+    gate.tick();
+    gate.sleep_computer(workspace)?;
+    gate.wait(
+        "the Intern's computer goes to sleep again",
+        SLEEP_LIMIT,
+        |gate| {
+            gate.cx.update(
+                |_, cx| match state.read(cx).cloud_intern_computer_status(id) {
+                    Some(ComputerStatus::Asleep) => Ok(()),
+                    status => Err(format!("computer status {status:?}")),
+                },
+            )
+        },
+    )?;
+    let mut last_open = Instant::now() - Duration::from_secs(60);
+    let composer = gate.wait_clean(
+        "the sleeping Intern opens with what it said, its computer still asleep",
+        Duration::from_secs(120),
+        |gate| {
+            if last_open.elapsed() > Duration::from_secs(15) {
+                last_open = Instant::now();
+                let coordinator = coordinator.to_owned();
+                shell.update(gate.cx, |shell, cx| {
+                    shell.open_intern_chat_on(key, coordinator, cx)
+                });
+            }
+            let screen = gate.screen();
+            let (composer, away) = gate.cx.update(|_, cx| {
+                let composer = shell.read(cx).conversation_composer(cx);
+                let computer = composer.read(cx).state_entity();
+                let away = computer.read(cx).cloud_computer_coming_up();
+                (composer, away)
+            });
+            if screen.intern && away && screen.assistant.join("\n").contains(&latest) {
+                Ok(composer)
+            } else {
+                Err(format!(
+                    "its chat reads its computer away: {away}; {}",
+                    screen.brief()
+                ))
+            }
+        },
+    )?;
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join("asleep-image.png");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([30, 60, 220]))
+        .save(&path)
+        .map_err(|error| format!("writing the test image: {error}"))?;
+    let nonce = team_intern::nonce();
+    let before = gate.screen().assistant.join("\n");
+    composer.update(gate.cx, |composer, cx| {
+        composer.gate_type(
+            &format!(
+                "Asleep {nonce}: reply with the main color of the attached image, in one word."
+            ),
+            cx,
+        );
+        composer.gate_attach(vec![path.clone()], cx);
+    });
+    gate.wait_clean(
+        "the image is attached to the draft",
+        Duration::from_secs(30),
+        |gate| {
+            gate.cx
+                .update(|_, cx| composer.read(cx).gate_attached())
+                .filter(|files| !files.is_empty())
+                .ok_or_else(|| "the draft has no attachment yet".to_owned())
+        },
+    )?;
+    composer.update(gate.cx, |composer, cx| composer.submit_for_test(cx));
+    gate.tick();
+    let (held, draft, attached, shown) = gate.cx.update(|_, cx| {
+        let composer = composer.read(cx);
+        let computer = composer.state_entity();
+        let shown = computer
+            .read(cx)
+            .pending_echoes()
+            .iter()
+            .any(|echo| format!("{:?}", echo.parts).contains(&nonce));
+        (
+            composer
+                .pending_held_send(cx)
+                .or(composer.held_send.clone()),
+            composer.input.read(cx).text().to_owned(),
+            composer.gate_attached(),
+            shown,
+        )
+    });
+    let taken = held.is_none()
+        && shown
+        && draft.is_empty()
+        && attached.as_ref().is_some_and(|files| files.is_empty());
+    let seen = format!(
+        "held {held:?}; in the conversation {shown}; draft {draft:?} with files {attached:?}; {:?}; {}",
+        gate.notices(),
+        gate.screen().brief()
+    );
+    gate.expect(
+        "sent to the sleeping computer, the message with an image is in the conversation at once and out of the draft, never held for the computer",
+        taken,
+        seen,
+    )?;
+    let reply = gate.replied(
+        "the computer wakes and the Intern answers the message with the image",
+        &before,
+    )?;
+    gate.delivered("the message with an image sent while the computer slept")?;
+    gate.wait("the Intern's computer is awake again", WAKE_LIMIT, |gate| {
+        gate.cx.update(
+            |_, cx| match state.read(cx).cloud_intern_computer_status(id) {
+                Some(ComputerStatus::Running) => Ok(()),
+                status => Err(format!("computer status {status:?}")),
+            },
+        )
+    })?;
+    let copies: Vec<_> = gate
+        .sent()
+        .into_iter()
+        .filter(|sent| sent.text.contains(&nonce))
+        .collect();
+    gate.expect(
+        "the message shows in the conversation once, with its image",
+        matches!(&copies[..], [sent] if sent.image || sent.text.contains("asleep-image")),
+        format!("{copies:?}"),
+    )?;
+    gate.note(format!(
+        "reply to the image sent while asleep: {:?}",
+        reply.chars().take(160).collect::<String>()
+    ));
+    drop(directory);
+    // The local stack's model says what it was given.
+    if target().fault_command.is_none() {
+        return Ok(());
+    }
+    let (requests, images) = gate.prompts(&nonce)?;
+    gate.expect(
+        "the message reached the model once, with its image",
+        requests == 1 && (images == 1 || reply.contains("1 attached image")),
+        format!("{requests} requests, {images} images; reply {reply:?}"),
+    )
 }
 
 /// Flow 16.
@@ -798,5 +964,7 @@ fn queue_once(gate: &mut Gate) -> Result<(), String> {
         copies == 1 && queued == 0,
         format!("{copies} copies in the conversation, {queued} still queued; queue {rows:?}, header {held:?}"),
     )?;
+    // Still the one act, well after the reply.
+    team_intern::acted_once(gate, &nonce, "The press")?;
     gate.delivered("Send next")
 }

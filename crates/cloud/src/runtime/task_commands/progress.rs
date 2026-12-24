@@ -96,9 +96,17 @@ impl RuntimeControl {
             return Err(error("cloud_task_progress_runtime_fenced"));
         }
         if self.keeps_unstarted(&row) {
-            // A restarted computer may report before it asks for more work.
-            transitions::restarted_tx(&mut tx, id, generation, &report.storage_incarnation_id, now)
-                .await?;
+            // A restarted computer may report before it asks for more work:
+            // what it kept and what ended with its last start is settled
+            // here as it is at its lease.
+            self.task_fence_previous_executions_tx(
+                &mut tx,
+                &row,
+                generation,
+                &report.storage_incarnation_id,
+                now,
+            )
+            .await?;
         }
         let existing:Value=sqlx::query_scalar("SELECT to_jsonb(e) FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND command_id=$2 FOR UPDATE").bind(id).bind(&report.command_id).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_task_command_not_found"))?;
         let ended = matches!(
@@ -203,6 +211,7 @@ impl RuntimeControl {
                 turn: report.turn_id.as_deref(),
                 code: error_code.as_deref(),
                 unchanged: still_waiting,
+                acted: report.acted,
             },
             now,
         )
@@ -241,35 +250,12 @@ impl RuntimeControl {
             )
             .await?;
         }
-        // The computer fetches every server-held file a run binds before its
-        // turn starts, so from then on it has them. A turn that may run again
-        // keeps them here too: only one that finished or was stopped is done
-        // with them. A command that ends without starting only stops holding
-        // its files.
-        let may_repeat =
-            self.message_parts.on(messages::Part::Retries) && existing["message_id"].is_string();
-        let started = matches!(
-            existing["state"].as_str(),
-            Some("running" | "waiting-input")
-        );
-        let release = match reported {
-            wire::ExecutionState::Completed => {
-                self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
-                    .await?
-            }
-            wire::ExecutionState::Cancelled if may_repeat && started => {
-                self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
-                    .await?
-            }
-            wire::ExecutionState::Running | wire::ExecutionState::WaitingInput if !may_repeat => {
-                self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
-                    .await?
-            }
-            state if state.terminal() => {
-                self.settle_command_assets_tx(&mut tx, id, &report.command_id, false, now)
-                    .await?
-            }
-            _ => vec![],
+        // A message that is over lets go of its files (`assets/release.rs`).
+        let release = if reported.terminal() {
+            self.settle_command_assets_tx(&mut tx, id, &report.command_id, now)
+                .await?
+        } else {
+            vec![]
         };
         let retried = reported.terminal()
             && !self
@@ -295,6 +281,7 @@ impl RuntimeControl {
             .await?;
         }
         tx.commit().await?;
+        self.wrote("report")?;
         self.notify_task_drain();
         // Object deletes run after commit; the sweep retries a failure.
         if !release.is_empty()

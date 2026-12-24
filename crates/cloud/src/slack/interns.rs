@@ -637,7 +637,6 @@ impl Slack {
         let session = e.session.clone().ok_or_else(unavailable)?;
         match self.task_end(e, &workspace, &session, &status).await? {
             super::worker::TaskEnd::Going => {}
-            super::worker::TaskEnd::Requeue => return self.requeue(e, token).await,
             super::worker::TaskEnd::Failed(text) => {
                 e.result = Some(text.into());
                 return self.save(e, "finish", 0).await;

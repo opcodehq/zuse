@@ -1,0 +1,227 @@
+//! The only adapter for apps from before the message routes: released desktop
+//! 0.29.4 and web tabs that are still open. They send
+//! `POST …/task-commands` and read `commandAdmissions` and the queue list.
+//! Deleted with them (SIMPLE-PLAN.md, cutover day 7).
+//!
+//! | Old request                           | Is                                     |
+//! |---------------------------------------|----------------------------------------|
+//! | `Queue{queueId,messageId,input,…}`    | a submit, `queue` or `run`; `queueId` stays the row's alias |
+//! | `Submit{Run}` / `Submit{Steer}`       | a submit, `run` / `join-turn` ([`input_of`]) |
+//! | `Delete` `Edit` `Move` `SendNow` `SteerNow` | the acts `cancel` `edit` `move` `send-now` `join-turn`, by queue id and the row's own edit revision |
+//! | `ReviewUnknown`                       | accepted; closes the notice ([`RuntimeControl::review_unknown_tx`]) |
+//! | its own Retry (a new message id)      | a new message                          |
+//!
+//! All of them enter the same code as the routes: `task_command_submit_tx`,
+//! then `accept_tx` or the queue. Replies keep the acceptance JSON those apps
+//! read ([`repeat`] for a message sent again); pinned by
+//! `crates/protocol/fixtures/messages/legacy-0.29.4.json`.
+use super::*;
+use std::borrow::Cow;
+use zuse_protocol::cloud_task_commands::Input;
+use zuse_protocol::failure_class::FailureClass;
+use zuse_protocol::session_commands::SessionCommandPayload as Payload;
+
+/// Everything a message was sent with, whichever request carried it.
+pub(in crate::runtime) fn input_of(action: &wire::Action) -> Result<Input, ApiError> {
+    match action {
+        wire::Action::Queue { input, .. } => Ok(input.clone()),
+        wire::Action::Submit {
+            payload: Payload::Run { request: run, .. },
+            attachments,
+            ..
+        } => Ok(Input {
+            run_selection: Some(wire::RunSelection {
+                harness: run
+                    .harness
+                    .ok_or_else(|| error("cloud_task_agent_required"))?,
+                model: run
+                    .model
+                    .clone()
+                    .ok_or_else(|| error("cloud_task_model_required"))?,
+                reasoning: run.reasoning,
+                model_options: run.model_options.clone(),
+                sandbox: run.sandbox,
+                // A run request names no payer; its harness and model decide
+                // it when it is sent.
+                payer: None,
+                plan: Some(run.plan),
+            }),
+            attachments: attachments.clone(),
+            computer_files: run.attachments.clone(),
+            ..Input::text(run.prompt.clone())
+        }),
+        wire::Action::Submit {
+            payload: Payload::Steer { prompt, .. },
+            ..
+        } => Ok(Input::text(prompt.clone())),
+        _ => Err(error("cloud_task_queue_delivery_update_required")),
+    }
+}
+
+/// The request as a waiting message. One that asked for a turn takes its
+/// message id as its queue id, so the sent bubble becomes its queued row. A
+/// message meant for the running turn becomes the next turn: the computer
+/// that ran it is not there.
+pub(super) fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Request>, ApiError> {
+    let wire::Action::Submit { message_id, .. } = &request.action else {
+        return Ok(Cow::Borrowed(request));
+    };
+    let input = input_of(&request.action)?;
+    super::super::task_commands::validation::input(&input)?;
+    Ok(Cow::Owned(wire::Request {
+        command_id: request.command_id.clone(),
+        session_id: request.session_id.clone(),
+        action: wire::Action::Queue {
+            queue_id: message_id.clone(),
+            message_id: message_id.clone(),
+            input,
+            hold_for_turn_end: true,
+            join_turn: false,
+        },
+        wake: Default::default(),
+    }))
+}
+
+/// The acceptance of a message this conversation already has, as those apps
+/// read one: where it is now.
+pub(super) fn repeat(stored: &Value) -> Value {
+    let mut acceptance = json!({
+        "id":stored["queue_id"],"messageId":stored["message_id"],"revision":stored["revision"],
+    });
+    if let Some(command) = stored["claimed_command_id"].as_str() {
+        acceptance["state"] = json!("accepted");
+        acceptance["executionCommandId"] = json!(command);
+    } else if stored["state"] == "deleted" {
+        acceptance["state"] = json!("deleted");
+        acceptance["removed"] = json!(true);
+    } else {
+        acceptance["state"] = json!("queued");
+        acceptance["queuedItemId"] = stored["queue_id"].clone();
+        if let Some(code) = stored["held_reason"].as_str() {
+            acceptance["waitingFor"] = json!(held::queue_error(code));
+        }
+    }
+    acceptance
+}
+
+impl RuntimeControl {
+    /// Those apps review a lost message before they send past it: the notice
+    /// closes, as a dismissal does.
+    pub(in crate::runtime) async fn review_unknown_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+        session: &str,
+        command: &str,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        if !transitions::dismiss_tx(&mut **tx, id, session, command, now).await? {
+            return Err(error("cloud_task_unknown_outcome_not_found"));
+        }
+        // Its files stay for the message those apps send next with them,
+        // until they expire (`assets/release.rs`).
+        self.settle_command_assets_tx(tx, id, command, now).await?;
+        Ok(json!({"reviewed":true,"interruptedCommandId":command}))
+    }
+
+    /// The text of a message that has only its attempt: one a server from
+    /// before message records sent at once.
+    pub(super) fn open_presentation(
+        &self,
+        owner: &str,
+        id: &str,
+        session: &str,
+        attempt: &Value,
+    ) -> Result<Input, ApiError> {
+        let command = required(attempt, "command_id")?;
+        let text = self
+            .master
+            .open_api(
+                &context(owner, id, session, "presentation", command),
+                required(attempt, "presentation_ciphertext")?,
+            )
+            .map_err(ApiError::unavailable_because(
+                "cloud_task_admission_unavailable",
+            ))?;
+        let shown: Value = serde_json::from_slice(&text).map_err(ApiError::unavailable_because(
+            "cloud_task_admission_unavailable",
+        ))?;
+        Ok(Input {
+            attachments: serde_json::from_value(shown["attachments"].clone()).unwrap_or_default(),
+            run_selection: serde_json::from_value(shown["runSelection"].clone())
+                .unwrap_or_default(),
+            ..Input::text(shown["text"].as_str().unwrap_or_default().to_owned())
+        })
+    }
+
+    /// `commandAdmissions` of the history read: the newest attempts and every
+    /// lost one that still shows its notice. An attempt whose message runs
+    /// again has let go of the message, so it is not here: those apps show no
+    /// Retry beside a message the server retries.
+    pub(in crate::runtime) async fn task_command_admissions_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+    ) -> Result<Vec<Value>, ApiError> {
+        if !super::super::task_commands::command_mode(row) {
+            return Ok(vec![]);
+        }
+        let id = required(row, "workspace_id")?;
+        let owner = required(row, "account_id")?;
+        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e) FROM ((SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL ORDER BY created_at DESC,command_id DESC LIMIT 64) UNION (SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND (notice_open OR NOT unknown_reviewed) ORDER BY created_at,command_id LIMIT 128))e ORDER BY created_at,command_id")
+            .bind(id).bind(session).fetch_all(&mut **tx).await?;
+        let mut result = Vec::with_capacity(rows.len());
+        for item in rows {
+            let cid = required(&item, "command_id")?;
+            let text = self
+                .master
+                .open_api(
+                    &context(owner, id, session, "presentation", cid),
+                    required(&item, "presentation_ciphertext")?,
+                )
+                .map_err(ApiError::unavailable_because(
+                    "cloud_task_admission_unavailable",
+                ))?;
+            let mut value: Value = serde_json::from_slice(&text).map_err(
+                ApiError::unavailable_because("cloud_task_admission_unavailable"),
+            )?;
+            value["commandId"] = json!(cid);
+            value["messageId"] = item["message_id"].clone();
+            value["createdAt"] = item["created_at"].clone();
+            value["executionState"] = item["state"].clone();
+            value["sessionId"] = json!(session);
+            // Released apps offer Retry for an interrupted message only while
+            // it reads as not reviewed.
+            value["unknownReviewed"] =
+                json!(item["unknown_reviewed"] == true && item["notice_open"] != true);
+            value["errorCode"] = item["error_code"].clone();
+            // Why a failed or unknown turn ended, from the fixed vocabulary
+            // only: apps explain it without the provider's text, which never
+            // leaves the computer.
+            if matches!(item["state"].as_str(), Some("failed" | "outcome-unknown")) {
+                value["failureClass"] =
+                    json!(FailureClass::from_error_code(item["error_code"].as_str()));
+            }
+            result.push(value);
+        }
+        // Those apps read an attempt its computer has not taken yet, behind
+        // an interrupted message that shows its notice, as held until a
+        // person reviews that message. Nothing is held for that: it reads as
+        // starting.
+        let notice = result
+            .iter()
+            .filter(|row| row["executionState"] == "outcome-unknown")
+            .filter(|row| row["unknownReviewed"] == false)
+            .filter_map(|row| row["createdAt"].as_i64())
+            .min();
+        if let Some(notice) = notice {
+            for row in &mut result {
+                if row["executionState"] == "queued" && row["createdAt"].as_i64() >= Some(notice) {
+                    row["executionState"] = json!("starting");
+                }
+            }
+        }
+        Ok(result)
+    }
+}

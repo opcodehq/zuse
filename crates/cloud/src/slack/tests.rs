@@ -7,6 +7,9 @@ use axum::{
 use hmac::{Hmac, Mac};
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
+
+mod server_path;
+use server_path::{CHAT, accepted, bob, launched_chat};
 const MENTION: &str = include_str!("../../tests/fixtures/slack/mention.json");
 const DM: &str = include_str!("../../tests/fixtures/slack/dm.json");
 const THREAD: &str = include_str!("../../tests/fixtures/slack/thread.json");
@@ -281,9 +284,10 @@ async fn due(slack: &Slack) {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
+async fn slack_signed_retries_restart_accept_one_message_and_preserve_source() {
     let (admin, pool, schema, mut slack, calls) = fixture().await;
     link(&slack).await;
+    launched_chat(&slack).await;
     // Plain Zuse's status stays under the app's name even when the install
     // may customize it.
     grant_all_scopes(&slack).await;
@@ -309,34 +313,26 @@ async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
         .await
         .unwrap();
     slack.clone().work_once().await.unwrap();
-    let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM api_cloud_workspaces WHERE idempotency_key LIKE 'slack-thread:%'),(SELECT COUNT(*) FROM zuse_rust_mailbox_commands)").fetch_one(&pool).await.unwrap();
-    assert_eq!(counts, (1, 1));
-    let envelope: Value = sqlx::query_scalar("SELECT envelope FROM zuse_rust_mailbox_commands")
+    // One message, through the one way in: nothing goes round the server
+    // into the computer's mailbox, and no second computer is made.
+    let command = format!("cloud-slack-{}", hash("T_WORKSPACE:Ev_MENTION"));
+    let message = format!("{command}-message");
+    assert_eq!(
+        accepted(&pool).await,
+        [(command.clone(), message.clone(), Some("chat".to_owned()))]
+    );
+    let others:(i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM api_cloud_workspaces WHERE idempotency_key LIKE 'slack-thread:%'),(SELECT COUNT(*) FROM zuse_rust_mailbox_commands)").fetch_one(&pool).await.unwrap();
+    assert_eq!(others, (0, 0));
+    let sealed: String = sqlx::query_scalar("SELECT ciphertext FROM zuse_rust_task_command_queue")
         .fetch_one(&pool)
         .await
         .unwrap();
-    let envelope: zuse_protocol::cloud_commands::CommandEnvelope =
-        serde_json::from_value(envelope).unwrap();
-    let access = Access {
-        actor: Principal {
-            account_id: "user-bob".into(),
-        },
-        scope: crate::access::Scope::Personal,
-        owner_id: "user-bob".into(),
-        membership: None,
-    };
-    let data = slack
-        .app
-        .runtime
-        .as_ref()
-        .unwrap()
-        .command_data_key(&envelope.workspace_id, &access)
-        .await
-        .unwrap();
-    let key = zuse_cloud_runtime::mailbox::CommandKey::parse(data["encodedKey"].as_str().unwrap())
-        .unwrap();
-    let bytes = key.decrypt(&envelope).unwrap();
-    let payload: Value = serde_json::from_slice(&bytes).unwrap();
+    let context = format!(
+        "task-command-v2:user-bob:{}:{}:queue:{command}",
+        CHAT.0, CHAT.1
+    );
+    let payload: Value =
+        serde_json::from_slice(&slack.master.open_api(&context, &sealed).unwrap()).unwrap();
     assert_eq!(payload["source"]["author"], "Ada Lovelace");
     assert_eq!(payload["source"]["channel"], "engineering");
     assert_eq!(payload["source"]["text"], "Fix the failing test");
@@ -346,6 +342,14 @@ async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
             .unwrap()
             .contains("Request from Slack")
     );
+    let data = slack
+        .app
+        .runtime
+        .as_ref()
+        .unwrap()
+        .command_data_key(CHAT.0, &bob())
+        .await
+        .unwrap();
     let private: String = sqlx::query_scalar("SELECT payload FROM zuse_rust_slack_jobs")
         .fetch_one(&pool)
         .await
@@ -360,14 +364,10 @@ async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
         .unwrap()
         .contains("xoxb")
     );
-    sqlx::raw_sql(include_str!("../../tests/fixtures/transcript.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
     publish_result(
         &mut slack,
-        &envelope.workspace_id,
-        &envelope.session_id,
+        CHAT.0,
+        CHAT.1,
         data["encodedKey"].as_str().unwrap(),
         "unrelated-message",
         1,
@@ -385,10 +385,10 @@ async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
     );
     publish_result(
         &mut slack,
-        &envelope.workspace_id,
-        &envelope.session_id,
+        CHAT.0,
+        CHAT.1,
         data["encodedKey"].as_str().unwrap(),
-        payload["clientMessageId"].as_str().unwrap(),
+        &message,
         2,
     )
     .await;
@@ -901,6 +901,7 @@ async fn slack_connection_rejects_unprepared_models_expiry_and_forged_scope() {
 async fn slack_followups_reuse_the_thread_and_account_changes_cannot_take_it_over() {
     let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
+    launched_chat(&slack).await;
     ingress(&slack, MENTION).await;
     for _ in 0..3 {
         due(&slack).await;
@@ -923,7 +924,7 @@ async fn slack_followups_reuse_the_thread_and_account_changes_cannot_take_it_ove
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_mailbox_commands")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_task_command_queue")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -980,7 +981,7 @@ async fn slack_followups_reuse_the_thread_and_account_changes_cannot_take_it_ove
         ("user-bob".into(), "user-bob".into())
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_mailbox_commands")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_task_command_queue")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -1125,6 +1126,7 @@ async fn unmentioned_replies_continue_a_task_thread_only_for_its_member() {
     )
     .await;
     assert_eq!(jobs(&slack).await, 0);
+    launched_chat(&slack).await;
     ingress(&slack, MENTION).await;
     for _ in 0..3 {
         step(&slack, "Ev_MENTION").await;
@@ -1174,7 +1176,7 @@ async fn unmentioned_replies_continue_a_task_thread_only_for_its_member() {
         step(&slack, "Ev_PLAIN").await;
     }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_mailbox_commands")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_task_command_queue")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -1186,107 +1188,19 @@ async fn unmentioned_replies_continue_a_task_thread_only_for_its_member() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn chats_that_take_server_commands_get_slack_requests_as_task_commands() {
-    let (admin, pool, schema, slack, calls) = fixture().await;
-    link(&slack).await;
-    ingress(&slack, MENTION).await;
-    for _ in 0..3 {
-        step(&slack, "Ev_MENTION").await;
-    }
-    let workspace: String = sqlx::query_scalar("SELECT workspace_id FROM zuse_rust_slack_threads")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    // A credit task's chat takes commands through the server, not its mailbox.
-    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||jsonb_build_object('commandDeliveryMode',$2::text,'rustCommandAdmissionVersion',$3::int,'rustCommandMailboxEnabled',true,'runtimeRpcProtocol',$4::text) WHERE workspace_id=$1")
-        .bind(&workspace)
-        .bind(zuse_protocol::cloud_task_commands::MODE)
-        .bind(zuse_protocol::cloud_task_commands::VERSION as i32)
-        .bind(zuse_protocol::cloud_gateway::RUST_RPC)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(slack.server_commands(&workspace).await.unwrap());
-    let before = calls.lock().unwrap().len();
-    ingress(
-        &slack,
-        &task_reply(
-            "U_ADA",
-            "Also update the docs",
-            "1793296901.000001",
-            "Ev_PLAIN",
-        ),
-    )
-    .await;
-    step(&slack, "Ev_PLAIN").await;
-    step(&slack, "Ev_PLAIN").await;
-    sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=0 WHERE event_id='Ev_PLAIN'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    // This fixture has no task-command tables: reaching admission (rather
-    // than the mailbox's `server_command_admission_required`) is the route.
-    assert_eq!(
-        slack.work_once().await.unwrap_err().code,
-        "cloud_task_command_schema_not_ready"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_mailbox_commands")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        1,
-        "only the first request went through the mailbox"
-    );
-    assert!(
-        !calls.lock().unwrap()[before..]
-            .iter()
-            .any(|(method, body)| method == "chat.postMessage"
-                && body["text"]
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("could not continue")),
-        "an unavailable admission retries quietly instead of failing the task"
-    );
-    drop(slack);
-    finish(admin, pool, schema).await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn an_agent_question_is_asked_in_the_thread_and_the_reply_answers_it() {
     let (admin, pool, schema, mut slack, calls) = fixture().await;
     link(&slack).await;
+    launched_chat(&slack).await;
     ingress(&slack, MENTION).await;
     for _ in 0..3 {
         step(&slack, "Ev_MENTION").await;
     }
-    let (workspace, session): (String, String) =
-        sqlx::query_as("SELECT workspace_id,session_id FROM zuse_rust_slack_threads")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||'{\"rustSessionCommandVersion\":1}'::jsonb WHERE workspace_id=$1")
-        .bind(&workspace)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let access = Access {
-        actor: Principal {
-            account_id: "user-bob".into(),
-        },
-        scope: crate::access::Scope::Personal,
-        owner_id: "user-bob".into(),
-        membership: None,
-    };
+    let (workspace, session) = (CHAT.0.to_owned(), CHAT.1.to_owned());
     let runtime = slack.app.runtime.clone().unwrap();
-    let data = runtime.command_data_key(&workspace, &access).await.unwrap();
+    let data = runtime.command_data_key(&workspace, &bob()).await.unwrap();
     let encoded = data["encodedKey"].as_str().unwrap().to_owned();
-    sqlx::raw_sql(include_str!("../../tests/fixtures/transcript.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let message = format!("slack-{}-message", hash("T_WORKSPACE:Ev_MENTION"));
+    let message = format!("cloud-slack-{}-message", hash("T_WORKSPACE:Ev_MENTION"));
     let question = json!({"kind":"input","id":"in-req-1","requestId":"req-1","resolved":false,"questions":[{"id":"q1","header":"Database","question":"Which database should the test use?","options":["Postgres","SQLite"]}]});
     publish_head(
         &mut slack,
@@ -1344,12 +1258,6 @@ async fn an_agent_question_is_asked_in_the_thread_and_the_reply_answers_it() {
         .unwrap();
     let envelope: zuse_protocol::cloud_commands::CommandEnvelope =
         serde_json::from_value(envelope).unwrap();
-    assert!(
-        envelope
-            .actor
-            .as_ref()
-            .is_none_or(|actor| actor["kind"] != "slack")
-    );
     let key = zuse_cloud_runtime::mailbox::CommandKey::parse(&encoded).unwrap();
     let command: Value = serde_json::from_slice(&key.decrypt(&envelope).unwrap()).unwrap();
     assert_eq!(command["payload"]["kind"], "respondInput");
@@ -2685,26 +2593,10 @@ async fn a_refused_team_slack_request_creates_nothing_and_says_what_to_do() {
 
 #[test]
 fn slack_failures_read_as_what_to_do_never_as_codes() {
-    use super::worker::{delivery_failure, refusal_text};
+    use super::worker::refusal_text;
     let revoked = "Your Zuse access to this workspace changed, so this request didn't run. Ask a workspace admin to restore it, then send it again.";
     assert_eq!(refusal_text("organization-access-revoked"), revoked);
     assert_eq!(refusal_text("organization_access_denied"), revoked);
-    assert_eq!(
-        delivery_failure("rejected", Some("organization-access-revoked")),
-        Some(revoked)
-    );
-    for (state, category) in [
-        ("rejected", Some("runtime-storage-replaced")),
-        ("expired", None),
-        ("rejected", None),
-    ] {
-        assert_eq!(
-            delivery_failure(state, category),
-            Some("Zuse couldn't start this task. Try again in a moment.")
-        );
-    }
-    assert_eq!(delivery_failure("accepted", None), None);
-    assert_eq!(delivery_failure("applied", None), None);
     for code in [
         "cloud_workspace_runtime_not_ready",
         "something_new",
@@ -2713,15 +2605,11 @@ fn slack_failures_read_as_what_to_do_never_as_codes() {
         let text = refusal_text(code);
         assert!(!text.contains('(') && !text.contains('_'), "{text}");
     }
-    for state in ["rejected", "expired", "cancelled", "outcome-unknown"] {
-        let text = delivery_failure(state, Some("internal-category")).unwrap();
-        assert!(
-            !text.contains(&format!("({state})"))
-                && !text.contains("internal")
-                && !text.contains('-'),
-            "{text}"
-        );
-    }
+    // A chat whose computer never took messages through the server is told
+    // what the apps tell their sender, not to try again.
+    let outdated = refusal_text("server_command_admission_update_required");
+    assert!(outdated.contains("Start a new thread"), "{outdated}");
+    assert_ne!(outdated, crate::intern_chat::TRY_AGAIN);
 }
 
 /// A reply in an Intern's thread that mentions someone else and not Zuse is
@@ -2942,27 +2830,20 @@ async fn a_intern_without_the_customize_scope_shows_the_apps_status() {
 /// 2026-12-21, Legion's #crypto: a mention woke the team computer, which
 /// renewed its credential and reconnected; the just-started turn ended
 /// `cancelled / turn-interrupted` and the thread got "The task could not
-/// finish" with a warning. A turn the computer interrupted is sent again
-/// once, under a new stable command id; only a second interruption fails,
-/// and every failure reads by its cause (SLACK-18), never as a code.
+/// finish" with a warning. A chat app never sends a request again: the server
+/// alone runs a lost turn again, and what it leaves interrupted reads by its
+/// cause (SLACK-18), never as a code.
 #[test]
-fn an_interrupted_request_is_sent_again_once_and_failures_read_by_cause() {
+fn a_chat_app_never_sends_a_request_again_and_failures_read_by_cause() {
     use crate::intern_chat::{
         ACCESS_CHANGED, AGENT_SIGN_IN, INTERRUPTED, STOPPED, STOPPED_EARLY, TRY_AGAIN, TaskEnd,
         task_end,
     };
     let status = |execution: Option<&str>, delivery: &str, code: Option<&str>| json!({"executionState":execution,"deliveryState":delivery,"errorCode":code,"createdAt":1});
     let interrupted = status(Some("cancelled"), "applied", Some("turn-interrupted"));
-    assert_eq!(task_end(&interrupted, false, false), TaskEnd::Requeue);
-    assert_eq!(
-        task_end(&interrupted, false, true),
-        TaskEnd::Failed(INTERRUPTED)
-    );
-    // A person pressed Stop: theirs, never sent again.
-    assert_eq!(
-        task_end(&interrupted, true, false),
-        TaskEnd::Failed(STOPPED)
-    );
+    assert_eq!(task_end(&interrupted, false), TaskEnd::Failed(INTERRUPTED));
+    // A person pressed Stop: theirs.
+    assert_eq!(task_end(&interrupted, true), TaskEnd::Failed(STOPPED));
     for lost in [
         "runtime-process-lost",
         "runtime-execution-replaced",
@@ -2970,38 +2851,35 @@ fn an_interrupted_request_is_sent_again_once_and_failures_read_by_cause() {
     ] {
         for execution in ["failed", "outcome-unknown"] {
             let lost = status(Some(execution), "applied", Some(lost));
-            assert_eq!(task_end(&lost, false, false), TaskEnd::Requeue, "{lost}");
-            assert_eq!(task_end(&lost, false, true), TaskEnd::Failed(INTERRUPTED));
+            assert_eq!(task_end(&lost, false), TaskEnd::Failed(INTERRUPTED));
         }
     }
     let revoked = json!({"executionState":null,"deliveryState":"rejected","deliveryCategory":"organization-access-revoked"});
-    assert_eq!(
-        task_end(&revoked, false, false),
-        TaskEnd::Failed(ACCESS_CHANGED)
-    );
+    assert_eq!(task_end(&revoked, false), TaskEnd::Failed(ACCESS_CHANGED));
     assert_eq!(
         task_end(
             &status(Some("failed"), "applied", Some("auth_failed")),
-            false,
             false
         ),
         TaskEnd::Failed(AGENT_SIGN_IN)
     );
     assert_eq!(
-        task_end(&status(None, "expired", None), false, false),
+        task_end(&status(None, "expired", None), false),
         TaskEnd::Failed(TRY_AGAIN)
     );
     for code in ["harness_crash", "network", "unknown", "something-new"] {
         assert_eq!(
-            task_end(&status(Some("failed"), "applied", Some(code)), false, false),
+            task_end(&status(Some("failed"), "applied", Some(code)), false),
             TaskEnd::Failed(STOPPED_EARLY)
         );
     }
-    for running in [
+    // Running, finished, or waiting to run again after its computer was lost.
+    for going in [
         status(Some("running"), "leased", None),
         status(Some("completed"), "applied", None),
+        json!({"executionState":null,"deliveryState":null,"errorCode":null,"createdAt":1}),
     ] {
-        assert_eq!(task_end(&running, false, false), TaskEnd::Going);
+        assert_eq!(task_end(&going, false), TaskEnd::Going);
     }
     for text in [INTERRUPTED, STOPPED, STOPPED_EARLY, AGENT_SIGN_IN] {
         assert!(
@@ -3010,14 +2888,11 @@ fn an_interrupted_request_is_sent_again_once_and_failures_read_by_cause() {
         );
     }
 
-    // The retry has its own stable command id, so a pass that runs twice
-    // admits it once; questions from either send belong to the request.
-    let mut e: Event = serde_json::from_value(json!({"team":"T1","id":"Ev1","channel":"C1","user":"U1","ts":"1.0","thread":"1.0","text":"hi"})).unwrap();
+    // One stable command id: a pass that runs twice admits the request once.
+    // Questions from a send an earlier server repeated belong to it too.
+    let e: Event = serde_json::from_value(json!({"team":"T1","id":"Ev1","channel":"C1","user":"U1","ts":"1.0","thread":"1.0","text":"hi"})).unwrap();
     let first = super::worker::request_command(&e);
-    e.attempt = 1;
-    let retry = super::worker::request_command(&e);
-    assert_eq!(retry, format!("{first}-retry1"));
-    assert_eq!(super::worker::request_command(&e), retry);
+    assert_eq!(super::worker::request_command(&e), first);
     assert!(super::worker::request_turn(
         "T1",
         "Ev1",
@@ -3026,28 +2901,21 @@ fn an_interrupted_request_is_sent_again_once_and_failures_read_by_cause() {
     assert!(super::worker::request_turn(
         "T1",
         "Ev1",
-        &format!("{retry}-message")
+        &format!("{first}-retry1-message")
     ));
     assert!(!super::worker::request_turn(
         "T1",
         "Ev2",
-        &format!("{retry}-message")
+        &format!("{first}-message")
     ));
     assert!(!super::worker::request_turn(
         "T1",
         "Ev1",
         &format!("{first}-retry-message")
     ));
-    // Older servers read a queued job without the new fields.
-    let saved = serde_json::to_value(&e).unwrap();
-    assert_eq!(saved["attempt"], 1);
-    let fresh: Event = serde_json::from_value(json!({"team":"T1","id":"Ev1","channel":"C1","user":"U1","ts":"1.0","thread":"1.0","text":"hi"})).unwrap();
-    assert!(
-        serde_json::to_value(&fresh)
-            .unwrap()
-            .get("attempt")
-            .is_none()
-    );
+    // A job an earlier server saved while it sent the request again still reads.
+    let saved: Event = serde_json::from_value(json!({"team":"T1","id":"Ev1","channel":"C1","user":"U1","ts":"1.0","thread":"1.0","text":"hi","attempt":1})).unwrap();
+    assert_eq!(super::worker::request_command(&saved), first);
 }
 
 /// A Slack that records every call, GET query, JSON body or form alike, and

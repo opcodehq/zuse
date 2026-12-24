@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Model } from "./catalog";
-import { goalPill, queueHeader, readFailure, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
+import { goalPill, queueHeader, rowRevision, runSelection, sendIntent, steersInto, filesBack } from "./cloudSend";
 
 const models: Model[] = [{ id: "m", label: "M", reasoningLevels: ["low", "high"], options: [{ id: "serviceTier", label: "Tier", defaultChoice: "standard", choices: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] }] }];
 const selection = { harness: "codex", model: "m", reasoning: "high", modelOptions: {}, sandbox: "danger-full-access" };
@@ -18,6 +18,8 @@ test("mid-turn text steers unless files or other settings need their own turn", 
   assert.equal(sendIntent(true, 0, false), "join-turn");
   assert.equal(sendIntent(true, 1, false), "queue");
   assert.equal(sendIntent(true, 0, true), "queue");
+  // An Intern is always steered: a settings difference or a file never sends its message to the queue.
+  assert.deepEqual([sendIntent(true, 0, true, true), sendIntent(true, 1, true, true), sendIntent(false, 0, true, true)], ["join-turn", "join-turn", "run"]);
   const running = { ...selection, reasoning: null };
   assert.equal(steersInto(selection, running, models), true, "an omitted reasoning is the default");
   assert.equal(steersInto({ ...selection, modelOptions: { serviceTier: "standard" } }, running, models), true);
@@ -40,19 +42,25 @@ test("the queue says what it waits for", () => {
   assert.equal(queueHeader({ degraded: false, paused: false, error: "other" }), "Queued");
 });
 
-test("only a clear refusal is final", () => {
-  assert.deepEqual(readFailure("capability error: cloud_task_rejected:Pick another model."), { kind: "refused", refusal: { reason: "other", code: "" }, message: "Pick another model." });
-  assert.equal(readFailure("capability error: cloud_task_unknown_outcome:review-required").kind, "review");
-  for (const text of ["capability error: cloud_task_unreachable", "transport: gone", "The engine is not connected. This request was not sent.", "capability error: cloud_task_rejected:cloud_computer_runtime_updating"])
-    assert.equal(readFailure(text).kind, "no-answer", text);
-  assert.equal(readFailure("Reconnected.", true).kind, "no-answer");
-  const changed = readFailure("Cloud changed (cloud_task_queue_changed). Try again.");
-  assert.equal(changed.kind === "refused" && changed.refusal.reason, "message-changed");
-});
-
 test("a goal shows until it is complete", () => {
   assert.deepEqual(goalPill({ objective: " Ship ", status: "active" }), { title: "Goal", objective: "Ship" });
   assert.equal(goalPill({ objective: "Ship", status: "usageLimited" })?.title, "Goal · usage limit");
   assert.equal(goalPill({ objective: "Ship", status: "complete" }), null);
   assert.equal(goalPill(null), null);
+});
+
+test("a message that comes back keeps the files the cloud holds; a file that is gone is uploaded again or marked expired", () => {
+  const asset = (name: string, sizeBytes: number) => ({ assetId: `a-${name}`, originalName: name, mimeType: "image/png", sizeBytes, sha256: "s" });
+  const mine = { id: "f1", name: "shot.png", mime: "image/png", size: 3, file: new File(["abc"], "shot.png") };
+  const held = [asset("shot.png", 3), asset("theirs.png", 9)];
+  // Cancelled: both are named again, the one from another device by its name alone.
+  const kept = filesBack(held, [mine], "waiting:", null);
+  assert.deepEqual(kept.map(file => [file.id, file.asset?.assetId, file.path, file.expired]), [["f1", "a-shot.png", "waiting:", undefined], ["a-theirs.png", "a-theirs.png", "waiting:", undefined]]);
+  // Refused because a file is gone: this device's copy goes up again, the other is shown as expired with the reason.
+  const gone = filesBack(held, [mine], "waiting:", "That file is no longer available. (file-missing) Reference: 0123ABCD");
+  assert.deepEqual(gone.map(file => [file.name, file.asset, file.expired, file.error]), [["shot.png", undefined, undefined, undefined], ["theirs.png", undefined, true, "That file is no longer available. (file-missing) Reference: 0123ABCD"]]);
+  assert.notEqual(gone[0]!.id, "f1", "it goes up again as a new file");
+  // The refusal names the one that is gone: the other is still named, with nothing uploaded.
+  const named = filesBack(held, [mine], "waiting:", "gone", ["a-theirs.png"]);
+  assert.deepEqual(named.map(file => [file.id, file.asset?.assetId, file.expired]), [["f1", "a-shot.png", undefined], ["a-theirs.png", undefined, true]]);
 });

@@ -23,6 +23,9 @@ use When::{Always, Waiting};
 /// The computer's runtime needs someone to look at it.
 pub(in crate::runtime) const RECOVERY_REQUIRED: &str = "cloud_task_queue_runtime_recovery_required";
 pub(super) const NEEDS_ATTENTION: &str = held::COMPUTER_NEEDS_ATTENTION;
+/// A message used its three wakes and its computer did not start. Stored as
+/// the reason itself: no single code of the lifecycle says it.
+pub(super) const WAKES_USED: &str = NEEDS_ATTENTION;
 const PLAN: &str = held::PLAN_OR_CREDITS_NEEDED;
 const ACCESS: &str = held::SENDER_ACCESS_CHANGED;
 const MOVING: &str = held::MOVING;
@@ -40,6 +43,7 @@ const HELD: &[(&str, &str, When)] = &[
     (updates::RESTARTING, held::COMPUTER_RESTARTING, Always),
     (updates::RECREATING, held::COMPUTER_RECREATING, Always),
     (RECOVERY_REQUIRED, NEEDS_ATTENTION, Always),
+    (WAKES_USED, NEEDS_ATTENTION, Always),
     // A wake that could not start.
     (
         "cloud_lifecycle_transition_unavailable",
@@ -110,7 +114,16 @@ pub(in crate::runtime) fn queue_error(code: &str) -> &str {
 
 /// Whether `code` says that a wake could not start.
 pub(super) fn wake_failed(code: &str) -> bool {
-    code == "cloud_transcript_store_unavailable" || code.starts_with("cloud_lifecycle_")
+    code == WAKES_USED
+        || code == "cloud_transcript_store_unavailable"
+        || code.starts_with("cloud_lifecycle_")
+}
+
+/// Whether `code` says that the plan, credits or the sender's access are
+/// missing: only a person ends that.
+pub(super) fn needs_a_person(code: &str) -> bool {
+    HELD.iter()
+        .any(|(listed, reason, _)| *listed == code && [PLAN, ACCESS].contains(reason))
 }
 
 /// Whether anything here explains `code`, now or while a message waits.

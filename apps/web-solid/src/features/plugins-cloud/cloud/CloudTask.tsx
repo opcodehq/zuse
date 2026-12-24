@@ -88,7 +88,8 @@ export function CloudTask() {
   const workspaceId = () => (view.route.kind === "cloudTask" ? view.route.workspaceId : "");
   const row = createMemo(() => cloud.workspaces.rows.find(item => item.workspaceId === workspaceId()) ?? null);
   const ended = () => !!row() && ["failed", "blocked", "deleting", "deleted"].includes(row()!.state);
-  const src = createMemo(() => frameUrl(workspaceId(), row()?.chatId ?? null));
+  // On its computer the conversation is named by its session: that is the chat the frame opens, reads and sends to.
+  const src = createMemo(() => frameUrl(workspaceId(), row()?.initialSessionId || null));
   return (
     <div class="ct">
       <Show when={cloud.history.workspaceId !== workspaceId() && !ended()}>

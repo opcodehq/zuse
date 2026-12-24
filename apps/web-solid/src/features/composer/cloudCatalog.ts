@@ -10,11 +10,10 @@ import { cloudAvailable } from "@/features/connection/cloud-availability";
 import { cloud, loadContext } from "@/features/plugins-cloud/cloud/state";
 import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import { offersIn, parseOffers, pickerCatalog, selectProvider, type CloudCatalog } from "./cloudLaunch";
-import { sameSelection, type SavedConfig } from "./cloudSend";
+import type { SavedConfig } from "./cloudSend";
 import { cloudParams, openCloud } from "./cloudTarget";
-import { conversation, settlePick } from "./messages";
-import { applyPick } from "./messages/client";
-import type { RunSelection } from "./messages/contract";
+import { conversation } from "./messages";
+import { applyPick } from "./messages/contract";
 
 /** Names the cloud where the composer expects a computer. Never sent anywhere. */
 export const CLOUD_DEVICE = "cloud:offers";
@@ -65,28 +64,19 @@ export function cloudListing(deviceId: string | null | undefined, force = false)
   return own && { status: "ready", value: own };
 }
 
-/** What an open cloud chat runs with: the server's word when it keeps one, with a pick made here over it. */
+/**
+ * What an open cloud chat's next message runs with: what the server keeps, or what a message on its way there carries,
+ * with a pick made here over it. The pick is this composer's own until a message is sent with it.
+ */
 export function cloudSettings(chatId: string | undefined): SavedConfig | null {
   if (!openCloud || !chatId) return null;
-  const { settings, pick } = conversation(chatId);
-  const base = settings?.settings ?? state.chats[chatId]?.config;
+  const { settings, sending, pick } = conversation(chatId);
+  const base = sending.at(-1)?.settings ?? settings?.settings ?? state.chats[chatId]?.config;
   return base ? applyPick(base as SavedConfig, pick) : null;
 }
 /** The parts of the chat's settings nobody can change, such as an Intern's access. */
 export const cloudFixed = (chatId: string | undefined) => (openCloud && chatId ? conversation(chatId).settings?.fixed ?? [] : []);
-/** A server with message records runs a message in plan mode when it says so. */
-export const cloudPlans = (chatId: string | undefined) => !!openCloud && !!chatId && conversation(chatId).recordsKept;
-
-const selection = (config: SavedConfig): RunSelection =>
-  ({ harness: config.harness, model: config.model ?? "", reasoning: config.reasoning ?? null, modelOptions: config.modelOptions ?? {}, sandbox: config.sandbox ?? "workspace-write", plan: config.plan === true });
 
 if (openCloud) createRoot(() => {
   createEffect(() => state.connection.kind === "connected" && `${state.epoch}`, ready => { if (ready) void loadTask(); });
-  // A server that doesn't keep settings: once the chat runs with the picked ones they are its own.
-  createEffect(() => {
-    const id = view.selectedChatId;
-    const { settings, pick } = conversation(id);
-    const config = id ? state.chats[id]?.config : null;
-    return id && pick && !settings && config && sameSelection(selection(applyPick(config as SavedConfig, pick)), selection(config as SavedConfig)) ? id : null;
-  }, id => { if (id) settlePick(id); });
 });

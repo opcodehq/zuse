@@ -7,6 +7,7 @@ pub(crate) mod launch;
 mod providers;
 mod reach;
 use crate::cloud_destination::{self as availability, CloudOffer};
+use crate::cloud_settings::CloudSettings;
 
 #[derive(Clone)]
 pub(crate) struct CloudCanvasChoices {
@@ -19,29 +20,6 @@ pub(crate) struct CloudCanvasChoices {
 #[derive(Default)]
 struct CloudContextCache(HashMap<(String, Option<String>), Value>);
 impl gpui::Global for CloudContextCache {}
-/// The agent settings the user last picked in each cloud conversation on
-/// this device, so reopening one (a new composer) shows that pick even
-/// before a message has carried it to the server. An entry goes once the
-/// server reports the same choice: from then on the server's record leads.
-#[derive(Default)]
-struct CloudTaskChoices(HashMap<(String, Option<String>, String, String), ChatConfig>);
-impl gpui::Global for CloudTaskChoices {}
-fn choice_key(target: &crate::state::CloudTarget) -> (String, Option<String>, String, String) {
-    (
-        target.subject.clone(),
-        target.organization.clone(),
-        target.workspace.clone(),
-        target.initial_session.clone(),
-    )
-}
-/// The same agent settings, whichever side recorded them.
-fn same_choice(a: &ChatConfig, b: &ChatConfig) -> bool {
-    a.harness == b.harness
-        && a.model == b.model
-        && a.reasoning == b.reasoning
-        && a.model_options == b.model_options
-        && a.sandbox == b.sandbox
-}
 use connections::ConnectionChoice;
 // Catalogs belong to a chat on one computer, within one account scope.
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -115,9 +93,10 @@ pub(super) struct TaskBinding {
     pub(super) provider: String,
     connection_id: Option<String>,
     pub(super) managed_models: std::collections::HashSet<String>,
-    pub(super) choice: Option<ChatConfig>,
-    explicit_change: bool,
-    pub(super) running_choice: Option<ChatConfig>,
+    /// The conversation's settings, the same for every composer showing it.
+    pub(super) settings: CloudSettings,
+    /// `settings.current()` as this picker paints it.
+    pub(super) shown: Option<ChatConfig>,
 }
 impl Cloud {
     pub(super) fn model_read_pending(&self) -> bool {
@@ -407,6 +386,12 @@ impl Pickers {
         self.cloud.rows = vec![project.clone()];
         self.select_cloud(project, cx);
     }
+    /// The offers of the workspace a new launch would run in, as read.
+    #[cfg(test)]
+    pub(crate) fn seed_cloud_offers_for_test(&mut self, offers: Value) {
+        self.cloud.loaded = true;
+        self.cloud.context = json!({"taskWorkspaceId":"w","taskOffers":{"offers":offers}});
+    }
     #[cfg(test)]
     pub(crate) fn seed_cloud_source_for_test(
         &mut self,
@@ -552,14 +537,14 @@ impl Pickers {
             self.cloud.models.clear();
             self.cloud.harnesses = Loadable::Idle;
             self.catalog_rev += 1;
+            let settings = CloudSettings::of(&target, cx);
             self.cloud.task_binding = Some(TaskBinding {
                 target,
                 provider,
                 connection_id,
                 managed_models,
-                choice: None,
-                explicit_change: false,
-                running_choice: None,
+                settings,
+                shown: None,
             });
         } else if let Some(binding) = self.cloud.task_binding.as_mut() {
             if connection_id.is_some() {
@@ -573,51 +558,35 @@ impl Pickers {
                 }
             }
         }
-        let seed = seed.filter(|seed| {
-            seed.model
-                .as_deref()
-                .is_some_and(|model| !model.trim().is_empty())
-        });
-        let key = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .map(|b| choice_key(&b.target));
-        let picked = key
-            .as_ref()
-            .and_then(|key| cx.default_global::<CloudTaskChoices>().0.get(key).cloned());
-        if let (Some(key), Some(picked), Some(seed)) = (&key, &picked, &seed)
-            && same_choice(picked, seed)
-        {
-            cx.default_global::<CloudTaskChoices>().0.remove(key);
-            if let Some(binding) = self.cloud.task_binding.as_mut() {
-                binding.explicit_change = false;
-            }
+        if let (Some(seed), Some(binding)) = (seed, &self.cloud.task_binding) {
+            binding.settings.seed(seed);
         }
-        if let Some(binding) = self.cloud.task_binding.as_mut() {
-            if let Some(seed) = &seed {
-                binding.running_choice = Some(seed.clone());
-            }
+        self.cloud_settings_changed(cx);
+    }
+    /// The conversation's record was read again.
+    pub(crate) fn observe_cloud_settings(
+        &mut self,
+        observed: Option<crate::cloud_settings::Observed>,
+        created_with: Option<ChatConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(binding) = &self.cloud.task_binding else {
+            return;
+        };
+        if let Some(observed) = observed {
+            binding.settings.observe(observed);
         }
-        // A saved unsent pick is still explicit in a newly opened composer.
-        if !same
-            && let Some(picked) =
-                picked.filter(|picked| seed.as_ref().is_none_or(|seed| !same_choice(picked, seed)))
-        {
-            self.cloud.task_binding.as_mut().unwrap().explicit_change = true;
-            self.set_cloud_task_choice(picked, cx);
+        if let Some(config) = created_with {
+            binding.settings.seed(config);
         }
-        // Untouched composers follow the server's chat configuration.
-        let explicit = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .is_some_and(|b| b.explicit_change);
-        if !explicit {
-            if let Some(choice) = seed {
-                self.set_cloud_task_choice(choice, cx);
-            }
+        self.cloud_settings_changed(cx);
+    }
+    fn cloud_settings_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(binding) = &mut self.cloud.task_binding {
+            binding.shown = binding.settings.current();
         }
+        self.catalog_rev += 1;
+        cx.notify();
     }
     pub(crate) fn clear_cloud_task_binding(&mut self, cx: &mut Context<Self>) {
         self.cloud.task_binding = None;
@@ -633,54 +602,22 @@ impl Pickers {
     }
     #[cfg(test)]
     pub(crate) fn change_cloud_task_model_for_test(&mut self, model: &str, cx: &mut Context<Self>) {
-        let mut choice = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .unwrap()
-            .choice
-            .clone()
-            .unwrap();
+        let mut choice = self.cloud_settings().unwrap();
         choice.model = Some(model.into());
         self.pick_cloud_task_choice(choice, cx);
     }
-    pub(crate) fn cloud_task_selection_changed(&self) -> bool {
-        self.cloud.task_binding.as_ref().is_some_and(|binding| {
-            binding.choice.as_ref().is_some_and(|choice| {
-                binding.running_choice.as_ref().is_none_or(|running| {
-                    let selection =
-                        |choice: &ChatConfig, payer: Option<zuse_protocol::cloud_launch::Payer>| {
-                            zuse_protocol::cloud_task_commands::RunSelection {
-                                harness: choice.harness,
-                                model: choice.model.clone().unwrap_or_default(),
-                                reasoning: choice.reasoning,
-                                model_options: choice.model_options.clone(),
-                                sandbox: choice.sandbox,
-                                payer,
-                                plan: None,
-                            }
-                        };
-                    let catalog = self.cloud.catalog.as_ref().and_then(|catalog| {
-                        catalog
-                            .providers
-                            .iter()
-                            .find(|agent| agent.id == running.harness)
-                    });
-                    !selection(choice, self.cloud_task_payer())
-                        .steers_into(&selection(running, None), catalog)
-                })
-            })
-        })
+    /// The bound cloud conversation's settings in effect.
+    pub(super) fn cloud_settings(&self) -> Option<ChatConfig> {
+        self.cloud.task_binding.as_ref()?.settings.current()
     }
-    /// The user's own pick no message has carried yet.
-    pub(super) fn unsent_cloud_task_choice(&self) -> Option<ChatConfig> {
-        let binding = self.cloud.task_binding.as_ref()?;
-        binding.explicit_change.then(|| binding.choice.clone())?
+    /// The user's own picks the conversation doesn't have yet.
+    pub(super) fn unsent_cloud_task_choice(&self) -> Option<crate::cloud_settings::UnsavedPick> {
+        self.cloud.task_binding.as_ref()?.settings.unsaved()
     }
     pub(crate) fn cloud_task_choice(&self) -> Option<ResolvedRunConfig> {
-        let choice = self.cloud.task_binding.as_ref()?.choice.as_ref()?;
+        let choice = self.cloud_settings()?;
         Some(ResolvedRunConfig::from_cloud_choice(
-            choice,
+            &choice,
             self.cloud.catalog.as_ref(),
         ))
     }
@@ -688,11 +625,7 @@ impl Pickers {
     /// the loaded `Offers` (returns `None` when offers aren't published yet).
     pub(crate) fn cloud_task_payer(&self) -> Option<zuse_protocol::cloud_launch::Payer> {
         use zuse_protocol::cloud_launch::{Billing, OfferPayer, Payer};
-        let choice = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .and_then(|b| b.choice.as_ref())?;
+        let choice = self.cloud_settings()?;
         let model = choice.model.as_deref()?;
         if matches!(Billing::of(choice.harness, model), Some(Billing::Credits)) {
             return Some(Payer::Credits);
@@ -728,12 +661,7 @@ impl Pickers {
         level: SandboxLevel,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(mut choice) = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .and_then(|binding| binding.choice.clone())
-        else {
+        let Some(mut choice) = self.cloud_settings() else {
             return false;
         };
         choice.sandbox = level;
@@ -743,29 +671,24 @@ impl Pickers {
     /// The user's own pick in a bound cloud conversation: it shows at once,
     /// its next message carries it, and reopening the conversation keeps it.
     pub(super) fn pick_cloud_task_choice(&mut self, choice: ChatConfig, cx: &mut Context<Self>) {
-        let Some(key) = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .map(|b| choice_key(&b.target))
-        else {
+        let Some(binding) = &self.cloud.task_binding else {
             return;
         };
-        cx.default_global::<CloudTaskChoices>()
-            .0
-            .insert(key, choice.clone());
-        if let Some(binding) = &mut self.cloud.task_binding {
-            binding.explicit_change = true;
-        }
-        self.set_cloud_task_choice(choice, cx);
+        binding.settings.pick(choice);
+        self.cloud_settings_changed(cx);
     }
-    pub(super) fn set_cloud_task_choice(&mut self, choice: ChatConfig, cx: &mut Context<Self>) {
-        let Some(binding) = &mut self.cloud.task_binding else {
+
+    /// Picks a saved draft kept, back in the conversation it belongs to.
+    pub(super) fn restore_cloud_task_choice(
+        &mut self,
+        picked: crate::cloud_settings::UnsavedPick,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(binding) = &self.cloud.task_binding else {
             return;
         };
-        binding.choice = Some(choice);
-        self.catalog_rev += 1;
-        cx.notify();
+        binding.settings.restore(picked);
+        self.cloud_settings_changed(cx);
     }
 
     pub(crate) fn start_without_project(&mut self, cx: &mut Context<Self>) {
@@ -1233,9 +1156,8 @@ impl Pickers {
     }
 
     /// The create request of a cloud Intern on `project`. Its coordinator
-    /// follows the Launch choice like a new cloud chat: `default` (the
-    /// remembered default model, if any) is used when this workspace can run
-    /// it, else the offers pick a connected agent.
+    /// runs on `default` (the model the form shows) or the request is
+    /// refused; with none named, on what the offers pick.
     ///
     /// `project` is the one the New Intern form chose, from the account's
     /// project catalog; this picker only adds what it launches on (agent,
@@ -1294,7 +1216,20 @@ impl Pickers {
         )
     }
 
-    /// The Launch choice a new cloud Intern's coordinator runs on.
+    /// Why a new cloud Intern cannot run on `default`, once the offers that
+    /// say so are read.
+    pub(crate) fn cloud_intern_refusal(
+        &self,
+        default: Option<&zuse_protocol::interns::InternModel>,
+    ) -> Option<String> {
+        if self.cloud_offers_loading() || self.cloud.context.is_null() {
+            return None;
+        }
+        self.cloud_intern_choice(default).err()
+    }
+
+    /// The Launch choice a new cloud Intern's coordinator runs on: the one
+    /// the New Intern form shows and Create asks for.
     pub(crate) fn cloud_intern_choice(
         &self,
         default: Option<&zuse_protocol::interns::InternModel>,
@@ -2348,6 +2283,55 @@ mod selection_tests {
         });
     }
 
+    /// A new cloud Intern runs on the model named for it or is refused with
+    /// the reason: it never starts on another offer instead. With nothing
+    /// named, the offers pick.
+    #[gpui::test]
+    fn a_new_cloud_intern_runs_on_the_named_model_or_is_refused(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| AppState::new());
+        let picker = cx.new(|cx| Pickers::new(state, cx));
+        let named = |harness: &str, model: &str| zuse_protocol::interns::InternModel {
+            harness: harness.into(),
+            model: Some(model.into()),
+            model_options: None,
+        };
+        picker.update(cx, |picker, _| {
+            // Only Codex is connected in this workspace.
+            picker.seed_cloud_offers_for_test(json!([{
+                "id":"codex:c1","agent":"codex","name":"Codex",
+                "payer":{"kind":"connection","connectionId":"c1","owner":"personal"},
+                "models":[{"id":"gpt-6.1-sol","label":"GPT-6.1 Sol"}],
+                "defaultModel":"gpt-6.1-sol"
+            }]));
+            let offered = named("codex", "gpt-6.1-sol");
+            let choice = picker.cloud_intern_choice(Some(&offered)).unwrap();
+            assert_eq!(choice.agent, HarnessId::Codex);
+            assert_eq!(choice.model, "gpt-6.1-sol");
+            assert_eq!(picker.cloud_intern_refusal(Some(&offered)), None);
+
+            let unconnected = named("claude-code", "claude-opus-5");
+            let refusal = picker.cloud_intern_choice(Some(&unconnected)).unwrap_err();
+            assert_eq!(
+                refusal,
+                "Connect Claude for this workspace to run this Intern on Cloud."
+            );
+            assert_eq!(
+                picker.cloud_intern_refusal(Some(&unconnected)),
+                Some(refusal)
+            );
+            let unlisted = named("codex", "gpt-0");
+            assert_eq!(
+                picker.cloud_intern_choice(Some(&unlisted)).unwrap_err(),
+                "That model isn't available here. Choose another model to run this Intern on Cloud."
+            );
+
+            assert_eq!(
+                picker.cloud_intern_choice(None).unwrap().model,
+                "gpt-6.1-sol"
+            );
+        });
+    }
+
     #[gpui::test]
     fn connecting_a_missing_repository_respects_a_later_opt_out(cx: &mut gpui::TestAppContext) {
         let state = cx.new(|_| AppState::new());
@@ -2372,52 +2356,6 @@ mod selection_tests {
             assert_eq!(picker.cloud.rows[0]["projectId"], "api");
             assert!(state.read(cx).cloud_project.is_none());
             assert!(state.read(cx).missing_repository.is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn cloud_model_pick_restores_omitted_defaults(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let _entered = runtime.enter();
-        let (send, _receive) = tokio::sync::mpsc::channel(1);
-        let (_replies, replies) = tokio::sync::mpsc::channel(1);
-        let controller =
-            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
-        let state = cx.new(|_| AppState::new());
-        let picker = cx.new(|cx| Pickers::new(state, cx));
-        picker.update(cx, |picker, cx| {
-            let running = ChatConfig {
-                harness: HarnessId::Codex,
-                model: Some("gpt-6.1-sol".into()),
-                reasoning: None,
-                model_options: Default::default(),
-                sandbox: SandboxLevel::WorkspaceWrite,
-                plan: false,
-            };
-            picker.bind_cloud_task(crate::state::CloudTarget {
-                controller: controller.into(), subject: "owner".into(), organization: None,
-                workspace: "task".into(), initial_session: "session".into(),
-            }, "boxd".into(), None, Default::default(), Some(running.clone()), cx);
-            picker.cloud.catalog = Some(serde_json::from_value(json!({"providers":[{
-                "id":"codex","name":"Codex","defaultModel":"gpt-6.1-sol","models":[{
-                    "id":"gpt-6.1-sol","label":"Sol","reasoningLevels":["low","medium","high"],
-                    "options":[{"id":"serviceTier","label":"Speed","defaultChoice":"standard",
-                        "choices":[{"id":"standard","label":"Standard"},{"id":"fast","label":"Fast"}]}]
-                }]
-            }]})).unwrap());
-            let mut picked = running.clone();
-            picked.reasoning = Some(ReasoningLevel::Low);
-            picker.pick_cloud_task_choice(picked.clone(), cx);
-            assert!(picker.cloud_task_selection_changed());
-            picked.reasoning = Some(ReasoningLevel::High);
-            picker.pick_cloud_task_choice(picked.clone(), cx);
-            assert!(!picker.cloud_task_selection_changed(), "High restores the omitted default");
-            picked.model_options.insert("serviceTier".into(), json!("fast"));
-            picker.pick_cloud_task_choice(picked.clone(), cx);
-            assert!(picker.cloud_task_selection_changed());
-            picked.model_options.insert("serviceTier".into(), json!("standard"));
-            picker.pick_cloud_task_choice(picked, cx);
-            assert!(!picker.cloud_task_selection_changed(), "explicit option defaults also restore the running selection");
         });
     }
 }

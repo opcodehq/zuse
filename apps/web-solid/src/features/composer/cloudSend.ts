@@ -1,7 +1,7 @@
-// The settings a message to an open cloud chat carries, and how the server's refusals read.
+// The settings a message to an open cloud chat carries.
 import type { Model } from "./catalog";
-import type { Failure } from "./messages/client";
-import { refusalOf, type Intent, type RunSelection } from "./messages/contract";
+import type { Attachment } from "./drafts";
+import type { Intent, RunSelection } from "./messages/contract";
 
 export interface SavedConfig { harness: string; model?: string | null; reasoning?: string | null; modelOptions?: Record<string, unknown> | null; sandbox?: string | null; plan?: boolean; payer?: Record<string, unknown> | null }
 
@@ -33,8 +33,11 @@ export const steersInto = (next: RunSelection, running: RunSelection, models: Mo
   next.harness === running.harness && normalized(next, models) === normalized(running, models);
 export const sameSelection = (a: RunSelection, b: RunSelection, models: Model[] = []) => steersInto(a, b, models) && a.sandbox === b.sandbox && !!a.plan === !!b.plan;
 
-/** A running agent reads new text mid-turn; files and changed settings wait for the next turn. */
-export const sendIntent = (busy: boolean, files: number, changed: boolean): Intent => (!busy ? "run" : files || changed ? "queue" : "join-turn");
+/**
+ * A running agent reads new text mid-turn; files and changed settings wait for the next turn. An Intern is always
+ * steered: whatever the message carries joins the running turn, and changed settings apply from the next one.
+ */
+export const sendIntent = (busy: boolean, files: number, changed: boolean, intern = false): Intent => (!busy ? "run" : !intern && (files || changed) ? "queue" : "join-turn");
 
 /** The revision a queue change names. Hosts other than the cloud keep none. */
 export const rowRevision = (row: { revision?: unknown } | null | undefined): { revision?: number } =>
@@ -51,25 +54,31 @@ export function queueHoldMessage(code: unknown): string | null {
 export const queueHeader = (queue: { degraded: boolean; paused: boolean; error: unknown }) =>
   queue.degraded ? "Waiting for connection" : queue.paused ? "Queue paused" : queueHoldMessage(queue.error) ?? "Queued";
 
-const CODE = /\b(?:cloud|workspace|agent)_[a-z0-9_]+\b/;
-/** Codes that mean "not yet": the computer takes the same message once it has updated or opened the chat. */
-const NOT_YET = ["cloud_computer_runtime_updating", "cloud_computer_codex_updating", "cloud_task_session_not_registered"];
-/** What the cloud's host said about a request that failed. Only a clear refusal is final. */
-export function readFailure(raw: string, outcomeUnknown = false): Failure {
-  const text = raw.replace(/^(transport|capability error|bad params): /, "");
-  if (text.startsWith("cloud_task_unknown_outcome:")) return { kind: "review" };
-  if (outcomeUnknown || text === "cloud_task_unreachable" || raw.startsWith("transport: ") || text === "connection closed" || text.startsWith("The engine is not connected")) return { kind: "no-answer" };
-  const words = text.startsWith("cloud_task_rejected:") ? text.slice("cloud_task_rejected:".length) : text;
-  const code = CODE.exec(words)?.[0] ?? "";
-  if (NOT_YET.includes(code)) return { kind: "no-answer" };
-  // A bare code means nothing to a person.
-  return { kind: "refused", refusal: refusalOf(code), message: words === code ? "This computer needs an update before it can take this message. Your draft is kept." : words };
-}
-
 /** A goal the agent keeps working on (crates/ui/src/composer/tray.rs goal_pill). */
 export function goalPill(goal: unknown): { title: string; objective: string } | null {
   const { objective, status } = (goal ?? {}) as { objective?: unknown; status?: unknown };
   if (typeof objective !== "string" || !objective.trim() || status === "complete") return null;
   const titles: Record<string, string> = { paused: "Goal paused", blocked: "Goal blocked", usageLimited: "Goal · usage limit", budgetLimited: "Goal · budget limit" };
   return { title: (typeof status === "string" && titles[status]) || "Goal", objective: objective.trim() };
+}
+
+/**
+ * The files of a message that came back, for its draft. One the cloud holds is named again by the next message, with
+ * nothing uploaded. When the cloud says a file is gone (`gone`, the words to show), the ones this device still has are
+ * uploaded again with the next message, and the others are marked expired: shown, and left out of what is sent.
+ */
+export function filesBack(held: Record<string, unknown>[], here: Attachment[], waiting: string, gone: string | null, missing?: string[]): Attachment[] {
+  const local = [...here];
+  // The refusal names the files that are gone when it can; otherwise any of them may be.
+  const lost = (asset: Record<string, unknown> | undefined) => gone !== null && (!asset || !missing || missing.includes(String(asset.assetId)));
+  // A file that goes up again does so as a new one: the place of the old upload is taken.
+  const again = (file: Attachment): Attachment => ({ ...file, id: crypto.randomUUID(), asset: undefined });
+  const back = held.map((asset): Attachment => {
+    const name = String(asset.originalName ?? "file");
+    const mine = local.findIndex(file => file.name === name && file.size === asset.sizeBytes);
+    if (mine >= 0) return (file => (lost(asset) ? again(file) : { ...file, asset }))({ ...local.splice(mine, 1)[0]!, path: waiting, uploadId: undefined });
+    const file = { id: String(asset.assetId ?? name), name, mime: String(asset.mimeType ?? ""), size: Number(asset.sizeBytes ?? 0), file: new File([], name), savedAt: Date.now(), path: waiting };
+    return lost(asset) ? { ...file, error: gone!, expired: true } : { ...file, asset };
+  });
+  return [...back, ...local.map(file => (lost(file.asset) ? again(file) : file))];
 }

@@ -42,7 +42,7 @@ use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
-use crate::sessions::{SessionsEngine, SteerOutcome};
+use crate::sessions::{SessionsEngine, SteerOutcome, TurnReading};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -656,6 +656,11 @@ pub struct ChatDocHandle {
     /// The next explicit prompt or queue send resumes it; incidental doc/status changes
     /// must not turn Cancel into "send the next row".
     queue_paused: AtomicBool,
+    /// How many times this queue was held. Guards every change of
+    /// `queue_paused`, so a send that thaws the queue can tell a hold placed
+    /// while it was starting from the one it means to lift (see
+    /// [`Self::thaw_queue_unless_held_since`]).
+    queue_holds: Mutex<u64>,
     queue_changes: watch::Sender<u64>,
     /// True when the doc changed while nobody watched: the mirror rebuild is
     /// deferred to the next `watch_messages` attach instead of paid per commit.
@@ -754,6 +759,32 @@ impl Drop for MailboxPending {
 
 impl ChatDocHandle {
     fn set_queue_paused(&self, paused: bool) -> bool {
+        let mut holds = lock(&self.queue_holds);
+        if paused {
+            *holds += 1;
+        }
+        self.set_queue_paused_held(paused)
+    }
+
+    /// The count of holds so far: what a send reads before it starts, to
+    /// thaw the queue afterwards only if nothing held it meanwhile.
+    fn queue_hold_mark(&self) -> u64 {
+        *lock(&self.queue_holds)
+    }
+
+    /// A send that started its turn thaws a queue frozen before it, but not
+    /// one held while it was starting: that hold is newer than the send (the
+    /// computer pausing or archiving, a Stop), and lifting it sent the rows
+    /// it was placed to keep.
+    fn thaw_queue_unless_held_since(&self, mark: u64) {
+        let holds = lock(&self.queue_holds);
+        if *holds == mark {
+            self.set_queue_paused_held(false);
+        }
+    }
+
+    /// [`Self::set_queue_paused`] with `queue_holds` locked by the caller.
+    fn set_queue_paused_held(&self, paused: bool) -> bool {
         let previous = self.queue_paused.load(Ordering::Acquire);
         if let Err(error) = self.doc.set_queue_paused(paused) {
             self.queue_paused.store(true, Ordering::Release);
@@ -1137,6 +1168,31 @@ impl ChatDocHandle {
         Ok(settled)
     }
 
+    /// Close these question cards without an answer. Returns what the entry
+    /// that asked says.
+    pub(crate) fn close_inputs(
+        &self,
+        request_ids: &[String],
+    ) -> Result<Vec<MessagePart>, DocError> {
+        let asked = self
+            .doc
+            .read_entries()?
+            .into_iter()
+            .rev()
+            .find(|entry| {
+                entry.parts.iter().any(|part| {
+                    matches!(part, MessagePart::Input { request_id, .. } if request_ids.contains(request_id))
+                })
+            })
+            .map(|entry| entry.parts)
+            .unwrap_or_default();
+        for request_id in request_ids {
+            self.doc.resolve_input(request_id, &[])?;
+        }
+        self.publish_messages();
+        Ok(asked)
+    }
+
     fn publish_messages(&self) {
         let _import = lock(&self.transcript_import);
         self.publish_messages_locked();
@@ -1466,6 +1522,8 @@ impl DocHost {
     pub(crate) fn pause_all_queues(&self) {
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
         for handle in handles {
+            let mut holds = lock(&handle.queue_holds);
+            *holds += 1;
             handle.queue_paused.store(true, Ordering::Release);
         }
     }
@@ -1473,8 +1531,11 @@ impl DocHost {
     /// Keep pre-archive queued rows held until an explicit send resumes them.
     pub(crate) fn pause_chat_queue(&self, chat_id: &str) -> Result<(), EngineError> {
         let handle = self.open(chat_id)?;
+        let mut holds = lock(&handle.queue_holds);
+        *holds += 1;
         handle.queue_paused.store(true, Ordering::Release);
         handle.doc.set_queue_paused(true)?;
+        drop(holds);
         handle
             .queue_changes
             .send_modify(|version| *version = version.wrapping_add(1));
@@ -2130,6 +2191,7 @@ impl DocHost {
             held_sends: Mutex::new(held_sends),
             stopped_by: Mutex::new(None),
             queue_paused: AtomicBool::new(recovered_pause),
+            queue_holds: Mutex::new(0),
             queue_changes,
             mirror_dirty: AtomicBool::new(true),
             last_access: AtomicI64::new(now_ms()),
@@ -4394,19 +4456,9 @@ impl DocHost {
         {
             return Ok(false);
         }
-        // In an Intern's coordinator chat, steering redirects the Intern right
-        // away: stop the in-flight turn in place (keeping the warm runtime
-        // alive when supported) so the Intern drops its old reply and answers
-        // the new message instead.
-        if let Some(sessions) = self.sessions()
-            && sessions.is_intern_coordinator(chat_id)
-            && sessions.turn_in_flight(chat_id)
-        {
-            let _ = sessions.stop_turn(chat_id).await;
-        }
         if self
             .sessions()
-            .is_some_and(|sessions| sessions.defers_to_turn_end(chat_id, None))
+            .is_some_and(|sessions| sessions.waits_for_turn_end(chat_id))
         {
             // Send next: lead the ordinary rows; the drain delivers it the
             // moment the current turn ends.
@@ -4487,9 +4539,14 @@ impl DocHost {
             // Explicit send-now/steer and fresh prompt paths bypass this drain
             // and start a new turn before thawing the queue, so Errored does
             // not permanently prevent deliberate recovery.
-            if sessions
-                .session_status(&handle.chat_id)
-                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Errored)
+            //
+            // The turn is read ONCE per pass. Asking "failed?" here and "in
+            // flight?" below as two readings let a turn fail between them:
+            // the first saw it running, the second saw it over, and the next
+            // row went out behind the failure. A turn that ends after this
+            // reading is the status watcher's to drain.
+            let turn = sessions.turn_reading(&handle.chat_id);
+            if turn == TurnReading::Failed
                 && handle.doc.read_queue().is_ok_and(|rows| !rows.is_empty())
             {
                 handle.set_queue_paused(true);
@@ -4497,6 +4554,8 @@ impl DocHost {
                 self.save_snapshot(handle);
                 return;
             }
+            #[cfg(test)]
+            queue_drain_tests::after_turn_read(&handle.chat_id);
             let head = chat_queue::ready(chat_queue::head(&mut DocQueue::new(handle), now_ms()));
             let head = match head {
                 Ok(chat_queue::Head::Ready(row)) => row.stored,
@@ -4523,7 +4582,7 @@ impl DocHost {
             // the turn too, and the composer queues on the same reading. Taking
             // `AwaitingInput` for idle would send the follow-up as a fresh turn
             // and abandon the question.
-            if sessions.turn_in_flight(&handle.chat_id) {
+            if turn == TurnReading::InFlight {
                 return; // All queued messages wait, including rows from older clients.
             }
             // A row from another device names its images by `pending://` ref
@@ -4736,6 +4795,7 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         if !sessions.turn_in_flight(&handle.chat_id)
             && !sessions.holds_background_work(&handle.chat_id)
+            && sessions.carried_question_message(&handle.chat_id).is_none()
         {
             return Ok(false);
         }
@@ -6779,7 +6839,7 @@ impl DocHost {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
                     }
                 }
-                if sessions.defers_to_turn_end(chat_id, Some((harness, &request))) {
+                if sessions.waits_for_turn_end(chat_id) {
                     self.hold_until_turn_end(
                         handle,
                         message_id,
@@ -6805,6 +6865,7 @@ impl DocHost {
                 }
                 // From here the agent may have it.
                 self.inner.store.mark_processed(&entry.id)?;
+                let held = handle.queue_hold_mark();
                 self.dispatch_with_source_context(
                     sessions,
                     chat_id,
@@ -6815,8 +6876,9 @@ impl DocHost {
                 .await?;
                 // A fresh user-authored turn is the deliberate action that
                 // thaws a queue frozen by Cancel. Clear only after dispatch
-                // succeeds so a failed send cannot silently unfreeze it.
-                handle.set_queue_paused(false);
+                // succeeds so a failed send cannot silently unfreeze it, and
+                // never a hold placed while it was starting.
+                handle.thaw_queue_unless_held_since(held);
                 Ok(Outcome::Applied)
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
@@ -6977,6 +7039,8 @@ impl DocHost {
     /// [`SessionsEngine::carry_waiting_questions`]): the agent that asked is
     /// gone, so the answer resumes its conversation as the next turn of the
     /// same message, which the server still shows as waiting for input.
+    /// With several carried, the last answer resumes it with all of them; one
+    /// of its cards dismissed (no answers) ends the turn instead.
     /// `None` when `request_id` is not a carried question still open here.
     async fn answer_carried_question(
         &self,
@@ -7002,11 +7066,20 @@ impl DocHost {
         let Some(questions) = handle.doc.read_entries().ok().and_then(|e| open(&e)) else {
             return Ok(None);
         };
-        let Some(carried) = sessions.take_carried_question(chat_id, request_id) else {
+        if answers.is_empty() {
+            // Only the kept question's own card ends its turn.
+            return Ok(sessions
+                .end_carried_question(chat_id, |kept| {
+                    kept.request_ids.iter().any(|id| id == request_id)
+                })?
+                .then_some(Outcome::Applied));
+        }
+        let answer = respond_input_prompt(&questions, answers);
+        let Some(carried) = sessions.take_carried_question(chat_id, request_id, answer)? else {
             return Ok(None);
         };
         let mut request = carried.request;
-        request.prompt = respond_input_prompt(&questions, answers);
+        request.prompt = carried.answered.join("\n\n");
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = Vec::new();
         if let Err(err) = handle.doc.resolve_input(
@@ -7016,15 +7089,35 @@ impl DocHost {
             tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                 "carried input resolve failed");
         }
+        if !carried.request_ids.is_empty() {
+            return Ok(Some(Outcome::Applied)); // the others still wait
+        }
         let harness = self.harness_for_request(chat_id, &request);
-        self.dispatch_with_source_context(
-            sessions,
-            chat_id,
-            harness,
-            request,
-            Some(carried.message_id),
-        )
-        .await?;
+        let message = carried.message_id;
+        let started = self
+            .dispatch_with_source_context(
+                sessions,
+                chat_id,
+                harness,
+                request,
+                Some(message.clone()),
+            )
+            .await;
+        // The question is spent. A turn that did not start has no run to say
+        // it is over, and would wait for its answer for good.
+        use crate::execution_progress::{FailureClass, State};
+        match &started {
+            Ok(run) if run.is_empty() => {
+                sessions.report_turn_over(chat_id, &message, State::Cancelled)?;
+            }
+            Ok(_) => {}
+            Err(error) => sessions.report_turn_over(
+                chat_id,
+                &message,
+                State::Failed(FailureClass::classify(&error.to_string())),
+            )?,
+        }
+        started?;
         Ok(Some(Outcome::AnsweredAsNewTurn))
     }
 
@@ -7093,13 +7186,7 @@ impl DocHost {
         // transcript when it is actually delivered. Never interrupt to hurry
         // steering.
         let prompt = self.resolve_prompt_attachments(prompt);
-        // A live turn without a mailbox can't take it either: the fresh
-        // dispatch below would interrupt it.
-        let unsteerable_turn =
-            sessions.turn_in_flight(chat_id) && !sessions.live_run_steerable(chat_id);
-        if !prompt.trim().is_empty()
-            && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
-        {
+        if !prompt.trim().is_empty() && sessions.waits_for_turn_end(chat_id) {
             let id = message_id.unwrap_or_else(new_id);
             self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
             return Ok(Outcome::HeldUntilTurnEnd);
@@ -7114,12 +7201,13 @@ impl DocHost {
         {
             tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
         }
+        let held = handle.queue_hold_mark();
         match sessions
             .steer_at(chat_id, &prompt, message_id.clone(), issued_at)
             .await?
         {
             SteerOutcome::Accepted => {
-                handle.set_queue_paused(false);
+                handle.thaw_queue_unless_held_since(held);
                 Ok(Outcome::Applied)
             }
             SteerOutcome::NotSteerable => {
@@ -7140,7 +7228,7 @@ impl DocHost {
                 let harness = self.harness_for_request(chat_id, &request);
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
                     .await?;
-                handle.set_queue_paused(false);
+                handle.thaw_queue_unless_held_since(held);
                 Ok(Outcome::QueuedAsNewTurn)
             }
             SteerOutcome::DeferredByUpdate => {
@@ -8077,6 +8165,235 @@ fn run_queue<T>(
         QueueError::Store(error) => error.into(),
         refusal => EngineError::Other(refusal.to_string()),
     })
+}
+
+#[cfg(test)]
+mod queue_hold_tests {
+    use super::*;
+
+    /// 2026-12-24: `a_held_queue_stays_held_across_an_engine_restart` sent
+    /// its held row about one loaded run in fifteen. The message that had
+    /// started the turn was still finishing its send when the computer's
+    /// pause held the queue; the send then thawed the queue as it always
+    /// did, and the row went out when the turn ended.
+    #[tokio::test]
+    async fn a_send_does_not_thaw_a_queue_held_while_it_was_starting() {
+        let root = tempfile::tempdir().unwrap();
+        let host = DocHost::new(
+            Arc::new(DocsStore::open(root.path()).unwrap()),
+            DocHostConfig {
+                device_id: "local-queue".into(),
+                default_harness: HarnessId::Zuse,
+                edge: None,
+            },
+        );
+        let handle = host.open("chat").unwrap();
+        assert!(!handle.queue_paused());
+
+        // A send starts; the computer pauses before it is done starting.
+        let starting = handle.queue_hold_mark();
+        host.pause_chat_queue("chat").unwrap();
+        handle.thaw_queue_unless_held_since(starting);
+        assert!(handle.queue_paused(), "the send lifted a newer hold");
+        assert_eq!(handle.doc.queue_paused(), Some(true));
+
+        // A queue frozen before the send is the one the send thaws.
+        let starting = handle.queue_hold_mark();
+        handle.thaw_queue_unless_held_since(starting);
+        assert!(!handle.queue_paused());
+
+        // The same for every other way a queue is held.
+        let starting = handle.queue_hold_mark();
+        handle.set_queue_paused(true);
+        handle.thaw_queue_unless_held_since(starting);
+        assert!(handle.queue_paused());
+        let starting = handle.queue_hold_mark();
+        handle.thaw_queue_unless_held_since(starting);
+        let starting = handle.queue_hold_mark();
+        host.pause_all_queues();
+        handle.thaw_queue_unless_held_since(starting);
+        assert!(handle.queue_paused());
+        host.shutdown_workers().await;
+    }
+}
+
+#[cfg(test)]
+mod queue_drain_tests {
+    use super::*;
+    use futures::StreamExt;
+    use zuse_protocol::{AgentEvent, DoneStatus, SessionStatus};
+
+    type Step = Box<dyn FnOnce() + Send>;
+
+    /// One armed step: the next drain of this chat runs it after reading the
+    /// turn and before reading the queue.
+    static AFTER_TURN_READ: Mutex<Option<(String, Step)>> = Mutex::new(None);
+
+    pub(super) fn after_turn_read(chat: &str) {
+        let armed = {
+            let mut slot = lock(&AFTER_TURN_READ);
+            if slot.as_ref().is_some_and(|(armed, _)| armed == chat) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, step)) = armed {
+            step();
+        }
+    }
+
+    /// A turn that runs until the test fails it.
+    struct FailsOnCue {
+        fail: tokio::sync::broadcast::Sender<()>,
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for FailsOnCue {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Fails on cue"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[zuse_protocol::ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: zuse_protocol::RunRequest,
+            _controls: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            let mut fail = self.fail.subscribe();
+            lock(&self.prompts).push(request.prompt.clone());
+            let started = futures::stream::iter(vec![Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock-1".into(),
+                tools: vec![],
+                cwd: request.cwd.clone(),
+                session_id: "sess-fails-on-cue".into(),
+                assistant_message_id: format!("a-{}", request.prompt),
+            })]);
+            let failed = futures::stream::once(async move {
+                let _ = fail.recv().await;
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: None,
+                    session_id: Some("sess-fails-on-cue".into()),
+                })
+            });
+            Ok(started.chain(failed).boxed())
+        }
+    }
+
+    async fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// 2026-12-23: `failed_turn_pauses_queue_until_an_explicit_send_then_preserves_order`
+    /// timed out once in 32 CI runs, and 3 times in 7,680 loaded runs: the
+    /// message queued behind a failed turn was sent as the next turn. The
+    /// drain asked "did the turn fail?" and then "is a turn in flight?" as
+    /// two readings. The turn failed between them, so the first said no (it
+    /// was still running) and the second said no (it was over), and the row
+    /// went out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_that_fails_while_the_queue_is_drained_still_holds_the_queue() {
+        const CHAT: &str = "chat-fails-mid-drain";
+        let dir = tempfile::tempdir().unwrap();
+        let (fail, _) = tokio::sync::broadcast::channel(4);
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let registry = crate::HarnessRegistry::new();
+        registry.register(Arc::new(FailsOnCue {
+            fail: fail.clone(),
+            prompts: prompts.clone(),
+        }));
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        zuse_rpc::memory_client(core.rpc_service())
+            .call(
+                zuse_rpc::methods::MUTATE,
+                serde_json::json!({
+                    "op": "createChat",
+                    "chatId": CHAT,
+                    "deviceId": core.device_id,
+                }),
+            )
+            .await
+            .unwrap();
+        // Pre-titled, so the titler never asks the harness for a run of its own.
+        core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+        let handle = core.doc_host.open(CHAT).unwrap();
+
+        core.doc_host
+            .queue_message(CHAT, "opening", vec![])
+            .unwrap();
+        wait_for("the opening turn", || lock(&prompts).len() == 1).await;
+        core.doc_host.queue_message(CHAT, "second", vec![]).unwrap();
+
+        // The next drain reads the turn as running; the turn then fails
+        // before that drain reads the queue.
+        let sessions = core.sessions.clone();
+        let step: Step = Box::new(move || {
+            fail.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while sessions
+                .session_status(CHAT)
+                .is_none_or(|session| session.status != SessionStatus::Errored)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the turn never failed"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        *lock(&AFTER_TURN_READ) = Some((CHAT.into(), step));
+        core.doc_host.drain_queue(&handle).await;
+
+        wait_for(
+            "the failed turn to hold the queue, or the row to go out",
+            || handle.queue_paused() || lock(&prompts).len() > 1,
+        )
+        .await;
+        assert_eq!(
+            *lock(&prompts),
+            vec!["opening"],
+            "the queued message was sent after the turn failed"
+        );
+        assert!(handle.queue_paused());
+        let queued: Vec<String> = handle
+            .doc
+            .read_queue()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.text)
+            .collect();
+        assert_eq!(queued, vec!["second"]);
+        core.shutdown().await;
+    }
 }
 
 #[cfg(test)]

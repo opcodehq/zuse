@@ -6,7 +6,7 @@ import { state } from "@/core/store";
 import { setView, view } from "@/core/view";
 import { area } from "@/features/connection/status";
 import { pickSettings } from "./messages";
-import { CLOUD_DEVICE, cloudFixed, cloudListing, cloudPlans, cloudSettings, cloudTarget, openCloud } from "./cloudCatalog";
+import { CLOUD_DEVICE, cloudFixed, cloudListing, cloudSettings, cloudTarget, openCloud } from "./cloudCatalog";
 import { resolveModel } from "./cloudLaunch";
 import { chatProvider, CONNECTION, toWire, wireHarness, without } from "@/ui/harness";
 import { createEffect, createRoot, createStore, reconcile, untrack } from "solid-js";
@@ -280,7 +280,7 @@ export function effectiveSandbox(level: Sandbox, harness: string | undefined): S
 }
 export function planAvailable(harness: string | undefined) {
   // A new cloud chat doesn't take plan mode, nor an open one on a server that would drop it.
-  if (cloudTarget() || (openCloud && !cloudPlans(view.selectedChatId ?? undefined))) return false;
+  if (cloudTarget()) return false;
   return !harness || !["pi", "muse"].includes(wireHarness(harness));
 }
 
@@ -376,7 +376,7 @@ export function resolve(): Resolved {
     ladder,
     options,
     sandbox,
-    plan: launching || (openCloud && !cloudPlans(chat?.id)) ? false : chat ? config?.plan === true : catalog.draft.plan,
+    plan: launching ? false : chat ? config?.plan === true : catalog.draft.plan,
     noAgents: !chat && !!ready && offered.length === 0,
     leftToComputer: unrecordedClaude,
     loading: !ready || (!!harness && models?.status === "loading"),

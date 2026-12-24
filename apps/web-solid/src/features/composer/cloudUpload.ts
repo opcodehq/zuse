@@ -54,8 +54,9 @@ function base64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
-/** Uploads every file not stored yet. Each request is repeated with growing pauses before the upload gives up. */
+/** Uploads every file not stored yet. Each request is repeated with growing pauses before the upload gives up. Answers with what the server stored, by upload. */
 export async function uploadFiles(call: AssetCall, files: UploadFile[], progress: Progress, changed: () => void, sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms)), now = Date.now) {
+  const stored = new Map<string, Record<string, unknown>>();
   const deadline = now() + UPLOAD_BUDGET;
   const pending = files.filter(file => !progress.committed.has(file.uploadId));
   const send = async (file: UploadFile, method: "UploadChunk" | "UploadCommit", params: Record<string, unknown>, timeout: number) => {
@@ -98,8 +99,10 @@ export async function uploadFiles(call: AssetCall, files: UploadFile[], progress
         progress.stopped = true;
         throw new UploadFailure(file.uploadId, file.name, "the stored file doesn't match the attached one");
       }
+      stored.set(file.uploadId, reply.asset);
       progress.committed.add(file.uploadId);
     }
   };
   await Promise.all(Array.from({ length: Math.min(IN_FLIGHT, pieces.length) }, worker));
+  return stored;
 }

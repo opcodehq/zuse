@@ -11861,6 +11861,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-serde"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce3ac3b993e76bff41d19cde2460435c03546dccdbf77255452bacf9e768bba"
+dependencies = [
+ "serde",
+ "tracing-core",
+]
+
+[[package]]
 name = "tracing-subscriber"
 version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11870,12 +11880,15 @@ dependencies = [
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
+ "serde",
+ "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
+ "tracing-serde",
 ]
 
 [[package]]
@@ -14821,6 +14834,7 @@ dependencies = [
  "zuse-cloud-runtime",
  "zuse-doc",
  "zuse-engine",
+ "zuse-message-trace",
  "zuse-model",
  "zuse-protocol",
  "zuse-providers",
@@ -14854,6 +14868,7 @@ dependencies = [
  "clap",
  "libc",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -14925,6 +14940,7 @@ dependencies = [
  "zuse-doc",
  "zuse-engine",
  "zuse-handoff",
+ "zuse-message-trace",
  "zuse-preview",
  "zuse-protocol",
  "zuse-providers",
@@ -15046,6 +15062,7 @@ dependencies = [
  "zuse-harness",
  "zuse-harness-extensions",
  "zuse-mcp",
+ "zuse-message-trace",
  "zuse-model",
  "zuse-model-accounts",
  "zuse-plugins",
@@ -15173,6 +15190,18 @@ dependencies = [
  "zuse-rpc",
  "zuse-ui-block",
  "zuse-visual",
+]
+
+[[package]]
+name = "zuse-message-trace"
+version = "0.29.4"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx 0.8.6",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -15639,6 +15668,7 @@ dependencies = [
  "zuse-icons",
  "zuse-markdown",
  "zuse-mcp",
+ "zuse-message-trace",
  "zuse-model",
  "zuse-orb",
  "zuse-protocol",
@@ -15728,6 +15758,7 @@ dependencies = [
  "zuse-i18n",
  "zuse-icons",
  "zuse-markdown",
+ "zuse-message-trace",
  "zuse-model",
  "zuse-orb",
  "zuse-protocol",

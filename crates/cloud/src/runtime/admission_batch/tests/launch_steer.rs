@@ -33,15 +33,11 @@ pub(super) async fn exercise(
     actual["turnId"] = json!(format!("turn:{id}"));
     actual["initialTaskCommand"] = serde_json::to_value(
         control
-            .prepare_initial_task_command(&row, access, &intent, &release, now)
+            .prepare_initial_task_command(&row, access, &intent, &release)
             .unwrap(),
     )
     .unwrap();
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(actual)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    new_computer(control, pool, access, actual, &intent).await;
     // The launch turn is running on the computer.
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='launch-turn' WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(format!("launch:{id}")).execute(pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='applied',ever_leased=true WHERE workspace_id=$1").bind(id).execute(pool).await.unwrap();
@@ -69,6 +65,19 @@ pub(super) async fn exercise(
     };
     assert_eq!(launch.reasoning, None, "launch omitted reasoning");
     assert_eq!(launch.model, "claude-opus-5-6");
+    // While set: the policy a message is queued under, and the one its steer
+    // then meets.
+    let drift = std::cell::RefCell::new(None::<(String, String)>);
+    let seal = async |cipher: &str| {
+        sqlx::query(
+            "UPDATE zuse_rust_task_command_policies SET ciphertext=$2 WHERE workspace_id=$1",
+        )
+        .bind(id)
+        .bind(cipher)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
     let mut index = 0;
     let mut steer = |explicit: bool, selection: Option<w::RunSelection>| {
         index += 1;
@@ -109,11 +118,18 @@ pub(super) async fn exercise(
             },
         );
         let at = now + index as i64 * 10;
+        let drifted = drift.borrow().clone();
+        let seal = &seal;
         async move {
-            control
-                .task_command_submit(id, access, queue, at)
-                .await
-                .unwrap();
+            if let Some((before, _)) = &drifted {
+                seal(before).await;
+            }
+            if let Err(refused) = control.task_command_submit(id, access, queue, at).await {
+                return Err(refused.code);
+            }
+            if let Some((_, after)) = &drifted {
+                seal(after).await;
+            }
             let result = control
                 .task_command_submit(id, access, send, at + 1)
                 .await
@@ -164,18 +180,27 @@ pub(super) async fn exercise(
             "{case} must steer"
         );
     }
-    // A genuinely different model, reasoning, option or agent stays queued.
-    for (case, selection) in [
-        ("model", unchanged(&|s| s.model = "claude-sonnet-5".into())),
+    // A different model, reasoning or option this computer offers joins it
+    // too: the turn keeps what it runs with. An agent it does not have is
+    // refused when the message is queued, as for any other message.
+    const NOT_HERE: &str = "workspace_agent_switch_update_required";
+    for (case, selection, joins) in [
+        (
+            "model",
+            unchanged(&|s| s.model = "claude-sonnet-5".into()),
+            Ok(()),
+        ),
         (
             "reasoning",
             unchanged(&|s| s.reasoning = Some(ReasoningLevel::Low)),
+            Ok(()),
         ),
         (
             "option",
             unchanged(&|s| {
                 s.model_options.insert("contextWindow".into(), json!("1m"));
             }),
+            Ok(()),
         ),
         (
             "agent",
@@ -183,16 +208,20 @@ pub(super) async fn exercise(
                 s.harness = zuse_protocol::HarnessId::Codex;
                 s.model = "gpt-6.1-sol".into();
             }),
+            Err(NOT_HERE),
         ),
     ] {
+        assert_eq!(steer(false, Some(selection)).await, joins, "{case} change");
         assert_eq!(
-            steer(false, Some(selection)).await,
-            Err("cloud_task_steer_selection_changed"),
-            "{case} change must not steer"
+            control
+                .active_task_run_selection_for_test(id, access, sid)
+                .await
+                .unwrap(),
+            Some(launch.clone()),
+            "{case}"
         );
     }
-    // Row Steer deliberately uses the live model/effort/options, but cannot
-    // move a prompt between different agent harnesses.
+    // Row Steer is the same.
     for selection in [
         unchanged(&|s| s.model = "claude-sonnet-5".into()),
         unchanged(&|s| s.reasoning = Some(ReasoningLevel::Low)),
@@ -218,7 +247,7 @@ pub(super) async fn exercise(
             }))
         )
         .await,
-        Err("cloud_task_steer_harness_changed")
+        Err(NOT_HERE)
     );
     // Simulate catalog drift after admission. The launch's own sealed
     // catalog must still resolve aliases and omitted High/option defaults.
@@ -235,19 +264,16 @@ pub(super) async fn exercise(
         serde_json::from_slice(&master.open_api(&context, &cipher).unwrap()).unwrap();
     policy["catalog"]["models"] = json!([]);
     let cipher = master.seal_api(&context, &policy.to_string()).unwrap();
-    sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$2 WHERE workspace_id=$1")
-        .bind(id)
-        .bind(cipher)
-        .execute(pool)
-        .await
-        .unwrap();
+    // A message is asked for its model when it is queued: the catalog drifts
+    // while it waits.
+    drift.replace(Some((original_policy.clone(), cipher)));
     assert_eq!(
         steer(false, Some(unchanged(&|s| s.model = "opus".into()))).await,
         Ok(())
     );
 
     // A message-bearing steer may become the next live execution. Legacy
-    // presentation metadata may be unreadable; that is not a settings change.
+    // presentation metadata may be unreadable; a steer needs none of it.
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
     )
@@ -269,10 +295,7 @@ pub(super) async fn exercise(
             .unwrap(),
         None
     );
-    assert_eq!(
-        steer(false, Some(unchanged(&|_| {}))).await,
-        Err("cloud_task_active_selection_unavailable")
-    );
+    assert_eq!(steer(false, Some(unchanged(&|_| {}))).await, Ok(()));
     assert_eq!(
         steer(false, None).await,
         Ok(()),
@@ -280,10 +303,7 @@ pub(super) async fn exercise(
     );
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='steer-turn',presentation_ciphertext='unreadable legacy presentation' WHERE workspace_id=$1 AND command_id='steer-launch-steer-1'")
         .bind(id).execute(pool).await.unwrap();
-    assert_eq!(
-        steer(false, Some(unchanged(&|_| {}))).await,
-        Err("cloud_task_active_selection_unavailable")
-    );
+    assert_eq!(steer(false, Some(unchanged(&|_| {}))).await, Ok(()));
     assert_eq!(
         steer(false, None).await,
         Ok(()),
@@ -299,6 +319,7 @@ pub(super) async fn exercise(
             .unwrap(),
         None
     );
+    drift.replace(None);
     sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$2 WHERE workspace_id=$1")
         .bind(id)
         .bind(original_policy)

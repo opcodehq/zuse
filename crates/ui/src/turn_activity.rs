@@ -60,9 +60,6 @@ pub(crate) enum Line {
     /// A send sat unadopted past its grace window or was rejected by the host:
     /// the line shows the reason (when known) and its Retry affordance.
     NotDelivered { reason: Option<SharedString> },
-    /// A cloud chat's newest messages the server never took: the line is
-    /// their Retry and Remove, never a turn starting for them.
-    NotSent,
     /// A cloud chat's message its computer refused is back in the draft.
     Refused,
     /// A stage the cloud outbox, the server or the computer reports.
@@ -177,7 +174,7 @@ impl Local {
         Self {
             indicator: state.indicator_for(chat, now),
             undelivered: state.send_undelivered(chat, now),
-            undelivered_reason: state.send_rejection_reason(chat).map(str::to_owned),
+            undelivered_reason: state.send_failure_reason(chat, now),
             send_started,
             turn_started: session.and_then(|session| session.started_at),
             degraded: send_started.is_some() && state.chat_delivery_degraded(chat),

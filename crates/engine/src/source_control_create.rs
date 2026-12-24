@@ -1,6 +1,21 @@
 //! Explicit PR creation uses JSON stdin and checks the published source revision.
 use super::*;
 use serde_json::{Value, json};
+
+/// A published branch to open as a pull request.
+pub(crate) struct NewPullRequest<'a> {
+    pub(crate) head_repository: &'a str,
+    pub(crate) head_branch: &'a str,
+    pub(crate) head_sha: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) body: &'a str,
+    /// Empty for the target repository's default branch.
+    pub(crate) base: &'a str,
+    /// `None` for the head repository's parent, or itself when it isn't a fork.
+    pub(crate) base_repository: Option<&'a str>,
+    pub(crate) draft: bool,
+}
+
 impl GitHubCli {
     async fn creation_read(&self, endpoint: String) -> Result<Value, ChangeRequestError> {
         if let Some(client) = self.direct_http() {
@@ -87,15 +102,18 @@ impl GitHubCli {
 
     pub(crate) async fn create_pull_request(
         &self,
-        head_repository: &str,
-        head_branch: &str,
-        head_sha: &str,
-        title: &str,
-        body: &str,
-        base: &str,
-        base_repository: Option<&str>,
-        draft: bool,
+        request: NewPullRequest<'_>,
     ) -> Result<String, ChangeRequestError> {
+        let NewPullRequest {
+            head_repository,
+            head_branch,
+            head_sha,
+            title,
+            body,
+            base,
+            base_repository,
+            draft,
+        } = request;
         if !valid_pr_repository(head_repository)
             || base_repository.is_some_and(|r| !valid_pr_repository(r))
             || title.trim().is_empty()

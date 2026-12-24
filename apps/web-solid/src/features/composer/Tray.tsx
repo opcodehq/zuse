@@ -16,15 +16,21 @@ import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin,
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queuedRows, queueTitle, type QueuedMessage } from "./queueEdit";
 import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
 import { goalPill, queueHeader } from "./cloudSend";
-import { act, conversation, forget, resumeQueue, sendAgain } from "./messages";
-import { heldLabel, notice, responseStarted, type Notice } from "./messages/shown";
+import { act, conversation, reference, resumeQueue } from "./messages";
+import { codeWords, heldLabel, needsPerson, notice } from "./messages/contract";
 import { openCloud } from "./cloudCatalog";
 import { useUsageResume } from "./usageResume";
-import { draftKey, hasContent, lastPrompt, queueAction, restoreMessage, retry, runLive } from "./send";
+import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
 
 type Tone = "default" | "warning" | "danger" | "accent";
 
 /** One tray row: icon, medium title, muted subtitle, trailing actions, and optional details below. */
+/** What a person quotes to have a message found: its code and its reference. Wherever one is shown, it can be copied. */
+function CopyReference(props: { from: string | undefined }) {
+  const quote = () => props.from?.match(/\([^)]+\) Reference: [0-9A-Z]{8}/)?.[0];
+  return <Show when={quote()}>{found => <button type="button" class="cmp-text-action" title="Copy this message's reference" onClick={() => void navigator.clipboard?.writeText(found())}>Copy reference</button>}</Show>;
+}
+
 export function TrayPill(props: {
   tone?: Tone;
   icon?: string;
@@ -153,38 +159,45 @@ function TranscriptNotice() {
   );
 }
 
-/** A cloud message that was not sent, or ended failed or interrupted with nobody having dealt with it. */
+/** How long a message goes unanswered before the tray offers to cancel it. */
+const SLOW_SEND = 20_000;
+/** A cloud message that ended failed or interrupted with nobody having dealt with it, or one the cloud hasn't answered for. */
 function DeliveryRow() {
   const chatId = () => view.selectedChatId;
   const [busy, setBusy] = createSignal(false);
+  const [now, setNow] = createSignal(Date.now());
+  createEffect(() => !!openCloud && conversation(chatId()).sending.length > 0, sending => {
+    if (!sending) return;
+    const timer = setInterval(() => setNow(Date.now()), 5_000);
+    return () => clearInterval(timer);
+  });
   const row = () => {
     const id = chatId();
     if (!openCloud || !id || busy()) return null;
-    const item = notice(conversation(id), message => responseStarted(state.transcript?.messages ?? [], message));
+    const gone = conversation(id).unavailable;
+    if (gone) return { messageId: "", title: "This chat can't be read", subtitle: gone, retry: false, dismiss: null, verb: null };
+    const item = notice(conversation(id).records);
     // The transcript's own error says more, and a running turn has moved on.
-    return item && item.from === "server" && (runLive(id) || (item.failed && latestError())) ? null : item;
+    if (item && !(runLive(id) || (item.failed && latestError()))) return { ...item, subtitle: [item.subtitle, `(${item.code})${reference(item.messageId)}`].filter(Boolean).join(" "), dismiss: "Dismiss", verb: "dismiss" as const };
+    // About to run and held for a person: the reason, under the message, where a thinking indicator alone would say nothing.
+    const person = needsPerson(conversation(id).records);
+    if (person) return { messageId: person.messageId, title: "Waiting for you", subtitle: `${codeWords(person.heldReason ?? "")}${reference(person.messageId)}`, retry: false, dismiss: null, verb: null };
+    const slow = conversation(id).sending.find(message => now() - message.createdAt > SLOW_SEND);
+    return slow ? { messageId: slow.messageId, title: "Still sending", subtitle: `${codeWords("no-answer")}${reference(slow.messageId)}`, retry: false, dismiss: "Cancel", verb: "cancel" as const } : null;
   };
-  const run = (item: Notice, verb: "retry" | "dismiss") => {
+  const run = (messageId: string, verb: "retry" | "dismiss" | "cancel") => {
     const id = chatId()!;
     clearFailure();
-    if (item.from === "device") {
-      if (verb === "retry") return sendAgain(id, item.messageId);
-      const message = forget(id, item.messageId);
-      if (message) { restoreMessage(id, message.messageId, message.input.text); focusComposer(); }
-      return;
-    }
     setBusy(true);
-    act(id, item.messageId, { verb }).then(text => {
-      // Answered or running, it is in the chat already.
-      if (text !== null && item.retry) { restoreMessage(id, item.messageId, text); focusComposer(); }
-    }).catch((error: Error) => fail(id, error.message)).finally(() => setBusy(false));
+    act(id, messageId, { verb }).then(() => { if (verb === "cancel") focusComposer(); }, (error: Error) => fail(id, error.message)).finally(() => setBusy(false));
   };
   return (
     <Show when={row()}>
       {item => (
         <TrayPill role="alert" tone="warning" icon="alert-circle" title={item().title} subtitle={item().subtitle}>
-          <Show when={item().retry}><button type="button" class="cmp-text-action" onClick={() => run(item(), "retry")}>Retry</button></Show>
-          <button type="button" class="cmp-text-action" onClick={() => run(item(), "dismiss")}>{item().dismiss}</button>
+          <CopyReference from={item().subtitle} />
+          <Show when={item().retry}><button type="button" class="cmp-text-action" onClick={() => run(item().messageId, "retry")}>Retry</button></Show>
+          <Show when={item().verb}>{verb => <button type="button" class="cmp-text-action" onClick={() => run(item().messageId, verb())}>{item().dismiss}</button>}</Show>
         </TrayPill>
       )}
     </Show>
@@ -211,6 +224,7 @@ export function SendFailure() {
             subtitle={offline() ? undefined : f().message}
             details={offline() ? undefined : f().message}
           >
+            <CopyReference from={f().message} />
             <CopyDismiss copy={f().message} onDismiss={clearFailure} />
           </TrayPill>
         );
@@ -490,12 +504,15 @@ function QueuePanel() {
       </button>
     </>
   );
+  /** Why the queue waits for a person, with the first message's reference. */
+  const held = () => (label => (label ? `${label}${reference(rows()[0]?.messageId)}` : undefined))(heldLabel(rows()[0]?.heldReason));
   return (
     <Show when={rows().length}>
       <div class="cmp-queue" role="region" aria-label="Queued messages">
         <div class="cmp-queue-head">
-          <span>{heldLabel(rows()[0]?.heldReason) ?? queueHeader({ degraded: (!openCloud && state.connection.kind !== "connected") || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
-          <Show when={openCloud && (queueHold(chatId()!).paused || rows()[0]?.heldReason === "paused-by-person")}>
+          <span>{held() ?? queueHeader({ degraded: (!openCloud && state.connection.kind !== "connected") || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
+          <CopyReference from={held()} />
+          <Show when={openCloud && (queueHold(chatId()!).paused || conversation(chatId()).paused || rows()[0]?.heldReason === "paused-by-person")}>
             <button type="button" class="cmp-text-action" disabled={resuming()} onClick={() => void resume()}>Resume</button>
           </Show>
         </div>
@@ -558,7 +575,7 @@ function QueuePanel() {
                   <span class="cmp-queue-actions">
                     <Switch>
                       <Match when={editing()}>
-                        <button type="button" class="cmp-queue-action" data-icon="true" aria-label="Save to queue" title="Save to queue" disabled={queueEdit()?.finishing || !queueEdit()?.lease} onClick={() => commitQueueEdit()}>
+                        <button type="button" class="cmp-queue-action" data-icon="true" aria-label="Save to queue" title="Save to queue" disabled={queueEdit()?.finishing || !queueEdit()?.attachments} onClick={() => commitQueueEdit()}>
                           <Icon name="queue-check" size={13} />
                         </button>
                         <button type="button" class="cmp-queue-action" data-icon="true" aria-label="Cancel" title="Cancel" disabled={queueEdit()?.finishing} onClick={() => cancelQueueEdit()}>
@@ -580,7 +597,7 @@ function QueuePanel() {
                           data-primary="true"
                           aria-label={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
                           title={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
-                          disabled={!primary() || (!conversation(chatId()).recordsKept && state.connection.kind !== "connected")}
+                          disabled={!primary() || (!openCloud && state.connection.kind !== "connected")}
                           onClick={() => {
                             const p = primary();
                             if (p) void queueAction(p === "sendNow" ? "sendNow" : "steer", chatId()!, row.id);

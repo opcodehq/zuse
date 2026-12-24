@@ -1,8 +1,10 @@
 //! The only SQL that writes a message's state. Each function is one
 //! transition; callers pass what they learned and hold the workspace lock.
+use super::trace::Event;
 use super::*;
 use zuse_protocol::cloud_commands::{AcknowledgmentState, RuntimeAcknowledgment};
 use zuse_protocol::failure_class::FailureClass;
+use zuse_protocol::messages::held::MOVING;
 
 /// Attempts that have not ended.
 const OPEN: &str = "('queued','starting','running','waiting-input')";
@@ -22,37 +24,53 @@ pub(in crate::runtime) struct Row<'a> {
 }
 
 /// A message that waits, last in its conversation's queue, and its revision.
-/// One a person removed and queues again takes over its own row, as its next
-/// attempt when it had been sent before. `None` when it already waits or was
-/// sent, or its queue id is another message's.
+/// One that left with its conversation and came back takes over its own row.
+/// `None` when it already waits, was sent or was cancelled, or its queue id is
+/// another message's.
 pub(in crate::runtime) async fn waiting_tx(
     conn: &mut sqlx::PgConnection,
     row: &Row<'_>,
 ) -> Result<Option<i64>, ApiError> {
     const LAST: &str = "(SELECT COALESCE(MAX(position),0)+1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2)";
-    let again: Option<i64> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_queue q SET state='queued',claimed_command_id=NULL,queue_id=$3,actor_id=$5,actor=$6,revision=revision+1,position={LAST},hold_for_turn_end=$7,ciphertext=$8,origin=$9,retry_cause=NULL,held_reason=NULL,wake_owed=false,wake_spent=false,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,created_at=$10,updated_at=$10 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$4 AND state='deleted' AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue other WHERE other.workspace_id=$1 AND other.session_id=$2 AND other.queue_id=$3 AND other.message_id<>$4) RETURNING revision::bigint"))
+    let again: Option<i64> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_queue q SET state='queued',claimed_command_id=NULL,queue_id=$3,actor_id=$5,actor=$6,revision=revision+1,position={LAST},hold_for_turn_end=$7,ciphertext=$8,origin=$9,retry_cause=NULL,held_reason=NULL,wake_attempts=0,wake_next_at=NULL,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,created_at=$10,updated_at=$10 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$4 AND state='deleted' AND cancelled_at IS NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue other WHERE other.workspace_id=$1 AND other.session_id=$2 AND other.queue_id=$3 AND other.message_id<>$4) RETURNING revision::bigint"))
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
         .bind(row.hold_for_turn_end).bind(&row.ciphertext).bind(row.origin).bind(row.now).fetch_optional(&mut *conn).await?;
+    let of = trace::Of::Message {
+        session: row.session,
+        message: row.message_id,
+    };
     if again.is_some() {
+        trace::note_tx(conn, row.workspace, of, Event::Accepted, None, row.now).await;
         return Ok(again);
     }
     let added = sqlx::query(&format!("INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,{LAST},'queued',$7,$8,$9,$10,$10) ON CONFLICT DO NOTHING"))
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
-        .bind(row.hold_for_turn_end).bind(&row.ciphertext).bind(row.origin).bind(row.now).execute(conn).await?;
+        .bind(row.hold_for_turn_end).bind(&row.ciphertext).bind(row.origin).bind(row.now).execute(&mut *conn).await?;
+    if added.rows_affected() == 1 {
+        trace::note_tx(conn, row.workspace, of, Event::Accepted, None, row.now).await;
+    }
     Ok((added.rows_affected() == 1).then_some(1))
 }
 
-/// A message sealed as `command` the moment it was accepted. One a person
-/// removed and sends again takes over its own row, so the conversation never
-/// has two under one id. False when it already waits or was sent.
+/// A message sealed as `command` the moment it was accepted. One that left
+/// with its conversation and came back takes over its own row, so the
+/// conversation never has two under one id. False when it already waits, was
+/// sent or was cancelled.
 pub(in crate::runtime) async fn sent_at_once_tx(
     conn: &mut sqlx::PgConnection,
     row: &Row<'_>,
     command: &str,
 ) -> Result<bool, ApiError> {
-    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue AS q(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10) ON CONFLICT(workspace_id,session_id,message_id) DO UPDATE SET state='claimed',claimed_command_id=EXCLUDED.claimed_command_id,queue_id=EXCLUDED.queue_id,ciphertext=EXCLUDED.ciphertext,actor_id=EXCLUDED.actor_id,actor=EXCLUDED.actor,origin=EXCLUDED.origin,revision=q.revision+1,retry_cause=NULL,held_reason=NULL,wake_owed=false,wake_spent=false,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=EXCLUDED.updated_at WHERE q.state='deleted'")
+    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue AS q(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10) ON CONFLICT(workspace_id,session_id,message_id) DO UPDATE SET state='claimed',claimed_command_id=EXCLUDED.claimed_command_id,queue_id=EXCLUDED.queue_id,ciphertext=EXCLUDED.ciphertext,actor_id=EXCLUDED.actor_id,actor=EXCLUDED.actor,origin=EXCLUDED.origin,revision=q.revision+1,retry_cause=NULL,held_reason=NULL,wake_attempts=0,wake_next_at=NULL,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=EXCLUDED.updated_at WHERE q.state='deleted' AND q.cancelled_at IS NULL")
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
-        .bind(command).bind(&row.ciphertext).bind(row.origin).bind(row.now).execute(conn).await?;
+        .bind(command).bind(&row.ciphertext).bind(row.origin).bind(row.now).execute(&mut *conn).await?;
+    if added.rows_affected() == 1 {
+        let of = trace::Of::Message {
+            session: row.session,
+            message: row.message_id,
+        };
+        trace::note_tx(conn, row.workspace, of, Event::Accepted, None, row.now).await;
+    }
     Ok(added.rows_affected() == 1)
 }
 
@@ -66,7 +84,14 @@ pub(in crate::runtime) async fn sent_tx(
     now: i64,
 ) -> Result<bool, ApiError> {
     let sent = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='claimed',claimed_command_id=$4,held_reason=NULL,updated_at=$5 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'")
-        .bind(workspace).bind(session).bind(queue_id).bind(command).bind(now).execute(conn).await?;
+        .bind(workspace).bind(session).bind(queue_id).bind(command).bind(now).execute(&mut *conn).await?;
+    if sent.rows_affected() == 1 {
+        let of = trace::Of::Queued {
+            session,
+            queue: queue_id,
+        };
+        trace::note_tx(conn, workspace, of, Event::Released, None, now).await;
+    }
     Ok(sent.rows_affected() == 1)
 }
 
@@ -79,60 +104,59 @@ pub(in crate::runtime) async fn hold_first_tx(
     code: Option<&str>,
     now: i64,
 ) -> Result<(), ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET held_reason=$3,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=(SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1) AND held_reason IS DISTINCT FROM $3")
-        .bind(workspace).bind(session).bind(code).bind(now).execute(conn).await?;
+    let changed: Option<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_queue SET held_reason=$3,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=(SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1) AND held_reason IS DISTINCT FROM $3 RETURNING message_id")
+        .bind(workspace).bind(session).bind(code).bind(now).fetch_optional(&mut *conn).await?;
+    if let Some(message) = &changed {
+        let of = trace::Of::Message { session, message };
+        trace::hold_tx(conn, workspace, of, code, now).await;
+    }
     Ok(())
 }
 
-/// The computer could not wake for this waiting message: the drain asks again.
-pub(in crate::runtime) async fn wake_owed_tx(
+/// Why a message sealed for its computer waits for that computer to start, or
+/// `None` once it starts. Written only when it changed.
+pub(in crate::runtime) async fn hold_sealed_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+    message: &str,
+    code: Option<&str>,
+    now: i64,
+) -> Result<(), ApiError> {
+    let changed = sqlx::query("UPDATE zuse_rust_task_command_queue SET held_reason=$4,updated_at=$5 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='claimed' AND held_reason IS DISTINCT FROM $4")
+        .bind(workspace).bind(session).bind(message).bind(code).bind(now).execute(&mut *conn).await?;
+    if changed.rows_affected() == 1 {
+        let of = trace::Of::Message { session, message };
+        trace::hold_tx(conn, workspace, of, code, now).await;
+    }
+    Ok(())
+}
+
+/// A wake of their computer was started, or could not start, for these
+/// messages (`sessions[i]`, `messages[i]`): each has used one of its wakes.
+/// The next is not asked for before `soon` after the first, `later` after any
+/// other.
+pub(in crate::runtime) async fn wake_tried_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    sessions: &[String],
+    messages: &[String],
+    soon: i64,
+    later: i64,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_task_command_queue q SET wake_attempts=q.wake_attempts+1,wake_next_at=CASE WHEN q.wake_attempts=0 THEN $4 ELSE $5 END FROM unnest($2::text[],$3::text[]) AS tried(session_id,message_id) WHERE q.workspace_id=$1 AND q.session_id=tried.session_id AND q.message_id=tried.message_id")
+        .bind(workspace).bind(sessions).bind(messages).bind(soon).bind(later).execute(conn).await?;
+    Ok(())
+}
+/// A person asked for the message again: it may wake its computer as a new
+/// one may.
+pub(in crate::runtime) async fn wake_anew_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
     session: &str,
     message: &str,
 ) -> Result<(), ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=true WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='queued'")
-        .bind(workspace).bind(session).bind(message).execute(conn).await?;
-    Ok(())
-}
-/// The computer sleeps with messages still waiting: each that has not had its
-/// one wake is owed it.
-pub(in crate::runtime) async fn wakes_owed_tx(
-    conn: &mut sqlx::PgConnection,
-    workspace: &str,
-) -> Result<(), ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=true WHERE workspace_id=$1 AND state='queued' AND NOT wake_spent")
-        .bind(workspace).execute(conn).await?;
-    Ok(())
-}
-/// The computer will wake, or is awake already: no message is owed a wake.
-pub(in crate::runtime) async fn wake_settled_tx(
-    conn: &mut sqlx::PgConnection,
-    workspace: &str,
-) -> Result<(), ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=false WHERE workspace_id=$1 AND wake_owed")
-        .bind(workspace).execute(conn).await?;
-    Ok(())
-}
-/// The computer was started for what waits there. One wake answers every
-/// message, and each causes only one: a computer that never gets to them
-/// stays asleep instead of starting again and again.
-pub(in crate::runtime) async fn woken_tx(
-    conn: &mut sqlx::PgConnection,
-    workspace: &str,
-) -> Result<(), ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=false,wake_spent=true WHERE workspace_id=$1 AND state='queued' AND (wake_owed OR NOT wake_spent)")
-        .bind(workspace).execute(conn).await?;
-    Ok(())
-}
-/// Its sender, an agent on another computer, may not wake this one.
-pub(in crate::runtime) async fn wakes_nobody_tx(
-    conn: &mut sqlx::PgConnection,
-    workspace: &str,
-    session: &str,
-    message: &str,
-) -> Result<(), ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_spent=true WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='queued'")
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_attempts=0,wake_next_at=NULL WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND (wake_attempts<>0 OR wake_next_at IS NOT NULL)")
         .bind(workspace).bind(session).bind(message).execute(conn).await?;
     Ok(())
 }
@@ -157,20 +181,31 @@ pub(in crate::runtime) async fn attempt_tx(
         .bind(sealed.fingerprint).bind(sealed.presentation).bind(sealed.now).execute(conn).await?;
     Ok(())
 }
-/// A new computer's first message, inside the creation batch
-/// (`admission_batch.rs`): the message row and its first attempt. Sealed
-/// parts come from `InitialPrepared`.
-pub(in crate::runtime) const LAUNCH: &str = r#"task_execution AS (
- INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at)
- SELECT w.workspace_id,a.command_id,w.initial_session_id,j->>'turnId',p#>>'{command,envelope,fingerprint}','queued',p#>>'{command,presentationCiphertext}',(j->>'now')::bigint,(j->>'now')::bigint
- FROM workspace w JOIN task_action a USING(workspace_id) CROSS JOIN task_input RETURNING workspace_id
-),
-task_message AS (
- INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at)
- SELECT w.workspace_id,w.initial_session_id,j->>'turnId',j->>'turnId',p->>'actorId',nullif(p#>'{command,actor}','null'::jsonb),1,0,'claimed',a.command_id,false,p#>>'{command,messageCiphertext}',COALESCE(p#>>'{command,origin}','launch'),(j->>'now')::bigint,(j->>'now')::bigint
- FROM workspace w JOIN task_action a USING(workspace_id) CROSS JOIN task_input RETURNING workspace_id
-)"#;
-
+/// A turn its computer started itself, as that computer first tells of it:
+/// the message, sealed as `command`, and its attempt, already with the
+/// computer (`generation`, `disk`) and not yet running. Its reports move it on
+/// from there. False, and nothing written, when the conversation has the
+/// message already: telling twice is telling once.
+pub(in crate::runtime) async fn self_started_tx(
+    conn: &mut sqlx::PgConnection,
+    row: &Row<'_>,
+    attempt: &Sealed<'_>,
+    generation: i64,
+    disk: &str,
+) -> Result<bool, ApiError> {
+    let added = sqlx::query("WITH message AS (INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) SELECT $1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10 WHERE NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$4 OR queue_id=$3)) ON CONFLICT DO NOTHING RETURNING 1) INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,runtime_generation,storage_incarnation_id,presentation_ciphertext,delivered_at,created_at,updated_at) SELECT $1,$7,$2,$4,$11,'starting',$12,$13,$14,$10,$10,$10 FROM message ON CONFLICT DO NOTHING")
+        .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
+        .bind(attempt.command).bind(&row.ciphertext).bind(row.origin).bind(row.now)
+        .bind(attempt.fingerprint).bind(generation).bind(disk).bind(&attempt.presentation).execute(&mut *conn).await?;
+    if added.rows_affected() == 1 {
+        let of = trace::Of::Message {
+            session: row.session,
+            message: row.message_id,
+        };
+        trace::note_tx(conn, row.workspace, of, Event::Accepted, None, row.now).await;
+    }
+    Ok(added.rows_affected() == 1)
+}
 /// A waiting message removed by a person.
 pub(in crate::runtime) async fn remove_tx(
     conn: &mut sqlx::PgConnection,
@@ -180,8 +215,36 @@ pub(in crate::runtime) async fn remove_tx(
     now: i64,
 ) -> Result<bool, ApiError> {
     let removed = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='deleted',cancelled_at=$4,held_reason=NULL,revision=revision+1,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'")
-        .bind(workspace).bind(session).bind(queue_id).bind(now).execute(conn).await?;
+        .bind(workspace).bind(session).bind(queue_id).bind(now).execute(&mut *conn).await?;
+    if removed.rows_affected() == 1 {
+        let of = trace::Of::Queued {
+            session,
+            queue: queue_id,
+        };
+        trace::note_tx(conn, workspace, of, Event::Cancelled, None, now).await;
+    }
     Ok(removed.rows_affected() == 1)
+}
+
+/// A cancel for an id this conversation has never seen: the id is remembered
+/// as cancelled, so the message can never run when it arrives after all. It
+/// says nothing (an empty sealed input) and no read shows it unless asked for
+/// by its id. False when the conversation has the id.
+pub(in crate::runtime) async fn tombstone_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+    message: &str,
+    actor: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,revision,position,state,hold_for_turn_end,ciphertext,cancelled_at,created_at,updated_at) VALUES($1,$2,$3,$3,$4,1,0,'deleted',false,'',$5,$5,$5) ON CONFLICT DO NOTHING")
+        .bind(workspace).bind(session).bind(message).bind(actor).bind(now).execute(&mut *conn).await?;
+    if added.rows_affected() == 1 {
+        let of = trace::Of::Message { session, message };
+        trace::note_tx(conn, workspace, of, Event::Cancelled, None, now).await;
+    }
+    Ok(added.rows_affected() == 1)
 }
 
 /// Which sealed attempts to cancel before a computer leased them.
@@ -217,6 +280,8 @@ pub(in crate::runtime) async fn cancel_tx(
         .bind(workspace).bind(value).bind(code).bind(now).fetch_all(&mut **tx).await?;
     for command in &cancelled {
         super::super::mailbox::change(tx, workspace, command, mailbox, now).await?;
+        let of = trace::Of::Command(command);
+        trace::note_tx(&mut **tx, workspace, of, Event::Cancelled, Some(code), now).await;
     }
     Ok(cancelled.len())
 }
@@ -230,8 +295,12 @@ pub(in crate::runtime) async fn unsendable_tx(
     code: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='failed',error_code=$3,notice_open=true,finished_at=$4,updated_at=$4 WHERE workspace_id=$1 AND command_id=$2 AND state='queued'")
+    let failed = sqlx::query("UPDATE zuse_rust_task_command_execution SET state='failed',error_code=$3,notice_open=true,finished_at=$4,updated_at=$4 WHERE workspace_id=$1 AND command_id=$2 AND state='queued'")
         .bind(workspace).bind(command).bind(code).bind(now).execute(&mut **tx).await?;
+    if failed.rows_affected() == 1 {
+        let of = trace::Of::Command(command);
+        trace::note_tx(&mut **tx, workspace, of, Event::Failed, Some(code), now).await;
+    }
     super::super::mailbox::change(tx, workspace, command, "state='cancelled',category='command-input-unavailable',lease_token=NULL,lease_deadline=NULL", now).await
 }
 
@@ -246,8 +315,12 @@ pub(in crate::runtime) async fn delivered_tx(
 ) -> Result<(), ApiError> {
     let (state, code) = match ack.state {
         AcknowledgmentState::Applied => {
-            sqlx::query("UPDATE zuse_rust_task_command_execution SET delivered_at=$4 WHERE workspace_id=$1 AND command_id=$2 AND fingerprint=$3 AND message_id IS NOT NULL AND delivered_at IS NULL")
-                .bind(workspace).bind(&ack.command_id).bind(&ack.fingerprint).bind(now).execute(conn).await?;
+            let delivered = sqlx::query("UPDATE zuse_rust_task_command_execution SET delivered_at=$4 WHERE workspace_id=$1 AND command_id=$2 AND fingerprint=$3 AND message_id IS NOT NULL AND delivered_at IS NULL")
+                .bind(workspace).bind(&ack.command_id).bind(&ack.fingerprint).bind(now).execute(&mut *conn).await?;
+            if delivered.rows_affected() == 1 {
+                let of = trace::Of::Command(&ack.command_id);
+                trace::note_tx(conn, workspace, of, Event::Delivered, None, now).await;
+            }
             return Ok(());
         }
         AcknowledgmentState::Rejected => (
@@ -267,8 +340,17 @@ pub(in crate::runtime) async fn delivered_tx(
             },
         ),
     };
-    sqlx::query(&format!("UPDATE zuse_rust_task_command_execution SET state=$3,error_code=$4,unknown_reviewed=($3='outcome-unknown'),notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')),finished_at=$5,updated_at=$5 WHERE workspace_id=$1 AND command_id=$2 AND fingerprint=$6 AND state IN {OPEN}"))
-        .bind(workspace).bind(&ack.command_id).bind(state).bind(code).bind(now).bind(&ack.fingerprint).execute(conn).await?;
+    let ended = sqlx::query(&format!("UPDATE zuse_rust_task_command_execution SET state=$3,error_code=$4,unknown_reviewed=($3='outcome-unknown'),notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')),finished_at=$5,updated_at=$5 WHERE workspace_id=$1 AND command_id=$2 AND fingerprint=$6 AND state IN {OPEN}"))
+        .bind(workspace).bind(&ack.command_id).bind(state).bind(code).bind(now).bind(&ack.fingerprint).execute(&mut *conn).await?;
+    if ended.rows_affected() == 1 {
+        let event = match state {
+            "failed" => Event::Failed,
+            "cancelled" => Event::Cancelled,
+            _ => Event::Interrupted,
+        };
+        let of = trace::Of::Command(&ack.command_id);
+        trace::note_tx(conn, workspace, of, event, Some(code), now).await;
+    }
     Ok(())
 }
 /// A guest refusal reason the app may see: a short code, never free text.
@@ -290,8 +372,14 @@ pub(in crate::runtime) struct Reported<'a> {
     pub code: Option<&'a str>,
     /// Repeats that it waits for an answer: no activity.
     pub unchanged: bool,
+    /// Whether the attempt has done anything yet; `None` from a computer
+    /// that does not say.
+    pub acted: Option<bool>,
 }
-/// Returns the stored word for the state.
+/// Returns the stored word for the state. `acted` only ever goes from "not
+/// yet" to "yes" or "unknown" (NULL, read as yes): what an attempt did is
+/// not undone by a later report, and one report that does not say leaves it
+/// unknown for good.
 pub(in crate::runtime) async fn report_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
@@ -299,6 +387,7 @@ pub(in crate::runtime) async fn report_tx(
     now: i64,
 ) -> Result<&'static str, ApiError> {
     use wire::ExecutionState::*;
+    trace::reported_tx(conn, workspace, &report, now).await;
     let state = match report.state {
         Queued => "queued",
         Starting => "starting",
@@ -309,15 +398,20 @@ pub(in crate::runtime) async fn report_tx(
         Failed => "failed",
         OutcomeUnknown => "outcome-unknown",
     };
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END,started_at=CASE WHEN $3 IN ('running','waiting-input') THEN COALESCE(started_at,$8) ELSE started_at END,finished_at=CASE WHEN $10 THEN $8 END,unknown_reviewed=unknown_reviewed OR $3='outcome-unknown',notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')) WHERE workspace_id=$1 AND command_id=$2")
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END,started_at=CASE WHEN $3 IN ('running','waiting-input') THEN COALESCE(started_at,$8) ELSE started_at END,finished_at=CASE WHEN $10 THEN $8 END,unknown_reviewed=unknown_reviewed OR $3='outcome-unknown',notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')),acted=CASE WHEN acted THEN true WHEN acted IS NULL AND runtime_revision>0 THEN NULL ELSE $11 END WHERE workspace_id=$1 AND command_id=$2")
         .bind(workspace).bind(report.command).bind(state).bind(report.revision).bind(report.digest).bind(report.turn).bind(report.code)
-        .bind(now).bind(report.unchanged).bind(report.state.terminal()).execute(conn).await?;
+        .bind(now).bind(report.unchanged).bind(report.state.terminal()).bind(report.acted).execute(conn).await?;
     Ok(state)
 }
 
 /// The same computer started again on the same disk and says itself what became
-/// of each attempt: none is over yet. One it leased but never answered for is
-/// handed out again. The digest of its last report named the old generation.
+/// of each attempt it had not started, and of a turn that waits for a
+/// person's answer: those are not over yet. One it leased but never answered
+/// for is handed out again. The digest of its last report named the old
+/// generation. A turn whose start the server took (`running`) is not kept:
+/// no process carries a running turn across its own restart, and one that
+/// had not launched yet must not launch now, so it stays the old start's and
+/// ends with it ([`lost_tx`], `Lost::Replaced`), offered to the person again.
 pub(in crate::runtime) async fn restarted_tx(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
@@ -325,12 +419,19 @@ pub(in crate::runtime) async fn restarted_tx(
     disk: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    let kept: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND state IN {OPEN} RETURNING command_id"))
+    let kept: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND state IN ('queued','starting','waiting-input') RETURNING command_id")
         .bind(workspace).bind(generation).bind(disk).bind(now).fetch_all(&mut **tx).await?;
     let unanswered: Vec<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=ANY($2) AND state IN ('leased','lease-expired-awaiting-fence') AND runtime_generation<$3")
         .bind(workspace).bind(&kept).bind(generation).fetch_all(&mut **tx).await?;
     for command in &unanswered {
         super::super::mailbox::change(tx, workspace, command, "state='waiting-for-runtime',category='runtime-generation-fenced',lease_token=NULL,lease_deadline=NULL", now).await?;
+        let of = trace::Of::Command(command);
+        trace::note_tx(&mut **tx, workspace, of, Event::Redelivered, None, now).await;
+    }
+    // The ones it answered for are still its own.
+    for command in kept.iter().filter(|kept| !unanswered.contains(kept)) {
+        let (of, event) = (trace::Of::Command(command), Event::RuntimeRestarted);
+        trace::note_tx(&mut **tx, workspace, of, event, None, now).await;
     }
     Ok(())
 }
@@ -341,6 +442,10 @@ pub(in crate::runtime) enum Lost<'a> {
     Replaced { generation: i64, disk: &'a str },
     /// The computer's process is gone.
     ProcessGone,
+    /// The computer was put to sleep by force and sleeps now: no turn works
+    /// on it, and what it took and had not begun it does not have any more.
+    /// A turn that waits for a person's answer sleeps with it.
+    ForcedAsleep,
     /// A live turn stopped showing any progress.
     Stalled { command: &'a str },
 }
@@ -356,20 +461,38 @@ pub(in crate::runtime) async fn lost_tx(
 ) -> Result<Vec<(String, String)>, ApiError> {
     const INTERRUPTED: &str = "UPDATE zuse_rust_task_command_execution SET state='outcome-unknown',error_code=$3,unknown_reviewed=true,notice_open=true,finished_at=$2,updated_at=$2 WHERE workspace_id=$1 AND";
     const RETURNING: &str = "RETURNING command_id,session_id";
-    Ok(match cause {
+    let (event, code) = match cause {
+        Lost::Replaced { .. } => (Event::Interrupted, "runtime-execution-replaced"),
+        Lost::ProcessGone | Lost::ForcedAsleep => (Event::Interrupted, "runtime-process-lost"),
+        Lost::Stalled { .. } => (Event::Failed, FailureClass::Stalled.as_str()),
+    };
+    let lost: Vec<(String, String)> = match cause {
         Lost::Replaced { generation, disk } => {
             sqlx::query_as(&format!("{INTERRUPTED} runtime_generation IS NOT NULL AND (runtime_generation<>$4 OR storage_incarnation_id<>$5) AND state IN {OPEN} {RETURNING}"))
-                .bind(workspace).bind(now).bind("runtime-execution-replaced").bind(generation).bind(disk).fetch_all(conn).await?
+                .bind(workspace).bind(now).bind("runtime-execution-replaced").bind(generation).bind(disk).fetch_all(&mut *conn).await?
         }
         Lost::ProcessGone => {
             sqlx::query_as(&format!("{INTERRUPTED} state IN ('starting','running','waiting-input') {RETURNING}"))
-                .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(conn).await?
+                .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
+        }
+        // A message the computer took and had not begun is over with it too,
+        // whether or not it ever answered for it (the end of a lease ends
+        // nothing by itself): nothing else takes it back from a computer
+        // that sleeps.
+        Lost::ForcedAsleep => {
+            sqlx::query_as(&format!("{INTERRUPTED} (state IN ('starting','running') OR (state='queued' AND runtime_generation IS NOT NULL)) {RETURNING}"))
+                .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
         }
         Lost::Stalled { command } => {
             sqlx::query_as(&format!("UPDATE zuse_rust_task_command_execution SET state='failed',error_code=$4,notice_open=(message_id IS NOT NULL),finished_at=$2,updated_at=$2 WHERE workspace_id=$1 AND command_id=$3 AND state IN ('starting','running') {RETURNING}"))
-                .bind(workspace).bind(now).bind(command).bind(FailureClass::Stalled.as_str()).fetch_all(conn).await?
+                .bind(workspace).bind(now).bind(command).bind(FailureClass::Stalled.as_str()).fetch_all(&mut *conn).await?
         }
-    })
+    };
+    for (command, _) in &lost {
+        let of = trace::Of::Command(command);
+        trace::note_tx(conn, workspace, of, event, Some(code), now).await;
+    }
+    Ok(lost)
 }
 
 /// Someone dismissed a failed or interrupted message. Repeating it, or
@@ -382,16 +505,22 @@ pub(in crate::runtime) async fn dismiss_tx(
     command: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=(unknown_reviewed OR state<>'failed'),notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state IN ('failed','outcome-unknown') AND (notice_open OR (state='outcome-unknown' AND NOT unknown_reviewed))")
+    let dismissed = sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=(unknown_reviewed OR state<>'failed'),notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state IN ('failed','outcome-unknown') AND (notice_open OR (state='outcome-unknown' AND NOT unknown_reviewed))")
         .bind(workspace).bind(session).bind(command).bind(now).execute(&mut *conn).await?;
+    if dismissed.rows_affected() == 1 {
+        let of = trace::Of::Command(command);
+        trace::note_tx(conn, workspace, of, Event::Dismissed, None, now).await;
+    }
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3)")
         .bind(workspace).bind(session).bind(command).fetch_one(conn).await?)
 }
 
 /// Try a failed or interrupted message again: it waits once more, under the
-/// same id, as the next attempt. The ended attempt keeps its own row (its
-/// text is sealed with its command, and it carries the running time) and lets
-/// go of the message id. False when the message has not failed.
+/// same id, as the next attempt. It was sent before everything that has not
+/// been sent yet, so it goes ahead of that (I5), behind only the messages
+/// sent before it that wait to run again themselves. The ended attempt keeps its
+/// own row (its text is sealed with its command, and it carries the running
+/// time) and lets go of the message id. False when the message has not failed.
 pub(in crate::runtime) async fn retry_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
@@ -404,9 +533,17 @@ pub(in crate::runtime) async fn retry_tx(
     let Some((command, cause)) = ended else {
         return Ok(false);
     };
-    let again = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='queued',claimed_command_id=NULL,attempt=attempt+1,retry_cause=$5,wake_spent=false,revision=revision+1,held_reason=NULL,updated_at=$6 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND claimed_command_id=$4")
-        .bind(workspace).bind(session).bind(message).bind(command).bind(cause.unwrap_or_else(|| "unknown".into())).bind(now).execute(conn).await?;
-    Ok(again.rows_affected() == 1)
+    let cause = cause.unwrap_or_else(|| "unknown".into());
+    let again = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='queued',claimed_command_id=NULL,attempt=attempt+1,retry_cause=$5,wake_attempts=0,wake_next_at=NULL,revision=revision+1,held_reason=NULL,updated_at=$6 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND claimed_command_id=$4")
+        .bind(workspace).bind(session).bind(message).bind(command).bind(&cause).bind(now).execute(&mut *conn).await?;
+    if again.rows_affected() != 1 {
+        return Ok(false);
+    }
+    sqlx::query("WITH place AS (SELECT COALESCE(MAX(o.position)+1,0) AS at FROM zuse_rust_task_command_queue me LEFT JOIN zuse_rust_task_command_queue o ON o.workspace_id=me.workspace_id AND o.session_id=me.session_id AND o.state='queued' AND o.message_id<>me.message_id AND o.retry_cause IS NOT NULL AND o.created_at<=me.created_at WHERE me.workspace_id=$1 AND me.session_id=$2 AND me.message_id=$3) UPDATE zuse_rust_task_command_queue q SET position=CASE WHEN q.message_id=$3 THEN place.at ELSE q.position+1 END FROM place WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state='queued' AND (q.message_id=$3 OR q.position>=place.at)")
+        .bind(workspace).bind(session).bind(message).execute(&mut *conn).await?;
+    let of = trace::Of::Message { session, message };
+    trace::note_tx(conn, workspace, of, Event::Retried, Some(&cause), now).await;
+    Ok(true)
 }
 
 /// A conversation moving to another computer takes its waiting messages along.
@@ -417,8 +554,12 @@ pub(in crate::runtime) async fn carry_tx(
     handoff: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET state='carried',carried_handoff_id=$3,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND state='queued'")
-        .bind(workspace).bind(session).bind(handoff).bind(now).execute(conn).await?;
+    let carried: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_queue SET state='carried',carried_handoff_id=$3,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND state='queued' RETURNING message_id")
+        .bind(workspace).bind(session).bind(handoff).bind(now).fetch_all(&mut *conn).await?;
+    for message in &carried {
+        let of = trace::Of::Message { session, message };
+        trace::note_tx(conn, workspace, of, Event::Held, Some(MOVING), now).await;
+    }
     Ok(())
 }
 /// The move failed: they wait here again, at their old positions.
@@ -429,8 +570,13 @@ pub(in crate::runtime) async fn carried_back_tx(
     handoff: &str,
     now: i64,
 ) -> Result<u64, ApiError> {
-    Ok(sqlx::query("UPDATE zuse_rust_task_command_queue SET state='queued',carried_handoff_id=NULL,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND carried_handoff_id=$3 AND state='carried'")
-        .bind(workspace).bind(session).bind(handoff).bind(now).execute(conn).await?.rows_affected())
+    let back: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_queue SET state='queued',carried_handoff_id=NULL,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND carried_handoff_id=$3 AND state='carried' RETURNING message_id")
+        .bind(workspace).bind(session).bind(handoff).bind(now).fetch_all(&mut *conn).await?;
+    for message in &back {
+        let of = trace::Of::Message { session, message };
+        trace::note_tx(conn, workspace, of, Event::Released, None, now).await;
+    }
+    Ok(back.len() as u64)
 }
 /// The move finished: the destination has them now.
 pub(in crate::runtime) async fn carried_away_tx(

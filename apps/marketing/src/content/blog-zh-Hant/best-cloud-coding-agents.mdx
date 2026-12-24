@@ -1,0 +1,192 @@
+---
+title: "2026 年最佳雲端程式設計代理"
+seoTitle: "2026 年最佳雲端程式設計代理：11 款比較"
+description: "Codex、Claude Code、Cursor、Copilot、Devin：從價格、使用自己的訂閱、Git 託管平台支援和自託管等方面比較 11 款雲端程式設計代理。"
+date: "2026-11-15"
+updated: "2026-12-20"
+category: "Guide"
+related: ["open-source-cloud-agents", "amp-vs-zuse", "cursor-cloud-agents-vs-zuse"]
+timeToRead: "約 13 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品與工程"
+authorAvatar: "/app-icon.png"
+---
+
+雲端程式設計代理是一種擁有自己機器的代理。它把你的儲存庫複製到一台虛擬機或容器中，安裝依賴、編輯檔案、執行命令，並在你合上筆電後交回一個分支或拉取要求。到了 2026 年，幾乎每一款正經的程式設計工具都有雲端代理。Cursor [把 Background Agents 改名為 Cloud Agents](https://cursor.com/docs/cloud-agent)，GitHub 現在在[雲端沙箱](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github)中執行 Copilot 會話，Anthropic 和 OpenAI 也都在自己的基礎設施上執行代理。
+
+沒有哪一款雲端程式設計代理適合所有人。如果你已經在為 ChatGPT 或 Claude 付費，可以從 ChatGPT 或 Claude 內建的雲端代理開始，它們從 ChatGPT Plus 和 Claude Pro 起就已包含。如果你想繼續使用自己的代理，可以比較價格、Git 託管平台支援，以及能否自託管。
+
+因此，“哪個最好”不如“哪些取捨適合我的團隊”來得有用。這些產品在四個維度上的差異，比任何演示都更重要：
+
+1. **執行誰的代理。** 有些產品只執行自家的代理框架。另一些則讓 Claude Code、Codex 和其他 CLI [並排執行](/blog/run-six-agents-side-by-side)。
+2. **誰為推理付費。** 有些透過自家方案按 token 計費。另一些允許你用 Claude 或 ChatGPT 訂閱或 API 金鑰登入。
+3. **機器在哪裡。** 廠商雲、你自己的雲、你自己的伺服器，或你的筆電。
+4. **你能否閱讀程式碼。** 開源會改變你能審計、fork 和自託管的範圍。
+
+我們是 [Zuse](/zh-Hant) 的開發者，所以請對我們那一節保持應有的懷疑。更新日期：2026 年 12 月 20 日。下文所有內容都連結到廠商自己的文件、價格頁或儲存庫。我們沒有對這些產品做過對照基準測試，因此本文不包含成功率或速度排名。價格經常變動，購買前請點開連結確認。
+
+## 簡要結論
+
+| 工具 | 執行的代理 | 開源 | 代理執行位置 | 雲端使用入門價 |
+| --- | --- | --- | --- | --- |
+| [OpenAI Codex cloud](#openai-codex-cloud) | Codex | CLI 開源（Apache-2.0），雲端不開源 | OpenAI 雲 | ChatGPT Plus 起包含 |
+| [Claude Code cloud sessions](#claude-code-cloud-sessions) | Claude Code | 否 | Anthropic 虛擬機或你的自託管環境 | Claude Pro 及以上包含 |
+| [Cursor Cloud Agents](#cursor-cloud-agents) | Cursor 的代理，精選模型 | 否 | Cursor 虛擬機，或自託管機器 | Premium 方案或更高 |
+| [GitHub Copilot in the cloud](#github-copilot-in-the-cloud) | Copilot，外加 Claude 和 Codex 代理（預覽版） | 否 | 雲端沙箱、GitHub Actions 或遠端自訂環境 | 付費 Copilot 方案 |
+| [Devin](#devin) | Devin，使用多家實驗室的模型 | 否 | Cognition 雲，Enterprise 可部署到 VPC | Pro 每月 $20 |
+| [Amp](#amp) | Amp | 否 | Amp 託管或自託管的 orb | 免費 Hobby 層級，按量付費 |
+| [Capy](#capy) | Capy，多種模型 | 否 | Capy 雲、你自己的電腦和伺服器，或你自己的雲 | Lite 每月 $20 |
+| [Replicas](#replicas) | Claude Code、Codex、Cursor、Gemini、Muse Code、OpenCode、Pi | 否 | Replicas 雲、專屬單租戶，或 Enterprise VPC | $100 試用額度，之後 Developer 每月 $50 |
+| [OpenHands Agent Canvas](#openhands-agent-canvas) | OpenHands、Claude Code、Codex、Gemini，以及任何 ACP 代理 | 是（MIT） | 你部署它的任何地方 | 自託管免費 |
+| [LemonLime](#lemonlime) | Claude Code、Codex、OpenCode，以及任何 ACP 代理 | 是（MIT） | 你的電腦、LemonLime 雲端沙箱，或自託管 | 每月 $5，另加你的 AI 方案 |
+| [Zuse](#zuse) | 本機：十二種內建整合加 Zuse 代理，以及 Gemini CLI 等 ACP 代理。雲端：Codex、Claude 或 Grok | 是（AGPL-3.0） | Zuse Cloud，或本機 | 本機免費；Cloud 首週 $1，之後每月 $20，Cloud Max 每月 $50 |
+
+[Conductor](#conductor-和-sculptor以-mac-為主的並行代理) 和 [Sculptor](#conductor-和-sculptor以-mac-為主的並行代理) 也常出現在同類搜尋中。Conductor 在其 Mac 應用程式中同時提供本機和雲端工作區，並於 2026 年 11 月加入 Meta；Sculptor 則在你自己的機器上執行代理。兩者都在文末介紹，同時介紹的還有即將停止服務的 Google Jules。
+
+還想看這十一款之外的工具？[雲端程式設計代理對比](/zh-Hant/cloud-coding-agents)收錄了數百款工具，包括代理工作區、終端代理和任務執行器，可按開源、自託管、自帶方案和平台篩選。
+
+## 廠商雲：一家公司的代理，一家公司的機器
+
+### OpenAI Codex cloud
+
+[Codex Cloud](https://learn.chatgpt.com/docs/cloud) 讓每個任務在自己的工作區中執行，你的電腦休眠時它也會繼續工作。你可以在預設環境中不帶儲存庫直接開始，也可以透過已連線的 GitHub 或 GitLab 帳號檢出儲存庫。環境可以重複使用：你釋出一個包含安裝指令碼、網路規則、金鑰和環境變數的環境，然後基於它啟動多個任務。
+
+[價格頁](https://learn.chatgpt.com/docs/pricing)才是重點。Codex 雲端對話、GitHub 程式碼審查以及 Slack 和 Linear 整合都需要 ChatGPT 方案（Plus 及以上）。使用 API 金鑰的 Codex 可以獲得 CLI、SDK 和 IDE 擴充功能，但明確不包含雲端功能。雲端任務還與本機訊息共用同一份用量額度，並且“可能比本機訊息消耗更多額度”。
+
+**優勢：** 如果你的團隊已經在為 ChatGPT 付費，試用雲端代理不需要額外花錢，而且 [Codex CLI 是開源的](https://github.com/openai/codex)，採用 Apache-2.0 授權條款。**侷限：** 雲端產品只執行 Codex，而且只在 OpenAI 的基礎設施上執行。
+
+### Claude Code cloud sessions
+
+Anthropic 把它們稱為[雲端會話](https://code.claude.com/docs/en/claude-code-on-the-web)：Claude Code 執行在由 Anthropic 管理的隔離虛擬機中，可以從 claude.ai/code、行動應用程式、桌面應用程式，或在終端中用 `claude --cloud` 啟動。它們在 Pro、Max、Ultra 和 Team 方案（以及 Enterprise 進階席位或 Chat + Claude Code 席位）上可用，計入與你其他 Claude 用量相同的使用限制，Anthropic 表示虛擬機不另外收費。組織也可以把會話轉到自託管環境中執行。
+
+有兩個細節值得注意。GitHub 憑證留在虛擬機之外，git 操作透過一個在伺服器端附加憑證的代理完成。另外，`claude --teleport` 可以把雲端會話連同其分支和對話拉回你的終端，這是一個非常實用的退路。不過，文件中寫明的限制也是真實存在的：在 Anthropic 託管環境中複製儲存庫和建立 PR 都需要 GitHub（其他託管平台只能上傳一個無法推送回去的本機 bundle），雲端會話與你其他所有 Claude 用量共用速率限制，而且環境過期後，正在執行的 shell 命令和子代理會丟失。
+
+**適合你的情況：** Claude Code 就是你用的代理，而且你不想額外搭建任何基礎設施。它不會執行 Codex 或其他任何代理。
+
+### Cursor Cloud Agents
+
+[Cursor Cloud Agents](https://cursor.com/docs/cloud-agent) 是本列表中最完整的託管環境產品之一。每個代理都有一台隔離的虛擬機，包含複製的儲存庫、依賴、金鑰和網路存取，可以透過代理引導設定、儲存的快照，或 `.cursor/environment.json` 中的 Dockerfile 來配置。它們支援多儲存庫環境、MCP 伺服器、儲存庫 hooks、出站域名限制、用於私有網路的 Tailscale，以及遠端桌面控制，讓你可以親自點選檢視改動。代理會以截圖、影片和日誌的形式返回產物。
+
+你可以從桌面應用程式、網頁、iOS、Slack、Linear、GitHub 或 Bitbucket 評論以及 API 啟動它們。原始碼託管平台的選擇很廣：GitHub（包括 Enterprise Server）、GitLab（包括自託管）、Bitbucket Cloud 和 Azure DevOps。
+
+取捨在於：Cloud Agents 在 Cursor 自家的代理中使用“精選的一組模型”，按所選模型的費率計入你的 Cursor 方案，而且[只有 Premium 及以上、Teams、Enterprise 或舊版付費方案](https://cursor.com/docs/cloud-agent#troubleshooting)包含它們；Free 和 Plus 不包含。如果你想用自己的訂閱執行 Claude Code 或 Codex 本身，這不是那類產品。
+
+### GitHub Copilot in the cloud
+
+GitHub 正處於過渡期。[目前文件](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github)同時描述了較舊的 Copilot cloud agent 和新的“Copilot in the cloud”體驗，後者從 2026 年 10 月 28 日起面向付費 Copilot 方案開放。它提供三種環境：雲端沙箱、基於 GitHub Actions 的環境，或遠端連線到自訂環境。雲端沙箱會話可以跨客戶端（網頁、行動版、Copilot 應用程式、IDE 和 CLI）恢復，也可以在一個組織內跨多個儲存庫。基於 Actions 的會話支援自託管 runner 和自定義設定，但僅限一個儲存庫，並且有 59 分鐘的硬性執行時限。
+
+Copilot 也不再只有 Copilot。[第三方程式設計代理](https://docs.github.com/en/copilot/concepts/agent-capabilities/about-agents/about-third-party-coding-agents)，即 Anthropic Claude（基於 Claude Agent SDK）和 OpenAI Codex（基於 Codex SDK），可以被指派 issue 或從 Agents 分頁啟動，兩者都可以用你現有的 Copilot 訂閱驅動。它們目前處於公開預覽階段，在所有付費 Copilot 方案上可用，但必須先在設定中或透過策略啟用。
+
+它還覆蓋 PR 周邊的工作：Copilot 程式碼審查，以及 Agent Merge——它會盯著一個拉取要求，處理失敗的 Actions 工作流或合併衝突。
+
+**顯而易見的適用對象**是生活在 GitHub issue 和 Actions 裡的團隊。顯而易見的限制來自 GitHub 自己的文件：“Copilot only works with repositories hosted on GitHub”（Copilot 只能處理託管在 GitHub 上的儲存庫），而且每個任務只在一個分支上工作，只打開一個拉取要求。
+
+### Devin
+
+[Devin](https://docs.devin.ai/get-started/devin-intro) 是讓“AI 軟體工程師”這一說法流行起來的產品。它的工作區有 shell、一個你可以接管的內嵌 IDE 和一個瀏覽器，並且設計成可以從 Slack 或 Teams 中 @ 它、給它分配 Linear 或 Jira 工單，或透過 API 驅動。Devin for Terminal 可以用 `/handoff` 把較長的任務交給雲端 Devin，Cognition 在 2026 年 6 月[把 Windsurf 改名為 Devin Desktop](https://devin.ai/blog/windsurf-is-now-devin-desktop)。
+
+[價格頁](https://devin.ai/pricing)的結構已經變了：Devin Cloud 現在包含在每月 $20 的 Pro 方案中，另有 $200 的 Max 層級，以及每月 $80 固定價格、最多 100 名成員共享額度的 Teams 方案。Pro 包含來自 OpenAI、Anthropic、Google 和 SpaceXAI 的前沿模型，額外用量按 API 價格計費，Pro、Max 和 Teams 都可以使用你的 ChatGPT 方案。整合覆蓋 Slack、Teams、Linear、Jira、GitHub、GitLab 和 Bitbucket，Enterprise 提供部署到你自己 VPC 的選項。
+
+對於想要一個託管的、以工單驅動的代理並需要大量整合的團隊，Devin 最為合適。它是一個執行 Cognition 代理的閉源產品，所以你採用的是他們的代理框架和他們的工作流，而不是在你已經在用的工具周圍加一個工作區。
+
+## 有自家代理和自家機器的平台
+
+### Amp
+
+[Amp](https://ampcode.com/docs) 在“orb”中執行代理：每個執行緒一台雲端機器，已經為你配置好程式碼、工具和外掛。你可以從手機啟動一個 orb，再在終端裡繼續跟進。它會在多個前沿模型之間路由，其價格頁允許你自帶 ChatGPT、Claude 等訂閱或自己的金鑰。
+
+Amp 的[價格](https://ampcode.com/pricing)對自帶訂閱的使用者異常友好：使用自己的訂閱或金鑰時不收 Amp token 費用；免費的 Hobby 層級提供按量付費的託管 orb；每月 $20 的 Individual 層級包含 orb 分鐘數和 Amp 額度；Hobby、Individual 和 Teams 都可以免費使用不限量的自託管 orb。orb 空閒暫停時，orb 分鐘數停止計費。
+
+但 Amp 不是開源的。Amp 於 2025 年 12 月從 Sourcegraph 分拆為 [Amp Frontier Corporation](https://ampcode.com/news/amp-frontier-corporation)，其 CLI（現在以 `@ampcode/cli` 釋出）以預編譯二進位形式發佈，採用專有的 [Amp License Terms](https://ampcode.com/terms)，軟體包標記為“all rights reserved”。它也刻意保持自己的主張：文件承諾“no backward compatibility, no legacy features”（不保證向後相容，不保留舊功能），如果你追求前沿這很好，如果你想要穩定的工作流就不那麼好了。
+
+### Capy
+
+[Capy](https://capy.ai) 面向同時執行大量代理的團隊。它的“Captains”是長期執行的編排代理，會把工作分發給許多執行緒。每個執行緒都有一台帶瀏覽器和桌面的隔離雲端機器，Capy 可以在雲端 iOS 和 Android 裝置上安裝行動版建置（Pro 及以上），還有一個自動修復迴圈來處理 CI 失敗、審查評論和合併衝突。整合包括 Slack、Linear、GitHub、Vercel、Tailscale 和 Revyl，另有 API。
+
+在模型方面，Capy 的[價格頁](https://capy.ai/pricing)允許每個方案使用你自己的 ChatGPT（Codex）、GitHub Copilot 或 SuperGrok 訂閱，或 API 金鑰和閘道（其[企業頁](https://capy.ai/enterprise)列出了 Anthropic、OpenAI、Google 和 xAI 金鑰），不加價；其他 token 按標價計費。方案是每個組織一份訂閱，不按席位收費：Lite 每月 $20（4 CPU / 16 GB 機器），Pro 每月 $100，Max 從每月 $200 到 $1,000，雲端機器只在喚醒期間計費。你也可以透過它的 Dock CLI 在自己的電腦和伺服器上執行執行緒，企業頁還列出了在你自己的雲中執行。Capy 還在首頁公佈了其代理框架的 Terminal-Bench 成績；我們沒有重現這些成績。
+
+它是一個託管的商業產品。如果你的瓶頸是在網頁和行動裝置上編排幾十個並行任務，它是比較有野心的選項之一。
+
+## 託管的多代理雲
+
+### Replicas
+
+[Replicas](https://replicas.dev) 是面向工程團隊的託管雲端程式設計代理平台。它不把你鎖定在某一家廠商的代理框架上，而是在隔離的 Linux 雲端虛擬機中執行 [Claude Code](https://docs.replicas.dev/features/coding-agents/claude-code)、[Codex](https://docs.replicas.dev/features/coding-agents/codex)、Cursor、Gemini（Antigravity CLI）、Muse Code、OpenCode 和 Pi。它不支援 Agent Client Protocol（ACP）。
+
+每個任務都有自己的[工作區](https://docs.replicas.dev/features/workspaces/overview)，包含你的 GitHub 或 GitLab 儲存庫、環境設定、[MCP 伺服器](https://docs.replicas.dev/features/mcp)和[外掛](https://docs.replicas.dev/features/plugins)。你可以從 Slack、Linear、GitHub、GitLab、Sentry、網頁儀表板、[iOS 和 Android 應用程式](https://replicas.dev/mobile)、[CLI](https://docs.replicas.dev/features/cli)或 API 啟動任務，也可以引導正在進行的回合，或把對話 fork 到另一個代理框架。長期執行的 [Managers](https://docs.replicas.dev/features/workspaces/managers) 可以跨多個工作區協調和分派任務。
+
+計費按活躍工作區分鐘數計算，不收席位費。根據[價格頁](https://replicas.dev/pricing)，新組織從 $100 免費試用額度開始，沒有時間限制；Developer 每月 $50（含 $50 用量）；Team 每月 $200 起。虛擬機規格從 small（2 vCPU / 8 GB，每分鐘 $0.004，包含在方案內）到 large（4 vCPU / 16 GB，每分鐘 $0.008），再到 ultra（8 vCPU / 32 GB，每分鐘 $0.016），超額部分按 1.5 倍計費，空閒工作區在安靜 15 分鐘後暫停，不產生費用。模型用量仍記在你自己的 Claude、ChatGPT、API、AWS Bedrock 或 Microsoft Foundry 帳號上。
+
+Replicas 是閉源的。專屬單租戶部署和在你自己的 AWS、GCP 或 Azure VPC 中的 [BYOC（自帶雲）](https://replicas.dev/enterprise/byoc)透過 Enterprise 合同提供，而不是自助安裝。
+
+## 開源雲端代理
+
+這是 Zuse 所在的類別，也是最需要仔細閱讀細則的類別。“開源”可能指客戶端、代理、控制平面，或三者全部。
+
+### OpenHands Agent Canvas
+
+OpenHands 已經從一個單一的開源代理發展為 [Agent Canvas](https://github.com/OpenHands/OpenHands)，其 README 將其描述為“the self-hosted developer control center for coding agents and automations”（面向程式設計代理和自動化的自託管開發者控制中心）。它預設執行 OpenHands 代理，也可以執行 Claude Code、Codex、Gemini、Pi、OpenCode，或任何支援 Agent Client Protocol 的代理。後端可插拔：你的筆電、Docker 容器、虛擬機、公司基礎設施，或 OpenHands Cloud。
+
+它採用 [MIT 授權條款](https://github.com/OpenHands/OpenHands/blob/main/LICENSE)，使用你自己的 LLM 金鑰[自託管免費](https://www.openhands.dev/pricing)。付費的 Teams 方案（每月 $500，最多 10 名使用者）增加了多使用者身份、RBAC、SSO 和預算管理，仍然是自託管。自動化——按計劃或由 webhook 觸發的執行，可釋出到 Slack 或拆解 GitHub issue——是一等功能。
+
+**客觀評價：** 如果你想掌控整個技術堆疊，並且願意自己維運，OpenHands 是最成熟的開源選項。README 自己的警告同樣適用：無沙箱安裝會讓代理完全存取你的檔案系統，文件建議在伺服器上執行前先閱讀安全加固指南。你就是雲服務商。
+
+### LemonLime
+
+[LemonLime](https://lemonlime.dev) 是與 Zuse 定位最接近的產品，值得直接看一看。它在你的電腦上免費執行 Claude Code、Codex、OpenCode 和 ACP 代理，或者讓每個代理在自己的雲端虛擬機中執行，使用你現有的 Claude 或 ChatGPT 方案或 API 金鑰，token 不加價。其網站稱應用程式、runner 和雲端控制平面都採用 MIT 授權條款，[儲存庫](https://github.com/hamedgitty/lemonlime)也帶有 MIT 授權條款。文件中的自託管方式是在你自己的伺服器或你自己的 Cloudflare 帳號上執行 Node 和 SQLite。
+
+首頁上的安全細節很具體：沙箱中的 GitHub token 最多存活一小時，並且只覆蓋一個儲存庫；空閒沙箱在安靜五分鐘後暫停。雲端方案每月 $5 起，含 2,500 個額度，這些額度只用於支付算力。
+
+## Zuse
+
+[Zuse](/zh-Hant) 是一個面向你已經在用的程式設計代理的開源工作區。它以雲端代理為主，但同一個應用程式也能在你自己的機器上執行代理，兩條路徑最終都通向同一個地方：一個由你審查的 diff。
+
+根據我們自己的[儲存庫](https://github.com/opcodehq/zuse)和[文件](https://docs.zuse.sh)，它能做這些事：
+
+- **你已經在用的代理。** Zuse 為 Claude Code、Codex、Cursor（透過 Cursor SDK 和 API 金鑰）、Grok、Kiro、OpenCode 和 Pi 提供[內建服務商](https://docs.zuse.sh/providers)，並透過 Agent Client Protocol 執行 Gemini CLI 等其他代理。在本機，它使用你機器上的 CLI 和登入狀態。在雲端，你在 Zuse 代理帳號下一次性連線 Claude Code、Codex、Cursor 或 Grok，同一套憑證就能在每個機器服務商上使用。
+- **隔離的雲端工作區。** 一個[雲端對話](https://docs.zuse.sh/how-to/cloud-start-chat)在自己的電腦上、一個新分支上執行，桌面應用程式關閉後仍會繼續，並可以透過 Zuse GitHub App 開啟拉取要求。[電腦由 Zuse 執行並計費](https://docs.zuse.sh/how-to/choose-cloud-provider)：每個 Cloud 方案都包含 Standard（4 vCPU / 16 GB）和 Large（8 vCPU / 32 GB）。電腦在安靜約 10 分鐘後休眠，你傳送訊息時喚醒。
+- **本機同樣隔離。** 每個本機對話都可以擁有自己的 [Git worktree](https://docs.zuse.sh/how-to/local-parallel-worktrees)，這樣並行的代理不會互相覆蓋檔案（[更多關於 worktree 的內容](/zh-Hant/blog/git-worktrees-for-every-chat)）。
+- **在工作旁邊審查。** 對話、終端、檔案檢視器、Changes diff、PR 分頁和 CI 檢查都在同一個視窗中。
+- **其他入口。** 你可以[從 Slack 啟動雲端任務](https://docs.zuse.sh/how-to/slack-start-task)，用[公開 API](https://docs.zuse.sh/api-reference)從自己的指令碼建立工作區，或用 [Zuse Serve](https://docs.zuse.sh/serve) 把一台 Mac 或 Linux 機器變成與帳號關聯的環境。 對於更大的目標，[Interns](/zh-Hant/product/interns) 會把工作拆分成多個執行緒，分給你的各個程式設計代理，只在需要你做決定時才詢問你。
+- **開源。** 正在釋出的工作區在 [opcodehq/zuse](https://github.com/opcodehq/zuse) 中以 [AGPL-3.0](https://github.com/opcodehq/zuse/blob/main/LICENSE) 釋出。
+
+費用方面，[Zuse 在 Beta 期間本機使用免費](/zh-Hant/pricing)。Cloud 首週 $1（8 vCPU 小時），之後每月 $20，含 160 vCPU 小時；或每月 $50 的 Cloud Max（400 vCPU 小時）。模型用量仍記在你自己的 Claude、ChatGPT 或其他代理帳號上。
+
+坦白說，我們落後的地方：
+
+- **Cloud Workspaces 處於公開 Beta 階段。** Cursor、Codex 和 Devin 執行託管代理的時間更長，這一點體現在功能覆蓋面上。
+- **雲端對話僅支援 GitHub。** 它們需要一個 `origin` 指向 GitHub 的儲存庫。Cursor 支援 GitLab、Bitbucket 和 Azure DevOps。
+- **雲端對話使用 Codex、Claude 或 Grok 登入**，儘管本機可以執行更多代理。託管電腦在 Cloud 方案上計費；不需要另外連線沙箱服務商帳號。
+- **自託管雲端目前還不是文件中寫明的使用者路徑。** 我們的文件介紹的是自帶服務商金鑰，而不是自己執行控制平面，[Rust 雲端重寫](https://github.com/opcodehq/zuse)也寫明線上服務商執行和切換仍在進行中。OpenHands 和 LemonLime 今天都有自託管文件。
+
+這種定位是刻意收窄的：你已經在用 Claude Code 或 Codex，你希望這些代理在隔離的雲端機器上執行，而不是換成某個廠商的替代代理，你希望看到並審查每一處改動，並且你希望拿到原始碼。
+
+## Conductor 和 Sculptor：以 Mac 為主的並行代理
+
+這些工具也常出現在同類搜尋中。兩者最初都是本機工具，Conductor 後來增加了雲端模式。
+
+[Conductor](https://www.conductor.build/docs) 在你的 Mac 上並行執行 Claude Code、Codex、Cursor 和 OpenCode，每個都在自己的工作區中，帶有分支、終端和 diff。對於本機工作區，它的 [FAQ](https://www.conductor.build/docs/faq) 說得相當直接：代理以你的使用者許可權執行，“without sandboxing”（沒有沙箱），而且應用程式目前免費。本機工作會隨 Mac 一起停止。[Conductor Cloud](https://www.conductor.build/docs/cloud) 改變了這一點：每個雲端工作區都是一個隔離的 Linux 沙箱（位於 `us-east-1` 的 Vercel Sandbox，8 vCPU / 16 GB），基於共享的組織環境建置，你合上筆電後代理會繼續執行，直到沙箱休眠。根據 [Cloud FAQ](https://www.conductor.build/docs/cloud/faq)，雲端工作區需要 Pro、Teams 或 Enterprise 方案，僅支援 GitHub 儲存庫，並把對話訊息儲存在 Conductor 的伺服器上。你仍然可以自帶訂閱或 API 金鑰，目前不額外收取算力費用，但暫時還不支援在你自己的機器上執行沙箱。
+
+關於 Conductor 的未來有一點需要注意。它在 2026 年 11 月 4 日[宣佈加入 Meta](https://www.conductor.build/announcement)，其[更新日誌](https://www.conductor.build/changelog)起初安排 Conductor Cloud 在 11 月 13 日變為只讀，並在 11 月 20 日關閉。隨後 11 月 13 日的版本表示“Conductor isn't shutting down”（Conductor 不會關閉），並移除了雲端關閉橫幅。在決定依賴它之前，請檢視更新日誌瞭解 Cloud 的目前狀態。
+
+Imbue 的 [Sculptor](https://github.com/imbue-ai/sculptor) 是一款用於並行執行代理的桌面應用程式。預設情況下，每個工作區都是位於獨立分支上的 Git worktree，完整複製和容器後端作為實驗性選項提供。它整合支援 Claude Code 和 Pi 代理框架，可以執行任何基於終端的代理，提供 Apple Silicon Mac 和 Linux 版本，自稱實驗性研究預覽版，採用 MIT 授權條款。
+
+如果你的筆電效能足夠，任務又比較短，本機工具可能就夠用了。當你希望工作在夜裡繼續進行、執行超出你機器承受能力的更多代理，或從手機或 Slack 啟動任務時，雲端代理的價值才開始顯現。
+
+## Google Jules 正在停止服務
+
+一些較早的彙整文章仍然列出 Google 的 Jules，所以在這裡說明一下：Google [在 2026 年 10 月 29 日宣佈](https://jules.google/docs/changelog/2026-10-29/)，Jules 將於 2026 年 12 月 31 日停止服務。會話可以在 11 月 11 日之前完成，之後 Jules 變為只讀。Google 引導使用者轉向 [Antigravity Remote Agents](https://antigravity.google/docs/remote-agents/)，它在隔離的、由 Google 管理的環境中執行會話，正在向個人 Google 帳號的 Google AI Pro 和 Ultra 訂閱使用者推出，不適用於 Workspace 或 Google Cloud 帳號。不要再基於 Jules 開始新的評估。
+
+## 如何選擇
+
+跳過功能清單，按順序回答這些問題：
+
+1. **你想繼續用現在的代理嗎？** 如果你對 Claude Code 或 Codex 滿意，並希望它們在雲端執行，可以看第一方選項（Claude Code 雲端會話、Codex cloud）或多代理工作區（Zuse、Replicas、LemonLime、OpenHands，以及本機執行的 Conductor）。GitHub 也可以在付費 Copilot 方案上執行 Claude 和 Codex 代理，目前為預覽版。如果你願意換一個新的代理框架，Cursor、Devin、Amp 和 Capy 都在考慮範圍內。
+2. **誰來支付 token 費用？** 允許你使用現有訂閱或 API 金鑰的產品（Zuse、Replicas、LemonLime、Amp、Capy、Conductor、OpenHands，以及使用 ChatGPT 方案的 Devin）讓推理費用留在你已有的帳單上。Cursor 和 Copilot 透過自家方案對模型用量計費。
+3. **程式碼必須在哪裡執行？** 受監管的團隊應先檢視 VPC 或自託管選項：Devin Enterprise、Replicas Enterprise BYOC、Cursor 自託管機器、Claude Code 自託管環境、Copilot 的自託管 Actions runner、Amp 自託管 orb，或完全自託管的 OpenHands 和 LemonLime。
+4. **用哪個程式碼託管平台？** Codex 和 Replicas 支援 GitHub 和 GitLab。Cursor 和 Devin 覆蓋的託管平台最多。Copilot、Conductor Cloud 和 Zuse 雲端對話僅支援 GitHub，Claude Code 雲端會話需要 GitHub 才能複製和開啟拉取要求。
+5. **你能閱讀程式碼嗎？** 如果審計編排程式碼很重要，你的候選名單是 OpenHands、LemonLime、Sculptor、Codex CLI 和 Zuse。
+
+然後在兩個候選產品上，用同一個儲存庫和同一段提示詞執行一個範圍明確、便於審查的任務。衡量設定時間、人工介入次數，以及審查花了多長時間。我們的[開源雲端代理指南](/zh-Hant/blog/open-source-cloud-agents)提供了第一個任務的檢查清單，[本機與雲端程式設計代理](/blog/choose-where-agents-run)介紹了什麼時候該把工作留在自己的機器上。如果想看正面對比，請參閱 [Amp vs Zuse](/blog/amp-vs-zuse)、[Cursor Cloud Agents vs Zuse](/blog/cursor-cloud-agents-vs-zuse)、[Zuse vs Devin](/blog/zuse-vs-devin) 和 [OpenHands vs Zuse](/blog/openhands-vs-zuse)。 如果想了解並排執行多個代理的桌面應用程式，請參閱 [Paradev vs Zuse](/blog/paradev-vs-zuse) 和 [Parallel Code vs Zuse](/blog/parallel-code-vs-zuse)；如果想找 Codex 周邊的免費選項，請參閱[免費 Codex 替代品](/blog/free-codex-alternatives)。
+
+如果 Zuse 在你的候選名單上，[下載它](/download)，[開始一個雲端對話](https://docs.zuse.sh/how-to/cloud-start-chat)，然後用 diff 來評判它。

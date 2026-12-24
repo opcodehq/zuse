@@ -1,0 +1,40 @@
+{
+  "name": "plain-send",
+  "about": "One message, nothing goes wrong.",
+  "invariants": [
+    "I1",
+    "I2",
+    "I11"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "client": {
+      "a": "record"
+    },
+    "requestsExactly": {
+      "submit": 1
+    }
+  }
+}

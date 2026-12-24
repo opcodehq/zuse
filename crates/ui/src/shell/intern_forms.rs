@@ -776,42 +776,67 @@ impl Shell {
         })
     }
 
-    /// The coordinator a new Intern is created with. On Cloud the Launch
-    /// choice decides (see `send_intern_command`), so this is only the
-    /// remembered default; on a computer the default, else Claude Code.
+    /// The model a person chose for a new cloud Intern: the default model
+    /// from Settings. The selected chat's model is no choice for an Intern.
+    fn cloud_intern_pick(cx: &App) -> Option<InternModel> {
+        crate::settings::default_model(cx).map(|preferred| InternModel {
+            harness: String::from(preferred.provider.clone()),
+            model: Some(preferred.model.clone()),
+            model_options: Some(preferred.model_options.clone()),
+        })
+    }
+
+    /// The coordinator a new Intern is created with. On Cloud the chosen
+    /// model, which the launch runs or refuses (see `send_intern_command`),
+    /// or none for the workspace's own; on a computer the default, else
+    /// Claude Code.
     fn new_intern_coordinator(&self, cloud: bool, cx: &App) -> InternModel {
-        let default = self.intern_default_model(cx);
         if cloud {
-            return default.unwrap_or(InternModel {
+            return Self::cloud_intern_pick(cx).unwrap_or(InternModel {
                 harness: String::new(),
                 model: None,
                 model_options: None,
             });
         }
-        default.unwrap_or_else(|| InternModel {
-            harness: "claude-code".into(),
-            model: None,
-            model_options: Default::default(),
-        })
+        self.intern_default_model(cx)
+            .unwrap_or_else(|| InternModel {
+                harness: "claude-code".into(),
+                model: None,
+                model_options: Default::default(),
+            })
     }
 
-    /// The model a new cloud Intern's coordinator would launch on, if this
-    /// workspace can launch one.
+    /// The model a new cloud Intern's coordinator launches on, if this
+    /// workspace can launch the chosen one.
     fn cloud_intern_launch_model(&self, cx: &App) -> Option<InternModel> {
-        let default = self.intern_default_model(cx);
         let choice = self
             .chat(cx)
             .composer()
             .read(cx)
             .pickers()
             .read(cx)
-            .cloud_intern_choice(default.as_ref())
+            .cloud_intern_choice(Self::cloud_intern_pick(cx).as_ref())
             .ok()?;
         Some(InternModel::for_launch(
             choice.agent,
             &choice.model,
             &choice.model_options,
         ))
+    }
+
+    /// Why a new cloud Intern cannot be created on the model the form shows.
+    /// Create starts nothing while this stands.
+    fn new_intern_model_refusal(&self, cx: &App) -> Option<String> {
+        let page = self.intern_ui.page.as_ref()?;
+        if !page.cloud || page.intern.is_some() {
+            return None;
+        }
+        self.chat(cx)
+            .composer()
+            .read(cx)
+            .pickers()
+            .read(cx)
+            .cloud_intern_refusal(Self::cloud_intern_pick(cx).as_ref())
     }
 
     pub(super) fn intern_thread_model(&self, intern: &Intern, cx: &App) -> InternModel {
@@ -1161,9 +1186,8 @@ impl Shell {
                 return;
             };
             let pickers = self.chat(cx).composer().read(cx).pickers().clone();
-            // The form has no model picker: the coordinator's model is only
-            // a remembered default, so the Launch choice may run it on
-            // another connected agent (or tell the member what to connect).
+            // The form shows this model: the launch runs it, or is refused
+            // with what to connect or choose. Nothing else starts instead.
             let default = match &action {
                 InternAction::Create { config } => {
                     Some(config.coordinator_model.clone()).filter(|model| !model.harness.is_empty())
@@ -2881,6 +2905,15 @@ impl Shell {
             );
         let templates =
             (!editing).then(|| self.intern_template_picker(selected_template, &theme, cx));
+        // The model Create uses, and why it can't when it can't.
+        let runs_on = (!editing).then(|| self.intern_model_label(None, cx));
+        let refusal = self.new_intern_model_refusal(cx).map(|why| {
+            div()
+                .id("intern-model-refusal")
+                .text_size(crate::typography::ui_rems(11.5))
+                .text_color(theme.danger)
+                .child(why)
+        });
         div()
             .flex()
             .flex_col()
@@ -2890,7 +2923,16 @@ impl Shell {
             .child(identity)
             .child(purpose)
             .child(div().flex().gap(px(12.0)).child(machines).child(projects))
-            .child(div().pt(px(4.0)).flex().child(options))
+            .child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(options)
+                    .children(runs_on.map(|model| hint(&theme, model))),
+            )
+            .children(refusal)
             .children(advanced.map(|rows| look::card(vec![rows.into_any_element()])))
     }
 
@@ -3476,13 +3518,12 @@ impl Shell {
     /// What a cloud Intern's coordinator would launch on, or why it can't:
     /// the same answer Create gets.
     pub(super) fn gate_intern_launch(&self, cx: &App) -> Result<String, String> {
-        let default = self.intern_default_model(cx);
         self.chat(cx)
             .composer()
             .read(cx)
             .pickers()
             .read(cx)
-            .cloud_intern_choice(default.as_ref())
+            .cloud_intern_choice(Self::cloud_intern_pick(cx).as_ref())
             .map(|choice| format!("{} · {}", String::from(choice.agent), choice.model))
     }
     /// Delete Intern `id` from its panel's Delete confirmation.
@@ -3505,5 +3546,111 @@ impl Shell {
             cx,
         );
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zuse_protocol::presentation::DefaultModelSelection;
+
+    fn chosen(provider: zuse_protocol::HarnessId, model: &str) -> Option<DefaultModelSelection> {
+        Some(DefaultModelSelection {
+            provider,
+            model: model.into(),
+            label: model.into(),
+            model_options: Default::default(),
+        })
+    }
+
+    /// The New Intern form names the model Create uses. A chosen model this
+    /// workspace cannot run stays named, with the reason under it, and
+    /// Create starts nothing: never an Intern on another model.
+    #[gpui::test]
+    fn a_new_cloud_intern_shows_its_model_and_never_starts_on_another(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            let mut settings = crate::settings::UiSettings::default();
+            settings.experimental_interns.insert("device:local".into());
+            settings.default_model = chosen(zuse_protocol::HarnessId::Codex, "gpt-6.1-sol");
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let shell = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.local_device_id = Some("local".into());
+                state
+            });
+            Shell::new(
+                state,
+                crate::state::EngineBootConfig {
+                    target: None,
+                    data_dir: dir.path().into(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        shell
+            .update(cx, |shell, _, cx| {
+                shell.open_new_intern(cx);
+                let page = shell.intern_ui.page.as_mut().expect("the New Intern page");
+                page.cloud = true;
+                page.cloud_project = Some(serde_json::json!({"projectId":"p","canCreate":true}));
+                page.inputs[0].update(cx, |input, cx| input.set_text("Release", cx));
+                // Only Codex is connected in this workspace.
+                let pickers = shell.chat(cx).composer().read(cx).pickers().clone();
+                pickers.update(cx, |pickers, _| {
+                    pickers.seed_cloud_offers_for_test(serde_json::json!([{
+                        "id":"codex:c1","agent":"codex","name":"Codex",
+                        "payer":{"kind":"connection","connectionId":"c1","owner":"personal"},
+                        "models":[
+                            {"id":"gpt-6.1-sol","label":"GPT-6.1 Sol"},
+                            {"id":"gpt-6.3-astra","label":"GPT-6.3 Astra"}
+                        ],
+                        "defaultModel":"gpt-6.3-astra"
+                    }]));
+                });
+                // The chosen model, not the workspace's own default.
+                let shown = shell.intern_model_label(None, cx);
+                assert!(shown.contains("Codex") && shown.contains("6.1"), "{shown}");
+                assert_eq!(shell.new_intern_model_refusal(cx), None);
+
+                crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |settings| {
+                    settings.default_model =
+                        chosen(zuse_protocol::HarnessId::ClaudeCode, "claude-opus-5");
+                });
+                let shown = shell.intern_model_label(None, cx);
+                assert!(
+                    shown.contains("Claude"),
+                    "the chosen model stays named: {shown}"
+                );
+                assert_eq!(
+                    shell.new_intern_model_refusal(cx).as_deref(),
+                    Some("Connect Claude for this workspace to run this Intern on Cloud.")
+                );
+                shell.submit_intern_form(false, cx);
+                assert!(shell.intern_ui.retry.is_none(), "Create sent nothing");
+                assert!(!shell.intern_ui.pending);
+                assert!(shell.intern_ui.page.is_some(), "the form stays open");
+            })
+            .unwrap();
     }
 }
