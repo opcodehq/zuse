@@ -4,14 +4,14 @@ name: Staging preview app
 # No tag, no release, no update feed. Never merge this file.
 on:
   push:
-    branches: [swarajbachu/staging-preview-app-4]
+    branches: [swarajbachu/staging-preview-app-4-mac]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: staging-preview-app-4
+  group: staging-preview-app-4-mac
   cancel-in-progress: true
 
 jobs:
@@ -22,25 +22,49 @@ jobs:
       retention_days: 14
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
-  compile-linux:
+  # GitHub's Macs only: the owner's Mac has too little free disk to build on.
+  compile-mac:
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ github.sha }}
-      os: ubuntu-24.04
-      platform: linux
-      arch: x86_64
-      target: x86_64-unknown-linux-gnu
+      os: macos-latest
+      platform: macos
+      arch: aarch64
+      target: aarch64-apple-darwin
       retention_days: 14
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
-  package-linux:
-    needs: [web, compile-linux]
+  package-mac:
+    needs: [web, compile-mac]
     uses: ./.github/workflows/native-package.yml
     with:
       ref: ${{ github.sha }}
-      os: ubuntu-24.04
-      platform: linux
-      arch: x86_64
-      version: 0.30.0-preview.1
+      os: macos-latest
+      platform: macos
+      arch: aarch64
+      version: 0.30.0-preview.2
       artifact_run_id: ${{ github.run_id }}
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+  # Only the disk image, without the other archives, so the download is small.
+  disk-image:
+    needs: package-mac
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zuse-macos-aarch64
+          path: download
+      - run: ls -l download; sha256sum download/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zuse-Preview-2-for-Mac
+          path: download/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

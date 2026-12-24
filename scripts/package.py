@@ -286,8 +286,8 @@ def assemble(destination, binaries, assets, system, arch, version, provenance, r
         info = plistlib.loads((ROOT / "dist/macos/Info.plist").read_bytes())
         # Apple bundle versions remain numeric; the archive and manifest retain
         # the full preview version.
-        info["CFBundleShortVersionString"] = version.split("-", 1)[0]
-        info["CFBundleVersion"] = version.split("-", 1)[0]
+        info["CFBundleShortVersionString"] = version
+        info["CFBundleVersion"] = version.replace("-preview", "")
         (destination / "Zuse Preview.app/Contents/Info.plist").write_bytes(plistlib.dumps(info))
         png = (ROOT / "dist/app-icon.png").read_bytes()
         if png[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack_from(">II", png, 16) != (1024, 1024):
