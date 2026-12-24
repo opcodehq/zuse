@@ -4609,6 +4609,10 @@ mod tests {
             assert_eq!(page.diff.as_ref().unwrap().patch, "new patch");
             assert_eq!(page.comment_input.read(cx).text(), "Keep my draft");
         });
-        assert_eq!(rpc.completed(), 2);
+        assert_eq!(
+            rpc.completed(),
+            3,
+            "the pull request, its diff and its order"
+        );
     }
 }

@@ -662,7 +662,10 @@ mod tests {
             edited_after_tests: false,
             images: Vec::new(),
         };
-        EvidenceLine::of(&evidence).text(&zuse_i18n::Localizer::new(zuse_i18n::Locale::En))
+        // Without the invisible marks that keep numbers readable in Arabic.
+        EvidenceLine::of(&evidence)
+            .text(&zuse_i18n::Localizer::new(zuse_i18n::Locale::En))
+            .replace(['\u{2068}', '\u{2069}'], "")
     }
 
     #[test]
