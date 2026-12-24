@@ -6,7 +6,7 @@
 //! - busy agent that only takes input at a turn boundary → the queue HOLDS,
 //!   and flushes when the turn ends;
 //! - busy agent, including one that takes input mid-turn → held until turn end;
-//! - "send now" → interrupts whatever is running.
+//! - "send now" → joins the turn or goes next; it never stops one.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -488,58 +488,54 @@ async fn saturated_steering_mailbox_waits_without_restarting_or_losing_messages(
     core.shutdown().await;
 }
 
-/// "Send now" interrupts the running turn and sends that one message, leaving
-/// the rest queued. The UI selects this action for providers that cannot steer.
+/// "Send now" on a queued row never stops the turn that runs, with a file or
+/// without: a turn that takes messages gets it, one that reads them only at
+/// its end has it as the next message. With nothing running it simply runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn send_now_interrupts_the_running_turn() {
-    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+async fn send_now_on_a_queued_message_never_stops_the_turn() {
+    for (steering, files) in [
+        (SteeringMode::StepBoundary, vec![]),
+        (
+            SteeringMode::StepBoundary,
+            vec!["/repo/shot.png".to_owned()],
+        ),
+        (SteeringMode::TurnBoundary, vec![]),
+        (
+            SteeringMode::TurnBoundary,
+            vec!["/repo/shot.png".to_owned()],
+        ),
+    ] {
+        let (core, harness, prompts) = setup(steering).await;
+        let (_, mut events) = core.sessions.subscribe(CHAT, 0).unwrap();
+        let queue = |text: &str, files| core.doc_host.queue_message(CHAT, text, files).unwrap();
+        let count = || prompts.lock().unwrap().len();
+        queue("opening", vec![]);
+        wait_for(|| count() == 1, "the first turn to start").await;
+        wait_for(|| core.chat_runtime.turn_in_flight(CHAT), "a running turn").await;
 
-    core.doc_host
-        .queue_message(CHAT, "opening", Vec::new())
-        .expect("queue opening");
-    wait_for(
-        || prompts.lock().unwrap().iter().any(|p| p == "opening"),
-        "the first turn to start",
-    )
-    .await;
+        queue("later", vec![]);
+        let urgent = queue("urgent", files.clone());
+        assert!(core.doc_host.send_queued_now(CHAT, &urgent).await.unwrap());
+        if steering == SteeringMode::StepBoundary {
+            wait_for(|| count() == 2, "the running turn to take it").await;
+            assert_eq!(queue_texts(&core), ["later"]);
+            // A row someone else already took is not an error, just `false`.
+            assert!(!core.doc_host.send_queued_now(CHAT, &urgent).await.unwrap());
+        } else {
+            assert_eq!(queue_texts(&core), ["urgent", "later"]);
+            assert_eq!(count(), 1);
+        }
+        assert!(core.chat_runtime.turn_in_flight(CHAT), "the turn runs on");
+        assert_eq!(ended(&mut events), [], "the send stopped nothing");
+        assert_eq!(harness.requests.lock().unwrap().len(), 1);
 
-    let first = core
-        .doc_host
-        .queue_message(CHAT, "urgent", Vec::new())
-        .expect("queue urgent");
-    core.doc_host
-        .queue_message(CHAT, "later", Vec::new())
-        .expect("queue later");
-
-    assert!(
-        core.doc_host
-            .send_queued_now(CHAT, &first)
-            .await
-            .expect("send now"),
-        "send now takes the row"
-    );
-    wait_for(
-        || prompts.lock().unwrap().iter().any(|p| p == "urgent"),
-        "the urgent message to reach the agent",
-    )
-    .await;
-    assert_eq!(
-        queue_texts(&core),
-        vec!["later"],
-        "the rest of the queue is untouched"
-    );
-
-    // A row someone else already took is not an error, just `false`.
-    assert!(
-        !core
-            .doc_host
-            .send_queued_now(CHAT, &first)
-            .await
-            .expect("second send now")
-    );
-
-    let _ = harness.finish.send(DoneStatus::Completed);
-    core.shutdown().await;
+        let _ = harness.finish.send(DoneStatus::Completed);
+        wait_for(|| count() >= 2, "the urgent message").await;
+        let sent = prompts.lock().unwrap()[1].clone();
+        assert!(sent.starts_with("urgent"), "{sent}");
+        assert!(files.iter().all(|file| sent.contains(file)), "{sent}");
+        core.shutdown().await;
+    }
 }
 
 /// A positive removal acknowledgement is stronger than a local CRDT delete:
@@ -606,13 +602,6 @@ async fn explicit_queue_delivery_is_rejected_off_host_without_taking_the_row() {
         .expect_err("non-host send-now must fail");
     assert!(send_error.to_string().contains("does not host chat"));
     assert_eq!(queue_texts(&core), vec!["remote-only"]);
-
-    let steer_error = core
-        .doc_host
-        .steer_queued_now(CHAT, &id)
-        .await
-        .expect_err("non-host steer-now must fail");
-    assert!(steer_error.to_string().contains("does not host chat"));
 
     let remove_error = core
         .doc_host
@@ -1000,7 +989,7 @@ async fn a_send_into_a_working_intern_waits_for_the_turn_it_cannot_join() {
         "the next turn working",
     )
     .await;
-    assert!(core.sessions.stop_turn(&chat).await.unwrap());
+    assert!(core.sessions.interrupt(&chat).await.unwrap());
     wait_for(|| !core.chat_runtime.turn_in_flight(&chat), "Stop to stop").await;
     assert_eq!(harness.requests.lock().unwrap().len(), 2);
     core.shutdown().await;
@@ -1035,7 +1024,7 @@ async fn sends_into_a_turn_that_takes_no_messages_wait_and_run_in_order() {
         )
         .unwrap();
     wait_for(|| queue_ids(&core, CHAT).len() == 3, "the steer to wait").await;
-    assert!(core.doc_host.steer_queued_now(CHAT, &row).await.unwrap());
+    assert!(core.doc_host.send_queued_now(CHAT, &row).await.unwrap());
     assert_eq!(queue_texts(&core), ["first", "third", "second"]);
     assert!(core.chat_runtime.turn_in_flight(CHAT), "the turn runs on");
     assert_eq!(ended(&mut events), [], "no send stopped it");

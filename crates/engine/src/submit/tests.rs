@@ -24,6 +24,9 @@ struct Fake {
     /// Every submit as it arrived: its id and its bytes.
     sent: Mutex<Vec<(String, String)>>,
     accepted: Mutex<Vec<String>>,
+    /// Reads asked, and whether they are refused: the conversation is gone.
+    reads: std::sync::atomic::AtomicUsize,
+    gone: std::sync::atomic::AtomicBool,
     cancelled: Mutex<HashSet<String>>,
     started: Mutex<HashSet<String>>,
     acts: Mutex<Vec<String>>,
@@ -62,6 +65,7 @@ impl Fake {
             attempt: 1,
             revision: 1,
             reference: None,
+            settings_kept: None,
         })
     }
     fn take(&self, id: &str) {
@@ -115,7 +119,16 @@ impl Server for Fake {
         }
         self.receipt(message)
     }
-    async fn read(&self, to: &Conversation, _: &ReadQuery) -> Option<Records> {
+    async fn read(&self, to: &Conversation, _: &ReadQuery) -> Option<Result<Records, Refusal>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.gone.load(Ordering::SeqCst) {
+            return Some(Err(Refusal {
+                reason: RefusalReason::ConversationUnavailable,
+                code: "cloud_task_session_not_registered".into(),
+                reference: None,
+                missing: vec![],
+            }));
+        }
         let records: Vec<_> = self
             .accepted()
             .iter()
@@ -129,6 +142,7 @@ impl Server for Fake {
             json!({"records":records,"revision":1,"more":false,"settings":settings}),
         )
         .ok()
+        .map(Ok)
     }
     async fn upload(
         &self,
@@ -298,6 +312,60 @@ async fn a_request_without_an_answer_in_time_is_sent_again() {
     until(&submit, "s1", |rows| rows.is_empty()).await;
     assert_eq!(server.sent(), ["m1", "m1", "m1"]);
     assert_eq!(server.accepted(), ["m1"]);
+}
+
+/// A refused read is final: it is said once, with what was read before, and
+/// nothing asks again by itself. The next message sent does.
+#[tokio::test(start_paused = true)]
+async fn a_refused_read_is_said_and_not_asked_again() {
+    let server = Fake::new(vec![]);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m1")).await.unwrap();
+    let mut watch = submit.watch(&conversation("s1"));
+    while watch.next().await.unwrap().records.is_empty() {}
+    drop(watch);
+    server.gone.store(true, Ordering::SeqCst);
+    let mut watch = submit.watch(&conversation("s1"));
+    let refused = async {
+        loop {
+            let said = watch.next().await.unwrap();
+            if said.refusal.is_some() {
+                return said;
+            }
+        }
+    };
+    let said = tokio::time::timeout(Duration::from_secs(60), refused)
+        .await
+        .expect("the refusal is said");
+    let reason = said.refusal.unwrap().reason;
+    assert_eq!(reason, RefusalReason::ConversationUnavailable);
+    assert_eq!(said.records.len(), 1, "what was read stays");
+    let asked = server.reads.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(server.reads.load(Ordering::SeqCst), asked);
+    // It is back.
+    server.gone.store(false, Ordering::SeqCst);
+    submit.send(message("m2")).await.unwrap();
+    loop {
+        let said = watch.next().await.unwrap();
+        if said.records.len() == 2 {
+            assert!(said.refusal.is_none());
+            break;
+        }
+    }
+}
+
+/// What an earlier run left goes out from the moment the engine is served,
+/// before any view of a chat asks for it.
+#[tokio::test]
+async fn the_outbox_starts_with_the_engines_first_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(crate::HarnessRegistry::new());
+    let mock = zuse_protocol::HarnessId::Mock;
+    let core = crate::EngineCore::assemble(dir.path(), registry, mock, None).unwrap();
+    assert!(!core.submit.started());
+    let _served = core.rpc_service();
+    assert!(core.submit.started(), "nothing was asked of it yet");
 }
 
 /// I2, I11: quit at any point between Send and the receipt, start again, and

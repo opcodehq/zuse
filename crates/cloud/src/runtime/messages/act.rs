@@ -282,7 +282,15 @@ impl RuntimeControl {
                     .bind(id).bind(session).bind(message).execute(&mut *attempt).await?;
             }
             match self
-                .task_command_submit_tx(&mut attempt, row, sender, &request, Origin::App, now)
+                .task_command_submit_tx(
+                    &mut attempt,
+                    row,
+                    sender,
+                    &request,
+                    Origin::App,
+                    Named::Judged,
+                    now,
+                )
                 .await
             {
                 Ok(_) => attempt.commit().await?,

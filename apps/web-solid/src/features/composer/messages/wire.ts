@@ -67,6 +67,13 @@ export interface Records {
     revision: number;
     acceptedAt: number;
     input: {
+      runSelection?: {
+        harness: string;
+        model: string;
+        reasoning: null;
+        modelOptions: Record<string, unknown>;
+        sandbox: string;
+      };
       text: string;
       attachments: {
         assetId: string;

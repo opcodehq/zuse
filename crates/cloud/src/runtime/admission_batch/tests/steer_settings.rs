@@ -11,10 +11,16 @@ use zuse_protocol::messages::{Act, MessageState as S, Receipt, Submit};
 const CODEX: &str = "codex";
 const CLAUDE: &str = "claude-code";
 
-fn settings(harness: &str, model: &str) -> Value {
+pub(super) fn settings(harness: &str, model: &str) -> Value {
     json!({"harness":harness,"model":model,"reasoning":null,"modelOptions":{},"sandbox":"workspace-write"})
 }
-async fn submit(f: &Fixture, id: &str, intent: &str, settings: Option<Value>, now: i64) -> Receipt {
+pub(super) async fn submit(
+    f: &Fixture,
+    id: &str,
+    intent: &str,
+    settings: Option<Value>,
+    now: i64,
+) -> Receipt {
     let mut body = json!({"messageId":id,"content":{"text":format!("Say {id}")},"intent":intent});
     if let Some(settings) = settings {
         body["settings"] = settings;
@@ -53,7 +59,7 @@ async fn offers_more(f: &Fixture) {
         .bind(&owner).bind(f.now).execute(&f.pool).await.unwrap();
 }
 /// The sealed command is leased, runs, and names its turn.
-async fn runs(f: &Fixture, command: &str, now: i64) {
+pub(super) async fn runs(f: &Fixture, command: &str, now: i64) {
     execute(&f.control, command, &[E::Starting, E::Running], now).await;
     let fingerprint = attempt(f, command).await["fingerprint"]
         .as_str()
@@ -247,5 +253,162 @@ async fn a_steer_with_other_settings_joins_the_running_turn_and_the_new_settings
         now + 7,
     )
     .await;
+    f.close().await;
+}
+
+/// The record of `id` as the records read gives it.
+async fn record(f: &Fixture, id: &str) -> Value {
+    let query = serde_json::from_value(json!({"ids":id})).unwrap();
+    let read = f
+        .control
+        .message_records(WS, &access(), SESSION, &query)
+        .await
+        .unwrap();
+    assert_eq!(read.records.len(), 1, "{id} has one record");
+    json!(read.records[0])
+}
+
+/// ZUSE-316: a settings difference never stops a steer. A message for the
+/// running turn that names a model or an agent this computer does not offer
+/// joins the turn, which keeps what it runs with. The conversation keeps its
+/// own settings, and the receipt and the record say so: nothing is swapped
+/// silently.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_steer_naming_a_model_that_is_not_offered_joins_the_turn_and_the_conversation_keeps_its_settings()
+ {
+    let f = idle().await;
+    let a = settings(CODEX, "fixture");
+    for (index, (case, harness, model)) in
+        [("model", CODEX, "another"), ("agent", CLAUDE, "fixture")]
+            .into_iter()
+            .enumerate()
+    {
+        let now = f.now + 100_000 * (index as i64 + 1);
+        let (turn, steer) = (format!("{case}-turn"), format!("{case}-steer"));
+        let turn_command = format!("send:{turn}");
+        let steer_command = format!("send:{steer}");
+        submit(&f, &turn, "run", Some(a.clone()), now).await;
+        runs(&f, &turn_command, now + 1).await;
+        let before = f
+            .control
+            .conversation_settings(WS, &access(), SESSION)
+            .await
+            .unwrap();
+
+        let sent = steers(&f).await;
+        let receipt = submit(
+            &f,
+            &steer,
+            "join-turn",
+            Some(settings(harness, model)),
+            now + 2,
+        )
+        .await;
+        assert_ne!(receipt.state, S::Held, "{case}: it does not wait");
+        assert_eq!(
+            json!(receipt)["settingsKept"],
+            "model-not-offered",
+            "{case}: the receipt says so"
+        );
+        assert_eq!(steers(&f).await, sent + 1, "{case}: one steer");
+        joined(&f, &steer, &steer_command, &turn_command, case).await;
+
+        let after = f
+            .control
+            .conversation_settings(WS, &access(), SESSION)
+            .await
+            .unwrap();
+        assert_eq!(json!(after), json!(before), "{case}: the settings stay");
+        let shown = record(&f, &steer).await;
+        assert_eq!(shown["settingsKept"], "model-not-offered", "{case}");
+        assert_eq!(shown["input"].get("runSelection"), None, "{case}");
+        // A message whose settings were taken says nothing of the kind.
+        assert_eq!(record(&f, &turn).await.get("settingsKept"), None, "{case}");
+        // The same message again answers the same receipt.
+        let again = submit(
+            &f,
+            &steer,
+            "join-turn",
+            Some(settings(harness, model)),
+            now + 3,
+        )
+        .await;
+        assert_eq!(json!(again)["settingsKept"], "model-not-offered", "{case}");
+        // The next plain message runs with what the conversation kept.
+        let next = format!("{case}-next");
+        submit(&f, &next, "run", None, now + 4).await;
+        next_runs_with(
+            &f,
+            &[&turn_command, &steer_command],
+            &next,
+            &json!([CODEX, "fixture"]),
+            now + 5,
+        )
+        .await;
+    }
+    f.close().await;
+}
+
+/// A message for the running turn that does not join it would run with the
+/// settings it names: it is refused, as a run or a queued message is, and
+/// nothing of it is kept.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_steer_naming_a_model_that_is_not_offered_is_refused_when_no_turn_runs() {
+    let f = idle().await;
+    let asset = super::asset_release::upload(&f.control, "asset-1", f.now).await;
+    let steer = |id: &str, files: Value| -> Submit {
+        serde_json::from_value(
+            json!({"messageId":id,"content":{"text":"Join","attachments":files},
+            "intent":"join-turn","settings":settings(CODEX, "another")}),
+        )
+        .unwrap()
+    };
+    let kept = "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id LIKE 'refused-%'";
+    // No turn runs.
+    let refused = f
+        .control
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            steer("refused-idle", json!([])),
+            f.now,
+        )
+        .await
+        .map(|receipt| receipt.state);
+    assert_eq!(
+        refused.map_err(|refused| refused.code),
+        Err("cloud_task_model_not_installed")
+    );
+    // A turn runs, and the message brings a file: it would be the next turn.
+    submit(
+        &f,
+        "turn",
+        "run",
+        Some(settings(CODEX, "fixture")),
+        f.now + 1,
+    )
+    .await;
+    runs(&f, "send:turn", f.now + 2).await;
+    let before = conversation(&f).await;
+    let refused = f
+        .control
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            steer("refused-file", json!([asset])),
+            f.now + 3,
+        )
+        .await
+        .map(|receipt| receipt.state);
+    assert_eq!(
+        refused.map_err(|refused| refused.code),
+        Err("cloud_task_model_not_installed")
+    );
+    assert_eq!(count(&f, kept).await, 0, "nothing is kept of a refusal");
+    assert_eq!(conversation(&f).await, before);
     f.close().await;
 }

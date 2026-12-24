@@ -165,7 +165,7 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    if tokio::time::timeout(Duration::from_secs(10), async {
         while !transcript
             .recv()
             .await
@@ -175,7 +175,10 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
         {}
     })
     .await
-    .unwrap();
+    .is_err()
+    {
+        panic!("no reply to the first message: {}", api.message_state(&log).await);
+    }
     drop(transcript);
     // Let the mock's completed turn settle before the idle parking boundary.
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -188,7 +191,8 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
         .await
         .unwrap();
     let pid_file = checkout.join("terminal.pid");
-    client.client.call(zuse_rpc::methods::WRITE_TERMINAL, json!({"terminalId":terminal["id"],"data":format!("echo $$ > '{}'; export MEMORY_RETAINED=yes\n",pid_file.display())})).await.unwrap();
+    // Moved into place whole: the shell creates a file before it writes to it.
+    client.client.call(zuse_rpc::methods::WRITE_TERMINAL, json!({"terminalId":terminal["id"],"data":format!("echo $$ > '{0}.part'; mv '{0}.part' '{0}'; export MEMORY_RETAINED=yes\n",pid_file.display())})).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !pid_file.exists() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -331,7 +335,12 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
     let mut retained_messages = Vec::new();
     let initial: zuse_doc::TranscriptUpdate = serde_json::from_value(initial).unwrap();
     zuse_doc::apply_transcript_frame(&mut retained_messages, initial.frame).unwrap();
-    client.client.call(zuse_rpc::methods::RELAY_COMMAND, json!({"chatId":"session-bob","entry":{"id":"memory-followup","issuedBy":"cloud-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"memory-followup-message","request":{"prompt":"Continue after retained memory sleep","harness":"mock","model":"fixture","cwd":checkout,"sandbox":"workspace-write","autoApprove":false}}}})).await.unwrap();
+    api.send(
+        "session-bob",
+        "memory-followup-message",
+        "Continue after retained memory sleep",
+    )
+    .await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let current: zuse_doc::TranscriptUpdate =

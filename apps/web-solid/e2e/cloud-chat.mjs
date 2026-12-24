@@ -164,6 +164,21 @@ try {
     await page.waitFor("!document.querySelector('.cmp-model').getAttribute('aria-label').includes('Mini')");
   });
   const waiting = reason => `chat.put('m1', { queueId: 'q1', state: 'held', intent: 'queue', heldReason: '${reason}', position: 1, input: { text: 'Then update the changelog', attachments: [] } })`;
+  await step("a waiting message sent now joins the running turn, with a file or without, and never stops it", async () => {
+    for (const [files, tip] of [[[], "Send at the next turn (this agent cannot steer mid-turn)|Steer (keep current work running)"], [["/data/uploads/shot.png"], "Send now"]]) {
+      await refresh(waiting("turn-running").replace("attachments: []", `attachments: [], computerFiles: ${JSON.stringify(files)}`));
+      await page.waitFor(has("Then update the changelog"));
+      await page.waitFor(`document.querySelectorAll('.cmp-queue-meta[aria-label$=attachments]').length === ${files.length}`);
+      const primary = "document.querySelector('.cmp-queue-action[data-primary]')";
+      assert.ok(tip.split("|").includes(await page.eval(`${primary}.title`)), await page.eval(`${primary}.title`));
+      const before = (await acts()).length;
+      await page.eval(`${primary}.click()`);
+      await page.waitFor(`chat.asked('ActOnMessage').length > ${before}`);
+      assert.deepEqual((await acts()).slice(before).map(({ messageId, verb }) => ({ messageId, verb })), [{ messageId: "m1", verb: "join-turn" }]);
+      await shot(files.length ? "11-send-now-file" : "11-send-now");
+      await refresh("chat.settle()");
+    }
+  });
   await step("the queue changes a message at the version on screen and says why it waits", async () => {
     await refresh(waiting("turn-running"));
     await page.waitFor(has("Then update the changelog"));

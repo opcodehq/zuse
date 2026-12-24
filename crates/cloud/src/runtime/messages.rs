@@ -38,7 +38,7 @@ pub(in crate::runtime) mod wake;
 #[cfg(test)]
 mod writers_lint;
 
-pub(in crate::runtime) use accept::{Accepted, is_message, named};
+pub(in crate::runtime) use accept::{Accepted, Named, is_message, named};
 pub use accept::{NewMessage, Origin};
 pub use reference::reference;
 pub(in crate::runtime) use refusal::ID_TAKEN;

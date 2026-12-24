@@ -44,6 +44,7 @@ pub mod context_items;
 mod context_usage;
 mod desktop_analytics;
 pub mod desktop_import;
+mod diagnostics;
 mod dictation;
 mod dither_bar;
 pub mod edge_fade;

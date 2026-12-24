@@ -1,15 +1,16 @@
 //! An Intern's worker threads run on their own cloud computers. When one
 //! finishes a turn, the server posts a short report into the Intern's
 //! coordinator chat, attributed to the worker. Posting it is an ordinary
-//! message from another conversation: it never starts the coordinator's
-//! computer (`messages/wake.rs`), and waits there when that sleeps.
-//! The Intern then reads the worker's reply from the worker's conversation.
+//! message from another conversation (`Origin::Report`, `messages/wake.rs`).
+//! The Intern then reads the worker's reply from the worker's conversation,
+//! so the report of a completed turn is posted once that reply is there.
 //!
 //! [`ThreadLink`] is the server's one view of a thread: every route that
 //! wakes, messages, archives or reports a thread resolves it here.
 use super::*;
 use zuse_protocol::cloud_orchestration::InternThread;
 use zuse_protocol::cloud_task_commands as wire;
+use zuse_protocol::failure_class::FailureClass;
 use zuse_protocol::presentation::intern_message::{InternSender, from_sender};
 
 /// Progress reporting must keep working on a server whose database predates
@@ -17,6 +18,12 @@ use zuse_protocol::presentation::intern_message::{InternSender, from_sender};
 const THREADS_SCHEMA: &str = "SELECT to_regclass('zuse_rust_zapper_thread_reports') IS NOT NULL";
 /// Retries of a report that could not be posted yet, before it is dropped.
 const MAX_ATTEMPTS: i32 = 20;
+/// How long a completed turn's report waits for the turn's reply. The worker
+/// says that its turn ended before it stores what the turn wrote. Posted in
+/// between, the report starts a coordinator turn that finds no reply. A
+/// computer that is lost right then never stores it: the one report says
+/// that the turn failed (`runtime_lost`).
+const REPLY_WAIT_MS: i64 = 30_000;
 /// Whether execution row `e` ran a turn of its own. Only commands on the
 /// conversation's execution lane do (a run, a queued message once sent, the
 /// launch prompt). Answers to a question, steers and stops ride the control
@@ -178,17 +185,52 @@ impl RuntimeControl {
         Ok(())
     }
 
+    /// Whether the reply of turn `turn` is among the newest `limit` messages
+    /// stored for the conversation `session` of `child`, and finished.
+    async fn thread_reply_stored(
+        &self,
+        child: &str,
+        session: &str,
+        turn: &str,
+        limit: i64,
+    ) -> Result<bool, ApiError> {
+        let newest: Vec<(String, i64, String)> = sqlx::query_as("SELECT w.account_id,m.message_sequence,m.ciphertext FROM zuse_rust_task_history_messages m JOIN api_cloud_workspaces w USING(workspace_id) WHERE m.workspace_id=$1 AND m.session_id=$2 ORDER BY m.message_sequence DESC LIMIT $3")
+            .bind(child)
+            .bind(session)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        for (owner, sequence, ciphertext) in newest {
+            // An entry that can't be read is not a reply the Intern can read.
+            let Some(entry) = self
+                .master
+                .open_api(
+                    &super::task_history::history_context(&owner, child, session, Some(sequence)),
+                    &ciphertext,
+                )
+                .ok()
+                .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok())
+            else {
+                continue;
+            };
+            if entry["id"] == turn && entry["role"] == "assistant" {
+                return Ok(entry["status"] != "streaming");
+            }
+        }
+        Ok(false)
+    }
+
     /// Post one due report into its coordinator chat. Returns whether one was
     /// handled, so a sweep can run until none is due.
     pub async fn deliver_intern_reports_once(&self, now: i64) -> Result<bool, ApiError> {
         if !crate::db::schema::present_in(&mut *self.pool.acquire().await?, THREADS_SCHEMA).await? {
             return Ok(false);
         }
-        let due: Option<(String, String, String, Option<String>, i32)> = sqlx::query_as("SELECT child_workspace,command_id,state,error_code,attempts FROM zuse_rust_zapper_thread_reports WHERE due_at<=$1 ORDER BY due_at LIMIT 1")
+        let due: Option<(String, String, String, Option<String>, i32, i64)> = sqlx::query_as("SELECT child_workspace,command_id,state,error_code,attempts,created_at FROM zuse_rust_zapper_thread_reports WHERE due_at<=$1 ORDER BY due_at LIMIT 1")
             .bind(now)
             .fetch_optional(&self.pool)
             .await?;
-        let Some((child, command, state, error, attempts)) = due else {
+        let Some((child, command, state, error, attempts, created)) = due else {
             return Ok(false);
         };
         let done = || async {
@@ -226,8 +268,41 @@ impl RuntimeControl {
             .map_or(command.as_str(), |(turn, _)| turn);
         // The execution turn id is the assistant message id, not the command
         // id. Keep it in the report so delayed delivery cannot read a later turn.
-        let reply: Option<String> = sqlx::query_scalar("SELECT turn_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2")
-            .bind(&child).bind(turn).fetch_optional(&self.pool).await?.flatten();
+        let reply: Option<(String, String)> = sqlx::query_as("SELECT turn_id,session_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2 AND turn_id IS NOT NULL")
+            .bind(&child).bind(turn).fetch_optional(&self.pool).await?;
+        let waited = now >= created + REPLY_WAIT_MS;
+        // A new reply is among the newest messages. A report that waited may
+        // be about a turn the conversation has long gone past.
+        let newest = if waited { i64::MAX } else { 64 };
+        let lost = match &reply {
+            Some((reply, session)) if state == "completed" => {
+                !self
+                    .thread_reply_stored(&child, session, reply, newest)
+                    .await?
+            }
+            _ => false,
+        };
+        if lost && !waited {
+            sqlx::query("UPDATE zuse_rust_zapper_thread_reports SET due_at=$3 WHERE child_workspace=$1 AND command_id=$2")
+                .bind(&child)
+                .bind(&command)
+                .bind(now + 1000)
+                .execute(&self.pool)
+                .await?;
+            return Ok(true);
+        }
+        // An Intern told "completed" would look for a reply that never comes,
+        // and start the work again.
+        let (state, error, reply) = if lost {
+            (
+                "failed".to_owned(),
+                Some(FailureClass::RuntimeLost.as_str().to_owned()),
+                None,
+            )
+        } else {
+            (state, error, reply)
+        };
+        let reply = reply.map(|(reply, _)| reply);
         let delivery: Option<String> = sqlx::query_scalar("SELECT a.command_id FROM zuse_rust_task_command_actions a JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=a.acceptance->>'id' WHERE q.workspace_id=$1 AND q.claimed_command_id=$2 ORDER BY a.created_at LIMIT 1")
             .bind(&child).bind(turn).fetch_optional(&self.pool).await?;
         let delivery = delivery
@@ -240,6 +315,8 @@ impl RuntimeControl {
             reply.as_deref().unwrap_or_default(),
             if state == "waiting-input" {
                 "The thread is waiting for an answer on its own computer."
+            } else if lost {
+                "The thread's computer was lost before it stored the turn's reply. There is no result."
             } else {
                 "The thread finished a turn on its own computer."
             }
