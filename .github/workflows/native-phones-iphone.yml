@@ -42,12 +42,12 @@ jobs:
     timeout-minutes: 180
     env:
       # The code under test, without anything of this branch.
-      CODE: 76fdc705aa0d1ec72052639849e5d12062520bf1
+      CODE: 7e81690dbc913eb00bd59eadd85be23f0790d3de
       PRIVATE: ${{ github.workspace }}/private
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 76fdc705aa0d1ec72052639849e5d12062520bf1
+          ref: 7e81690dbc913eb00bd59eadd85be23f0790d3de
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -68,24 +68,52 @@ jobs:
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
           -only-testing:ZuseMacModelTests/CloudOutboxTests
           CODE_SIGNING_ALLOWED=NO test
-      - name: The new tests are red on the app without the fix
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+      - name: The screen tests as committed
+        id: screens
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          mkdir -p results
+          xcrun simctl boot "iPhone 17 Pro" || true
+          xcrun simctl bootstatus "iPhone 17 Pro"
+          bash apps/ios/scripts/test-simulator.sh "platform=iOS Simulator,name=iPhone 17 Pro" "$PWD/results/committed.xcresult" > results/committed.log 2>&1 || bad=1
+          grep -E "Test Case .*(passed|failed|skipped)|error: |Executed " results/committed.log | cut -c1-300 | sort -u | head -60
+          [ -z "$bad" ]
+      - name: Switching between two chats after a send
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:apps/ios/screens/two_chats.py" > "$RUNNER_TEMP/two_chats.py"
+          python3 "$RUNNER_TEMP/two_chats.py"
+          sed 's/CODE_SIGNING_ALLOWED=YES test/"-only-testing:ZuseUITests\/NativeChatTests\/$ONLY" CODE_SIGNING_ALLOWED=YES test/' apps/ios/scripts/test-simulator.sh > apps/ios/scripts/test-simulator-one.sh
+          grep -q only-testing apps/ios/scripts/test-simulator-one.sh
+          ONLY=testSwitchingChatsAfterASendJumpsNowhere bash apps/ios/scripts/test-simulator-one.sh "platform=iOS Simulator,name=iPhone 17 Pro" "$PWD/results/switching.xcresult" > results/switching.log 2>&1 || bad=1
+          grep -E "Test Case .*(passed|failed|skipped)|error: |Executed " results/switching.log | cut -c1-300 | sort -u | head -40
+          [ -z "$bad" ] && grep -q "testSwitchingChatsAfterASendJumpsNowhere.* passed" results/switching.log
+      - name: The send test is red on the app without the fix
+        if: ${{ !cancelled() && steps.screens.outcome == 'success' }}
+        run: |
+          git fetch -q --depth 1 origin d315d38109a01407b1f5dedbd6b0cba2ba1344e2
+          git checkout -q FETCH_HEAD -- apps/ios/App
+          ONLY=testSendingWhileScrolledBackShowsTheMessage bash apps/ios/scripts/test-simulator-one.sh "platform=iOS Simulator,name=iPhone 17 Pro" "$PWD/results/without.xcresult" > results/without.log 2>&1 || true
+          grep -E "Test Case .*(passed|failed|skipped)|error: |Executed " results/without.log | cut -c1-300 | sort -u | head -20
+          grep -q "testSendingWhileScrolledBackShowsTheMessage.* failed" results/without.log
+      - name: Take the pictures out
         if: ${{ !cancelled() }}
         run: |
-          git fetch -q --depth 1 origin 21b29e2bf5f8113898f895b613b3513e6dfa9c40
-          git checkout -q FETCH_HEAD -- apps/ios/App apps/ios/Sources
-          red=0
-          for name in testAModelPickedBeforeTheChatsSettingsArriveRunsTheMessage \
-            testAModelPickedEarlierRunsAMessageSentBeforeTheSettingsArriveAndAcrossARestart \
-            testALevelPickedBeforeTheChatsSettingsArriveGoesWithTheMessage; do
-            xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac \
-              -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData \
-              "-only-testing:ZuseMacModelTests/CloudOutboxTests/$name" CODE_SIGNING_ALLOWED=NO test > one.log 2>&1 || true
-            grep -E "Test Case .*(passed|failed)|XCTAssert|error: -|never:|error: " one.log | cut -c1-300 | head -12
-            grep -qE "Test Case .*$name.* failed" one.log && red=$((red + 1))
+          for r in results/*.xcresult; do
+            [ -e "$r" ] || continue
+            xcrun xcresulttool export attachments --path "$r" --output-path "${r%.xcresult}-pictures" > /dev/null || true
           done
-          git checkout -q HEAD -- apps/ios/App apps/ios/Sources
-          echo "red without the fix: $red of 3"
-          test "$red" = 3
+          rm -rf results/*.xcresult
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: iphone-test-pictures
+          path: results
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Add the walk and build it
         id: walk
         if: ${{ !cancelled() && steps.compile.outcome == 'success' && contains(github.event.head_commit.message, '[walk]') }}
