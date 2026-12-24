@@ -527,7 +527,8 @@ async fn credentials_execute_and_isolate(listen: bool) {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',$1) WHERE workspace_id='ws-alice'").bind(json!(at-1)).execute(&pool).await.unwrap();
+    // A minute ago, so that a small step of the wall clock cannot unexpire it.
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',$1) WHERE workspace_id='ws-alice'").bind(json!(at-60_000)).execute(&pool).await.unwrap();
     assert_eq!(
         send(
             &app,
