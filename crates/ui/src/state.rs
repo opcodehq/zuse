@@ -3432,11 +3432,15 @@ impl AppState {
     }
 
     /// The computer hosting `chat_id` is unreachable: the attached remote
-    /// workspace is reconnecting, or the chat's device stopped checking in.
+    /// workspace has been reconnecting for longer than the chat's session
+    /// counts ([`SESSION_STALE_MS`]), or its device stopped checking in.
     /// Its transcript is a cached copy until the device returns.
     pub fn chat_device_offline(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         if self.remote_reconnecting {
-            return true;
+            return self.session_for(chat_id).is_none_or(|session| {
+                let age = now.signed_duration_since(session.updated_at);
+                age.num_milliseconds() > SESSION_STALE_MS
+            });
         }
         self.chats
             .iter()
@@ -4782,7 +4786,12 @@ impl AppState {
         {
             return live;
         }
-        match display_status(chat, self.session_for(&chat.id), now) {
+        // The session counts here as far as it does above: a turn that is not
+        // live there is not live in a row either.
+        let session = self
+            .session_for(&chat.id)
+            .filter(|_| self.session_indicator(&chat.id, now) != Indicator::None);
+        match display_status(chat, session, now) {
             ChatIndicator::Idle if self.background_settled.contains(&chat.id) => {
                 ChatIndicator::Completed
             }
@@ -5083,8 +5092,11 @@ impl AppState {
     pub(crate) fn session_indicator(&self, chat_id: &str, now: DateTime<Utc>) -> Indicator {
         let indicator = effective_indicator(self.session_for(chat_id), now);
         // An offline computer's sessions are what it last sent: they never
-        // claim work is running now.
+        // claim work is running now. One that is only reconnecting (a server
+        // deploy) works on: its last word stands until it is back with a new
+        // one, or for as long as any session does without an update.
         if self.computer_offline()
+            && !self.remote_reconnecting
             && matches!(indicator, Indicator::Working | Indicator::AwaitingInput)
         {
             return Indicator::None;

@@ -508,6 +508,108 @@ mod tests {
         }
     }
 
+    /// A server deploy cuts the connection for some seconds (a88c,
+    /// 2026-12-24: the line and Stop were gone, as if the Intern had
+    /// finished). The chat shows what it showed, and so does its row; Stop
+    /// asks once; what the computer says when it is back counts.
+    #[gpui::test]
+    fn an_interns_turn_shows_the_same_while_its_computer_reconnects(cx: &mut gpui::TestAppContext) {
+        use zuse_protocol::ChatIndicator;
+        fn link(chat: &Chat, up: bool, cx: &mut gpui::TestAppContext) {
+            chat.state.update(cx, |state, cx| {
+                state.remote_reconnecting = !up;
+                state.connection = if up {
+                    crate::state::ConnectionStatus::Ready
+                } else {
+                    crate::state::ConnectionStatus::Failed("Reconnecting".into())
+                };
+                cx.notify();
+            });
+        }
+        fn hear(chat: &Chat, status: &str, ago: i64, cx: &mut gpui::TestAppContext) {
+            chat.state.update(cx, |state, cx| {
+                let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+                let session = json!({"id":"s","chatId":"session","deviceId":"here",
+                    "status":status,"startedAt":at,"updatedAt":at,
+                    "backgroundTasks":[{"id":"b","kind":"shell","description":"dev server",
+                        "startedAt":at}]});
+                state.sessions = vec![serde_json::from_value(session).unwrap()];
+                cx.notify();
+            });
+        }
+        /// The line and turn, whether Stop shows, the row, background work.
+        fn shown(
+            chat: &Chat,
+            cx: &mut gpui::TestAppContext,
+        ) -> (crate::turn_activity::TurnActivity, bool, ChatIndicator, u32) {
+            chat.composer.read_with(cx, |c, cx| {
+                let (state, now) = (c.state.read(cx), chrono::Utc::now());
+                (
+                    crate::turn_activity::TurnActivity::local(state, "session", now),
+                    c.run_live(cx),
+                    state.display_status_for(&state.chats[0], now),
+                    state.background_work_for("session", now),
+                )
+            })
+        }
+        let mut chat = open(true, cx);
+        hear(&chat, "working", 10, cx);
+        let before = shown(&chat, cx);
+        assert!(before.1, "Stop shows");
+        assert_eq!((before.2, before.3), (ChatIndicator::Working, 1));
+
+        link(&chat, false, cx);
+        assert_eq!(shown(&chat, cx), before, "nothing changes on screen");
+        press(&chat, cx);
+        press(&chat, cx);
+        let sent = asked(&mut chat, cx);
+        assert_eq!(stops(&sent).len(), 1, "asked once: {sent:?}");
+
+        // Back, and the Stop is still on its way: nothing asks again.
+        link(&chat, true, cx);
+        assert_eq!(shown(&chat, cx), before);
+        assert!(stops(&asked(&mut chat, cx)).is_empty());
+        chat.answer(stops(&sent)[0], json!({"data":{}}), cx);
+        hear(&chat, "idle", 0, cx);
+        assert!(!works(&chat, cx), "it ended meanwhile");
+        assert_eq!(shown(&chat, cx).2, ChatIndicator::Idle);
+
+        // A Stop the server never got says so.
+        hear(&chat, "working", 0, cx);
+        link(&chat, false, cx);
+        press(&chat, cx);
+        let sent = asked(&mut chat, cx);
+        chat.error(stops(&sent)[0], "unreachable", cx);
+        assert!(chat.failure(cx).is_some(), "never silently nothing");
+
+        // Its last word doesn't count forever, for the row or the chat.
+        hear(&chat, "working", 60, cx);
+        let (activity, stop, row, background) = shown(&chat, cx);
+        assert_eq!(activity, Default::default());
+        assert!(!stop && background == 0 && row == ChatIndicator::Idle);
+
+        // One that is away for good, or asleep, works on nothing.
+        hear(&chat, "working", 0, cx);
+        chat.state.update(cx, |state, _| {
+            state.remote_reconnecting = false;
+            let controller = chat.controller.clone();
+            state.open_test_cloud_computer(crate::state::CloudTarget {
+                controller,
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "session".into(),
+            });
+            state.connection = crate::state::ConnectionStatus::Failed(
+                zuse_engine::cloud::environment::PAUSED_MESSAGE.into(),
+            );
+            assert!(state.computer_offline());
+        });
+        let (activity, stop, row, _) = shown(&chat, cx);
+        assert_eq!(activity, Default::default());
+        assert!(!stop && row == ChatIndicator::Idle, "asleep: {row:?}");
+    }
+
     /// A Stop that didn't get through says so, and Stop works again.
     #[gpui::test]
     fn a_stop_that_did_not_get_through_says_so(cx: &mut gpui::TestAppContext) {

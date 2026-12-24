@@ -3869,6 +3869,7 @@ mod tests {
             self.view.update(cx, |view, cx| {
                 view.state.update(cx, |state, cx| {
                     state.connection = ConnectionStatus::Failed("Reconnecting".into());
+                    state.remote_reconnecting = true;
                     cx.notify();
                 })
             });
@@ -4051,9 +4052,10 @@ mod tests {
         fixture.sessions(cx, vec![working(now)]);
         let record =
             |cx: &mut TestAppContext, state: &str| fixture.recorded(cx, "Now sleep", state);
-        assert!(record(cx, "started").running(), "live");
+        let live = record(cx, "started");
+        assert!(live.running(), "live");
         fixture.cut(cx);
-        assert!(record(cx, "started").running(), "a short drop");
+        assert_eq!(record(cx, "started"), live, "a short drop: the same clock");
         let mut asleep = saved(3, rows);
         asleep["workspace"]["state"] = json!("paused");
         asleep["workspace"]["desiredState"] = json!("paused");
