@@ -1244,11 +1244,16 @@ impl FilesSurface {
     }
 
     /// Do what was asked of a folder while its listing was on the way: read it again
-    /// if it changed meanwhile, then load the page after it.
+    /// if it changed meanwhile, then load the page after it and the folders that came back open.
     fn follow_listing(&mut self, directory: String, stale: bool, cx: &mut Context<Self>) {
         if stale {
             self.load_directory(directory, None, cx);
-        } else if let Some(cursor) = self.tree.take_wanted_page(&directory) {
+            return;
+        }
+        for folder in self.tree.open_without_listing(&directory) {
+            self.load_directory(folder, None, cx);
+        }
+        if let Some(cursor) = self.tree.take_wanted_page(&directory) {
             self.load_directory(directory, Some(cursor), cx);
         }
     }

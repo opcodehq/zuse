@@ -80,6 +80,9 @@ impl VisibleTreeRow {
 pub struct FileTreeModel {
     nodes: HashMap<String, TreeNode>,
     expanded: HashSet<String>,
+    /// Open folders a listing no longer had. Builds delete a folder and write it again;
+    /// it comes back open.
+    reopen: HashSet<String>,
     visible_rows: Vec<VisibleTreeRow>,
     /// The keyboard cursor; it need not be part of `selection`.
     selected: Option<String>,
@@ -107,6 +110,7 @@ impl FileTreeModel {
         Self {
             nodes,
             expanded: HashSet::from([String::new()]),
+            reopen: HashSet::new(),
             visible_rows: Vec::new(),
             selected: None,
             selection: HashSet::new(),
@@ -182,6 +186,23 @@ impl FileTreeModel {
         paths
     }
 
+    /// Folders in `directory` that came back open and have no listing yet.
+    pub fn open_without_listing(&self, directory: &str) -> Vec<String> {
+        let children = self.nodes.get(directory).map(|node| &node.children);
+        children
+            .into_iter()
+            .flatten()
+            .filter(|path| {
+                self.expanded.contains(*path)
+                    && self
+                        .nodes
+                        .get(*path)
+                        .is_some_and(|node| node.load == DirectoryLoadState::Unloaded)
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn is_directory_loaded(&self, path: &str) -> bool {
         self.nodes.get(path).is_some_and(|node| {
             node.entry.kind == WorkspaceEntryKind::Directory
@@ -196,6 +217,7 @@ impl FileTreeModel {
             .insert(String::new(), TreeNode::new(root_entry()));
         self.expanded.clear();
         self.expanded.insert(String::new());
+        self.reopen.clear();
         self.visible_rows.clear();
         self.set_single(None);
         self.generation
@@ -312,6 +334,8 @@ impl FileTreeModel {
                 .cloned()
                 .partition(|child| listed.contains(child.as_str()));
             for child in gone {
+                let open = self.expanded.iter().filter(|path| contains(&child, path));
+                self.reopen.extend(open.cloned());
                 self.remove_subtree(&child);
                 self.move_selection_out_of(&child);
             }
@@ -335,6 +359,9 @@ impl FileTreeModel {
                 .is_some_and(|node| node.entry.kind != entry.kind)
             {
                 self.remove_subtree(&path);
+            }
+            if self.reopen.remove(&path) && entry.kind == WorkspaceEntryKind::Directory {
+                self.expanded.insert(path.clone());
             }
             self.nodes
                 .entry(path.clone())
@@ -1022,6 +1049,32 @@ mod tests {
         list(&mut tree, "src", &["src/b.rs"], None);
         assert_eq!(tree.selected(), Some("src"));
         assert!(tree.is_selected("src"));
+    }
+
+    #[test]
+    fn a_folder_that_is_deleted_and_written_again_comes_back_open() {
+        let mut tree = FileTreeModel::new();
+        list(&mut tree, "", &["dist/", "src/"], None);
+        list(&mut tree, "dist", &["dist/js/"], None);
+        list(&mut tree, "dist/js", &["dist/js/a.js"], None);
+        tree.expand("dist");
+        tree.expand("dist/js");
+        let rows = tree.visible_rows().to_vec();
+        list(&mut tree, "", &["src/"], None);
+        assert!(!tree.is_expanded("dist"));
+
+        list(&mut tree, "", &["dist/", "src/"], None);
+        assert_eq!(tree.open_without_listing(""), ["dist"]);
+        list(&mut tree, "dist", &["dist/js/"], None);
+        assert_eq!(tree.open_without_listing("dist"), ["dist/js"]);
+        list(&mut tree, "dist/js", &["dist/js/a.js"], None);
+        assert_eq!(tree.visible_rows(), rows);
+
+        // One the user closed or deleted stays that way.
+        tree.toggle_expanded("dist");
+        list(&mut tree, "", &["src/"], None);
+        list(&mut tree, "", &["dist/", "src/"], None);
+        assert!(!tree.is_expanded("dist"));
     }
 
     #[test]
