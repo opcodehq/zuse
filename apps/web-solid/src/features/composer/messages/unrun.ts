@@ -11,17 +11,24 @@ export const settled = (record: MessageRecord) =>
   record.state === "finished" || record.state === "cancelled" || (ended(record) && !record.noticeOpen && record.startedAt !== undefined);
 
 /** The records that ended badly and are shown from here, unless the transcript has the message. */
-export const unrun = (records: MessageRecord[], shown: { has(messageId: string): boolean }): MessageRecord[] => { void records; void shown; return []; };
+export const unrun = (records: MessageRecord[], shown: { has(messageId: string): boolean }) =>
+  records.filter(record => ended(record) && !settled(record) && !shown.has(record.messageId)).sort((a, b) => a.acceptedAt - b.acceptedAt);
 
 /** Puts each entry after everything that was there when it was sent. */
 export function placed(entries: readonly SessionMessageEntry[], extra: SessionMessageEntry[]): readonly SessionMessageEntry[] {
-  return [...entries, ...extra];
+  const rows = [...entries];
+  for (const entry of extra) {
+    let at = rows.length;
+    while (at && rows[at - 1]!.createdAt > entry.createdAt) at--;
+    rows.splice(at, 0, entry);
+  }
+  return rows;
 }
 
-/** Why it ended, in the desktop's words (`notice_wording`). */
+/** Why it ended, in the desktop's words (`notice_wording`). Retry is only named where the server takes one. */
 export function endedWords(record: MessageRecord): Wording {
   const known = failureWording(failureClass(record.outcomeCode));
-  if (known) return known;
+  if (known) return record.canRetry || !/retry/i.test(known.next) ? known : { ...known, next: "Send it as a new message." };
   if (record.startedAt !== undefined) return { title: "The turn failed", next: record.canRetry ? "It started and then stopped. Retry to run it again." : "It started and then stopped. Send it as a new message." };
   if (record.state === "interrupted" && !record.canRetry) return { title: "Couldn't confirm this message", next: "It may have run. Check its reply." };
   return { title: "Message didn't go through", next: record.canRetry ? "The computer couldn't run it. Retry to send it again." : "The computer couldn't run it. Send it as a new message." };

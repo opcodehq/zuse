@@ -145,7 +145,7 @@ export function Attachments(props: { items: MessageAttachment[]; device: string 
   );
 }
 
-function FilePill(props: { name: string; path: string }) {
+export function FilePill(props: { name: string; path: string }) {
   return (
     <span class="t-file-pill" title={props.path}>
       <Icon name={fileIcon(props.name)} size={14} />

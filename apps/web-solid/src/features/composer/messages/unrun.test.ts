@@ -38,5 +38,5 @@ test("it stands where it was sent, between the turns around it", () => {
 test("why it ended is said in its own words, and Retry only where the server takes one", () => {
   assert.equal(endedWords(record("a", "interrupted", { outcomeCode: "runtime_lost", canRetry: true })).title, "Computer lost this turn");
   assert.match(endedWords(record("a", "failed", { outcomeCode: "a-new-word", canRetry: true })).next, /Retry/);
-  assert.doesNotMatch(endedWords(record("a", "failed")).next, /Retry/);
+  for (const outcomeCode of [undefined, "not_started"]) assert.doesNotMatch(endedWords(record("a", "failed", { outcomeCode })).next, /Retry/);
 });
