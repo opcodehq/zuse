@@ -74,14 +74,26 @@ pub(super) fn sync_list_rows(
         .map(|(index, row)| (row.path.as_str(), index))
         .collect::<std::collections::HashMap<_, _>>();
     let old_index = anchor.item_ix.min(old.len().saturating_sub(1));
-    let mut path = old.get(old_index).map(|row| row.path.clone());
-    let mut target = None;
-    while let Some(candidate) = path {
-        if let Some(index) = positions.get(candidate.as_str()) {
-            target = Some(*index);
-            break;
+    // A list resting at its top stays there when a new row sorts first.
+    let at_top = anchor.item_ix == 0 && anchor.offset_in_item == px(0.0);
+    let top = old.get(old_index).map(|row| row.path.as_str());
+    let mut target = at_top.then_some(0).or_else(|| positions.get(top?).copied());
+    let mut folder = top.and_then(super::model::parent_path);
+    while target.is_none()
+        && let Some(candidate) = folder
+    {
+        if let Some(index) = positions.get(candidate.as_str()).copied() {
+            // A collapsed folder stands in for the rows it hides. One that is still
+            // open only lost the top row, and the row after that takes its place.
+            let open = new
+                .get(index + 1)
+                .is_some_and(|next| next.depth > new[index].depth);
+            if open {
+                break;
+            }
+            target = Some(index);
         }
-        path = super::model::parent_path(&candidate);
+        folder = super::model::parent_path(&candidate);
     }
     let target = target.or_else(|| {
         old.iter()
@@ -704,4 +716,52 @@ fn status_row(
         .text_color(color)
         .child(label)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::VisibleTreeRow;
+    use super::*;
+    use gpui::{ListAlignment, ListOffset, ListState};
+
+    fn rows(paths: &[&str]) -> Vec<VisibleTreeRow> {
+        paths
+            .iter()
+            .map(|path| VisibleTreeRow {
+                path: (*path).into(),
+                depth: path.matches('/').count(),
+                kind: VisibleRowKind::Entry,
+            })
+            .collect()
+    }
+
+    /// The row and offset at the top after `old` becomes `new`.
+    fn top_after(old: &[&str], top: usize, offset: f32, new: &[&str]) -> (String, f32) {
+        let list = ListState::new(old.len(), ListAlignment::Top, px(0.0));
+        list.scroll_to(ListOffset {
+            item_ix: top,
+            offset_in_item: px(offset),
+        });
+        sync_list_rows(&list, &rows(old), &rows(new));
+        let top = list.logical_scroll_top();
+        (new[top.item_ix].into(), f32::from(top.offset_in_item))
+    }
+
+    #[test]
+    fn losing_the_top_row_moves_to_the_next_one_not_to_its_folder() {
+        let old = ["src", "src/a", "src/b", "src/c", "z"];
+        assert_eq!(
+            top_after(&old, 2, 5.0, &["src", "src/a", "src/c", "z"]),
+            ("src/c".into(), 5.0)
+        );
+        // Closing the folder still brings the folder itself into view.
+        assert_eq!(top_after(&old, 2, 5.0, &["src", "z"]), ("src".into(), 5.0));
+    }
+
+    #[test]
+    fn a_list_at_its_top_stays_there() {
+        let (old, new) = (["src", "z"], [".tmp", "src", "z"]);
+        assert_eq!(top_after(&old, 0, 0.0, &new), (".tmp".into(), 0.0));
+        assert_eq!(top_after(&old, 0, 4.0, &new), ("src".into(), 4.0));
+    }
 }

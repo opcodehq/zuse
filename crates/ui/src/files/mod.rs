@@ -41,6 +41,7 @@ mod open_in;
 pub mod preview;
 mod rename;
 pub mod search;
+mod stream_health;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tree;
@@ -348,7 +349,8 @@ pub struct FilesSurface {
     active: bool,
     needs_refresh_on_show: bool,
     watch_sequence: Option<u64>,
-    watch_error: Option<SharedString>,
+    watch_health: stream_health::StreamHealth,
+    watch_notice_task: Option<Task<()>>,
     preview: FilePreviewState,
     tree_context_menu: crate::popover::Popup<context_menu::TreeContextMenu>,
     pending_line_navigation: Option<(u32, Option<FileColumn>)>,
@@ -503,7 +505,7 @@ impl FilesSurface {
         } else {
             self.render_tree(cx)
         };
-        let watch_error = self.watch_error.clone();
+        let watch_error = self.watch_health.notice();
         div()
             .size_full()
             .min_w_0()
@@ -741,7 +743,8 @@ impl FilesSurface {
             active: true,
             needs_refresh_on_show: false,
             watch_sequence: None,
-            watch_error: None,
+            watch_health: Default::default(),
+            watch_notice_task: None,
             preview: FilePreviewState::new(
                 autosave_enabled,
                 autosave_delay_ms,
@@ -1158,6 +1161,11 @@ impl FilesSurface {
         } else {
             Vec::new()
         };
+        // A reload keeps its rows on screen, so it can retry quietly: the folder may be
+        // changing between two pages, or be gone until its parent's listing says so.
+        let reloading =
+            cursor.is_none() && self.tree.node(&directory).is_some_and(|n| n.has_loaded);
+        let retries: &[u64] = if reloading { &[250, 500, 1000] } else { &[250] };
         if !self.tree.begin_load(&directory, cursor.clone(), generation) {
             return;
         }
@@ -1185,11 +1193,19 @@ impl FilesSurface {
             let mut result = client
                 .list_directory_snapshot(request.clone(), &cached_paths)
                 .await;
-            if result.as_ref().is_err_and(|error| error.retryable()) {
+            for wait in retries {
+                if !result
+                    .as_ref()
+                    .is_err_and(|error| reloading || error.retryable())
+                {
+                    break;
+                }
                 cx.background_executor()
-                    .timer(Duration::from_millis(250))
+                    .timer(Duration::from_millis(*wait))
                     .await;
-                result = client.list_directory_snapshot(request, &cached_paths).await;
+                result = client
+                    .list_directory_snapshot(request.clone(), &cached_paths)
+                    .await;
             }
             let _ = this.update(cx, |surface, cx| {
                 if surface.tree.generation() != generation {
@@ -1253,7 +1269,7 @@ impl FilesSurface {
         }
         self.active = active;
         if !active {
-            self.watch_task = None;
+            self.stop_watch();
             self.release_git_status();
             self.needs_refresh_on_show = true;
             return;
@@ -1373,9 +1389,7 @@ impl FilesSurface {
         self.cancel_review_comment_flush(cx);
         self.loads.clear();
         self.superseded_loads.clear();
-        self.watch_task = None;
-        self.watch_sequence = None;
-        self.watch_error = None;
+        self.stop_watch();
         self.tree_context_menu = crate::popover::Popup::default();
         self.editor_context_menu = crate::popover::Popup::default();
         self.preview.reset();
@@ -1478,14 +1492,10 @@ impl FilesSurface {
         theme: &crate::theme::Theme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let partial = self.tree.node("").is_some_and(|root| {
-            matches!(
-                root.load,
-                DirectoryLoadState::Loaded {
-                    next_cursor: Some(_)
-                }
-            )
-        });
+        let partial = self
+            .tree
+            .node("")
+            .is_some_and(|root| root.next_cursor.is_some());
         let label = if partial { "Files (partial)" } else { "Files" };
         let location = self.explorer_location(cx).map(|location| {
             let tooltip = location.clone();

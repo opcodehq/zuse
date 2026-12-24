@@ -1,9 +1,13 @@
 use std::{collections::HashSet, time::Duration};
 
+use futures::StreamExt as _;
 use gpui::Context;
 use zuse_protocol::{WorkspaceFileChangeKind, WorkspaceFileChanges};
 
-use super::{FilesEvent, FilesSurface, client::WorkspaceFilesClient, model::parent_path};
+use super::{
+    FilesEvent, FilesSurface, client::WorkspaceFilesClient, model::parent_path,
+    stream_health::NOTICE_AFTER,
+};
 
 impl FilesSurface {
     pub(super) fn ensure_watch(&mut self, cx: &mut Context<Self>) {
@@ -13,63 +17,86 @@ impl FilesSurface {
         let Some(context) = self.request_context.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        if self.state.read(cx).engine().is_none() {
             return;
-        };
-        let client = WorkspaceFilesClient::new(engine, context);
+        }
         self.watch_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                match client.watch().await {
-                    Ok(mut receiver) => {
-                        let _ = this.update(cx, |surface, cx| {
-                            if surface.watch_error.take().is_some() {
-                                cx.notify();
-                            }
-                        });
-                        while let Some(value) = receiver.recv().await {
-                            let frame = serde_json::from_value::<WorkspaceFileChanges>(value);
+                // Each attempt takes the current connection: a replaced one never recovers.
+                let Ok(client) = this.update(cx, |surface, cx| {
+                    let engine = surface.state.read(cx).engine().cloned()?;
+                    Some(WorkspaceFilesClient::new(engine, context.clone()))
+                }) else {
+                    return;
+                };
+                let subscription = match client {
+                    Some(client) => client.watch().await.map_err(|error| error.to_string()),
+                    None => Err("Workspace service is still starting.".into()),
+                };
+                let reason = match subscription {
+                    Ok(mut frames) => {
+                        while let Some(value) = frames.next().await {
                             if this
-                                .update(cx, |surface, cx| match frame {
-                                    Ok(frame) => surface.apply_workspace_changes(frame, cx),
-                                    Err(error) => {
-                                        surface.watch_error = Some(
-                                            format!("File updates could not be decoded: {error}")
-                                                .into(),
-                                        );
-                                        cx.notify();
-                                    }
-                                })
+                                .update(cx, |surface, cx| surface.receive_watch_frame(value, cx))
                                 .is_err()
                             {
                                 return;
                             }
                         }
-                        if this
-                            .update(cx, |surface, cx| {
-                                surface.watch_error =
-                                    Some("File updates interrupted — retrying".into());
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
+                        "File updates interrupted — retrying".into()
                     }
-                    Err(error) => {
-                        if this
-                            .update(cx, |surface, cx| {
-                                surface.watch_error = Some(error.to_string().into());
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                    Err(reason) => reason,
+                };
+                let Ok(wait) = this.update(cx, |surface, cx| surface.watch_failed(reason, cx))
+                else {
+                    return;
+                };
+                cx.background_executor().timer(wait).await;
             }
         }));
+    }
+
+    pub(super) fn stop_watch(&mut self) {
+        self.watch_task = None;
+        self.watch_notice_task = None;
+        self.watch_health = Default::default();
+        self.watch_sequence = None;
+    }
+
+    fn receive_watch_frame(&mut self, value: serde_json::Value, cx: &mut Context<Self>) {
+        match serde_json::from_value::<WorkspaceFileChanges>(value) {
+            Ok(frame) => {
+                if self.watch_health.received(cx.background_executor().now()) {
+                    cx.notify();
+                }
+                self.apply_workspace_changes(frame, cx);
+            }
+            Err(error) => {
+                self.watch_failed(format!("File updates could not be decoded: {error}"), cx);
+            }
+        }
+    }
+
+    /// Returns the wait before the next attempt. The row above the tree appears
+    /// only when updates stay away; a quick reconnect changes nothing on screen.
+    fn watch_failed(&mut self, reason: String, cx: &mut Context<Self>) -> Duration {
+        let newly_down = !self.watch_health.is_down();
+        let wait = self
+            .watch_health
+            .failed(reason.into(), cx.background_executor().now());
+        if newly_down {
+            self.watch_notice_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(NOTICE_AFTER).await;
+                let _ = this.update(cx, |surface, cx| {
+                    if surface.watch_health.reveal(cx.background_executor().now()) {
+                        cx.notify();
+                    }
+                });
+            }));
+        } else if self.watch_health.notice().is_some() {
+            cx.notify();
+        }
+        wait
     }
 
     pub(super) fn apply_workspace_changes(
@@ -140,6 +167,8 @@ impl FilesSurface {
                     if let Some(parent) = parent_path(&change.path) {
                         parents.insert(parent);
                     }
+                    // A folder that was replaced has new contents under the same name.
+                    parents.insert(change.path);
                 }
                 WorkspaceFileChangeKind::Modified => {
                     // Saves (including atomic replacement) change the metadata
@@ -150,7 +179,8 @@ impl FilesSurface {
                     self.reconcile_document(change.path, cx);
                 }
                 WorkspaceFileChangeKind::Removed => {
-                    self.tree.remove(&change.path);
+                    // The next listing drops the row. Until then the file may be back:
+                    // tools often replace one by deleting and writing it again.
                     self.mark_document_deleted(&change.path, cx);
                     if let Some(parent) = parent_path(&change.path) {
                         parents.insert(parent);
@@ -199,4 +229,63 @@ impl FilesSurface {
 
 pub(super) fn sequence_needs_resync(previous: Option<u64>, next: u64) -> bool {
     previous.is_some_and(|previous| next != previous.saturating_add(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    #[gpui::test]
+    fn the_notice_waits_out_a_short_interruption(cx: &mut TestAppContext) {
+        let (files, cx) = super::super::test_support::setup(cx);
+        let frame = json!({ "sequence": 0, "resyncRequired": false, "changes": [] });
+        let fail = |cx: &mut gpui::VisualTestContext, reason: &str| {
+            files.update(cx, |files, cx| files.watch_failed(reason.into(), cx));
+        };
+        let notice = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            files.read_with(cx, |files, _| files.watch_health.notice())
+        };
+
+        fail(cx, "ended");
+        cx.executor().advance_clock(NOTICE_AFTER / 2);
+        files.update(cx, |files, cx| files.receive_watch_frame(frame.clone(), cx));
+        cx.executor().advance_clock(NOTICE_AFTER);
+        assert_eq!(notice(cx), None);
+
+        fail(cx, "ended");
+        fail(cx, "Thread not found.");
+        assert_eq!(notice(cx), None);
+        cx.executor().advance_clock(NOTICE_AFTER);
+        assert_eq!(notice(cx), Some("Thread not found.".into()));
+        files.update(cx, |files, cx| files.receive_watch_frame(frame, cx));
+        assert_eq!(notice(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_deleted_file_keeps_its_row_until_a_listing_confirms(cx: &mut TestAppContext) {
+        let (files, cx) = super::super::test_support::setup(cx);
+        files.update(cx, |files, cx| {
+            files.tree.select("a.txt");
+            files.apply_workspace_changes(
+                serde_json::from_value(json!({
+                    "sequence": 1, "resyncRequired": false,
+                    "changes": [{ "kind": "removed", "path": "a.txt" }],
+                }))
+                .unwrap(),
+                cx,
+            );
+            assert_eq!(files.tree.selected(), Some("a.txt"));
+            assert!(
+                files
+                    .tree
+                    .node("")
+                    .unwrap()
+                    .children
+                    .contains(&"a.txt".into())
+            );
+        });
+    }
 }

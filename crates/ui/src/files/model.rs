@@ -26,6 +26,8 @@ pub struct TreeNode {
     pub load: DirectoryLoadState,
     pub stale: bool,
     pub has_loaded: bool,
+    /// Where the last listing stopped, kept while the folder reloads.
+    pub next_cursor: Option<String>,
 }
 
 impl TreeNode {
@@ -41,6 +43,7 @@ impl TreeNode {
             load,
             stale: false,
             has_loaded: false,
+            next_cursor: None,
         }
     }
 }
@@ -269,13 +272,15 @@ impl FileTreeModel {
                 .filter(|entry| is_direct_child(&entry.path, &directory))
                 .map(|entry| entry.path.clone()),
         );
-        if page.next_cursor.is_none() {
+        let next_cursor = page.next_cursor;
+        if next_cursor.is_none() {
             let incoming = self.listing_children.remove(&directory).unwrap_or_default();
             let previous = parent.children.clone();
             for child in previous {
                 // A partial listing cannot establish that an unseen child was deleted.
                 if !incoming.contains(&child) {
                     self.remove_subtree(&child);
+                    self.move_selection_out_of(&child);
                 }
             }
             self.nodes
@@ -322,9 +327,8 @@ impl FileTreeModel {
         children.sort_by(|left, right| compare_paths(&self.nodes, left, right));
         if let Some(parent) = self.nodes.get_mut(&directory) {
             parent.children = children;
-            parent.load = DirectoryLoadState::Loaded {
-                next_cursor: page.next_cursor,
-            };
+            parent.next_cursor = next_cursor.clone();
+            parent.load = DirectoryLoadState::Loaded { next_cursor };
             parent.stale = false;
             parent.has_loaded = true;
         }
@@ -575,11 +579,6 @@ impl FileTreeModel {
         self.selected = self.selected.as_deref().map(remap);
         self.selection = self.selection.iter().map(|p| remap(p)).collect();
         self.anchor = self.anchor.as_deref().map(remap);
-        let mut ancestor = Some(new_parent.clone());
-        while let Some(path) = ancestor {
-            self.expanded.insert(path.clone());
-            ancestor = parent_path(&path);
-        }
         self.listing_children.clear();
         if let Some(parent) = self.nodes.get_mut(&new_parent) {
             if !parent.children.iter().any(|p| p == new) {
@@ -597,6 +596,16 @@ impl FileTreeModel {
         }
         self.rebuild_visible_rows();
         true
+    }
+
+    /// Open every folder above `path`.
+    pub fn expand_ancestors(&mut self, path: &str) {
+        let mut ancestor = parent_path(path);
+        while let Some(path) = ancestor {
+            self.expanded.insert(path.clone());
+            ancestor = parent_path(&path);
+        }
+        self.rebuild_visible_rows();
     }
 
     /// Invalidate asynchronous listings without resetting the visible tree.
@@ -619,6 +628,13 @@ impl FileTreeModel {
             parent.children.retain(|child| child != path);
         }
         self.remove_subtree(path);
+        self.move_selection_out_of(path);
+        self.rebuild_visible_rows();
+        true
+    }
+
+    /// A cursor on or inside a removed entry falls back to its folder.
+    fn move_selection_out_of(&mut self, path: &str) {
         if self
             .selected
             .as_deref()
@@ -635,8 +651,6 @@ impl FileTreeModel {
                 self.selection.insert(parent);
             }
         }
-        self.rebuild_visible_rows();
-        true
     }
 
     pub fn reveal_search_match(&mut self, result: &WorkspaceFileSearchMatch) -> Vec<String> {
@@ -763,7 +777,10 @@ impl FileTreeModel {
         }
         match &node.load {
             DirectoryLoadState::Unloaded => {}
-            DirectoryLoadState::Loading { cursor: None } if node.has_loaded => {
+            // A reload keeps what the last listing showed.
+            DirectoryLoadState::Loaded { .. } | DirectoryLoadState::Loading { cursor: None }
+                if node.has_loaded =>
+            {
                 if node.children.is_empty() {
                     rows.push(VisibleTreeRow {
                         path: synthetic_path(directory, "empty"),
@@ -773,25 +790,7 @@ impl FileTreeModel {
                         },
                     });
                 }
-            }
-            DirectoryLoadState::Loading { .. } => rows.push(VisibleTreeRow {
-                path: synthetic_path(directory, "loading"),
-                depth,
-                kind: VisibleRowKind::Loading {
-                    directory: directory.to_string(),
-                },
-            }),
-            DirectoryLoadState::Loaded { next_cursor } => {
-                if node.children.is_empty() {
-                    rows.push(VisibleTreeRow {
-                        path: synthetic_path(directory, "empty"),
-                        depth,
-                        kind: VisibleRowKind::Empty {
-                            directory: directory.to_string(),
-                        },
-                    });
-                }
-                if let Some(cursor) = next_cursor {
+                if let Some(cursor) = &node.next_cursor {
                     rows.push(VisibleTreeRow {
                         path: synthetic_path(directory, "more"),
                         depth,
@@ -802,6 +801,14 @@ impl FileTreeModel {
                     });
                 }
             }
+            DirectoryLoadState::Loaded { .. } => {}
+            DirectoryLoadState::Loading { .. } => rows.push(VisibleTreeRow {
+                path: synthetic_path(directory, "loading"),
+                depth,
+                kind: VisibleRowKind::Loading {
+                    directory: directory.to_string(),
+                },
+            }),
             DirectoryLoadState::Error { message, .. } => rows.push(VisibleTreeRow {
                 path: synthetic_path(directory, "error"),
                 depth,
@@ -915,5 +922,64 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["loop"]
         );
+    }
+
+    fn list(tree: &mut FileTreeModel, directory: &str, names: &[&str], next_cursor: Option<&str>) {
+        let entries = names
+            .iter()
+            .map(|path| match path.strip_suffix('/') {
+                Some(path) => entry(path, WorkspaceEntryKind::Directory),
+                None => entry(path, WorkspaceEntryKind::File),
+            })
+            .collect();
+        tree.apply_page(
+            WorkspaceDirectoryPage {
+                checkout_id: None,
+                mutation_capabilities: None,
+                directory: directory.into(),
+                entries,
+                next_cursor: next_cursor.map(Into::into),
+                truncated: next_cursor.is_some(),
+            },
+            tree.generation(),
+        );
+    }
+
+    #[test]
+    fn reloading_a_partly_listed_folder_keeps_every_row() {
+        let mut tree = FileTreeModel::new();
+        list(&mut tree, "", &["a.txt", "b.txt"], Some("page-2"));
+        let rows = tree.visible_rows().to_vec();
+        assert!(matches!(
+            rows.last().unwrap().kind,
+            VisibleRowKind::LoadMore { .. }
+        ));
+        assert!(tree.begin_load("", None, tree.generation()));
+        assert_eq!(tree.visible_rows(), rows);
+        list(&mut tree, "", &["a.txt", "b.txt"], Some("page-2"));
+        assert_eq!(tree.visible_rows(), rows);
+    }
+
+    #[test]
+    fn a_listing_without_the_selected_file_selects_its_folder() {
+        let mut tree = FileTreeModel::new();
+        list(&mut tree, "", &["src/"], None);
+        list(&mut tree, "src", &["src/a.rs", "src/b.rs"], None);
+        tree.expand("src");
+        tree.select("src/a.rs");
+        list(&mut tree, "src", &["src/b.rs"], None);
+        assert_eq!(tree.selected(), Some("src"));
+        assert!(tree.is_selected("src"));
+    }
+
+    #[test]
+    fn a_rename_seen_on_disk_leaves_a_closed_folder_closed() {
+        let mut tree = FileTreeModel::new();
+        list(&mut tree, "", &["src/", "z.txt"], None);
+        list(&mut tree, "src", &["src/a.rs"], None);
+        let rows = tree.visible_rows().to_vec();
+        assert!(tree.relocate_subtree("src/a.rs", "src/b.rs", None));
+        assert!(!tree.is_expanded("src"));
+        assert_eq!(tree.visible_rows(), rows);
     }
 }

@@ -288,6 +288,9 @@ impl FilesSurface {
         match change.kind {
             zuse_protocol::WorkspaceFileChangeKind::Renamed => {
                 if let Some(old) = &change.old_path {
+                    if self.tree.node(old).is_some() {
+                        self.tree.expand_ancestors(&change.path);
+                    }
                     self.tree.relocate_subtree(old, &change.path, entry);
                     let phases = if local {
                         self.preview

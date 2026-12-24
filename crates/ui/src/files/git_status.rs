@@ -10,6 +10,7 @@ use super::{
     FilesSurface,
     client::{FilesRequestContext, request_params},
     model::parent_path,
+    stream_health::{NOTICE_AFTER, StreamHealth},
 };
 use crate::{state::EngineHandle, theme::Theme};
 
@@ -113,6 +114,8 @@ impl Decorations {
     }
 }
 
+const UNAVAILABLE: &str = "Git status unavailable";
+
 #[derive(Default)]
 struct StatusCache(Vec<WeakEntity<GitStatusSource>>);
 impl Global for StatusCache {}
@@ -124,6 +127,8 @@ pub(super) struct GitStatusSource {
     decorations: Decorations,
     revision: Option<String>,
     notice: Option<&'static str>,
+    health: StreamHealth,
+    notice_task: Option<Task<()>>,
     _task: Task<()>,
 }
 
@@ -153,9 +158,7 @@ impl GitStatusSource {
         let notice = match &snapshot {
             Some(snapshot) if !snapshot.complete => Some("Git status unavailable or incomplete"),
             Some(_) => None,
-            None if self.revision.is_some() || self.notice.is_some() => {
-                Some("Git status unavailable")
-            }
+            None if self.revision.is_some() || self.notice.is_some() => Some(UNAVAILABLE),
             None => None,
         };
         if revision == self.revision && notice == self.notice {
@@ -167,6 +170,28 @@ impl GitStatusSource {
             self.notice = notice;
             cx.notify();
         }
+    }
+
+    /// The stream ended. Colours stay through a quick reconnect; a lasting break
+    /// clears them and says so. Returns the wait before the next attempt.
+    fn interrupted(&mut self, cx: &mut Context<Self>) -> Duration {
+        let newly_down = !self.health.is_down();
+        let wait = self
+            .health
+            .failed(UNAVAILABLE.into(), cx.background_executor().now());
+        if newly_down {
+            self.notice_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(NOTICE_AFTER).await;
+                let _ = this.update(cx, |source, cx| {
+                    if source.health.reveal(cx.background_executor().now()) {
+                        source.apply(None, Decorations::default(), cx);
+                        source.notice = Some(UNAVAILABLE);
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        wait
     }
 
     fn acquire(
@@ -222,6 +247,7 @@ impl GitStatusSource {
                                     .await;
                                 if this
                                     .update(cx, |source, cx| {
+                                        source.health.received(cx.background_executor().now());
                                         source.apply(snapshot, decorations, cx)
                                     })
                                     .is_err()
@@ -239,19 +265,10 @@ impl GitStatusSource {
                         }
                         Err(_) => {}
                     }
-                    if this
-                        .update(cx, |source, cx| {
-                            source.apply(None, Decorations::default(), cx);
-                            if source.notice.is_none() {
-                                source.notice = Some("Git status unavailable");
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
+                    let Ok(wait) = this.update(cx, |source, cx| source.interrupted(cx)) else {
                         return;
-                    }
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    };
+                    cx.background_executor().timer(wait).await;
                 }
             });
             Self {
@@ -261,6 +278,8 @@ impl GitStatusSource {
                 decorations: Decorations::default(),
                 revision: None,
                 notice: None,
+                health: Default::default(),
+                notice_task: None,
                 _task: task,
             }
         });

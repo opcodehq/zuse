@@ -959,7 +959,8 @@ mod tests {
             &self,
             _: &str,
             _: serde_json::Value,
-        ) -> Result<tokio::sync::mpsc::Receiver<serde_json::Value>, zuse_rpc::RpcError> {
+        ) -> Result<futures::stream::BoxStream<'static, serde_json::Value>, zuse_rpc::RpcError>
+        {
             unreachable!()
         }
     }
