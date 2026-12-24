@@ -113,15 +113,6 @@ pub(crate) enum StopTarget {
     /// The turn of this message, which may not have begun.
     Message(String),
 }
-impl StopTarget {
-    /// Whether both are the same turn, however much is known of it.
-    pub(crate) fn is(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Message(id), Self::Message(other)) => id == other,
-            _ => true,
-        }
-    }
-}
 
 /// What the server answered to an act.
 #[derive(Clone, Debug, PartialEq)]

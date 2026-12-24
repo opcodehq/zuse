@@ -4177,15 +4177,17 @@ impl AppState {
     /// Send failed — drop the overlay so the dot tells the truth again. Only
     /// removes the overlay this message started: a quick resend must not lose
     /// its own overlay to the first send's failure cleanup.
-    pub fn end_pending_send(&mut self, chat_id: &str, message_id: &str) {
-        if self
+    /// Says whether it was there.
+    pub fn end_pending_send(&mut self, chat_id: &str, message_id: &str) -> bool {
+        let ours = self
             .pending_sends
             .get(chat_id)
-            .is_some_and(|p| p.message_id == message_id)
-        {
+            .is_some_and(|p| p.message_id == message_id);
+        if ours {
             self.pending_sends.remove(chat_id);
             self.pending_send_tasks.remove(chat_id);
         }
+        ours
     }
 
     /// Attachment upload starting: expose its progress to the working label.
@@ -5052,6 +5054,12 @@ impl AppState {
         if self.send_pending(chat_id, now) {
             return Indicator::Working;
         }
+        self.session_indicator(chat_id, now)
+    }
+
+    /// [`Self::indicator_for`] by the chat's session alone: a send in flight
+    /// has no turn yet.
+    pub(crate) fn session_indicator(&self, chat_id: &str, now: DateTime<Utc>) -> Indicator {
         let indicator = effective_indicator(self.session_for(chat_id), now);
         // An offline computer's sessions are what it last sent: they never
         // claim work is running now.

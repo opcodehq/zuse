@@ -425,7 +425,7 @@ fn saved_model(
 /// Leave the chat and come back, as a person does: its tab's close button,
 /// then its sidebar row. The view is let go with the tab, so the chat opens
 /// in a new one, seeded only from what is saved.
-fn reopen(
+pub(super) fn reopen(
     gate: &mut Gate,
     view: Entity<CloudConversation>,
 ) -> Result<Entity<CloudConversation>, String> {

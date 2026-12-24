@@ -82,7 +82,7 @@ impl TurnActivity {
     /// screen: no banner, no "Starting" word, never an empty chat. Only the
     /// line changes: nothing runs yet that the composer could stop. A turn
     /// already running, or one waiting on the user, keeps its own line.
-    fn intern_starting(mut self, state: &AppState, chat: &str) -> Self {
+    pub(crate) fn intern_starting(mut self, state: &AppState, chat: &str) -> Self {
         let quiet = self.turn == Turn::Idle && self.line == Line::None;
         let new_intern = state
             .coordinator_for_chat(chat)
