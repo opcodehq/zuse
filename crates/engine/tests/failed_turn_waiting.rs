@@ -501,6 +501,14 @@ async fn stop_while_handed_over(target: Option<&str>, held: Place) {
     for message in WAITING {
         let ends = rig.ends(message);
         assert_eq!(ends, [State::Cancelled], "{target:?}, {message}");
+        // The server offers Retry for one that was stopped and never started.
+        let has_run = held == Place::Join && message == "2";
+        let started = rig
+            .facts
+            .lock()
+            .unwrap()
+            .contains(&(message.into(), State::Running));
+        assert!(has_run || !started, "{target:?}, {message}");
     }
     assert_eq!(rig.ends("5"), [State::Completed]);
     let asked = asked.lock().unwrap().clone();
