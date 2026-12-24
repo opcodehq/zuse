@@ -208,7 +208,7 @@ function QuestionTray(props: {
   let panel!: HTMLDivElement;
   const inline = () => view.route.kind === "interns";
   const [custom, setCustom] = createSignal<number | null>(null);
-  const optional = () => inline() && !!props.question.options.length && !props.question.multiline;
+  const optional = () => inline() && !!props.question.options.length;
   const keycap = (ix: number) => inline() && ix < 26 ? String.fromCharCode(65 + ix) : ix + 1;
   const editing = () => !optional() || custom() === props.page || !!props.typed;
   createEffect(() => [props.page, editing()] as const, ([, edit]) => {
