@@ -2530,7 +2530,7 @@ impl Shell {
         );
         let scope = serde_json::json!({"workspaceId": workspace,
             "expectedAccountId": subject, "expectedOrganizationId": organization});
-        let (Some(engine), Some(params)) = (
+        let (Some(engine), Some(retry)) = (
             state.engine().cloned(),
             super::cloud_conversation::setup_retry(scope, &key, row),
         ) else {
@@ -2539,10 +2539,7 @@ impl Shell {
         self.intern_ui.setup_retry = Some((workspace.clone(), key.clone(), true));
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(zuse_protocol::methods::CLOUD_RUNTIME_REPAIR, params)
-                .await;
+            let result = engine.client().call(retry.method, retry.params).await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(value) => {
@@ -2553,7 +2550,7 @@ impl Shell {
                                 && let Some(row) = state.cloud_intern_computers.get_mut(&id)
                                 && row["workspaceId"] == *workspace
                             {
-                                row["runtimeRepair"] = value["runtimeRepair"].clone();
+                                row[retry.summary] = value[retry.summary].clone();
                                 cx.notify();
                             }
                         });

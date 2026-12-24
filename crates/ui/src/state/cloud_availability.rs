@@ -39,6 +39,7 @@ impl Lifecycle {
             Some("ready") if row["runtimeState"].as_str() == Some("offline") => Self::Offline,
             Some("ready") => Self::Running,
             Some("failed" | "error" | "blocked") => Self::Failed,
+            _ if zuse_protocol::cloud_computers::RefusedStart::of(row).is_some() => Self::Failed,
             Some(_) => Self::Starting,
             None => Self::Unknown,
         }

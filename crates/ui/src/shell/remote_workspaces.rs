@@ -2610,7 +2610,7 @@ mod tests {
             }
             row
         };
-        let mut shows = |row: Option<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
+        let shows = |row: Option<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
             state.update(cx, |state, cx| {
                 if let Some(row) = row {
                     state.cloud_intern_computers.insert("seo".into(), row);
@@ -2684,8 +2684,8 @@ mod tests {
         root.update(cx, |shell, cx| {
             shell.fill_cloud_intern_for_test("Release", cx)
         });
-        let mut create = |answer: Result<serde_json::Value, String>,
-                          cx: &mut gpui::VisualTestContext| {
+        let create = |answer: Result<serde_json::Value, String>,
+                      cx: &mut gpui::VisualTestContext| {
             *controller.intern_answer.lock().unwrap() = Some(answer);
             root.update(cx, |shell, cx| shell.submit_intern_form(false, cx));
             pump_cloud(&runtime, cx);

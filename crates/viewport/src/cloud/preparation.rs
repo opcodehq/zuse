@@ -86,6 +86,7 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
         lifecycle,
         "paused" | "pausing" | "archived" | "archiving" | "deleting" | "deleted"
     );
+    let refused = zuse_protocol::cloud_computers::RefusedStart::of(status);
     let computer = if matches!(
         phase,
         "syncing-repository" | "repository-syncing" | "starting-agent" | "running"
@@ -93,7 +94,7 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
         || status["runtimeIngressReady"] == true
     {
         StepState::Completed
-    } else if lifecycle == "failed" {
+    } else if lifecycle == "failed" || refused.is_some() {
         StepState::Failed
     } else if !inactive {
         StepState::Running
@@ -159,7 +160,9 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
             || transport.is_some());
     let transport_failed = matches!(transport, Some("blocked" | "failed"));
     let busy = visible && !failed && lifecycle != "blocked" && !transport_failed;
-    let title = if let Some(failure) = failure {
+    let title = if let Some(refused) = refused {
+        refused.title().into()
+    } else if let Some(failure) = failure {
         failure.title.into()
     } else if failed {
         "Computer preparation needs attention".into()

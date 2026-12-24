@@ -928,7 +928,7 @@ impl Worker {
         }
     }
     /// The wait before the next attempt. A connection that comes back ends
-    /// it early.
+    /// it early, and so does the person taking the message back.
     async fn wait(&mut self, id: &str) {
         self.retries += 1;
         let offline = zuse_sync::wake::path_is_offline();
@@ -940,8 +940,11 @@ impl Worker {
         let mut online = zuse_sync::wake::subscribe_online();
         let mut woke = zuse_sync::wake::subscribe();
         tracing::info!(message = %id, retries = self.retries, offline, "a message has no answer yet; it is sent again");
+        let taken_back = |it: &Saved| it.id() == id && it.row.cancelling;
+        let cancelling = self.held.borrow().rows.iter().any(taken_back);
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
+            () = self.interrupted(id), if !cancelling => {}
             Ok(()) = online.recv() => self.retries = 0,
             Ok(()) = woke.recv() => self.retries = 0,
         }

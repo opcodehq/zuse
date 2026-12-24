@@ -517,7 +517,9 @@ impl ComputerStatus {
             "failed" | "error" => Self::Failed,
             "paused" | "pausing" => Self::Asleep,
             "ready" | "running" | "active" => Self::Running,
-            _ if step_failed => Self::Failed,
+            _ if step_failed || crate::cloud_computers::RefusedStart::of(row).is_some() => {
+                Self::Failed
+            }
             _ => Self::Starting,
         })
     }

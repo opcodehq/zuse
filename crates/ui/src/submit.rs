@@ -10,7 +10,9 @@
 //! send. Nothing here retries a message, wakes a computer or knows a server
 //! version.
 use crate::state::{AppState, CloudTarget, EngineHandle};
+use futures::channel::oneshot;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::time::Duration;
 use zuse_protocol::{
     cloud_task_commands as wire,
@@ -138,6 +140,43 @@ pub(crate) async fn hand_to_outbox(
 pub(crate) static GATE_ACTS: std::sync::Mutex<Vec<(String, String)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// The end of each cloud conversation's line: the newest message sent there.
+/// Kept for the app, not a composer: a chat may be closed, or be open twice.
+#[derive(Default)]
+struct Lines(HashMap<outbox::Conversation, After>);
+impl gpui::Global for Lines {}
+/// The app was started again: nothing stands in line.
+#[cfg(test)]
+pub(crate) fn started_again(cx: &mut gpui::App) {
+    cx.set_global(Lines::default());
+}
+/// Ends when the message ahead leaves the line. One that leaves before its
+/// turn came says whom it was itself behind.
+struct After(oneshot::Receiver<Option<After>>);
+
+/// A message's place in its conversation's line, taken when it is sent. The
+/// engine gets a conversation's messages one at a time, in that order.
+/// Dropped once the engine has the message or it definitely failed.
+pub(crate) struct InLine {
+    behind: Option<After>,
+    leaves: Option<oneshot::Sender<Option<After>>>,
+}
+impl InLine {
+    /// Wait until every message ahead left the line.
+    pub(crate) async fn turn(&mut self) {
+        while let Some(ahead) = &mut self.behind {
+            self.behind = (&mut ahead.0).await.ok().flatten();
+        }
+    }
+}
+impl Drop for InLine {
+    fn drop(&mut self) {
+        if let Some(leaves) = self.leaves.take() {
+            let _ = leaves.send(self.behind.take());
+        }
+    }
+}
+
 impl Route {
     /// Where the conversations of `state`'s computer take messages. A cloud
     /// computer does whether or not it is connected.
@@ -179,6 +218,18 @@ impl Route {
             }),
             Self::Engine(_) => None,
         }
+    }
+
+    /// Stand in line in cloud conversation `chat`, behind every message sent
+    /// there before. `None` for a conversation on an engine.
+    pub(crate) fn line_up(&self, chat: &str, cx: &mut gpui::App) -> Option<InLine> {
+        let conversation = self.conversation(chat)?;
+        let (leaves, after) = oneshot::channel();
+        let lines = &mut cx.default_global::<Lines>().0;
+        Some(InLine {
+            behind: lines.insert(conversation, After(after)),
+            leaves: Some(leaves),
+        })
     }
 
     /// `message` as this device's outbox takes it; `None` for a conversation

@@ -11806,14 +11806,25 @@ impl Composer {
         let route = Route::of_engine(&engine);
         let is_cloud = route.is_cloud();
         let settings = route.settings(resolved.clone(), cx);
+        // Its place among the chat's messages, whatever its files still need.
+        let line = route.line_up(&chat_id, cx);
+        if is_cloud {
+            self.handing_over(&take);
+        }
         let task = cx.spawn(async move |this, cx| {
             let take = std::cell::RefCell::new(take);
+            let line = std::cell::RefCell::new(line);
             // Hand the message over and wait until it is taken. The composer
             // takes the next one as soon as this one is saved.
             let hand_over = async |message: &Message, cx: &mut gpui::AsyncApp| {
+                let mut line = line.take();
+                if let Some(line) = &mut line {
+                    line.turn().await;
+                }
                 let mut taken = take.take();
                 let sent = Self::send_out(&this, &route, message, &mut taken, cx).await;
                 take.replace(taken);
+                drop(line);
                 if sent.is_ok() && route.is_cloud() {
                     // This computer's engine has it: the composer takes the
                     // next one, and the chat says what becomes of this one.
@@ -12285,6 +12296,8 @@ impl Composer {
                 Ok(None)
             }
             .await;
+            // One that failed before its turn leaves the line.
+            drop(line);
             if let Err(error) = &result {
                 tracing::warn!(chat = %err_chat_id, message_id = %err_message_id, new_chat = is_new, %error, "message send failed");
             }
@@ -12305,6 +12318,9 @@ impl Composer {
                 .await;
             }
             let take = take.into_inner();
+            if result.is_err() && this.upgrade().is_none() {
+                cx.update(|cx| draft_disk::left(&take, cx));
+            }
             let _ = this.update(cx, |composer, cx| {
                 if composer.profile_epoch != send_profile_epoch {
                     // Failure recovery belongs to the captured profile, never the
