@@ -27,11 +27,10 @@ impl Authority {
             ]);
         url.query_pairs_mut().append_pair("wait_ms", "25000");
         let mut response = self
-            .http()
-            .get(url)
-            .timeout(Duration::from_secs(30))
-            .bearer_auth(&bootstrap.runtime_credential)
-            .send()
+            .send_as_runtime(
+                self.http().get(url).timeout(Duration::from_secs(30)),
+                &bootstrap.runtime_credential,
+            )
             .await?;
         ensure!(
             response.status().is_success(),
