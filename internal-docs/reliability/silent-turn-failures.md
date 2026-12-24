@@ -87,7 +87,7 @@ None yet. Fix shape (owned by a separate PR, not #1046):
 | SILENT-8 | A message the computer accepted is in its chat, exactly once, also when the computer dies before its turn starts, or the turn is cancelled or refused before it runs. | `crates/cloud-runtime/src/task_progress.rs` `cold_admission_is_quarantined_before_preparation_gate_can_open`; `crates/cloud/tests/postgres.rs` `rust_cloud_guest_mailbox_accepts_before_start_and_recovers_lost_ack_and_receipt` | ADDED |
 | SILENT-9 | When an agent answers a setup step and exits, its answer is what the user sees, not that it exited. | `crates/providers/src/acp/mod.rs` `a_setup_reply_is_read_though_the_agent_already_exited` | ADDED |
 | SILENT-10 | A chat says it works before the agent gets the message, so the question the agent asks next, or the end of its turn, is never hidden behind "working". | `crates/engine/tests/chat_runtime.rs` `a_chat_says_it_works_before_the_agent_gets_the_message` | ADDED |
-| SILENT-11 | A tool call cut off by a Stop, a shutdown or a crash never holds a chat: the next message runs, the agent reads exactly one result saying the outcome is unknown, and the call is not run again by itself. | `crates/engine/src/native_harness/tests.rs` `a_stop_during_a_wait_leaves_the_chat_usable` (and the same for a command, a file edit, a shutdown and a crash); `crates/harness/tests/runtime.rs` `a_message_after_a_stop_runs_and_the_cut_off_call_never_does_again`, `every_call_behind_a_cut_off_one_is_answered_in_order_and_none_runs`, `a_child_with_a_cut_off_call_goes_on_and_its_parent_answers`, `a_conversation_a_released_version_left_stuck_goes_on_with_the_next_message` | ADDED |
+| SILENT-11 | A tool call cut off by a Stop, a shutdown or a crash never holds a chat: the next message runs, the agent reads exactly one result saying the outcome is unknown, and the call is not run again by itself. | `crates/engine/src/native_harness/tests.rs` `a_stop_during_a_wait_leaves_the_chat_usable` (and the same for a command, a file edit, a shutdown and a crash), `a_stop_on_an_open_question_leaves_a_chat_usable`, `a_stop_on_an_open_question_leaves_an_intern_usable`; `crates/harness/tests/runtime.rs` `a_message_after_a_stop_runs_and_the_cut_off_call_never_does_again`, `every_call_behind_a_cut_off_one_is_answered_in_order_and_none_runs`, `a_child_with_a_cut_off_call_goes_on_and_its_parent_answers`, `a_conversation_a_released_version_left_stuck_goes_on_with_the_next_message` | ADDED |
 
 ## Before you touch turn start, harness model lookup or cloud admission, read this
 
@@ -97,6 +97,10 @@ None yet. Fix shape (owned by a separate PR, not #1046):
 - Never refuse a request for something in the history. What a model can't
   take is replaced in the outgoing request, in the request builder, so one
   message can't fail every later turn.
+- Known and left as it is: after three identical tool failures in a row the
+  turn pauses, and calls of the same answer that had not started yet run on
+  the next message, before the agent reads it. Nothing that already ran is
+  repeated: a finished call's result is saved and reused.
 - Every wait on the model path has a bound, and a stream's inactivity clock
   moves only on model events. Never reset it on raw bytes: proxies and
   providers send keepalives while a request is queued.
