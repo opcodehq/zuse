@@ -598,11 +598,7 @@ impl Automations {
                     .get(&r.view.automation_id)
                     .is_some_and(|a| a.config.enabled && a.revision == r.view.revision)
                 {
-                    self.finish(
-                        &id,
-                        AutomationRunStatus::Skipped,
-                        Some(CHANGED.into()),
-                    )?;
+                    self.finish(&id, AutomationRunStatus::Skipped, Some(CHANGED.into()))?;
                     continue;
                 }
                 let running = current.runs.iter().filter(|other| {
