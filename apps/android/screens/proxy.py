@@ -53,7 +53,7 @@ class Between(BaseHTTPRequestHandler):
         asked = ""
         if self.command == "POST" and path.endswith("/messages"):
             try:
-                asked = " model=" + str((json.loads(body).get("settings") or {}).get("model"))
+                asked = "".join(f" {k}=" + str((json.loads(body).get("settings") or {}).get(k)) for k in ("model", "sandbox"))
             except Exception:
                 asked = " model=?"
         with open(LOG, "a") as out:

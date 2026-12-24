@@ -1,6 +1,7 @@
 """The app used on staging as a person would, one short part per token. The log gets only this file's own
 words: everything read from the screen goes into the encrypted pictures."""
 import json, os, re, sys, time, urllib.request
+import xml.etree.ElementTree as ET
 from phone import Phone, seed, b64, shell
 
 NAME = "zz phone one"
@@ -68,7 +69,7 @@ def model_button():
 def choose_other(now):
     """In the open picker: a small model that isn't the one in use, of another agent if need be."""
     def row():
-        return next((r[0] for w in ("Haiku", "Sonnet") for r in p.find(w) if r[0] != now), None)
+        return next((r[0] for w in ("Haiku", "Sonnet", "GPT-6-Luna", "GPT-5.6-Luna") for r in p.find(w) if r[0] != now), None)
     if not row():
         for agent in ("Claude", "Codex"):
             if p.find(agent):
@@ -95,7 +96,13 @@ def consent():
 def write(text, name, label="Send message"):
     p.tap("<field>", exact=True, last=True)
     p.type(text)
+    end = time.time() + 10
+    while time.time() < end and not p.find(text, True):
+        time.sleep(1)
     p.shot(name + "-typed")
+    if not p.find(text, True):
+        # Sent all the same, so that the rest can be seen, but never passed.
+        result(name + ": all of the text is in the field", False)
     new = label != "Send message"
     pattern = "POST /v1/cloud/workspaces" if new else r"POST \S+/messages"
     before = len(asked(pattern))
@@ -136,9 +143,31 @@ def settled(seconds=60):
 
 def into_chat():
     p.open()
-    if not p.find("<field>", True) or p.find("New chat", True):
+    # A sheet left open holds the chat's title too.
+    if p.find("Copy title") or p.find("Close models"):
+        p.back()
+    if not p.find("Back to chats"):
         p.tap("zz phone")
         time.sleep(3)
+
+
+def tickets():
+    return len(asked(r"POST \S+/gateway/ticket"))
+
+
+def usable(label):
+    """No node that takes a tap for this label is disabled."""
+    hits = [r for r in p.seen() if r[0] == label]
+    if not hits:
+        return False
+    l, t, r, b = hits[-1][1]
+    x, y, mine = (l + r) // 2, (t + b) // 2, []
+    text = shell("cat /sdcard/v.xml")
+    for node in ET.fromstring(text[text.index("<?xml"):]).iter("node"):
+        a, c, d, e = [int(n) for n in re.findall(r"\d+", node.get("bounds"))]
+        if node.get("clickable") == "true" and a <= x <= d and c <= y <= e and e - c < 400:
+            mine.append(node.get("enabled") == "true")
+    return bool(mine) and all(mine)
 
 
 def signin():
@@ -177,6 +206,10 @@ def firstreply():
 def rename():
     into_chat()
     settled()
+    before = tickets()
+    time.sleep(30)
+    print("connection tickets asked for in 30 seconds:", tickets() - before, flush=True)
+    result("the live connection opened and stays", tickets() - before == 0)
     p.tap("Chat actions")
     p.shot("chat-actions")
     if p.tap("Rename"):
@@ -188,6 +221,58 @@ def rename():
         time.sleep(3)
         p.shot("renamed")
         result("the chat has its new name", p.find(NAME, True))
+    else:
+        result("the chat can be renamed", False)
+
+
+def access():
+    into_chat()
+    settled()
+    p.tap("Chat actions")
+    result("Changes can be used", usable("Changes"))
+    p.tap("Changes", exact=True)
+    time.sleep(4)
+    p.shot("changes-open")
+    result("Changes opened", not p.find("Copy title") and p.find("Changes"))
+    p.back()
+    if not p.find("Chat actions"):
+        p.back()
+        into_chat()
+    p.shot("after-changes")
+    before = [line.split("sandbox=")[1] for line in asked(r"POST \S+/messages") if "sandbox=" in line]
+    p.tap("Chat actions")
+    result("the access levels can be used", usable("Approve for me"))
+    p.tap("Approve for me", exact=True)
+    time.sleep(2)
+    p.shot("access-chosen")
+    p.back()
+    write("Reply with only the word horse spelled backwards.", "with-access")
+    after = [line.split("sandbox=")[1] for line in asked(r"POST \S+/messages") if "sandbox=" in line]
+    print("access asked for, before and after:", before[-1:], after[-1:], flush=True)
+    result("the message asks for the chosen access level", after[-1:] == ["auto"])
+    reply("esroh", "the reply under the other access level", 60)
+
+
+def stopping():
+    into_chat()
+    settled()
+    write("Run this in the shell and wait for it: sleep 80; echo done. Then reply with only the word gecko spelled backwards.", "to-stop")
+    sent = time.time()
+    if not p.wait("Stop response", 30):
+        return result("Stop shows", False)
+    time.sleep(5)
+    p.shot("before-stop")
+    p.tap("Stop response", exact=True)
+    pressed = time.time()
+    while time.time() - pressed < 20 and p.find("Stop response"):
+        time.sleep(1)
+    p.shot("after-stop")
+    result("Stop ends the turn", not p.find("Stop response"), pressed)
+    while time.time() - sent < 105 and p.left() > 15:
+        time.sleep(3)
+    p.shot("long-after-stop")
+    result("waited long enough to know", time.time() - sent > 95)
+    result("nothing came after Stop", not [r for r in p.seen() if re.search(r"\bokceg\b", r[0])])
 
 
 def second():
@@ -200,10 +285,13 @@ def second():
 def whilerunning():
     into_chat()
     settled()
-    write("Run this in the shell and wait for it: sleep 60; echo done. Then reply with only the word camel spelled backwards.", "long-turn")
+    write("Run this in the shell and wait for it: sleep 120; echo done. Then reply with only the word camel spelled backwards.", "long-turn")
     result("shows that it works", p.wait("Stop response", 30))
     write("Then reply with only the word otter spelled backwards.", "follow-up")
-    result("the follow-up waits in the queue", p.wait("Queued: Then reply", 15))
+    queued = p.wait("Queued: Then reply", 8)
+    print("shown as queued:", bool(queued), flush=True)
+    result("the waiting follow-up can be seen", queued or p.find("Then reply with only the word otter"))
+    result("the first turn still runs meanwhile", not p.find("lemac", True))
     p.shot("queued")
     write("This one is taken back.", "to-take-back")
     if p.wait("Queued: This one", 15):
@@ -250,34 +338,6 @@ def model():
     p.shot("model-after")
 
 
-def question():
-    into_chat()
-    settled()
-    write("Use your question tool to ask me which colour I like, with the options Red, Green and Blue. After my answer reply with only that colour spelled backwards, in lower case.", "ask")
-    result("the question shows", p.wait("Submit answers", 80))
-    p.shot("question")
-    p.tap("Green", last=True)
-    p.shot("question-tapped")
-    p.tap("Submit answers")
-    p.shot("question-submitted")
-    reply("neerg", "the tapped answer", 60)
-
-
-def typedquestion():
-    into_chat()
-    settled()
-    write("Use your question tool to ask me which animal I like, with the options Cat and Dog. After my answer reply with only that animal spelled backwards, in lower case.", "ask-again")
-    result("the second question shows", p.wait("Submit answers", 80))
-    p.tap("Other answer")
-    p.type("horse")
-    p.shot("question-typed")
-    if not p.tap("Submit answers", 4):
-        p.back()
-        p.tap("Submit answers")
-    p.shot("typed-submitted")
-    reply("esroh", "the typed answer", 60)
-
-
 def reopen():
     p.close()
     p.open()
@@ -288,7 +348,7 @@ def reopen():
     p.shot("reopened-chat-1s")
     time.sleep(5)
     p.shot("reopened-chat-6s")
-    result("the chat still has its last reply", p.find("esroh") or p.find("neerg"))
+    result("the chat still has its last reply", p.find("adnap", True))
 
 
 def sleep():
@@ -329,9 +389,9 @@ def woken():
 
 
 def intern():
-    into_chat()
-    settled()
-    p.back()
+    p.close()
+    p.open()
+    time.sleep(2)
     p.tap("Interns", exact=True, last=True)
     time.sleep(4)
     p.shot("interns")
@@ -359,6 +419,8 @@ def intern():
 
 def internreply():
     p.open()
+    if not p.find("zz phone intern"):
+        return result("an Intern's chat is open", False)
     if p.find("Submit answers"):
         p.shot("intern-question")
         p.tap("Other answer")

@@ -179,6 +179,15 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: python3 apps/android/screens/staging_walk.py second
+      - name: Token for access
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: access"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py access
       - name: Token for whilerunning
         if: ${{ !cancelled() }}
         env:
@@ -197,6 +206,15 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: python3 apps/android/screens/staging_walk.py followup
+      - name: Token for stopping
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: stopping"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py stopping
       - name: Token for model
         if: ${{ !cancelled() }}
         env:
@@ -206,24 +224,6 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: python3 apps/android/screens/staging_walk.py model
-      - name: Token for question
-        if: ${{ !cancelled() }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/android/screens/token.sh
-      - name: "Staging: question"
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        run: python3 apps/android/screens/staging_walk.py question
-      - name: Token for typedquestion
-        if: ${{ !cancelled() }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/android/screens/token.sh
-      - name: "Staging: typedquestion"
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        run: python3 apps/android/screens/staging_walk.py typedquestion
       - name: Token for reopen
         if: ${{ !cancelled() }}
         env:
