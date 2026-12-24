@@ -633,7 +633,8 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
             if bar.is_empty() && done {
                 Ok(())
             } else {
-                Err(format!("bar {bar:?}, tab {tab:?}"))
+                let row = gate.thread_row(&worker);
+                Err(format!("bar {bar:?}, tab {tab:?}, listed computer {row}"))
             }
         },
     )?;

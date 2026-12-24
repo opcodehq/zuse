@@ -43,18 +43,6 @@ use std::{
 };
 use zuse_model::cloud::{Head, Workspace};
 
-/// A catalog row adds activity relative to the signed-in workspace member.
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogWorkspace {
-    #[serde(flatten)]
-    workspace: Workspace,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_teammate_message_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    agent_connection_id: Option<String>,
-}
-
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
 /// A refusal from the cloud service: its HTTP status and the `error` code from its JSON
 /// body, when it gave one. A conflict keeps the server's error code: "busy" is only right
@@ -2847,37 +2835,37 @@ impl CloudApi {
                         &["v1", "cloud", "workspaces"],
                     )
                     .await?;
-                // One row this build can't read never hides the others.
-                let mut rows: Vec<CatalogWorkspace> = value["workspaces"]
+                // Each row goes on as the server sent it, so the app has every
+                // field of it; the engine reads only what it acts on.
+                let rows = value["workspaces"]
                     .as_array()
-                    .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?
-                    .iter()
-                    .filter_map(|row| match serde_json::from_value(row.clone()) {
-                        Ok(row) => Some(row),
+                    .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?;
+                let mut listed = Vec::with_capacity(rows.len());
+                for row in rows {
+                    // One row this build can't read never hides the others.
+                    let mut workspace: Workspace = match serde_json::from_value(row.clone()) {
+                        Ok(workspace) => workspace,
                         Err(error) => {
                             tracing::warn!(%error, "skipping an unreadable cloud workspace row");
-                            None
+                            continue;
                         }
-                    })
-                    .collect();
-                for row in &mut rows {
+                    };
+                    let mut row = row.clone();
                     if organization.is_none() {
-                        self.local_cleanup(&account, &mut row.workspace, false);
+                        self.local_cleanup(&account, &mut workspace, false);
+                        if let Some(cleanup) = &workspace.local_mirror_cleanup {
+                            row["localMirrorCleanup"] = serde_json::to_value(cleanup)?;
+                        }
+                    }
+                    // An Intern's computer is its Intern's, never a chat, even
+                    // from a server that ignores the chats-only ask.
+                    if workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
+                        && !zuse_protocol::interns::is_computer_row(&row)
+                    {
+                        listed.push(row);
                     }
                 }
-                // An Intern's computer is its Intern's, never a chat, even
-                // from a server that ignores the chats-only ask.
-                rows.retain(|row| {
-                    row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
-                        && !matches!(
-                            row.workspace.computer_purpose.as_deref(),
-                            Some(
-                                zuse_protocol::interns::COMPUTER_PURPOSE
-                                    | zuse_protocol::interns::legacy::COMPUTER_PURPOSE
-                            )
-                        )
-                });
-                json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
+                json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":listed})
             }
             zuse_protocol::methods::CLOUD_COMPUTER_RECREATION => {
                 self.computer_recreation(&token, &account, organization.as_deref(), &params)

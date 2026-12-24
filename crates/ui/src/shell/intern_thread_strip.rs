@@ -103,9 +103,10 @@ pub(super) fn intern_thread_entries(
     })
 }
 
-/// The threads of `entries` whose turn is going.
+/// The threads of `entries` whose turn is going, one that waits for an
+/// answer included: what the Background work row lists.
 fn working(mut entries: Vec<ThreadEntry>) -> Vec<ThreadEntry> {
-    entries.retain(|entry| entry.mark == ThreadMark::Working);
+    entries.retain(|entry| matches!(entry.mark, ThreadMark::Working | ThreadMark::NeedsYou));
     entries
 }
 
@@ -119,7 +120,7 @@ impl ChatSurface {
         )
     }
 
-    /// The Intern's threads that are working right now, while its
+    /// The Intern's threads whose turn is going right now, while its
     /// coordinator is in front: what the composer's Background work row
     /// lists with its agents (see `Composer::background_work_pill`). A
     /// finished thread leaves it; the Threads tab and the sidebar keep
