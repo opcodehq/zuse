@@ -58,6 +58,8 @@ enum End {
     /// It does not fail: it answered, and read the others along with the first
     /// message. It says so when each is handed over.
     ReadAlong,
+    /// It closes its stream at a Stop, while the engine looks at that stream.
+    Closes,
 }
 /// An agent whose first run ends like that. The next answer each message, but
 /// work on a "long" one until they are stopped.
@@ -113,6 +115,16 @@ fn done(status: DoneStatus, error: Option<&str>) -> AgentEvent {
         session_id: Some("session".into()),
     }
 }
+fn session_started(cwd: String) -> AgentEvent {
+    AgentEvent::SessionStarted {
+        harness: HarnessId::Mock,
+        model: "fixture".into(),
+        tools: vec![],
+        cwd,
+        session_id: "session".into(),
+        assistant_message_id: "reply".into(),
+    }
+}
 #[async_trait]
 impl Harness for Failing {
     fn id(&self) -> HarnessId {
@@ -157,6 +169,23 @@ impl Harness for Failing {
             self.release.notified().await;
             return Err(HarnessError::Protocol("no answer".into()));
         }
+        if first && self.end == End::Closes {
+            let (hold, stop) = (self.hold.clone(), controls.interrupt);
+            let mut started = Some(session_started(request.cwd));
+            return Ok(futures::stream::poll_fn(move |_| {
+                if let Some(started) = started.take() {
+                    return std::task::Poll::Ready(Some(Ok(started)));
+                }
+                hold.held.notify_one();
+                tokio::task::block_in_place(|| {
+                    while !stop.is_cancelled() {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                });
+                std::task::Poll::Ready(None)
+            })
+            .boxed());
+        }
         let (events, stream) = tokio::sync::mpsc::unbounded_channel();
         let (release, asked, end) = (self.release.clone(), self.asked.clone(), self.end);
         let say = move |event| drop(events.send(Ok(event)));
@@ -166,14 +195,7 @@ impl Harness for Failing {
                 let error = "the agent exited with exit status: 1";
                 return say(done(DoneStatus::Errored, Some(error)));
             }
-            say(AgentEvent::SessionStarted {
-                harness: HarnessId::Mock,
-                model: "fixture".into(),
-                tools: vec![],
-                cwd: request.cwd,
-                session_id: "session".into(),
-                assistant_message_id: "reply".into(),
-            });
+            say(session_started(request.cwd));
             if written.contains("long") {
                 return controls.interrupt.cancelled().await;
             }
@@ -550,4 +572,31 @@ async fn a_message_for_a_run_that_just_failed_goes_behind_the_one_that_waited() 
     assert_eq!(rig.ends("2"), [State::Cancelled]);
     assert_eq!(rig.ends("3"), [State::Cancelled]);
     assert_eq!(*asked.lock().unwrap(), ["1", "2 long"]);
+}
+
+/// INVARIANT SILENT-12: an agent that closes its stream at a Stop was stopped,
+/// also when the engine sees the stream's end first. It is no crash, which
+/// would run the message again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_the_agent_answers_at_once_is_no_crash() {
+    for managed in [true, false] {
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let hold = Arc::<Hold>::default();
+        let agent = Failing {
+            hold: hold.clone(),
+            end: End::Closes,
+            release: Arc::default(),
+            asked: Arc::clone(&asked),
+        };
+        let rig = Rig::new(managed, |_| Arc::new(agent)).await;
+        rig.send("1", "1").await;
+        tokio::time::timeout(Duration::from_secs(10), hold.held.notified())
+            .await
+            .expect("the engine waits for the agent");
+        rig.core.sessions.interrupt("chat").await.unwrap();
+        rig.until("over", || !rig.ends("1").is_empty()).await;
+        rig.core.shutdown().await;
+        assert_eq!(rig.ends("1"), [State::Cancelled], "managed: {managed}");
+        assert_eq!(*asked.lock().unwrap(), ["1"], "managed: {managed}");
+    }
 }
