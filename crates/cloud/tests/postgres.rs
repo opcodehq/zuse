@@ -4168,6 +4168,24 @@ for line in sys.stdin:
         )
         .spawn()
         .unwrap();
+        // The server seals a command with the key the computer gets when it
+        // enrolls, so there is nothing to seal with before that.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let enrolled: bool = sqlx::query_scalar("SELECT wrapped_transcript_key IS NOT NULL FROM api_cloud_workspaces WHERE workspace_id='ws-bob'").fetch_one(&api.pool).await.unwrap();
+                if enrolled {
+                    break;
+                }
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "{}",
+                    std::fs::read_to_string(&log).unwrap()
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
         let run = json!({"kind":"run","messageId":"message-run","request":{"prompt":"Hello","harness":"claude-code","model":"fixture","cwd":".","sandbox":"workspace-write","autoApprove":false}});
         let steer = json!({"kind":"steer","prompt":"And this","messageId":"message-steer"});
         let endpoint = format!("{}/v1/cloud/workspaces/ws-bob/task-commands", api.origin);
