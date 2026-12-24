@@ -752,8 +752,26 @@ impl Wizard {
         }
     }
 
-    /// Explicit submit / auto-advance landing.
+    /// What the person typed for question `ix`, if anything: exactly as
+    /// typed when it asks for text of several lines.
+    fn text(&self, ix: usize) -> Option<&str> {
+        let typed = self.typed.get(ix)?;
+        let exact = self.questions.get(ix)?.multiline;
+        (!typed.trim().is_empty()).then(|| if exact { typed } else { typed.trim() })
+    }
+
+    /// Whether the current page has an answer once `typed` is in its input:
+    /// text or a picked option. Nothing else can be sent.
+    pub fn can_answer(&self, typed: &str) -> bool {
+        !typed.trim().is_empty() || self.page_has_pick()
+    }
+
+    /// Explicit submit / auto-advance landing. A page without an answer
+    /// stays.
     pub fn advance(&mut self) -> WizardStep {
+        if self.text(self.page).is_none() && !self.page_has_pick() {
+            return WizardStep::Stay;
+        }
         if self.page + 1 < self.questions.len() {
             self.page += 1;
             WizardStep::Stay
@@ -772,30 +790,25 @@ impl Wizard {
         }
     }
 
-    /// Answers per question: free text overrides picked labels.
+    /// Answers per question: what was typed, else the picked option. Where
+    /// several can be picked, the typed text is one more of them.
     pub fn answers(&self) -> Vec<UserInputAnswer> {
-        self.questions
-            .iter()
-            .enumerate()
+        let questions = self.questions.iter().enumerate();
+        questions
             .map(|(ix, q)| {
-                let typed = self
-                    .typed
+                let typed = self.text(ix);
+                let picked = self
+                    .picked
                     .get(ix)
-                    .map(|s| if q.multiline { s.as_str() } else { s.trim() })
-                    .unwrap_or("");
-                let labels = if !typed.is_empty() || q.multiline {
-                    vec![typed.to_string()]
-                } else {
-                    self.picked
-                        .get(ix)
-                        .map(|picked| {
-                            picked
-                                .iter()
-                                .filter_map(|&p| q.options.get(p).cloned())
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
+                    .filter(|_| typed.is_none() || q.multi_select);
+                let mut labels: Vec<String> = picked
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&p| q.options.get(p).cloned())
+                    .collect();
+                if let Some(typed) = typed.filter(|typed| !labels.iter().any(|l| l == typed)) {
+                    labels.push(typed.to_owned());
+                }
                 UserInputAnswer {
                     question_id: q.id.clone(),
                     labels,
@@ -15914,7 +15927,7 @@ mod tests {
         }
     }
 
-    fn setup_intern(composer: &mut Composer, cx: &mut Context<Composer>) {
+    pub(super) fn setup_intern(composer: &mut Composer, cx: &mut Context<Composer>) {
         composer.state.update(cx, |state, _| {
                 state.interns = vec![serde_json::from_value(serde_json::json!({
                     "id":"release","revision":1,"status":"active",
