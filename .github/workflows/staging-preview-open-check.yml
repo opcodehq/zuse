@@ -86,7 +86,7 @@ jobs:
           bin="$APP/Contents/MacOS/zuse"
           echo "staging address in the app: $(strings -a "$bin" | grep -c "api-rust-stag.zuse.sh")"
           echo "other API addresses:"; strings -a "$bin" | grep -oE "https://api[a-z0-9.-]*zuse\.sh" | sort | uniq -c
-          strings -a "$bin" | grep -q "api-rust-stag.zuse.sh"
+          [ "$(strings -a "$bin" | grep -c "api-rust-stag.zuse.sh")" -ge 1 ]
           version=$(plutil -extract CFBundleShortVersionString raw "$plist")
           id=$(plutil -extract CFBundleIdentifier raw "$plist")
           echo "version $version, id $id"; lipo -archs "$APP/Contents/MacOS/zuse"; du -sh "$APP"
