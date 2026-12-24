@@ -732,6 +732,8 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
             sqlx::query(&format!("INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},to_jsonb(t)||$2)).* FROM {table} t WHERE t.workspace_id=$1"))
                 .bind(WS).bind(own).execute(&f.pool).await.unwrap();
         }
+        sqlx::query("INSERT INTO zuse_rust_control_owners SELECT (jsonb_populate_record(NULL::zuse_rust_control_owners,to_jsonb(o)||jsonb_build_object('resource_id',$2::text))).* FROM zuse_rust_control_owners o WHERE resource_kind='workspace' AND resource_id=$1")
+            .bind(WS).bind(INTERN).execute(&f.pool).await.unwrap();
         // What is sealed names its computer.
         for (table, column, session, kind, key) in [
             (

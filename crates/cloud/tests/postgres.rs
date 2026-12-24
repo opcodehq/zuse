@@ -3214,7 +3214,6 @@ for line in sys.stdin:
             use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
             for sql in [
                 include_str!("../migrations/0009_computers.sql"),
-                include_str!("../migrations/0024_credential_delivery_journal.sql"),
                 include_str!("../migrations/0089_member_agent_connections.sql"),
             ] {
                 sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
