@@ -15,7 +15,7 @@ mod monitor;
 mod open_menu;
 mod reconnect;
 
-pub(super) use computer::Tone;
+pub(super) use computer::{ComputerSummary, Tone};
 mod history;
 mod load;
 pub(super) use load::{MachineLoad, machine_load};
@@ -2762,6 +2762,76 @@ mod tests {
         assert_eq!(params["targetRelease"], "latest");
         assert_eq!(params["workspaceId"], "task");
     }
+    /// A computer still being set up takes no pause, though its early
+    /// connection is open: the computer card has no such row then.
+    #[gpui::test]
+    fn sleep_is_offered_only_when_the_server_takes_it(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let service = std::sync::Arc::new(RecordingController(Default::default()));
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller: controller.into(),
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first","agent":"codex","model":"fixture"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+            view.apply(
+                availability::Event::Environment {
+                    status: &json!({"state":"ready"}),
+                    interactive: false,
+                },
+                cx,
+            );
+        });
+        for (state, offered) in [
+            ("queued", false),
+            ("provisioning", false),
+            ("setup", false),
+            ("ready", true),
+            ("paused", true),
+            ("failed", false),
+        ] {
+            view.update(cx, |view, cx| {
+                view.computer.metadata = json!({"workspaceId":"task","state":state});
+                let summary = view.computer_summary(cx);
+                let rows = super::super::session_info::cloud_menu_rows(&summary, false);
+                let row = super::super::session_info::CloudMenuRow::Sleep;
+                assert_eq!(rows.contains(&row), offered, "{state}");
+                assert_eq!(summary.sleeping, state == "paused");
+            });
+        }
+    }
+
     /// While Update computer from the menu runs, the computer reads
     /// "Updating computer" with its step, never "Sleeping" or "not
     /// available", though the old machine is stopped; the composer shows

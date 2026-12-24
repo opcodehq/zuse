@@ -16,7 +16,7 @@ const STOPPED: &str = "The model stopped responding. Try again.";
 /// How [`Gate::notices`] lists the row about a message that ended badly.
 const OUTCOME: &str = "message: ";
 /// That row's Retry, as painted.
-const RETRY: &str = "retry-cloud-message";
+const RETRY: &str = "retry-message";
 
 impl Gate<'_> {
     /// Skip a flow whose target cannot break anything, before it starts one.
@@ -114,14 +114,21 @@ impl Gate<'_> {
         })
     }
 
-    /// The row about a message that ended badly, and whether its Retry is
-    /// painted.
-    fn outcome(&mut self) -> (Option<String>, bool) {
-        let row = self
-            .notices()
-            .into_iter()
-            .find(|notice| notice.starts_with(OUTCOME));
-        (row, self.cx.debug_bounds(RETRY).is_some())
+    /// What is said under the message holding `text`, which ended badly
+    /// before a newer one was sent, and whether its Retry is painted.
+    fn outcome(&mut self, text: &str) -> (Option<String>, bool) {
+        let id = self.record(text).map(|record| record.message_id);
+        let shell = self.shell.clone();
+        let said = self.cx.update(|_, cx| {
+            let composer = shell.read(cx).conversation_composer(cx);
+            composer.read(cx).gate_said_under(&id?, cx)
+        });
+        (said, self.cx.debug_bounds(RETRY).is_some())
+    }
+    /// The notice over the composer about a message that ended badly.
+    fn outcome_notice(&mut self) -> Option<String> {
+        let mut notices = self.notices().into_iter();
+        notices.find(|it| it.starts_with(OUTCOME))
     }
 
     /// [`Gate::wait_clean`] where an interrupted message is expected to say
@@ -268,7 +275,7 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         gate.wait_beside_outcome(
             "the interrupted message shows with Retry while the chat is idle",
             Duration::from_secs(30),
-            |gate| match (gate.outcome(), gate.screen()) {
+            |gate| match (gate.outcome(&first), gate.screen()) {
                 ((Some(_), true), screen) if !screen.working() => Ok(()),
                 (seen, screen) => Err(format!(
                     "the message's row and whether its Retry is painted {seen:?}; failed turn {:?}; {}",
@@ -276,6 +283,12 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
                     screen.brief()
                 )),
             },
+        )?;
+        let over = gate.outcome_notice();
+        gate.expect(
+            "a newer message was sent, so nothing over the composer speaks of the interrupted one",
+            over.is_none(),
+            format!("{over:?}"),
         )?;
         gate.watch(20);
         let (shown_first, shown_second) = (gate.copies(&first), gate.copies(&second));
@@ -325,7 +338,7 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         gate.watch(10);
         let (ran_first, _) = gate.prompts(&first)?;
         let (ran_second, _) = gate.prompts(&second)?;
-        let (record, row) = (gate.record(&first), gate.outcome());
+        let (record, row) = (gate.record(&first), gate.outcome(&first));
         let copies = gate.copies(&first);
         gate.note(format!(
             "after Retry: {copies} copies of the message in the conversation; {}",

@@ -87,6 +87,9 @@ pub(in crate::shell) struct ComputerSummary {
     pub step: Option<&'static str>,
     pub tone: Tone,
     pub sleeping: bool,
+    /// The server's own record of it takes a pause: not while it is set up,
+    /// even when its early connection is already open.
+    pub can_sleep: bool,
     pub repository: Option<String>,
     pub branch: Option<String>,
     pub created: Option<String>,
@@ -895,6 +898,7 @@ impl CloudConversation {
             // Still asleep until its record says otherwise; menus keep
             // offering Wake, which asks again.
             sleeping: step.is_none() && availability.sleeping(),
+            can_sleep: step.is_none() && Lifecycle::of_row(row).up(),
             repository,
             branch: self.branch_label(),
             size: row["computerSizeId"]
@@ -990,6 +994,16 @@ impl CloudConversation {
     /// Pause a running computer, or wake a sleeping one.
     pub(in crate::shell) fn toggle_sleep(&mut self, cx: &mut Context<Self>) {
         self.apply(super::availability::Event::ToggleSleep, cx);
+    }
+    /// The computer card's row: wake it, or put it to sleep. The server puts
+    /// it to sleep, so this needs no connection to it.
+    pub(in crate::shell) fn sleep_or_wake(&mut self, cx: &mut Context<Self>) {
+        let summary = self.computer_summary(cx);
+        if summary.sleeping {
+            self.toggle_sleep(cx);
+        } else if summary.can_sleep {
+            cx.emit(CloudConversationEvent::Sleep);
+        }
     }
     /// Whether the computer is up, so SSH can reach it.
     pub(in crate::shell) fn desktop_view(
@@ -1668,30 +1682,35 @@ impl CloudConversation {
         // Every action lives on the "More" page.
         let mut more_rows: Vec<AnyElement> = Vec::new();
         let lifecycle_enabled = !busy && self.computer.execution_controls_enabled();
-        more_rows.push(
-            popover::menu_row(&theme, false, "native-cloud-lifecycle")
-                .id("native-cloud-lifecycle")
-                .debug_selector(|| "native-cloud-lifecycle".into())
-                .opacity(if lifecycle_enabled { 1. } else { 0.45 })
-                .child(
-                    icon(if summary.sleeping {
-                        icons::ACTION_PLAY
-                    } else {
-                        icons::MOON
-                    })
-                    .size(px(14.))
-                    .text_color(theme.text_muted),
-                )
-                .child(if summary.sleeping {
-                    "Wake computer"
-                } else if self.ready(cx) {
-                    "Put computer to sleep"
-                } else {
-                    "Reconnect"
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sleep(cx)))
-                .into_any_element(),
-        );
+        // While the server sets it up it takes neither, so neither is here.
+        let starting = crate::state::Lifecycle::of_row(&row) == crate::state::Lifecycle::Starting;
+        let label = if summary.sleeping {
+            Some("Wake computer")
+        } else if !self.ready(cx) {
+            (!starting).then_some("Reconnect")
+        } else {
+            summary.can_sleep.then_some("Put computer to sleep")
+        };
+        if let Some(label) = label {
+            more_rows.push(
+                popover::menu_row(&theme, false, "native-cloud-lifecycle")
+                    .id("native-cloud-lifecycle")
+                    .debug_selector(|| "native-cloud-lifecycle".into())
+                    .opacity(if lifecycle_enabled { 1. } else { 0.45 })
+                    .child(
+                        icon(if summary.sleeping {
+                            icons::ACTION_PLAY
+                        } else {
+                            icons::MOON
+                        })
+                        .size(px(14.))
+                        .text_color(theme.text_muted),
+                    )
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sleep(cx)))
+                    .into_any_element(),
+            );
+        }
         if editable(&row) && !busy && self.ready(cx) && self.computer.execution_controls_enabled() {
             more_rows.push(
                 popover::menu_row(&theme, false, "computer-stop-agent")
