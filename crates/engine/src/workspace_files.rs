@@ -26,7 +26,7 @@ use zuse_protocol::{
 };
 use zuse_rpc::RpcError;
 
-use crate::fs_watch::{FsWatch, FsWatchHub};
+use crate::fs_watch::{FolderId, FsWatch, FsWatchHub, folder_id};
 use crate::workspace_search::{IndexState, NameKinds, normalize_name_query};
 use crate::{Repos, WorkspaceHost, WorkspaceSearch};
 
@@ -107,6 +107,8 @@ fn same_preview_revision(before: &std::fs::Metadata, after: &std::fs::Metadata) 
 struct CheckoutWatch {
     checkout_id: String,
     root: PathBuf,
+    /// The folder at `root` when the watch started.
+    folder: FolderId,
     // Serializes publication with subscription baselines, including lag recovery.
     sequence: Mutex<u64>,
     subscribers: AtomicUsize,
@@ -785,6 +787,7 @@ impl CheckoutWatch {
         let (event_tx, event_rx) = mpsc::channel(WATCH_EVENT_BUFFER);
         let overflow = Arc::new(AtomicBool::new(false));
         let overflow_notify = Arc::new(Notify::new());
+        let folder = folder_id(&root);
         let watcher = if over_budget {
             None
         } else {
@@ -816,6 +819,7 @@ impl CheckoutWatch {
         let watch = Arc::new(Self {
             checkout_id,
             root,
+            folder,
             sequence: Mutex::new(0),
             subscribers: AtomicUsize::new(0),
             changes_tx,
@@ -859,6 +863,17 @@ impl CheckoutWatch {
             changes: Vec::new(),
         };
         (receiver, baseline)
+    }
+
+    /// End the watch if its folder was deleted or replaced: the system's own watches
+    /// stay with the old one. Viewers reopen on the folder that is there now.
+    fn end_if_replaced(&self) -> bool {
+        if folder_id(&self.root) == self.folder {
+            return false;
+        }
+        self.cancel.cancel();
+        lock(&self.watcher).take();
+        true
     }
 
     fn publish(&self, resync_required: bool, changes: Vec<WorkspaceFileChange>) {
@@ -965,6 +980,7 @@ async fn watch_task(
             _ = repair.tick() => Wake::Repair,
             _ = fallback.tick() => {
                 let Some(watch) = watch.upgrade() else { return };
+                if watch.end_if_replaced() { return; }
                 let live = lock(&watch.watcher).as_ref().is_some_and(FsWatch::is_live);
                 if live { continue; }
                 Wake::Repair
@@ -1008,6 +1024,9 @@ async fn watch_task(
                         Ok(None) => return,
                         Err(_) => break,
                     }
+                }
+                if watch.end_if_replaced() {
+                    return;
                 }
                 let overflowed = overflow.swap(false, Ordering::AcqRel);
                 let event_count = events.len();

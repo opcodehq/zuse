@@ -37,18 +37,32 @@ impl EngineRpc {
         let files = self.workspace_files.clone();
         let target = target.clone();
         let mut changes = archives.watch_changes();
+        // The flag alone can change too: an Intern's worker, or another computer.
+        let mut chats = self.workspace.watch_chats();
         let opened = files.archive_state(&target).map_err(RpcError::from)?;
         Ok(async move {
             let _archives = archives;
-            while changes.changed().await.is_ok() {
-                if !files
-                    .archive_state(&target)
-                    .is_ok_and(|state| state == opened)
-                {
+            loop {
+                let (alive, changed) = tokio::select! {
+                    alive = changes.changed() => (
+                        alive.is_ok(),
+                        !files.archive_state(&target).is_ok_and(|state| state == opened),
+                    ),
+                    // Every update of any chat arrives here, so this only compares the flag.
+                    alive = chats.changed() => (
+                        alive.is_ok(),
+                        chats.borrow_and_update().iter().any(|chat| {
+                            Some(&chat.id) == target.chat_id.as_ref() && chat.archived != opened.0
+                        }),
+                    ),
+                };
+                if !alive {
+                    return futures::future::pending().await;
+                }
+                if changed {
                     return;
                 }
             }
-            futures::future::pending().await
         })
     }
 

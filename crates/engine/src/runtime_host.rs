@@ -1092,7 +1092,7 @@ mod tests {
         host.shutdown().await;
     }
     #[tokio::test]
-    async fn a_file_watch_through_the_host_ends_only_when_its_own_chat_is_archived() {
+    async fn a_file_watch_through_the_host_ends_only_when_its_own_chat_or_folder_changes() {
         use std::time::Duration;
         /// Whether a matching frame arrives before the watch ends.
         async fn sees(
@@ -1209,6 +1209,27 @@ mod tests {
             frames = watch().await;
             assert!(sees(&mut frames, baseline).await);
         }
+
+        // An Intern sets the flag without going through an archive.
+        let workspace = &current.core.workspace;
+        workspace.set_chat_archived("watched", true).unwrap();
+        assert!(!sees(&mut frames, |_| false).await, "the watch ends");
+        workspace.set_chat_archived("watched", false).unwrap();
+
+        // The folder is deleted and made again while something else watches it too.
+        let cwd = folder.path().join("watched");
+        let _other = crate::fs_watch::FsWatchHub::global().watch(
+            &cwd,
+            notify::RecursiveMode::Recursive,
+            |_| {},
+        );
+        frames = watch().await;
+        assert!(reports(&mut frames, &cwd.join("three.txt")).await);
+        std::fs::remove_dir_all(&cwd).unwrap();
+        std::fs::create_dir(&cwd).unwrap();
+        assert!(!sees(&mut frames, |_| false).await, "the watch ends");
+        frames = watch().await;
+        assert!(reports(&mut frames, &cwd.join("four.txt")).await);
         drop(frames);
         host.shutdown().await;
     }

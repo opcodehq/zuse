@@ -49,7 +49,7 @@
 //! registration stays without a live watch, exactly like a private watcher
 //! whose `watch()` failed — callers keep their repair ticks for that case.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -99,6 +99,23 @@ pub(crate) fn exceeds_watch_budget(root: &Path, max_dirs: usize) -> bool {
     false
 }
 
+/// Which folder is at a path now. A folder deleted and made again at the same path is
+/// a different one, and per-directory watches stay with the old one. File systems hand
+/// a freed inode number out again at once, so the creation time counts too.
+pub(crate) type FolderId = Option<(u64, u64, Option<std::time::SystemTime>)>;
+
+pub(crate) fn folder_id(path: &Path) -> FolderId {
+    let metadata = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let (device, inode) = {
+        use std::os::unix::fs::MetadataExt as _;
+        (metadata.dev(), metadata.ino())
+    };
+    #[cfg(not(unix))]
+    let (device, inode) = (0, 0);
+    Some((device, inode, metadata.created().ok()))
+}
+
 type Handler = Arc<dyn Fn(&notify::Event) + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -138,16 +155,17 @@ struct OsState {
     /// first install. On macOS an FSEvents watcher with no paths has no
     /// run-loop thread at all.
     watcher: Option<notify::RecommendedWatcher>,
-    /// One watcher per installed root on the other backends. Dropping one
-    /// closes its instance, releasing every OS watch it added — including
-    /// those a failed recursive `watch` left behind.
-    roots: HashMap<PathBuf, notify::RecommendedWatcher>,
+    /// One watcher per installed root on the other backends, with the folder it
+    /// was installed on. Dropping one closes its instance, releasing every OS
+    /// watch it added — including those a failed recursive `watch` left behind.
+    roots: HashMap<PathBuf, (FolderId, notify::RecommendedWatcher)>,
     /// Canonical path → recursive, as installed.
     installed: HashMap<PathBuf, bool>,
     /// Wanted paths whose watch failed. Not retried while still wanted (every
     /// FSEvents watch/unwatch restarts the stream for *all* paths); forgotten
-    /// once nothing registers them, so a fresh registration retries.
-    failed: HashSet<PathBuf>,
+    /// once nothing registers them, so a fresh registration retries. With one
+    /// watcher per root, also forgotten once another folder is at the path.
+    failed: HashMap<PathBuf, FolderId>,
 }
 
 #[derive(Default)]
@@ -340,7 +358,20 @@ impl FsWatchHub {
         for reg in lock(&self.routes).regs.values() {
             *wanted.entry(reg.path.clone()).or_default() |= reg.recursive;
         }
-        os.failed.retain(|path| wanted.contains_key(path));
+        os.failed.retain(|path, folder| {
+            wanted.contains_key(path) && (self.shared_watcher || folder_id(path) == *folder)
+        });
+        // A watch whose folder was replaced reports nothing any more: install it again.
+        let replaced: Vec<PathBuf> = os
+            .roots
+            .iter()
+            .filter(|(path, (folder, _))| folder_id(path) != *folder)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in replaced {
+            os.roots.remove(&path);
+            os.installed.remove(&path);
+        }
         let before = os.installed.clone();
         let mut bridge: Option<notify::RecommendedWatcher> = None;
         let mut bridge_tried = false;
@@ -393,7 +424,7 @@ impl FsWatchHub {
                     }
                     Err(err) => {
                         tracing::debug!(path = %path.display(), error = %err, "fs-watch: watch failed");
-                        os.failed.insert(path);
+                        os.failed.insert(path.clone(), folder_id(&path));
                         new_failure = true;
                     }
                 }
@@ -511,10 +542,11 @@ fn install(
     };
     if !shared {
         // On failure the watcher drops here, with any partial watches.
+        let folder = folder_id(path);
         let mut watcher = new_watcher()?;
         *touched = true;
         watcher.watch(path, mode)?;
-        os.roots.insert(path.to_path_buf(), watcher);
+        os.roots.insert(path.to_path_buf(), (folder, watcher));
         return Ok(());
     }
     if os.watcher.is_none() {
@@ -563,11 +595,11 @@ fn common_ancestor(paths: &[&PathBuf]) -> Option<PathBuf> {
 /// installable recursive path.
 fn minimal_cover(
     wanted: &HashMap<PathBuf, bool>,
-    failed: &HashSet<PathBuf>,
+    failed: &HashMap<PathBuf, FolderId>,
 ) -> HashMap<PathBuf, bool> {
     let candidates: Vec<(&PathBuf, bool)> = wanted
         .iter()
-        .filter(|(path, _)| !failed.contains(*path))
+        .filter(|(path, _)| !failed.contains_key(*path))
         .map(|(path, recursive)| (path, *recursive))
         .collect();
     candidates
