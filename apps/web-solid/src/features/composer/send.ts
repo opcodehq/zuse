@@ -15,7 +15,7 @@ import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { filesBack, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
 import { act, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, type Row } from "./messages";
-import { contentOf, referenceOf, type Verb } from "./messages/contract";
+import { contentOf, referenceOf } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
 import { addAttachment, attachmentsFor, removeAttachment, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
@@ -382,28 +382,25 @@ export async function interrupt(chatId: string | null = view.selectedChatId) {
   }
 }
 
-export type QueueAction = "remove" | "steer" | "sendNow" | "move";
+/** `steer` puts the message into the running turn, or next: nothing here stops a turn. */
+export type QueueAction = "remove" | "steer" | "move";
 const QUEUE_METHODS: Record<QueueAction, string> = {
   remove: M.REMOVE_QUEUED_MESSAGE,
   steer: M.STEER_QUEUED_MESSAGE_NOW,
-  sendNow: M.SEND_QUEUED_MESSAGE_NOW,
   move: M.MOVE_QUEUED_MESSAGE,
 };
 const QUEUE_FAILURES: Record<QueueAction, string> = {
   remove: "Couldn't remove the message",
   steer: "Couldn't send that message",
-  sendNow: "Couldn't send that message",
   move: "Couldn't reorder the queue",
 };
-
-const QUEUE_VERBS: Record<Exclude<QueueAction, "move" | "remove">, Verb> = { steer: { verb: "join-turn" }, sendNow: { verb: "send-now" } };
 
 export async function queueAction(action: QueueAction, chatId: string, id: string, toIndex?: number) {
   try {
     if (openCloud) {
       const messageId = queuedMessages(chatId).find(row => row.id === id)?.messageId;
       if (!messageId) return fail(chatId, "That message had already left the queue");
-      return await (action === "remove" ? remove(chatId, messageId) : act(chatId, messageId, action === "move" ? { verb: "move", toIndex: toIndex! } : QUEUE_VERBS[action]));
+      return await (action === "remove" ? remove(chatId, messageId) : act(chatId, messageId, action === "move" ? { verb: "move", toIndex: toIndex! } : { verb: "join-turn" }));
     }
     const row = (state.queue[chatId] as { id?: string; revision?: number }[] | undefined)?.find(row => row.id === id);
     const reply = await rpc.call<Record<string, unknown>>(QUEUE_METHODS[action], chatRequest(chatId, { id, ...rowRevision(row), ...(toIndex === undefined ? {} : { toIndex }) }));

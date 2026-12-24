@@ -7,7 +7,7 @@
 //!          is a draft again); a view loaded again goes on from the journal
 //! Take     a message with no answer yet: a cancel goes in its place, and a
 //! back     receipt that says cancelled returns the draft once
-//! Queue    ActOnMessage with the revision on screen: edit, move, send-now,
+//! Queue    ActOnMessage with the revision on screen: edit, move,
 //!          join-turn, cancel; retry and dismiss for one that ended badly
 //! Read     ReadMessages since the last revision ─▶ the queue list (what the
 //!          server placed to wait), the messages the transcript does not
@@ -845,7 +845,6 @@ impl WorkspaceView {
             // Remove: a cancel whose draft is not kept.
             QueueAction::Remove => Verb::Cancel,
             QueueAction::Steer => Verb::JoinTurn,
-            QueueAction::SendNow => Verb::SendNow,
         };
         self.cloud_act(&message, verb, row["revision"].as_i64(), Then::Nothing, cx);
     }

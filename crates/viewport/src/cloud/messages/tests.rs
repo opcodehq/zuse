@@ -441,10 +441,6 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
         json!({"sessionId":"chat","messageId":"q1","act":{"verb":"join-turn","revision":7}})
     );
     assert_eq!(
-        act(&mut f, cx, QueueAction::SendNow, 0, None),
-        json!({"sessionId":"chat","messageId":"q1","act":{"verb":"send-now","revision":7}})
-    );
-    assert_eq!(
         act(&mut f, cx, QueueAction::Move, 0, Some(1)),
         json!({"sessionId":"chat","messageId":"q1","act":{"verb":"move","toIndex":1,"revision":7}})
     );
@@ -1277,6 +1273,41 @@ fn the_servers_placement_decides_the_queue_and_a_message_held_for_a_person_says_
     f.nothing_old_was_sent();
 }
 
+/// Sending a waiting message now is one act that joins the running turn,
+/// with a file or without: never one that stops it.
+#[gpui::test]
+fn a_waiting_message_sent_now_joins_the_turn(cx: &mut gpui::TestAppContext) {
+    let mut f = fixture(cx);
+    working(&f, cx, true);
+    for (revision, files, says) in [
+        (7, json!([]), "Steer"),
+        (8, json!(["/data/uploads/shot.png"]), "Send now"),
+    ] {
+        let mut row = queued("q1", revision, 0);
+        row["input"]["computerFiles"] = files;
+        f.window
+            .update(cx, |view, _, cx| view.read_cloud_messages(cx))
+            .unwrap();
+        f.read(cx, revision, vec![row.clone()]);
+        f.window
+            .update(cx, |view, _, cx| {
+                let item = view.queue[0].clone();
+                let primary = view.queued_primary_action(&item).unwrap();
+                assert_eq!(primary.label(), says);
+                assert!(!primary.tooltip().contains("interrupt"));
+                view.queue_action(primary.action(), &item, None, cx);
+                assert_eq!(view.error, None);
+            })
+            .unwrap();
+        assert_eq!(
+            f.act(cx, revision, vec![row]),
+            json!({"sessionId":"chat","messageId":"q1","act":{"verb":"join-turn","revision":revision}})
+        );
+        assert!(f.calls(methods::ACT_ON_MESSAGE).is_empty());
+    }
+    f.nothing_old_was_sent();
+}
+
 #[gpui::test]
 fn a_viewer_who_may_not_act_reads_the_records_and_sends_nothing(cx: &mut gpui::TestAppContext) {
     let mut f = fixture(cx);
@@ -1329,7 +1360,6 @@ fn a_viewer_who_may_not_act_reads_the_records_and_sends_nothing(cx: &mut gpui::T
         .update(cx, |view, _, cx| {
             for (action, position) in [
                 (QueueAction::Steer, None),
-                (QueueAction::SendNow, None),
                 (QueueAction::Move, Some(0)),
                 (QueueAction::Remove, None),
             ] {

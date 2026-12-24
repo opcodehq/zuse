@@ -185,7 +185,7 @@ impl WorkspaceView {
             return;
         };
         if !queue_row_details(current).allows(action) {
-            self.error = Some("This queued message is blocked for editing/review, or needs an explicit send with its attachments.".into());
+            self.error = Some("This queued message is blocked for editing or review.".into());
             cx.notify();
             return;
         }
@@ -376,6 +376,21 @@ mod tests {
             }
         }
         out
+    }
+
+    /// On a paired computer too: a message with a file joins the turn.
+    #[gpui::test]
+    fn queue_shortcut_never_stops_the_turn(cx: &mut TestAppContext) {
+        let mut f = fixture(cx);
+        f.window
+            .update(cx, |view, window, cx| {
+                view.queue[1]["attachments"] = json!(["/host/context.txt"]);
+                view.submit_composer(true, window, cx);
+            })
+            .unwrap();
+        let writes = mutations(&mut f);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["method"], methods::STEER_QUEUED_MESSAGE_NOW);
     }
 
     #[gpui::test]
