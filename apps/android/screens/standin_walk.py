@@ -80,6 +80,23 @@ def normal():
     need("asleep: the sent message shows", p.find("Please also check the sign-up page."))
 
 
+LONG = "Run this in the shell and wait for it: sleep 60; echo done. Then reply with only the word camel spelled backwards."
+
+
+def longtext():
+    """On staging the ends of long typed messages were missing: is it the app or the typing tool?"""
+    chat("Fix the login redirect", "long-text")
+    p.tap("<field>", exact=True, last=True)
+    said = shell("input text '" + LONG.replace(" ", "%s") + "'").strip()
+    p.say(f"typing tool said: {said[:200]!r}")
+    for wait in (1, 5, 10):
+        time.sleep(wait)
+        held = [r[0] for r in p.seen() if r[0].startswith("Run this in")]
+        p.say(f"after {wait}s more the field holds {len(held[-1]) if held else 0} of {len(LONG)} characters")
+    p.shot("long-text")
+    need("long text: all of it is in the field", LONG in held)
+
+
 def neverran():
     chat("Never ran", "never-ran")
     p.swipe()
@@ -157,6 +174,11 @@ def early():
     p.tap("Choose model", exact=True, last=True)
     time.sleep(2)
     p.shot("early-picker")
+    # Which agent the chat runs isn't known yet, so its models show once an agent is tapped.
+    if not p.find("Sonnet 5", True):
+        p.tap("Claude", exact=True)
+        time.sleep(1)
+        p.shot("early-picker-agent")
     p.tap("Sonnet 5", exact=True)
     time.sleep(2)
     if p.find("Close models"):
@@ -246,7 +268,7 @@ def deleted():
 
 
 shell("settings put system font_scale 1.0")
-for part in (home, normal, neverran, picker, early, nolist, kept, credits, intern, queue, outage, deleted):
+for part in (home, normal, longtext, neverran, picker, early, nolist, kept, credits, intern, queue, outage, deleted):
     step(part)
 print("could not find:", p.problems)
 print("covered:", len(covered), "- not covered:", missed or "none")
