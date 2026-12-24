@@ -211,9 +211,29 @@ data class MessageRecord(
     val endedUnrun: Boolean
         get() = (state == State.Failed || state == State.Interrupted) && startedAt == null && (text.isNotEmpty() || files > 0)
 
+    /**
+     * An Intern, its worker thread or a computer sent it by itself. Nobody wrote it, so it is no
+     * queue row, and nobody is asked about it when it ends. Any other origin is shown, also one
+     * this app doesn't know and none at all.
+     */
+    val isInternal: Boolean
+        get() = origin in listOf("report", "own-thread", "self-started")
+
+    /** What a person sees of its words: nothing of an [isInternal] one, whose text is for the agent. */
+    val shownWords: String?
+        get() =
+            when {
+                isInternal -> null
+                else -> endedMessage().text.ifBlank { if (files == 1) "1 file" else "$files files" }
+            }
+
     /** It carries files and no words of the person's. */
     val wordless: Boolean
         get() = files > 0 && (text.isBlank() || text == "Please review the attached files.")
+
+    /** Its files, when its bubble doesn't say them. */
+    val filesNote: String?
+        get() = fileNames.joinToString(", ").takeIf { files > 0 && !wordless && !isInternal && it.isNotBlank() }
 
     /** One that never ran, as its chat shows it: what was written. */
     fun endedMessage(): Message =
@@ -249,13 +269,17 @@ data class MessageRecord(
     val onItsWay: Boolean
         get() = state == State.Accepted || (state == State.Held && !queued) || state == State.Delivered || state == State.Started
 
+    /** It goes on only once a person does something, so nothing is at work on it. */
+    val waitsForPerson: Boolean
+        get() = state == State.Held && heldReason != null && heldReason !in MessageCodes.waiting
+
     /**
      * What it says while it is held: the reason, its code and reference. Every reason is said, one
      * this app has never heard of too, but those that clear by themselves and the two the queue
      * itself shows (its pause, and a rewrite on another device).
      */
     val personNotice: String?
-        get() = detail.takeIf { state == State.Held && heldReason != null && heldReason !in MessageCodes.waiting && heldReason !in listOf("being-edited", "paused-by-person") }
+        get() = detail.takeIf { waitsForPerson && heldReason !in listOf("being-edited", "paused-by-person") }
 
     /** Why it waits or ended, with its code and the reference every log names it by. */
     val detail: String
@@ -274,7 +298,9 @@ data class MessageRecord(
                 "timeout" -> "Agent timed out"
                 "stalled" -> "Agent stopped responding"
                 "not_started" -> "Agent didn’t start"
-                else -> if (state == State.Failed) "This message failed" else "This message was interrupted"
+                else ->
+                    MessageCodes.texts[outcomeCode]
+                        ?: if (state == State.Failed) "This message failed" else "This message was interrupted"
             }
 
     companion object {
@@ -387,12 +413,12 @@ data class CloudConversation(
 
     fun has(messageId: String): Boolean = records.any { it.messageId == messageId }
 
-    /** The messages the server placed in the queue. One about to run has no row, whatever it waits for. */
+    /** The messages the server placed in the queue, but for [MessageRecord.isInternal] ones. One about to run has no row, whatever it waits for. */
     val queue: MessageQueue
         get() {
             val waiting =
                 records
-                    .filter { it.state == MessageRecord.State.Held && it.queued }
+                    .filter { it.state == MessageRecord.State.Held && it.queued && !it.isInternal }
                     .sortedWith(compareBy({ it.position ?: Long.MAX_VALUE }, { it.acceptedAt }))
             return MessageQueue(
                 waiting.map {
@@ -414,11 +440,11 @@ data class CloudConversation(
 
     /** Every message that ended without anybody having dealt with it, oldest first. */
     val notices: List<MessageRecord>
-        get() = records.filter { it.noticeOpen }.sortedBy { it.acceptedAt }
+        get() = records.filter { it.noticeOpen && !it.isInternal }.sortedBy { it.acceptedAt }
 
     /** The messages that never ran and that [messages], the chat's transcript, doesn't have, oldest first. */
     fun endedUnrun(messages: List<Message>): List<MessageRecord> {
-        val ended = records.filter { it.endedUnrun }.sortedBy { it.acceptedAt }
+        val ended = records.filter { it.endedUnrun && !it.isInternal }.sortedBy { it.acceptedAt }
         if (ended.isEmpty()) return ended
         val rows = messages.flatMapTo(HashSet()) { listOf(it.id, it.content.text("_entryId")) }
         return ended.filter { it.messageId !in rows }
@@ -433,6 +459,9 @@ suspend fun CloudClient.records(
     ids: List<String> = emptyList(),
 ): CloudRecords {
     val reply = answer("GET", CloudMessages.readPath(workspaceId, sessionId, since, ids))
+    // Only the chat itself not being there: a computer that moves is refused under the same reason.
+    if (reply?.status == 404 && CloudMessages.refusal(reply.status, reply.body)?.reason == "conversation-unavailable")
+        throw ConversationGone()
     if (reply?.status != 200) throw ClientException("Couldn’t reach the cloud. Try again.")
     return CloudRecords.parse(WireJson.parseToJsonElement(reply.body))
 }
@@ -464,6 +493,9 @@ suspend fun CloudClient.act(
         pause = minOf(pause * 2, 5_000)
     }
 }
+
+/** The chat was deleted, or is no longer shared with this account. */
+class ConversationGone : ClientException(MessageCodes.chatGone)
 
 /** The server refused an act; final. */
 class MessageRefused(val refusal: CloudMessages.Refusal) : ClientException(refusal.words)

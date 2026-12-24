@@ -143,9 +143,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     val shownMessages: List<Message>
         get() = placed.first
 
-    /** What the server has and the transcript doesn't show, after it: on its way, or ended without running. */
+    /**
+     * What the server has and the transcript doesn't show, after it: on its way, or ended without
+     * running. One nobody wrote is here only for why it needs a person.
+     */
     val recordRows: List<MessageRecord>
-        get() = (recordedMessages + placed.second).sortedBy { it.acceptedAt }
+        get() =
+            (recordedMessages + placed.second)
+                .filter { it.shownWords != null || it.personNotice != null }
+                .sortedBy { it.acceptedAt }
 
     /** A message that ended without ever running, by its id. */
     fun endedUnrun(messageId: String): MessageRecord? =
@@ -1289,8 +1295,22 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     val cloudThinking: Boolean
         get() =
             activeTurnId == null &&
+                chatGone == null &&
+                // Until a person acts, nobody is at work on it.
+                conversation?.records.orEmpty().none { it.onItsWay && it.waitsForPerson } &&
                 (recordedMessages.isNotEmpty() ||
                     (launchMessage != null && cloudLaunch?.progress?.finished != false && connectionIssue == null))
+
+    /** Why the first message of a new cloud chat needs a person, when it does. */
+    val launchNotice: String?
+        get() =
+            launchMessage?.let {
+                conversation?.records.orEmpty().firstNotNullOfOrNull { record -> record.personNotice.takeIf { !record.queued } }
+            }
+
+    /** Set while the server says the open cloud chat is no longer there: what to say of it. */
+    var chatGone by mutableStateOf<String?>(null)
+        private set
 
     private var launchJob: Job? = null
 
@@ -3034,6 +3054,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun forgetConversation() {
         cloudJob?.cancel()
         conversation = null
+        chatGone = null
         cloudRead = null
     }
 
@@ -3152,9 +3173,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     val known = (conversation ?: CloudConversation()).merged(page)
                     show(known, sessionId)
                 } while (page.more && known.revision != since)
+                chatGone = null
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (gone: ConversationGone) {
+                if (open()) chatGone = gone.message
+                false
             } catch (_: Exception) {
                 false
             }

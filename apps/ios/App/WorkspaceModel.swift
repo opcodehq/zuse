@@ -243,10 +243,8 @@ private struct CloudLaunch {
   private var recordedMessages: [ChatMessage] {
     guard let session = selectedSession, launchMessages[session.id] == nil else { return [] }
     let shown = shownIDs.union(sent.map(\.messageID))
-    let recorded = conversation.records.filter { $0.onItsWay && !shown.contains($0.messageID) }
-      .compactMap {
-        PendingMessage(sessionID: session.id, text: $0.text, messageID: $0.messageID).preview
-      }
+    let recorded = conversation.onTheirWay.filter { !shown.contains($0.messageID) }
+      .compactMap { $0.sendingMessage(in: session.id) }
     return ChatTimeline.marking(recorded, settingsKept: conversation.settingsKept)
   }
   /// A local computer's messages waiting for a connection or a retry.
@@ -270,6 +268,8 @@ private struct CloudLaunch {
   var refusedMessages: [OutboxRow] { cloudRows.filter { $0.refusal != nil } }
   /// The open cloud chat's messages and settings, as the server's records reads say.
   private var conversation = CloudConversation()
+  /// The server says the open cloud chat is no longer there.
+  private(set) var chatGone = false
   /// The open chat is a cloud chat: the cloud answers for it whether or not its computer is up.
   var isCloudChat: Bool { source?.isCloud == true }
   /// The messages that ended without anybody having dealt with it, but for those that show in the
@@ -606,6 +606,13 @@ private struct CloudLaunch {
     if connected { return nil }
     let chat = cloudChats.first { $0.workspaceId == workspaceID }
     return chat?.state == "ready" && chat?.isTransitioning == false ? .connecting : .waking
+  }
+  /// What the open cloud chat says under your last message until its agent answers. Nothing is on
+  /// its way for a message that waits for a person, or in a chat that is gone.
+  var startingInChat: ChatStarting? {
+    guard let starting = cloudStartup?.inline else { return nil }
+    if case .steps = starting { return starting }
+    return chatGone || conversation.waitsForPerson ? nil : starting
   }
   /// The open cloud chat's startup for its header: only once it takes a moment, and not while
   /// the conversation already says it under your message.
@@ -3183,6 +3190,7 @@ private struct CloudLaunch {
     queueTask?.cancel()
     queue = MessageQueue()
     conversation = CloudConversation()
+    chatGone = false
     cloudUnanswered = []
     followUps = []
     actingOnQueue = []
@@ -3230,11 +3238,20 @@ private struct CloudLaunch {
     var more = true
     while more {
       let since = conversation.revision
-      guard
-        let read = try? await client.records(
-          workspaceID: workspaceID, sessionID: sessionID, since: since),
-        generation == sessionGeneration, selectedSession?.id == sessionID
-      else { return }
+      let read: JSONValue
+      do {
+        read = try await client.records(
+          workspaceID: workspaceID, sessionID: sessionID, since: since)
+      } catch {
+        if generation == sessionGeneration, selectedSession?.id == sessionID,
+          CloudClient.chatIsGone(error)
+        {
+          chatGone = true
+        }
+        return
+      }
+      guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
+      chatGone = false
       var fresh = conversation
       // A server that says "more" without moving on is not asked for ever.
       more = fresh.merge(read) && fresh.revision != since

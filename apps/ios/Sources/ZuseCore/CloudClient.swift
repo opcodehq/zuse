@@ -297,7 +297,7 @@ public struct CloudClient: Sendable {
         reason.map { String($0.prefix(500)) } ?? "Cloud request failed (\(response.statusCode)).",
         code: response.statusCode == 403 || response.statusCode == 404
           ? "access-unavailable" : code,
-        status: response.statusCode)
+        status: response.statusCode, reason: detail?["reason"].string)
     }
     if data.isEmpty { return .null }
     let decoded = try JSONDecoder().decode(JSONValue.self, from: data)

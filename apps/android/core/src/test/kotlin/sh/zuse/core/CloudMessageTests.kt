@@ -403,4 +403,77 @@ class CloudMessageTests {
         assertEquals(listOf("a", "b", "c"), later.endedUnrun(transcript).map { it.messageId })
         assertEquals(listOf("ran", "c"), later.notices.map { it.messageId })
     }
+
+    @Test
+    fun `what an Intern delivers by itself is never the person's`() {
+        // The table every app is held to; no text is read, so each says the header a report carries.
+        val internal = listOf("report", "own-thread", "self-started")
+        val others = listOf("app", "chat", "launch", "thread", "automation", "pull-request", "a-new-word", null)
+        fun read(state: String, more: String) =
+            page(
+                (internal + others).mapIndexed { index, origin ->
+                    val word = origin?.let { ""","origin":"$it"""" }.orEmpty()
+                    """{"messageId":"$origin","state":"$state","intent":"queue","position":$index,"revision":1,"acceptedAt":${index + 1}$word$more,"input":{"text":"[Message from Zapper {}]\n\nDone"}}"""
+                }.joinToString(",", """{"records":[""", """],"revision":1}""")
+            )
+        val waiting = CloudConversation().merged(read("held", ""","heldReason":"turn-running""""))
+        assertEquals(others.map { "$it" }, waiting.queue.rows.map { it.messageId })
+        for (state in listOf("failed", "interrupted")) {
+            val ended = CloudConversation().merged(read(state, ""","noticeOpen":true,"canRetry":true"""))
+            assertEquals(others.map { "$it" }, ended.endedUnrun(emptyList()).map { it.messageId })
+            assertEquals(others.map { "$it" }, ended.notices.map { it.messageId })
+        }
+        // Held for a person, or on its way: why is said, and its words never are.
+        val held = CloudConversation().merged(read("held", ""","heldReason":"plan-or-credits-needed""""))
+        assertTrue(held.records.all { it.personNotice != null })
+        assertEquals(others.map { "$it" }, held.records.filter { it.shownWords != null }.map { it.messageId })
+    }
+
+    @Test
+    fun `a header shows as its sender and words, in the cases every app is held to`() {
+        val cases = fixture("sender-headers")
+        assertTrue(cases.size >= 25)
+        for ((name, case) in cases) {
+            val shown = case.field("shown") as? JsonObject
+            val sent = SentMessage.of(case.text("text")!!)
+            assertEquals(shown?.text("name"), sent?.name, name)
+            assertEquals(shown?.text("text"), sent?.text, name)
+            assertEquals(shown?.text("report"), sent?.report, name)
+            // The transcript's row is read the same way.
+            val row = Message("m", "s", "user", obj("_tag" to "text".json(), "text" to case.field("text")))
+            val user = TranscriptTimeline.userText(row)
+            assertEquals(shown?.text("text") ?: case.text("text"), user.text, name)
+            assertEquals(shown?.text("name"), user.sender, name)
+            assertEquals(shown?.text("report"), user.report, name)
+        }
+    }
+
+    @Test
+    fun `what asked an Intern to speak first draws nothing`() {
+        fun row(id: String) = Message("$id:t0", "s", "user", obj("_tag" to "text".json(), "text" to "Introduce yourself".json(), "_entryId" to id.json()))
+        for (id in listOf("zapper-introduction-c", "intern-introduction-c")) assertTrue(TranscriptTimeline.isHiddenUserMessage(row(id)))
+        assertFalse(TranscriptTimeline.isHiddenUserMessage(row("m-1")))
+    }
+
+    @Test
+    fun `a message says its files wherever it is`() {
+        val files = listOf(obj("path" to "/u/trace.log".json(), "name" to "1a2b3c4d-trace.log".json()))
+        for (state in listOf("accepted", "started", "interrupted")) {
+            val sent = record("state" to state.json()).copy(attachments = files)
+            assertEquals("Hi" to "trace.log", sent.shownWords to sent.filesNote)
+            // With no words, its names are the bubble.
+            val wordless = sent.copy(text = "Please review the attached files.")
+            assertEquals("trace.log" to null, wordless.shownWords to wordless.filesNote)
+        }
+    }
+
+    @Test
+    fun `why a message ended is said once`() {
+        fun ended(code: String?) = record("state" to "interrupted".json()).copy(outcomeCode = code)
+        assertEquals("Model at capacity", ended("model_capacity").endText)
+        assertEquals("The computer stopped while working on this.", ended("runtime-process-lost").endText)
+        assertEquals("This message was interrupted", ended("solar_flare").endText)
+        assertEquals("(solar_flare) Reference: ${CloudMessages.reference("m")}", MessageCodes.reference("solar_flare", "m"))
+        assertEquals("Reference: ${CloudMessages.reference("m")}", MessageCodes.reference(null, "m"))
+    }
 }

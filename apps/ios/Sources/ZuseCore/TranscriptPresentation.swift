@@ -72,6 +72,12 @@ public struct TimelineUser: Equatable, Sendable {
   public let text: String
   public let attachments: [TimelineAttachment]
   public let messages: [ChatMessage]
+  /// Who sent it, when that was an Intern, its thread or another chat.
+  public var sender: String? = nil
+  /// Set for an activity notice: the one line that shows instead of the message.
+  public var report: String? = nil
+  /// The names of its files while the server has it and the transcript doesn't.
+  public var files: String { messages.first?.content["_files"].string ?? "" }
   public var sessionID: String { messages.first?.sessionId ?? "" }
   /// On its way; the host doesn't have it in the chat yet.
   public var sending: Bool { messages.first?.content["_sending"].bool ?? false }
@@ -808,13 +814,19 @@ public enum ChatTimeline {
         attachments += files
       }
     }
-    let text = texts.filter { !$0.isEmpty }.joined(separator: "\n\n")
-    guard !text.isEmpty || !attachments.isEmpty else { return nil }
+    if SentMessage.isIntroduction(group[0].content["_entryId"].string ?? group[0].id) {
+      return nil
+    }
+    let written = texts.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    let sent = SentMessage(written)
+    let text = sent?.text ?? written
+    guard !text.isEmpty || !attachments.isEmpty || sent?.report != nil else { return nil }
     if attachments.isEmpty, isImageNote(text) { return nil }
     var seen = Set<String>()
     return TimelineUser(
       id: group[0].id, text: text,
-      attachments: attachments.filter { seen.insert($0.id).inserted }, messages: group)
+      attachments: attachments.filter { seen.insert($0.id).inserted }, messages: group,
+      sender: sent?.name, report: sent?.report)
   }
 
   /// Maps both vocabularies onto one set of parts and pairs legacy tool output with its call.

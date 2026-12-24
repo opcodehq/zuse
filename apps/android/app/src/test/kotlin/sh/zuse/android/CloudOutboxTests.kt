@@ -44,11 +44,16 @@ class CloudOutboxTests {
     private val texts = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Why a held message needs a person, for those that do. */
     private val needs = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Who sent a message, for those the test says it of. */
+    private val origins = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Whether the cloud answers messages; otherwise it is out of order. */
     @Volatile private var takes = true
     /** It takes a message and loses the reply. */
     @Volatile private var drops = false
     @Volatile private var refusal: String? = null
+    /** What a records read is refused with, when it is. */
+    @Volatile private var unread: Pair<Int, String>? = null
+    private val refusedReads = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var settings = "null"
     /** The chat keeps its own settings, for this reason, whatever a message names. */
     @Volatile private var kept: String? = null
@@ -67,7 +72,8 @@ class CloudOutboxTests {
                 state == "held" -> ""","heldReason":"turn-running","intent":"queue""""
                 else -> ""","intent":"run""""
             }
-        return """{"messageId":"$id","sessionId":"s","state":"$state"$held,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}${keptField()}}"""
+        val origin = origins[id]?.let { ""","origin":"$it"""" }.orEmpty()
+        return """{"messageId":"$id","sessionId":"s","state":"$state"$held$origin,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}${keptField()}}"""
     }
 
     private fun keptField() = kept?.let { ""","settingsKept":"$it"""" }.orEmpty()
@@ -80,6 +86,10 @@ class CloudOutboxTests {
                 if (path.endsWith("/task-history"))
                     return MockResponse()
                         .setBody("""{"source":"admission","queuePaused":false,"messageRecordVersion":1,"messages":[$stale]}""")
+                unread?.takeIf { path.endsWith("/conversations/s/messages") && request.method == "GET" }?.let { (status, body) ->
+                    refusedReads.incrementAndGet()
+                    return MockResponse().setResponseCode(status).setBody(body)
+                }
                 if (path.endsWith("/conversations/s/messages") && request.method == "GET")
                     return MockResponse()
                         .setBody("""{"records":[${states.keys.sorted().joinToString(",", transform = ::record)}],"revision":7,"more":false,"settings":$settings}""")
@@ -524,6 +534,72 @@ class CloudOutboxTests {
         states["m2"] = "accepted"
         until("reads on") { model.recordedMessages.size == 2 }
         until("says nothing") { model.recordedMessages.all { it.personNotice == null } }
+    }
+
+    @Test
+    fun nothingThinksWhileAMessageWaitsForAPerson() {
+        states["m1"] = "held"
+        texts["m1"] = "Run this"
+        needs["m1"] = "computer-asleep"
+        open()
+        until("waits for its computer") { model.cloudThinking }
+        // Credits, access, or a pause: only a person can get it going.
+        for (reason in listOf("plan-or-credits-needed", "sender-access-changed", "paused-by-person", "solar-flare")) {
+            needs["m1"] = reason
+            until("waits for a person: $reason") { model.recordedMessages.singleOrNull()?.heldReason == reason }
+            assertFalse(reason, model.cloudThinking)
+        }
+        needs["m1"] = "computer-waking"
+        until("goes on") { model.cloudThinking }
+    }
+
+    @Test
+    fun aDeletedChatSaysSoByItself() {
+        states["m1"] = "accepted"
+        texts["m1"] = "Run this"
+        open()
+        until("shows the chat") { model.cloudThinking }
+        assertNull(model.chatGone)
+        // What passes is not said to be gone: an outage, and a chat on its way to another computer.
+        for (passing in listOf(503 to "{}", 404 to "{}", 409 to """{"reason":"conversation-unavailable","code":"cloud_handoff_in_progress"}""")) {
+            unread = passing
+            val asked = refusedReads.get()
+            // The first of them was read to the end once the next one is asked for.
+            until("read again") { refusedReads.get() > asked + 2 }
+            assertNull(model.chatGone)
+        }
+        unread = 404 to """{"reason":"conversation-unavailable","code":"cloud_workspace_not_found"}"""
+        until("says so") { model.chatGone == "This chat is no longer available. (conversation-unavailable)" }
+        assertFalse(model.cloudThinking)
+        assertTrue("nothing was sent", bodies.isEmpty())
+        // The server has it after all.
+        unread = null
+        until("takes it back") { model.chatGone == null }
+    }
+
+    @Test
+    fun aReportThatNeedsAPersonSaysWhyAndNeverItsWords() {
+        for ((id, origin) in mapOf("m1" to "report", "m2" to "own-thread", "m3" to "report")) {
+            states[id] = "held"
+            texts[id] = "[Message from Zapper {}]\n\nDone"
+            origins[id] = origin
+        }
+        needs["m1"] = "plan-or-credits-needed"
+        // This one waits for nothing but its computer: there is nothing to say of it.
+        needs["m2"] = "computer-asleep"
+        open()
+        until("says why") { model.recordRows.map { it.messageId } == listOf("m1") }
+        val row = model.recordRows.single()
+        assertNull(row.shownWords)
+        assertEquals(
+            "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: ${CloudMessages.reference("m1")}",
+            row.personNotice,
+        )
+        // Nor in the queue, nor as a notice once it ended.
+        assertTrue(model.queue.rows.isEmpty())
+        states["m1"] = "interrupted"
+        until("says nothing more") { model.recordRows.isEmpty() }
+        assertTrue(model.messageNotices.isEmpty() && model.shownMessages.isEmpty())
     }
 
     @Test

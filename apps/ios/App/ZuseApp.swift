@@ -1265,7 +1265,7 @@ struct WorkspaceView: View {
         messages: messages, sending: live ? workspace.sendingMessages : [],
         sessionID: session.id, rpc: workspace.rpc,
         running: live && workspace.transcript.activeTurnID != nil,
-        starting: live ? workspace.cloudStartup?.inline : nil,
+        starting: live ? workspace.startingInChat : nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: composerHeight + 44,
         hasEarlier: live && workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
@@ -1310,7 +1310,7 @@ struct WorkspaceView: View {
             ForEach(workspace.messageNotices) { notice in
               VStack(alignment: .leading, spacing: 5) {
                 // The transcript has its words, or will once it is read.
-                if !workspace.hasRow(notice) { Text(notice.text).lineLimit(2) }
+                if !workspace.hasRow(notice) { Text(SentMessage.line(notice.text)).lineLimit(2) }
                 HStack {
                   Text(notice.endText).foregroundStyle(.secondary)
                   Text(MessageCodes.reference(notice.outcomeCode, of: notice.messageID))
@@ -1327,7 +1327,7 @@ struct WorkspaceView: View {
             // Placed to run, and only a person can get it going: it says why, never just waits.
             ForEach(workspace.heldMessages) { held in
               VStack(alignment: .leading, spacing: 5) {
-                Text(held.text).lineLimit(2)
+                if let words = held.shownWords { Text(SentMessage.line(words)).lineLimit(2) }
                 Text(held.waitText ?? "").lineLimit(3).foregroundStyle(.secondary)
                   .textSelection(.enabled)
               }.font(.caption).padding(10).frame(maxWidth: 320).background(
@@ -1572,6 +1572,11 @@ struct WorkspaceView: View {
         Spacer(minLength: 4)
         Button("Retry") { workspace.retrySessionRestoration() }
       }.font(.caption).padding(.horizontal, 12).padding(.vertical, 9).floatingGlass(radius: 14)
+    } else if workspace.chatGone {
+      Text(MessageCodes.chatGone).font(.caption).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 9).floatingGlass(radius: 14)
+        .accessibilityIdentifier("chat-gone")
     } else if workspace.connectionState == "Preview · offline",
       !ProcessInfo.processInfo.arguments.contains("--store-preview")
     {

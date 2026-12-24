@@ -50,6 +50,12 @@ import ZuseCore
       set { lock.withLock { keptWord = newValue } }
     }
     private var keptWord: String?
+    /// What a records read is refused with, when it is.
+    var unread: (Int, String)? {
+      get { lock.withLock { refusedRead } }
+      set { lock.withLock { refusedRead = newValue } }
+    }
+    private var refusedRead: (Int, String)?
     private var keptField: String { keptWord.map { #","settingsKept":"\#($0)""# } ?? "" }
     func settings(_ next: String) {
       lock.withLock {
@@ -88,6 +94,7 @@ import ZuseCore
         if request.httpMethod == "GET" {
           if case .losesReceipts = current { return (503, "{}") }
           queries.append(request.url?.query ?? "")
+          if let refusedRead { return refusedRead }
           let mine = log.map {
             #"{"messageId":"\#($0)","sessionId":"s","state":"delivered","revision":\#(revision),"acceptedAt":1,"input":{"text":"\#(texts[$0] ?? "")"}\#(keptField)}"#
           }
@@ -604,6 +611,51 @@ import ZuseCore
       "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "
         + CloudMessages.reference(of: "m7"))
     XCTAssertTrue(model.queuedMessages.isEmpty, "placed to run: not a queue row")
+  }
+
+  func testADeletedChatSaysSoByItself() async throws {
+    try await open(model)
+    XCTAssertFalse(model.chatGone)
+    // A chat on its way to another computer is not gone.
+    cloud.unread = (409, #"{"reason":"conversation-unavailable","code":"cloud_handoff_in_progress"}"#)
+    let reads = cloud.reads.count
+    try await until("reads again") { cloud.reads.count > reads }
+    try await Task.sleep(for: .milliseconds(200))
+    XCTAssertFalse(model.chatGone)
+    cloud.unread = (404, #"{"reason":"conversation-unavailable","code":"cloud_workspace_not_found"}"#)
+    try await until("says so") { model.chatGone }
+    XCTAssertTrue(cloud.submits.isEmpty)
+    cloud.unread = nil
+    try await until("takes it back") { !model.chatGone }
+  }
+
+  func testNothingThinksWhileAMessageWaitsForAPerson() async throws {
+    func held(_ reason: String, _ revision: Int) -> String {
+      #"{"messageId":"m7","sessionId":"s","state":"held","heldReason":"\#(reason)","intent":"run","origin":"app","revision":\#(revision),"acceptedAt":1,"input":{"text":"Run this"}}"#
+    }
+    cloud.keep(held("computer-asleep", 1))
+    try await open(model)
+    // Whatever its computer does meanwhile.
+    model.previewCloudStartup = .waking
+    try await until("its message shows") { model.sendingMessages.count == 1 }
+    XCTAssertEqual(model.startingInChat, .line("Waking machine…"))
+    cloud.keep(held("plan-or-credits-needed", 2))
+    try await until("waits for a person") { model.heldMessages.count == 1 }
+    XCTAssertNil(model.startingInChat)
+  }
+
+  func testAReportHeldForAPersonSaysWhyAndNeverItsWords() async throws {
+    cloud.keep(
+      #"{"messageId":"m8","sessionId":"s","state":"held","heldReason":"plan-or-credits-needed","intent":"run","origin":"report","revision":1,"acceptedAt":1,"input":{"text":"[Message from Zapper {}]\n\nDone"}}"#
+    )
+    try await open(model)
+    try await until("says why") { model.heldMessages.count == 1 }
+    XCTAssertNil(model.heldMessages[0].shownWords)
+    XCTAssertEqual(
+      model.heldMessages[0].waitText,
+      "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "
+        + CloudMessages.reference(of: "m8"))
+    XCTAssertTrue(model.sendingMessages.isEmpty && model.queuedMessages.isEmpty)
   }
 
   func testARefusalLooksDifferentFromUncertainty() async throws {

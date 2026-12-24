@@ -68,6 +68,13 @@ object MessageCodes {
     /** Shaped like a code: anything else is some error's text and is never shown as one. */
     fun valid(code: String): Boolean = code.length in 1..64 && code.all { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }
 
+    /** What an open chat says once it was deleted; about no message, so with no reference. */
+    val chatGone: String = "${texts.getValue("conversation-unavailable")} (conversation-unavailable)"
+
+    /** What to quote when asking about a message whose cause is said already. */
+    fun reference(code: String?, messageId: String): String =
+        (if (code != null && valid(code)) "($code) " else "") + "Reference: ${CloudMessages.reference(messageId)}"
+
     fun text(code: String?, messageId: String): String {
         val reference = "Reference: ${CloudMessages.reference(messageId)}"
         return when {
