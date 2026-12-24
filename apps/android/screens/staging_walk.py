@@ -93,6 +93,22 @@ def consent():
         p.tap("Allow", exact=True)
 
 
+def stored(text, seconds=25):
+    """Whether the server's own record holds the text, and else how much of it the longest match has."""
+    end, best = time.time() + seconds, 0
+    while True:
+        try:
+            texts = [json.loads(line) for line in open(PRIVATE + "/stored.jsonl")]
+        except FileNotFoundError:
+            texts = []
+        if text in texts:
+            return True, len(text)
+        best = max([best] + [len(t) for t in texts if text.startswith(t)])
+        if time.time() > end:
+            return False, best
+        time.sleep(1.5)
+
+
 def write(text, name, label="Send message"):
     p.tap("<field>", exact=True, last=True)
     p.type(text)
@@ -111,6 +127,9 @@ def write(text, name, label="Send message"):
     consent()
     good = reached(pattern, before, 45 if new else 20)
     result(name + ": it reached the server", good)
+    whole, held = stored(text)
+    print(f"{name}: typed {len(text)}, stored {held}", flush=True)
+    result(name + ": the server stored all of the text", whole)
     return good
 
 

@@ -55,10 +55,12 @@ jobs:
       - name: Walk through the states of the stand-in server
         env:
           SCREENS: ${{ github.workspace }}/screens
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           mkdir -p "$SCREENS"
           GATEWAY_CERT="$RUNNER_TEMP/gateway.pem" python3 apps/android/screens/standin.py 28700 > "$SCREENS/requests.log" 2>&1 &
           sleep 1
+          case "$MESSAGE" in *"[typing]"*) python3 apps/android/screens/typing_check.py; exit;; esac
           python3 apps/android/screens/standin_walk.py
           adb logcat -d '*:E' | grep -iE 'zuse|AndroidRuntime' | tail -50 > "$SCREENS/logcat.txt" || true
       - uses: actions/upload-artifact@v4

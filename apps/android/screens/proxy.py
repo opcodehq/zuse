@@ -51,6 +51,13 @@ class Between(BaseHTTPRequestHandler):
             status, headers, reply = 502, [], b"{}"
             path += " " + type(error).__name__
         asked = ""
+        if self.command == "GET" and path.endswith("/messages") and status == 200:
+            try:
+                texts = [r["input"]["text"] for r in json.loads(reply).get("records", []) if (r.get("input") or {}).get("text")]
+                with open(os.path.join(os.environ["PRIVATE"], "stored.jsonl"), "a") as out:
+                    out.writelines(json.dumps(t) + "\n" for t in texts)
+            except Exception:
+                pass
         if self.command == "POST" and path.endswith("/messages"):
             try:
                 asked = "".join(f" {k}=" + str((json.loads(body).get("settings") or {}).get(k)) for k in ("model", "sandbox"))
