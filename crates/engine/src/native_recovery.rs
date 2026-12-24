@@ -381,4 +381,80 @@ mod tests {
     async fn recovery_rpc_retries_only_after_review_and_explicit_continuation() {
         review_case(true).await;
     }
+    /// The review is open and the person sends a message instead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_settles_the_call_under_an_open_review() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = crate::EngineProfile::local(temp.path()).unwrap();
+        let directory = profile.device_root().to_path_buf();
+        let core = crate::EngineCore::assemble_with_profile(
+            profile,
+            Arc::new(crate::HarnessRegistry::new()),
+            HarnessId::Zuse,
+            None,
+        )
+        .unwrap();
+        let id = format!("zuse:{}", uuid::Uuid::new_v4());
+        core.workspace
+            .create_chat("chat", None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.workspace.set_chat_harness_session("chat", &id, "/tmp");
+        let fixture = Arc::new(Fixture {
+            models: AtomicUsize::new(0),
+            executions: AtomicUsize::new(0),
+            block: AtomicBool::new(true),
+            started: Notify::new(),
+        });
+        let open =
+            || Engine::open_native(&directory, &id, Options::new("fixture"), fixture.clone());
+        let engine = open().await.unwrap();
+        let running = {
+            let engine = engine.clone();
+            tokio::spawn(async move { engine.send("Edit".into(), vec![]).await })
+        };
+        fixture.started.notified().await;
+        engine.interrupt(None).await.unwrap();
+        running.await.unwrap().unwrap();
+        engine.close().await.unwrap();
+        fixture.block.store(false, Ordering::Release);
+
+        let review = inspect(&directory, &core.workspace, "chat").unwrap();
+        assert_eq!(review.calls.len(), 1);
+        let retry = || {
+            resolve(
+                &directory,
+                &core.workspace,
+                ResolveRecovery {
+                    chat_id: "chat".into(),
+                    session_id: id.clone(),
+                    agent_id: review.calls[0].agent_id.clone(),
+                    call_id: review.calls[0].call_id.clone(),
+                    revision: review.calls[0].revision.clone(),
+                    decision: RecoveryAction::RetryAfterInspection,
+                },
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let engine = open().await.unwrap();
+        engine.send("Instead".into(), vec![]).await.unwrap();
+        // While the conversation runs, and once it rests.
+        assert!(retry().contains("Another runtime owns"));
+        engine.close().await.unwrap();
+        assert_eq!(retry(), "The tool outcome changed. Inspect recovery again.");
+        assert!(
+            inspect(&directory, &core.workspace, "chat")
+                .unwrap()
+                .calls
+                .is_empty()
+        );
+        let engine = open().await.unwrap();
+        engine.send("And again".into(), vec![]).await.unwrap();
+        let state = engine.snapshot().await;
+        let history = &state.agent(&id).unwrap().history;
+        assert_eq!(history.iter().filter(|m| m.role == Role::Tool).count(), 1);
+        assert_eq!(fixture.executions.load(Ordering::Acquire), 1);
+        engine.close().await.unwrap();
+        core.shutdown().await;
+    }
 }

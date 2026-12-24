@@ -34,7 +34,7 @@ Status counts come from each file's Invariants table:
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 7 | 5 | 2 | 0 |
 | Publications: a published link answers "Not found", who may make one public | [publications.md](publications.md) | 9 | 0 | 8 | 1 (PUB-6) |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
-| Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 10 | 0 | 9 | 1 (SILENT-7) |
+| Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 11 | 0 | 10 | 1 (SILENT-7) |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 6 | 0 | 5 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 14 | 0 | 13 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
@@ -44,7 +44,7 @@ Status counts come from each file's Invariants table:
 | Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 32 | 0 | 32 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 10 | 0 | 8 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **321** | **92** | **187** | **42** |
+| **Total (excluding reconnect)** | | **324** | **92** | **190** | **42** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
