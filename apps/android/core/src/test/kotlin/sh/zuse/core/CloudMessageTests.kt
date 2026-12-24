@@ -430,6 +430,25 @@ class CloudMessageTests {
     }
 
     @Test
+    fun `a chat's models are listed as the desktop lists them`() {
+        val cases = fixture("chat-models").filterKeys { !it.startsWith("_") }
+        assertTrue(cases.size >= 7)
+        for ((name, case) in cases) {
+            val listed = case.field("answer").decode<CloudChatModels>().listed()
+            val shown =
+                listed.providers.map { agent ->
+                    obj(
+                        "id" to agent.id.json(),
+                        "name" to agent.name.json(),
+                        "defaultModel" to agent.defaultModel.json(),
+                        "models" to JsonArray(agent.models.map { it.id.json() }),
+                    )
+                }
+            assertEquals(case.field("shown"), JsonArray(shown), name)
+        }
+    }
+
+    @Test
     fun `a header shows as its sender and words, in the cases every app is held to`() {
         val cases = fixture("sender-headers")
         assertTrue(cases.size >= 25)

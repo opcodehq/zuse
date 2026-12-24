@@ -1,0 +1,396 @@
+{
+  "_about": "GET /v1/cloud/workspaces/{id}/model-catalog, and the models each app's picker lists from it, awake or asleep. `offers` counts when it lists anything usable; `catalog` is for a server without them.",
+  "offers of one connection": {
+    "answer": {
+      "catalog": {
+        "providers": [
+          {
+            "id": "codex",
+            "name": "Codex",
+            "defaultModel": "gpt-5.5",
+            "models": [
+              {
+                "id": "gpt-5.5",
+                "label": "gpt-5.5"
+              }
+            ]
+          }
+        ]
+      },
+      "offers": {
+        "offers": [
+          {
+            "id": "claude-code:c1",
+            "agent": "claude-code",
+            "name": "Claude Code",
+            "payer": {
+              "kind": "connection",
+              "connectionId": "c1",
+              "owner": "personal"
+            },
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "label": "Opus 5",
+                "reasoningLevels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "id": "claude-haiku-5",
+                "label": "Haiku 5"
+              }
+            ],
+            "defaultModel": "claude-opus-5"
+          }
+        ]
+      }
+    },
+    "shown": [
+      {
+        "id": "claude-code",
+        "name": "Claude Code",
+        "defaultModel": "claude-opus-5",
+        "models": [
+          "claude-opus-5",
+          "claude-haiku-5"
+        ]
+      }
+    ]
+  },
+  "credit and subscription models run in Zuse's own harness": {
+    "answer": {
+      "catalog": {
+        "providers": []
+      },
+      "offers": {
+        "offers": [
+          {
+            "id": "codex:c2",
+            "agent": "codex",
+            "name": "Codex",
+            "payer": {
+              "kind": "connection",
+              "connectionId": "c2",
+              "owner": "personal"
+            },
+            "models": [
+              {
+                "id": "gpt-5.5",
+                "label": "gpt-5.5"
+              },
+              {
+                "id": "chatgpt/gpt-5.5",
+                "label": "chatgpt/gpt-5.5"
+              }
+            ],
+            "defaultModel": "gpt-5.5"
+          },
+          {
+            "id": "grok:c3",
+            "agent": "grok",
+            "name": "Grok",
+            "payer": {
+              "kind": "connection",
+              "connectionId": "c3",
+              "owner": "personal"
+            },
+            "models": [
+              {
+                "id": "supergrok/grok-5",
+                "label": "supergrok/grok-5"
+              }
+            ],
+            "defaultModel": "supergrok/grok-5"
+          },
+          {
+            "id": "zuse:credits",
+            "agent": "zuse",
+            "name": "Zuse",
+            "payer": {
+              "kind": "credits"
+            },
+            "models": [
+              {
+                "id": "managed/glm-5",
+                "label": "managed/glm-5"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "shown": [
+      {
+        "id": "codex",
+        "name": "Codex",
+        "defaultModel": "gpt-5.5",
+        "models": [
+          "gpt-5.5"
+        ]
+      },
+      {
+        "id": "zuse",
+        "name": "Zuse",
+        "defaultModel": "supergrok/grok-5",
+        "models": [
+          "chatgpt/gpt-5.5",
+          "supergrok/grok-5",
+          "managed/glm-5"
+        ]
+      }
+    ]
+  },
+  "two connections of one agent list each model once": {
+    "answer": {
+      "catalog": {
+        "providers": []
+      },
+      "offers": {
+        "offers": [
+          {
+            "id": "claude-code:c1",
+            "agent": "claude-code",
+            "name": "Claude Code",
+            "payer": {
+              "kind": "connection",
+              "connectionId": "c1",
+              "owner": "personal"
+            },
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "label": "Opus 5",
+                "reasoningLevels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "claude-code:c1",
+            "agent": "claude-code",
+            "name": "Claude Code",
+            "payer": {
+              "kind": "connection",
+              "connectionId": "c9",
+              "owner": "personal"
+            },
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "label": "Opus 5",
+                "reasoningLevels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "id": "claude-haiku-5",
+                "label": "Haiku 5"
+              }
+            ],
+            "defaultModel": "claude-haiku-5"
+          }
+        ]
+      }
+    },
+    "shown": [
+      {
+        "id": "claude-code",
+        "name": "Claude Code",
+        "defaultModel": "claude-haiku-5",
+        "models": [
+          "claude-opus-5",
+          "claude-haiku-5"
+        ]
+      }
+    ]
+  },
+  "an agent that isn't connected is not listed": {
+    "answer": {
+      "catalog": {
+        "providers": []
+      },
+      "offers": {
+        "offers": [
+          {
+            "id": "claude-code:c1",
+            "agent": "claude-code",
+            "name": "Claude Code",
+            "payer": {
+              "kind": "connection",
+              "connectionId": "c1",
+              "owner": "personal"
+            },
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "label": "Opus 5",
+                "reasoningLevels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "id": "claude-haiku-5",
+                "label": "Haiku 5"
+              }
+            ],
+            "defaultModel": "claude-opus-5"
+          },
+          {
+            "id": "codex:connect",
+            "agent": "codex",
+            "name": "Codex",
+            "payer": {
+              "kind": "connectRequired"
+            },
+            "models": [
+              {
+                "id": "gpt-5.5",
+                "label": "gpt-5.5"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "shown": [
+      {
+        "id": "claude-code",
+        "name": "Claude Code",
+        "defaultModel": "claude-opus-5",
+        "models": [
+          "claude-opus-5",
+          "claude-haiku-5"
+        ]
+      }
+    ]
+  },
+  "without offers the chat's own list counts": {
+    "answer": {
+      "catalog": {
+        "providers": [
+          {
+            "id": "claude-code",
+            "name": "Claude Code",
+            "defaultModel": "claude-haiku-5",
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "label": "Opus 5",
+                "reasoningLevels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "id": "claude-haiku-5",
+                "label": "Haiku 5"
+              }
+            ]
+          },
+          {
+            "id": "codex",
+            "name": "Codex",
+            "defaultModel": "",
+            "models": []
+          }
+        ]
+      }
+    },
+    "shown": [
+      {
+        "id": "claude-code",
+        "name": "Claude Code",
+        "defaultModel": "claude-haiku-5",
+        "models": [
+          "claude-opus-5",
+          "claude-haiku-5"
+        ]
+      }
+    ]
+  },
+  "offers nobody can use leave the chat's own list": {
+    "answer": {
+      "catalog": {
+        "providers": [
+          {
+            "id": "claude-code",
+            "name": "Claude Code",
+            "defaultModel": "claude-opus-5",
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "label": "Opus 5",
+                "reasoningLevels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "id": "claude-haiku-5",
+                "label": "Haiku 5"
+              }
+            ]
+          }
+        ]
+      },
+      "offers": {
+        "offers": [
+          {
+            "id": "claude-code:c1",
+            "agent": "claude-code",
+            "name": "Claude Code",
+            "payer": {
+              "kind": "connectRequired"
+            },
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "label": "Opus 5",
+                "reasoningLevels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "id": "claude-haiku-5",
+                "label": "Haiku 5"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "shown": [
+      {
+        "id": "claude-code",
+        "name": "Claude Code",
+        "defaultModel": "claude-opus-5",
+        "models": [
+          "claude-opus-5",
+          "claude-haiku-5"
+        ]
+      }
+    ]
+  },
+  "nothing at all": {
+    "answer": {
+      "catalog": {
+        "providers": []
+      }
+    },
+    "shown": []
+  }
+}

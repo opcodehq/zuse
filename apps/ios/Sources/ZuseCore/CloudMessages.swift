@@ -441,6 +441,12 @@ extension CloudClient {
     guard let error = error as? ClientError else { return false }
     return error.status == 404 && error.reason == "conversation-unavailable"
   }
+  /// What a chat can run, whether or not its computer is awake; asking doesn't wake it.
+  public func models(workspaceID: String) async throws -> [ModelProvider] {
+    let answer = try await request(
+      "/v1/cloud/workspaces/\(CloudMessages.segment(workspaceID))/model-catalog")
+    return ModelProvider.cloud(try answer.decode(CloudChatModels.self).listed)
+  }
   /// One read of a chat's records, for `CloudConversation.merge`.
   public func records(workspaceID: String, sessionID: String, since: Int?) async throws
     -> JSONValue
