@@ -1895,7 +1895,13 @@ fn paint_find_matches(
         } else {
             find.wash
         };
-        for rect in range_rects(layout, &range, 0.0, 0.0) {
+        let rects = range_rects(layout, &range, 0.0, 0.0);
+        if Some(ix) == active
+            && let Some(first) = rects.first()
+        {
+            crate::chat_find::note_active_bounds(*first);
+        }
+        for rect in rects {
             window.paint_quad(quad(
                 rect,
                 px(2.0),

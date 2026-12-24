@@ -1175,6 +1175,13 @@ impl Shell {
                         cx,
                     )
                 });
+                // Opening a chat gives its composer the focus. Here Enter goes on to the
+                // next match, and Escape closes the bar and returns to the composer.
+                let composer = self.chat(cx).composer().clone();
+                window.defer(cx, move |window, cx| {
+                    composer.update(cx, |composer, _| composer.focus_pending = false);
+                    transcript.update(cx, |transcript, cx| transcript.focus_find(window, cx));
+                });
             }
         }
     }
@@ -1431,8 +1438,7 @@ impl Shell {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
+                                    .truncate()
                                     .text_size(crate::typography::text_xs())
                                     .text_color(theme.text_muted)
                                     .child(popover::search_highlight_ranges(

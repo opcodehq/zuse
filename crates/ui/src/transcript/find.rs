@@ -6,11 +6,16 @@ use crate::popover;
 use gpui::{Focusable, KeyDownEvent};
 use zuse_viewport::input::{Changed, ShiftSubmitted, Submitted, TextInput};
 
+/// How far the bar reaches below the titlebar.
+const FIND_BAR_CLEARANCE_PX: f32 = 36.0;
+
 pub(super) struct FindBar {
     input: Entity<TextInput>,
     needle: Vec<char>,
     matches: Vec<FindMatch>,
     active: Option<usize>,
+    /// Frames left to find where the active match was painted and move it into view.
+    settle: u8,
     /// Per-row match counts for `needle`, keyed by the row's content
     /// identity so streaming and remounts only rescan what changed.
     counts: HashMap<SharedString, (usize, usize)>,
@@ -98,6 +103,7 @@ impl Transcript {
             needle: Vec::new(),
             matches: Vec::new(),
             active: None,
+            settle: 0,
             counts: HashMap::new(),
             _subscriptions: subscriptions,
         });
@@ -129,6 +135,13 @@ impl Transcript {
             requested: false,
         });
         cx.notify();
+    }
+
+    /// Put the keyboard in the open bar.
+    pub(crate) fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            window.focus(&find.input.read(cx).focus_handle(cx), cx);
+        }
     }
 
     /// Move to the search result's message once its rows exist.
@@ -338,13 +351,47 @@ impl Transcript {
         self.unfold_row(row_ix);
         self.begin_scroll_navigation();
         self.list.scroll_to_reveal_item(row_ix);
+        // That only brings the row on screen: it can still be under the titlebar or
+        // the composer, or be taller than the window.
+        chat_find::take_active_bounds();
+        if let Some(find) = self.find.as_mut() {
+            find.settle = 3;
+        }
         cx.notify();
+    }
+
+    /// Once the revealed match has been painted, move it clear of what covers the
+    /// chat: the titlebar and this bar above, the composer below.
+    fn settle_find_match(&mut self, cx: &mut Context<Self>) {
+        let painted = chat_find::take_active_bounds();
+        let Some(find) = self.find.as_mut().filter(|find| find.settle > 0) else {
+            return;
+        };
+        if let Some(found) = painted {
+            find.settle = 0;
+            let view = self.list.viewport_bounds();
+            let top = view.top() + px(OWN_SEND_TOP_INSET_PX + FIND_BAR_CLEARANCE_PX);
+            let bottom =
+                view.bottom() - px(self.bottom_clearance + Theme::TRANSCRIPT_FADE_BAND + 8.0);
+            if found.top() < top || found.bottom() > bottom {
+                // A third of the way down leaves room to read what led to it.
+                self.list
+                    .scroll_by(found.top() - top.max(view.top() + view.size.height / 3.));
+            }
+            return;
+        }
+        find.settle -= 1;
+        let transcript = cx.weak_entity();
+        cx.defer(move |cx| {
+            transcript.update(cx, |_, cx| cx.notify()).ok();
+        });
     }
 
     /// The bar's overlay, and this frame's highlight for the painter.
     pub(super) fn render_find_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let surface = cx.entity_id().as_u64();
         if self.find.is_some() {
+            self.settle_find_match(cx);
             // Rows may have changed since the last frame (streaming, replay).
             self.refresh_find(false, cx);
             self.land_on_target(cx);

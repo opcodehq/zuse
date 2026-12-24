@@ -6,10 +6,10 @@
 //! survives streaming appends and rows scrolling in or out of view. Each
 //! painted text element looks up its own occurrences when it paints.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
-use gpui::{Hsla, SharedString};
+use gpui::{Bounds, Hsla, Pixels, SharedString};
 
 use crate::markdown::parser::{Block, InlineRun};
 
@@ -184,6 +184,7 @@ impl Highlight {
 
 thread_local! {
     static HIGHLIGHT: RefCell<Option<Highlight>> = const { RefCell::new(None) };
+    static ACTIVE_BOUNDS: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
 /// Install (or replace) this frame's highlight for `highlight.surface`.
@@ -199,6 +200,16 @@ pub fn clear_highlight(surface: u64) {
             *h = None;
         }
     });
+}
+
+/// Where the painter put the active match, in window space.
+pub fn note_active_bounds(bounds: Bounds<Pixels>) {
+    ACTIVE_BOUNDS.set(Some(bounds));
+}
+
+/// Where the last frame put the active match; `None` when it painted none.
+pub fn take_active_bounds() -> Option<Bounds<Pixels>> {
+    ACTIVE_BOUNDS.take()
 }
 
 pub fn current_highlight(surface: u64) -> Option<Highlight> {
