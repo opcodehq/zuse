@@ -2912,14 +2912,13 @@ impl SessionsEngine {
                     h.website_turn.cancel();
                     h.turn.cancel_steers();
                     (
-                        h.run_id.clone(),
                         h.interrupt_token.clone(),
                         h.cancel.clone(),
                         h.pending_inputs.clone(),
                     )
                 })
         };
-        let Some((run_id, token, cancel, pending)) = target else {
+        let Some((token, cancel, pending)) = target else {
             return Ok(false);
         };
         // Publish cancellation BEFORE waking the harness. Otherwise a fast
@@ -2933,13 +2932,8 @@ impl SessionsEngine {
         }
         // Harness-level interrupt (protocol + child teardown) …
         token.cancel();
-        // Bounded settle wait (the run task appends Done + stamps `aborted`).
-        for _ in 0..500 {
-            if !self.is_live(chat_id, &run_id) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        // The run task appends Done + stamps `aborted`.
+        run_ended(chat_id, &cancel).await;
         Ok(true)
     }
 
@@ -3438,21 +3432,16 @@ impl SessionsEngine {
                 run.carried
                     .store(true, std::sync::atomic::Ordering::Release);
                 let _ = run.cancel.send(true);
-                Some((run.run_id.clone(), run.interrupt_token.clone()))
+                Some((run.cancel.clone(), run.interrupt_token.clone()))
             })
         };
-        let Some((run_id, token)) = target else {
+        let Some((cancel, token)) = target else {
             self.inner.journal.clear_carried_question(chat_id);
             return false;
         };
         // The run ends first: a harness interrupted while it is still read
         // would report its turn cancelled.
-        for _ in 0..500 {
-            if !self.is_live(chat_id, &run_id) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        run_ended(chat_id, &cancel).await;
         token.cancel();
         tracing::info!(chat = %chat_id, "waiting question kept for the next start");
         true
@@ -4288,6 +4277,18 @@ impl Inner {
             }
         }
         lock(&self.usage_resume).stopped_runs.remove(run_id);
+    }
+}
+
+/// Wait (bounded) until a stopped run's task is gone: its reply is settled and
+/// its end is reported. The task holds the cancel channel's only receiver, so
+/// this hears its end itself. Counting short sleeps is no wait: on a computer
+/// whose processors disagree about the time, 500 of 10 ms returned within 7 ms,
+/// and the shutdown saved the chat under a turn that was still running.
+async fn run_ended(chat_id: &str, cancel: &watch::Sender<bool>) {
+    const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+    if tokio::time::timeout(SETTLE, cancel.closed()).await.is_err() {
+        tracing::warn!(chat = %chat_id, "a stopped run did not end in time");
     }
 }
 
