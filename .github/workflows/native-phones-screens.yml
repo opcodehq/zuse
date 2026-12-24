@@ -93,7 +93,8 @@ jobs:
       - name: The app itself never stopped answering or crashed
         if: always()
         run: |
-          ! adb logcat -d | grep -E 'ANR in sh\.zuse|Process: sh\.zuse' | cut -c1-120
+          adb logcat -d > "$RUNNER_TEMP/log"
+          if grep -oE '(ANR in|Process:) com\.zuse\.sh[a-z.]*' "$RUNNER_TEMP/log"; then exit 1; fi
       - name: Keep the phone's own errors
         if: always()
         run: adb logcat -d '*:E' | grep -iE 'zuse|AndroidRuntime' | tail -50 > screens/logcat.txt || true
