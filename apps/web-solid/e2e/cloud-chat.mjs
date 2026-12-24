@@ -336,6 +336,48 @@ try {
     }
     await refresh("chat.settle(); chat.server.kept = null");
   });
+  await step("messages that ended without running stay in the chat, each with its reason, Reference and Retry", async () => {
+    const lost = "(() => { const lost = (id, at, text, more) => chat.put(id, { state: 'interrupted', noticeOpen: true, canRetry: true, outcomeCode: 'runtime_lost', acceptedAt: at, input: { text, attachments: [] }, ...more });"
+      + " lost('lost1', 20, 'Now the shipping', { input: { text: 'Now the shipping', attachments: [{ assetId: 'a9', mimeType: 'image/png', originalName: 'cart.png', sizeBytes: 3, sha256: 'x' }] } });"
+      + " lost('lost2', 21, 'And the taxes', { state: 'failed', canRetry: false, outcomeCode: 'not_started' }); })()";
+    const row = (id, role, at, text) => `{ id: '${id}', role: '${role}', parts: [{ kind: 'text', id: 't', text: '${text}' }], createdAt: ${at}, deviceId: 'box', status: 'complete' }`;
+    const talk = `chat.transcript({ reset: [${row("u1", "user", 10, "Fix the total")}, ${row("r1", "assistant", 11, "Fixed.")}, ${row("u2", "user", 30, "Thanks")}, ${row("r2", "assistant", 31, "Any time.")}] })`;
+    const shown = "[...document.querySelectorAll('.t-entry')].map(e => (e.querySelector('.t-bubble-text') ?? e).textContent.trim().split('\\n')[0])";
+    const inOrder = `(() => { const t = document.querySelector('.t-list').innerText; const at = ['Fix the total', 'Fixed.', 'Now the shipping', 'And the taxes', 'Thanks', 'Any time.'].map(s => t.indexOf(s)); return at.every((n, i) => n >= 0 && (!i || n > at[i - 1])); })()`;
+    const ended = "[...document.querySelectorAll('.t-ended')]";
+    const check = async () => {
+      await page.waitFor(`${ended}.length === 2`);
+      assert.equal(await page.eval(inOrder), true, JSON.stringify(await page.eval(shown)));
+      const said = await page.eval(`${ended}.map(e => e.innerText)`);
+      assert.match(said[0], /Computer lost this turn.*\(runtime_lost\) Reference: [0-9A-Z]{8}/s);
+      assert.match(said[1], /Agent didn't start.*\(not_started\) Reference: [0-9A-Z]{8}/s);
+      assert.deepEqual(await page.eval(`${ended}.map(e => [...e.querySelectorAll('button')].map(b => b.textContent).join())`), ["Retry,Dismiss,Copy reference", "Dismiss,Copy reference"]);
+      assert.deepEqual(await page.eval("[...document.querySelectorAll('.t-file-pill')].map(e => e.textContent.trim())"), ["cart.png"]);
+      assert.equal(await page.eval("document.querySelectorAll('.cmp-tray [role=alert]').length"), 0, "the tray does not say it a second time");
+    };
+    await refresh(`chat.settle(); ${talk}; ${lost}`);
+    await check();
+    await shot("17-unrun");
+    await page.eval("location.reload()");
+    await new Promise(done => setTimeout(done, 500));
+    await page.waitFor("!!window.chat && !!document.querySelector('.cmp-input')", 60000);
+    await refresh(`${talk}; ${lost}`);
+    await check();
+    // Dismissed: nothing is asked any more, and what the person wrote stays.
+    await page.eval(`[...${ended}[1].querySelectorAll('button')].find(b => b.textContent === 'Dismiss').click()`);
+    await page.waitFor(`!${ended}[1].querySelector('button[data-act]')`);
+    assert.equal(await page.eval(inOrder), true);
+    assert.deepEqual((await acts()).at(-1), { messageId: "lost2", verb: "dismiss" });
+    // The transcript has it after all: once.
+    await page.eval(`chat.transcript({ reset: [${row("u1", "user", 10, "Fix the total")}, ${row("lost2", "user", 21, "And the taxes")}] })`);
+    await page.waitFor(`${ended}.length === 1`);
+    assert.equal(await page.eval("document.querySelector('.t-list').innerText.split('And the taxes').length"), 2);
+    await page.eval(`[...${ended}[0].querySelectorAll('button')].find(b => b.textContent === 'Retry').click()`);
+    await page.waitFor("chat.asked('ActOnMessage').at(-1)?.act.verb === 'retry'");
+    assert.deepEqual((await acts()).at(-1), { messageId: "lost1", verb: "retry" });
+    await page.waitFor(`${ended}.length === 0 && ${has("Now the shipping")}`);
+    await refresh("chat.settle()");
+  });
   await step("a credits failure can be retried", async () => {
     await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Hi' }], createdAt: 1, deviceId: 'box' }, { id: 'e', role: 'assistant', parts: [{ kind: 'error', id: 'x', message: 'Zuse credits are temporarily unavailable. Try again.' }], createdAt: 2, deviceId: 'box', status: 'complete' }] })");
     await page.waitFor(has("Run failed"));
