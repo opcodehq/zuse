@@ -7018,7 +7018,12 @@ impl DocHost {
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok(Outcome::Applied);
                 }
-                if crate::sessions::says_nothing(answers) {
+                // A question kept on purpose stays open for a real answer; one
+                // that ended with its computer says so below.
+                let canonical = self.inner.canonical_cloud_commands.load(Ordering::Acquire);
+                if crate::sessions::says_nothing(answers)
+                    && (!canonical || sessions.keeps_question(chat_id, request_id))
+                {
                     return Ok(Outcome::rejected("the answer has no text and no option"));
                 }
                 if let Some(outcome) = self
@@ -7027,7 +7032,7 @@ impl DocHost {
                 {
                     return Ok(outcome);
                 }
-                if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
+                if canonical {
                     // A live run settles its own questions.
                     if !sessions.has_run(chat_id) {
                         handle.refuse_late_answer(request_id, answers.is_empty())?;
