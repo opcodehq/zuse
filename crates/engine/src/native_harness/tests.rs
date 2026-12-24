@@ -2297,7 +2297,8 @@ fn a_stop_after_the_answer_ends_the_resumed_turn() {
         tokio::time::timeout(wait, asked.fixture.blocked.notified())
             .await
             .expect("the turn goes on");
-        assert!(asked.core.sessions.stop_turn(&asked.chat).await.unwrap());
+        let stopped = asked.core.sessions.stop_admitted_message(&asked.chat, "ask");
+        assert!(stopped.await.unwrap());
         until("stopped turn", || {
             !asked.core.chat_runtime.turn_in_flight(&asked.chat)
         })
