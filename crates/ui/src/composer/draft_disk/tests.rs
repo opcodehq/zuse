@@ -847,3 +847,171 @@ fn a_send_that_could_not_be_written_says_so_without_blaming_the_disk(cx: &mut Te
     );
     assert!(failure.contains("os error"), "{failure}");
 }
+
+/// `Chat` on this computer's own engine, its drafts kept on disk, with a
+/// second chat "other".
+fn open_here(cx: &mut TestAppContext) -> super::super::cloud::test_chat::Chat {
+    let chat = super::super::cloud::test_chat::Chat::local(cx);
+    chat.state.update(cx, |state, _| {
+        state.draft_home = Some(home("work"));
+        let mut other = state.chats[0].clone();
+        other.id = "other".into();
+        state.chats.push(other);
+    });
+    chat.composer
+        .update(cx, |composer, cx| composer.sync_draft_disk(cx));
+    chat.settle(cx);
+    chat
+}
+/// Send `text` with a file, and return the first upload of it.
+fn send_with_a_file(
+    chat: &mut super::super::cloud::test_chat::Chat,
+    text: &str,
+    cx: &mut TestAppContext,
+) -> serde_json::Value {
+    let file = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+    attach(&chat.composer, file, cx);
+    write(&chat.composer, text, cx);
+    chat.wait(SAVE_AFTER, cx);
+    chat.send(text, false, cx);
+    chat.asked(zuse_protocol::methods::UPLOAD_CHUNK, cx)
+}
+/// The file of `upload` is there.
+fn uploaded(
+    chat: &mut super::super::cloud::test_chat::Chat,
+    upload: &serde_json::Value,
+    cx: &mut TestAppContext,
+) {
+    chat.answer(upload, serde_json::json!({}), cx);
+    let commit = chat.asked(zuse_protocol::methods::UPLOAD_COMMIT, cx);
+    let path = serde_json::json!({"path":"/uploads/notes.txt"});
+    chat.answer(&commit, path, cx);
+}
+/// The messages the engine is asked to take, until nothing more is asked:
+/// the chat of each and what it says. Each is taken.
+fn taken_here(
+    chat: &mut super::super::cloud::test_chat::Chat,
+    cx: &mut TestAppContext,
+) -> Vec<(String, String)> {
+    use zuse_protocol::methods;
+    let mut taken = Vec::new();
+    while let Some(request) = chat.next(cx) {
+        let params = &request["params"];
+        let said = match request["method"].as_str().unwrap() {
+            methods::QUEUE_MESSAGE => &params["text"],
+            methods::QUEUE_COMMAND => &params["command"]["request"]["prompt"],
+            _ => continue,
+        };
+        let said = said.as_str().unwrap().lines().next().unwrap().to_owned();
+        taken.push((params["chatId"].as_str().unwrap().to_owned(), said));
+        chat.answer(&request, serde_json::json!({"id":"q","commandId":"c"}), cx);
+    }
+    taken
+}
+
+/// On this computer's own engine: a message whose file is still going up is
+/// not lost to the next one sent, in another chat, which doesn't wait for it.
+/// Its draft is on disk until the engine has it.
+#[gpui::test]
+fn a_send_in_another_chat_cancels_none_still_uploading(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_here(cx);
+    let upload = send_with_a_file(&mut chat, "One", cx);
+    select(&chat.composer, Some("other"), cx);
+    chat.send("Two", false, cx);
+    assert_eq!(
+        taken_here(&mut chat, cx),
+        [("other".to_owned(), "Two".to_owned())]
+    );
+    chat.wait(SAVE_AFTER, cx);
+    assert_eq!(records(dir.path()), 1, "the engine doesn't have it yet");
+    uploaded(&mut chat, &upload, cx);
+    assert_eq!(
+        taken_here(&mut chat, cx),
+        [("session".to_owned(), "One".to_owned())]
+    );
+    chat.wait(SAVE_AFTER, cx);
+    assert_eq!(records(dir.path()), 0);
+}
+
+/// The same for the first message of a new chat, while the chat is made.
+#[gpui::test]
+fn a_send_in_another_chat_cancels_no_new_chats_first_message(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_here(cx);
+    select(&chat.composer, None, cx);
+    chat.send("One", false, cx);
+    let create = std::iter::from_fn(|| chat.next(cx))
+        .find(|request| request["params"]["op"] == "createChat")
+        .expect("the chat is made");
+    let made = create["params"]["chatId"].as_str().unwrap().to_owned();
+    select(&chat.composer, Some("other"), cx);
+    chat.send("Two", false, cx);
+    assert_eq!(
+        taken_here(&mut chat, cx),
+        [("other".to_owned(), "Two".to_owned())]
+    );
+    chat.answer(&create, serde_json::json!({}), cx);
+    assert_eq!(taken_here(&mut chat, cx), [(made, "One".to_owned())]);
+}
+
+/// A chat on an engine has the same line: a message waits for the one whose
+/// file is going up, also once the chat is closed.
+#[gpui::test]
+fn a_chat_on_an_engine_keeps_its_line(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_here(cx);
+    let upload = send_with_a_file(&mut chat, "One", cx);
+    chat.send("Two", true, cx);
+    assert_eq!(taken_here(&mut chat, cx), [], "Two waits for One");
+    // Closed: another composer is in front now.
+    chat.composer = cx.new(|cx| Composer::new(cx.new(|_| AppState::new()), cx));
+    chat.settle(cx);
+    uploaded(&mut chat, &upload, cx);
+    assert_eq!(
+        taken_here(&mut chat, cx),
+        ["One", "Two"].map(|text| ("session".to_owned(), text.to_owned()))
+    );
+}
+
+/// The first message of a new chat can't be handed over: the chat is not
+/// made, and it is back on the canvas with its file and why. So is one sent
+/// behind it, which has no chat to go to.
+#[gpui::test]
+fn a_new_chat_that_fails_gives_back_every_message(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_here(cx);
+    select(&chat.composer, None, cx);
+    let upload = send_with_a_file(&mut chat, "One", cx);
+    chat.send("Two", true, cx);
+    chat.error(&upload, "disk full", cx);
+    let mut quiet = 0;
+    while quiet < 60 {
+        let Some(request) = chat.next(cx) else {
+            quiet += 1;
+            chat.wait(Duration::from_secs(1), cx);
+            continue;
+        };
+        quiet = 0;
+        let method = request["method"].as_str().unwrap();
+        assert!(!method.starts_with("queue"), "{method}: nothing is sent");
+        if method == zuse_protocol::methods::UPLOAD_CHUNK {
+            chat.error(&request, "disk full", cx);
+        } else if request["params"]["op"] == "deleteChat" {
+            chat.answer(&request, serde_json::json!({}), cx);
+        }
+    }
+    let selected = chat
+        .state
+        .read_with(cx, |state, _| state.selected_chat.clone());
+    assert_eq!(selected, None, "back on the canvas");
+    let draft = chat.draft(cx);
+    let lines: Vec<_> = draft.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(lines, ["One", "Two"]);
+    assert_eq!(staged(&chat.composer, cx).len(), 1, "with its file");
+    assert!(chat.failure(cx).is_some(), "and why");
+}
