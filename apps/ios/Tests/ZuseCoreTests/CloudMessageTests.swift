@@ -303,6 +303,17 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   #expect(record(["state": .string("failed"), "outcomeCode": .string("solar_flare")]).endText == "Something went wrong")
 }
 
+@Test func aMessageStoppedBeforeTheAgentReadItSaysSoAndCanBeRetried() {
+  let stopped = record([
+    "state": .string("interrupted"), "outcomeCode": .string("stopped"),
+    "canRetry": .bool(true), "noticeOpen": .bool(true),
+  ])
+  #expect(stopped.endText == "Message stopped\nIt was stopped before the agent read it. Retry to send it again.")
+  let ended = stopped.endedMessage(in: "s").content["_ended"]
+  #expect(ended["reason"].string == stopped.endText)
+  #expect(ended["retry"].bool && ended["dismiss"].bool)
+}
+
 @Test func anUnknownOrOddlyTypedOptionalFieldNeverMakesAMessageUnreadable() {
   let odd: [JSONValue] = [
     .null, .bool(true), .number(7), .string("phase-of-the-moon"), .array([.number(1)]),

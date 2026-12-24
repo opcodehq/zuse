@@ -495,4 +495,12 @@ class CloudMessageTests {
         assertEquals("(solar_flare) Reference: ${CloudMessages.reference("m")}", MessageCodes.reference("solar_flare", "m"))
         assertEquals("Reference: ${CloudMessages.reference("m")}", MessageCodes.reference(null, "m"))
     }
+
+    @Test
+    fun `a message stopped before the agent read it says so and can be retried`() {
+        val stopped =
+            record("state" to "interrupted".json(), "outcomeCode" to "stopped".json(), "canRetry" to true.json(), "noticeOpen" to true.json())
+        assertEquals("Message stopped\nIt was stopped before the agent read it. Retry to send it again.", stopped.endText)
+        assertTrue(stopped.canRetry && stopped.noticeOpen)
+    }
 }

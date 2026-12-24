@@ -308,6 +308,7 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
     case "network": "Agent couldn’t reach its provider"
     case "timeout": "Agent timed out"
     case "not_started": "Agent didn’t start"
+    case "stopped": "Message stopped\nIt was stopped before the agent read it. Retry to send it again."
     default: MessageCodes.text(outcomeCode ?? "")
     }
   }
