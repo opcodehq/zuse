@@ -6,6 +6,7 @@ mod ahead;
 mod launch_upload;
 mod runtime_update;
 mod sending;
+mod stop;
 #[cfg(test)]
 pub(crate) mod test_chat;
 mod waiting;
