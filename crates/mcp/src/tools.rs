@@ -82,6 +82,21 @@ fn renamed(name: &str) -> &str {
 /// The intern_command description. Its action list is generated from the
 /// command schema, so it names exactly the actions and fields the engine
 /// accepts; the prose only adds what the schema can't say.
+/// Said beside a list that may lack a model the account can use.
+fn unread_note(usable: &zuse_protocol::thread_launch::ThreadModels) -> Option<String> {
+    let agents: Vec<_> = usable
+        .unread
+        .iter()
+        .map(|agent| zuse_protocol::thread_launch::harness_id(*agent))
+        .collect();
+    (!agents.is_empty()).then(|| {
+        format!(
+            "What {} offers could not be read just now, so a model may be missing here. List again in a moment.",
+            agents.join(", ")
+        )
+    })
+}
+
 fn intern_command_description() -> &'static str {
     static DESCRIPTION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DESCRIPTION.get_or_init(|| {
@@ -2204,7 +2219,7 @@ impl Tools {
     /// `None` when threads run on this device, or the server is older.
     async fn thread_models(
         &self,
-    ) -> anyhow::Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>> {
+    ) -> anyhow::Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
         if !self.cloud_computers || !self.zuse.is_coordinator() {
             return Ok(None);
         }
@@ -2221,7 +2236,8 @@ impl Tools {
     async fn list_harnesses(&self, args: DeviceArgs) -> anyhow::Result<Value> {
         if let Some(usable) = self.thread_models().await? {
             return Ok(json!({
-                "harnesses": usable.providers.iter().map(|agent| json!({
+                "note": unread_note(&usable),
+                "harnesses": usable.catalog.providers.iter().map(|agent| json!({
                     "id": agent.id,
                     "name": agent.name,
                     "available": true,
@@ -2249,8 +2265,11 @@ impl Tools {
     async fn list_models(&self, args: ListModelsArgs) -> anyhow::Result<Value> {
         let harness: HarnessId =
             parse_enum("harness", &args.harness).map_err(anyhow::Error::msg)?;
-        let models = match self.thread_models().await? {
+        let usable = self.thread_models().await?;
+        let note = usable.as_ref().and_then(unread_note);
+        let models = match usable {
             Some(usable) => usable
+                .catalog
                 .providers
                 .iter()
                 .find(|agent| agent.id == harness)
@@ -2259,7 +2278,7 @@ impl Tools {
                     anyhow::anyhow!(
                         "no thread can run on {} now. Usable: {}",
                         args.harness,
-                        zuse_protocol::thread_launch::usable_now(&usable)
+                        zuse_protocol::thread_launch::usable_now(&usable.catalog)
                     )
                 })?,
             None => {
@@ -2272,6 +2291,7 @@ impl Tools {
         };
         Ok(json!({
             "harness": harness,
+            "note": note,
             "models": models.iter().map(|m| json!({
                 "id": m.id,
                 "label": m.label,
@@ -3601,7 +3621,7 @@ mod tests {
                         assert_eq!(params["request"]["action"]["type"], "context");
                         if self.0 {
                             json!({"threadModels":{"providers":[{"id":"zuse","name":"Zuse","defaultModel":"","models":[
-                                {"id":"managed/claude-opus-5.5","label":"Opus","reasoningLevels":["low"]}]}]}})
+                                {"id":"managed/claude-opus-5.5","label":"Opus","reasoningLevels":["low"]}]}],"unread":["codex"]}})
                         } else {
                             json!({"catalog":{}})
                         }
@@ -3627,6 +3647,11 @@ mod tests {
         let cloud = tools(true, true);
         let harnesses = cloud.call("list_harnesses", json!({})).await.unwrap();
         assert_eq!(harnesses["harnesses"][0]["id"], "zuse");
+        let note = harnesses["note"].as_str().unwrap();
+        assert!(
+            note.contains("What codex offers could not be read"),
+            "{note}"
+        );
         let models = cloud
             .call("list_models", json!({"harness":"zuse"}))
             .await

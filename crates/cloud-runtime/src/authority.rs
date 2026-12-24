@@ -594,6 +594,7 @@ impl Authority {
                 .chain(
                     zuse_protocol::thread_launch::REFUSALS
                         .iter()
+                        .chain([&zuse_protocol::thread_launch::UNREAD])
                         .filter(|_| suffix.last() == Some(&"orchestration")),
                 )
                 .copied()

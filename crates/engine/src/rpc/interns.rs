@@ -759,18 +759,29 @@ impl EngineRpc {
             // Another computer's agents are its own to answer for.
             None if worker.device_id != self.doc_host.device_id() => None,
             None => tokio::runtime::Handle::current()
-                .block_on(self.local_thread_models(harness, model, &own)),
+                .block_on(self.local_thread_models(harness, model, &own))
+                .map(Into::into),
         };
         // A chat that runs on its agent's default passes that on.
         let named = model.model.is_some() || own.model.is_some() || own.harness != harness;
-        if let Some(usable) = usable.filter(|_| named) {
-            let thread = thread_launch::choose(Some(model), *reasoning, &own, &usable).map_err(
-                |refusal| {
-                    RpcError::BadParams(thread_launch::explain(
-                        &refusal, model, *reasoning, &usable,
-                    ))
-                },
-            )?;
+        let chosen = match usable.filter(|_| named) {
+            Some(usable) => match thread_launch::choose(Some(model), *reasoning, &own, &usable) {
+                Ok(thread) => Some(thread),
+                // The server decides when the thread starts, once it can read
+                // the list.
+                Err(thread_launch::Undecided::Unread) => None,
+                Err(thread_launch::Undecided::Refused(refusal)) => {
+                    return Err(RpcError::BadParams(thread_launch::explain(
+                        &refusal,
+                        model,
+                        *reasoning,
+                        &usable.catalog,
+                    )));
+                }
+            },
+            None => None,
+        };
+        if let Some(thread) = chosen {
             let sign_in = model
                 .model_options
                 .as_ref()
@@ -1376,8 +1387,12 @@ mod tests {
     }
 
     /// A server: what it lists for the account's sign-ins and credits, and
-    /// what it answers a thread's creation.
-    struct Server(Option<serde_json::Value>, &'static str);
+    /// what it answers a thread's creation until `.2` is set.
+    struct Server(
+        Option<serde_json::Value>,
+        &'static str,
+        std::sync::atomic::AtomicBool,
+    );
     impl crate::interns::RemoteThreads for Server {
         fn start(
             &self,
@@ -1387,12 +1402,16 @@ mod tests {
             _: &InternModel,
             _: Option<zuse_protocol::ReasoningLevel>,
         ) -> anyhow::Result<crate::interns::RemoteThread> {
-            anyhow::bail!(self.1)
+            anyhow::ensure!(self.2.load(std::sync::atomic::Ordering::SeqCst), self.1);
+            Ok(crate::interns::RemoteThread {
+                workspace: "computer".into(),
+                session: "session".into(),
+            })
         }
         fn usable_models(
             &self,
             _: &str,
-        ) -> anyhow::Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>> {
+        ) -> anyhow::Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
             Ok(self.0.clone().map(serde_json::from_value).transpose()?)
         }
         fn message(&self, _: &crate::interns::CloudThread, _: &str, _: &str) -> anyhow::Result<()> {
@@ -1424,6 +1443,7 @@ mod tests {
             {"id": "zuse", "name": "Zuse", "defaultModel": "",
              "models": [{"id": "managed/claude-opus-5.5", "label": "Opus"}]}]})),
             "runtime_authority_unreachable",
+            Default::default(),
         );
         let core = captain(dir.path(), Some(std::sync::Arc::new(server))).await;
         let model =
@@ -1476,7 +1496,11 @@ mod tests {
     #[tokio::test]
     async fn a_thread_the_server_refuses_is_reported_and_not_retried() {
         let dir = tempfile::tempdir().unwrap();
-        let server = std::sync::Arc::new(Server(None, "agent_connection_required"));
+        let server = std::sync::Arc::new(Server(
+            None,
+            "agent_connection_required",
+            Default::default(),
+        ));
         let core = captain(dir.path(), Some(server)).await;
         let model = serde_json::json!({"harness": "codex", "model": "gpt-6"});
         delegate(&core, "codex", model, None).await.unwrap();
@@ -1500,6 +1524,44 @@ mod tests {
         assert!(
             summary.contains("gpt-6 on codex") && summary.contains("agent_connection_required"),
             "{summary}"
+        );
+        core.shutdown().await;
+    }
+
+    /// The provider is down, so its list lacks the model: nothing is refused,
+    /// here or by the server. The thread waits, the Intern is told it does,
+    /// and it starts by itself once the list is back.
+    #[tokio::test]
+    async fn a_thread_waits_for_a_list_that_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = std::sync::Arc::new(Server(
+            Some(serde_json::json!({"providers": [
+                {"id": "codex", "name": "Codex", "defaultModel": "gpt-5",
+                 "models": [{"id": "gpt-5", "label": "5"}]}],
+                "unread": ["codex"]})),
+            zuse_protocol::thread_launch::UNREAD,
+            Default::default(),
+        ));
+        let core = captain(dir.path(), Some(server.clone())).await;
+        let model = serde_json::json!({"harness": "codex", "model": "gpt-6"});
+        delegate(&core, "codex", model, None).await.unwrap();
+        let event = |kind: &str| {
+            let events = core.interns.events("captain").unwrap();
+            events.into_iter().find(|event| event.kind == kind)
+        };
+        until("the wait being told", || event("deliveryPending").is_some()).await;
+        let summary = event("deliveryPending").unwrap().summary;
+        assert!(summary.contains("tried again by itself"), "{summary}");
+        assert_eq!(core.interns.delegations()[0].0, "sending");
+        server.2.store(true, std::sync::atomic::Ordering::SeqCst);
+        until("the thread starting", || {
+            core.interns.delegations()[0].0 == "sent"
+        })
+        .await;
+        assert!(event("failed").is_none());
+        assert_eq!(
+            threads(&core),
+            [("codex".to_owned(), "gpt-6".to_owned(), None)]
         );
         core.shutdown().await;
     }
