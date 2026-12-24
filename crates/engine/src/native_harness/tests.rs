@@ -1846,3 +1846,106 @@ async fn a_crash_during_a_command_leaves_the_chat_usable() {
     drop(stream);
     retired(&fixture).await;
 }
+/// A person stops the turn while its question is open, then says something
+/// else: the question closes, the message runs, and the agent may ask again.
+async fn a_stop_closes_an_open_question(request: impl Fn(&std::path::Path) -> RunRequest) {
+    let ask = |id: &str| {
+        output(
+            "asking",
+            vec![call(
+                id,
+                "request_user_input",
+                json!({"question":"Which one?","options":["Left","Right"]}),
+            )],
+        )
+    };
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![
+        ask("first"),
+        output("continued", vec![]),
+        ask("second"),
+    ]);
+    let harness = harness(root.path(), fixture.clone());
+    let (mut controls, steering, _) = run_controls();
+    let (asked, mut asks) = mpsc::unbounded_channel();
+    controls.request_input = Box::new(move |questions| {
+        let (reply, answer) = oneshot::channel();
+        asked.send((questions, reply)).unwrap();
+        answer
+    });
+    let turns = controls.turn.clone();
+    let mut stream = harness.run(request(root.path()), controls).await.unwrap();
+    let wait = Duration::from_secs(5);
+    let (_, open) = tokio::time::timeout(wait, asks.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    turns.stop_turn();
+    let ended = |events: Vec<AgentEvent>| match events.last() {
+        Some(AgentEvent::Done { status, error, .. }) => (*status, error.clone()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        ended(turn(&mut stream).await),
+        (DoneStatus::Interrupted, None)
+    );
+    assert!(open.is_closed(), "the stopped turn's question stayed open");
+    let results = |id: &str| {
+        let seen = lock(&fixture.seen);
+        seen.last()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.role == Role::Tool)
+            .map(|message| message.content[0].clone())
+            .filter(|part| part["toolCallId"] == id)
+            .map(|part| part["output"]["value"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    steering
+        .send(SteerMessage::text("Something else first"))
+        .await
+        .unwrap();
+    assert_eq!(
+        ended(turn(&mut stream).await),
+        (DoneStatus::Completed, None)
+    );
+    let [first] = results("first").try_into().unwrap();
+    assert!(first.contains("was cut off"), "{first}");
+    assert!(
+        asks.try_recv().is_err(),
+        "the old question was asked again by itself"
+    );
+
+    steering
+        .send(SteerMessage::text("Now ask me"))
+        .await
+        .unwrap();
+    let (questions, reply) = tokio::time::timeout(wait, asks.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    reply
+        .send(vec![zuse_protocol::UserInputAnswer {
+            question_id: questions[0].id.clone(),
+            labels: vec!["Left".into()],
+        }])
+        .unwrap();
+    assert_eq!(
+        ended(turn(&mut stream).await),
+        (DoneStatus::Completed, None)
+    );
+    assert_eq!(results("second"), ["Left"]);
+    assert_eq!(results("first").len(), 1);
+    drop(stream);
+    retired(&fixture).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_on_an_open_question_leaves_a_chat_usable() {
+    a_stop_closes_an_open_question(request).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_on_an_open_question_leaves_an_intern_usable() {
+    a_stop_closes_an_open_question(intern_request).await;
+}
