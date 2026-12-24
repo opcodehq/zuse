@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CODES } from "./codes";
-import { actOf, applyPick, codeWords, clearsByItself, contentOf, heldLabel, needsPerson, notice, onItsWay, queuedRecords, readReceipt, readRecords, readRefusal, referenceOf, refusalWords, submitOf, type Verb } from "./contract";
+import { unrun } from "./unrun";
+import { listedRecords, queuePlace, actOf, applyPick, codeWords, clearsByItself, contentOf, heldLabel, needsPerson, notice, onItsWay, queuedRecords, readReceipt, readRecords, readRefusal, referenceOf, refusalWords, submitOf, type Verb } from "./contract";
 
 // The same files the Rust contract is held to (crates/protocol/tests/message_contract.rs), so the two can't drift.
 const protocol = new URL("../../../../../../crates/protocol/", import.meta.url);
@@ -93,4 +94,20 @@ test("the server's placement decides what a held message looks like", () => {
   assert.equal(needsPerson([held("new", "run", "solar-flare")])?.messageId, "new");
   assert.equal(heldLabel("solar-flare"), "Something went wrong. (solar-flare)");
   assert.equal(heldLabel("plan-or-credits-needed"), "A plan or more credits are needed to run this. (plan-or-credits-needed)");
+});
+
+test("what an Intern delivers by itself is never the person's: not in the queue, no notice, not shown as written", () => {
+  const record = (messageId: string, origin: string | undefined, more: Partial<MessageRecord> = {}) =>
+    ({ messageId, sessionId: "s", state: "held", intent: "queue", heldReason: "turn-running", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, revision: 1, acceptedAt: 1, origin, input: { text: messageId, attachments: [] }, ...more }) as MessageRecord;
+  const others = ["app", "chat", "launch", "thread", "automation", "pull-request", "a-new-word", undefined];
+  const internal = ["report", "own-thread", "self-started"];
+  const waiting = [...internal, ...others].map((origin, position) => record(`${origin}`, origin, { position }));
+  assert.deepEqual(listedRecords(waiting).map(item => item.messageId), others.map(String));
+  // A move names the server's place, past the hidden ones.
+  assert.deepEqual([0, 1].map(index => queuePlace(waiting, index)), [3, 4]);
+  for (const origin of [...internal, ...others]) {
+    const ended = [record("x", origin, { state: "failed", noticeOpen: true, canRetry: true })];
+    assert.equal(notice(ended) !== null, !internal.includes(origin!), `notice for ${origin}`);
+    assert.equal(unrun(ended, new Set()).length === 1, !internal.includes(origin!), `shown for ${origin}`);
+  }
 });

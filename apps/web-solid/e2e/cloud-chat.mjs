@@ -378,6 +378,26 @@ try {
     await page.waitFor(`${ended}.length === 0 && ${has("Now the shipping")}`);
     await refresh("chat.settle()");
   });
+  await step("a worker thread's report waiting for the Intern is not the person's: no queue row, no Retry", async () => {
+    const sender = (name, extra = {}) => `[Message from Zapper ${JSON.stringify({ zapperId: "z1", chatId: "w1", name, avatar: null, activity: true, ...extra })}]\\n\\n`;
+    const held = (id, position, text, origin) => `chat.put('${id}', { state: 'held', intent: 'queue', heldReason: 'turn-running', position: ${position}, origin: '${origin}', input: { text: '${text}', attachments: [] } })`;
+    const rows = "[...document.querySelectorAll('[data-queue-id]')].map(row => row.dataset.queueId).join()";
+    await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Start the audit' }], createdAt: 1, deviceId: 'box' }] })");
+    await refresh(`chat.settle(); ${held("zapper-report-4f2a-message", 0, `${sender("Audit titles")}Status: completed`, "report")}; ${held("mine", 1, "Then open a pull request", "app")}; ${held("mine too", 2, "And tell Grace", "app")}; ${held("from chat", 3, "Can you check the footer?", "chat")}`);
+    await page.waitFor(has("And tell Grace"));
+    assert.equal(await page.eval(rows), "mine,mine too,from chat");
+    assert.equal(await page.eval(has("[Message from")), false);
+    await shot("18-internal-hidden");
+    await page.eval("document.querySelector('[data-queue-id=\"mine too\"] .cmp-queue-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }))");
+    await page.waitFor("chat.asked('ActOnMessage').at(-1)?.act.verb === 'move'");
+    assert.deepEqual((({ messageId, toIndex }) => ({ messageId, toIndex }))((await acts()).at(-1)), { messageId: "mine too", toIndex: 1 });
+    // It failed: nobody wrote it, so nobody is asked about it.
+    await refresh("chat.settle(); chat.put('zapper-report-4f2a-message', { state: 'failed', outcomeCode: 'runtime_lost', noticeOpen: true, canRetry: true })");
+    await page.waitFor("document.querySelectorAll('[data-queue-id]').length === 0");
+    await new Promise(done => setTimeout(done, 300));
+    assert.equal(await page.eval(`!!${button("Retry")} || !!${button("Dismiss")} || ${has("Audit titles")} || ${has("Computer lost this turn")}`), false);
+    await refresh("chat.settle()");
+  });
   await step("a credits failure can be retried", async () => {
     await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Hi' }], createdAt: 1, deviceId: 'box' }, { id: 'e', role: 'assistant', parts: [{ kind: 'error', id: 'x', message: 'Zuse credits are temporarily unavailable. Try again.' }], createdAt: 2, deviceId: 'box', status: 'complete' }] })");
     await page.waitFor(has("Run failed"));

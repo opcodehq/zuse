@@ -83,6 +83,11 @@ export const needsPerson = (records: MessageRecord[]) => records.find(record => 
 export const queuedRecords = (records: MessageRecord[]) => records.filter(record => record.state === "held" && record.intent === "queue")
   .sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity) || a.acceptedAt - b.acceptedAt);
 
+/** The waiting messages a person sees in the queue. */
+export const listedRecords = (records: MessageRecord[]) => queuedRecords(records);
+/** Where the server's queue holds the message listed at `index`. */
+export const queuePlace = (records: MessageRecord[], index: number) => { void records; return index; };
+
 export interface Notice { messageId: string; title: string; subtitle?: string; retry: boolean; failed: boolean; code: string }
 /** The newest message that ended failed or interrupted with nobody having dealt with it. */
 export function notice(records: MessageRecord[]): Notice | null {
