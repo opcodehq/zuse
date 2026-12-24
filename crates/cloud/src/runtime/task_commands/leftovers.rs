@@ -8,12 +8,22 @@
 //! good. What this server takes waits as long as its person lets it. Which one
 //! took a message shows in its `origin`, that older ones never wrote. A turn
 //! that waits for a person's answer is not left over either.
+//!
+//! Those servers could also lose the job that sends a waiting message
+//! (`messages/promote.rs`, `look_at_sealed`): the message then waited for
+//! good, and would run whenever the next one was sent. Without its job a
+//! message that is new gets one; an older one ends as not started.
 use super::*;
 
 /// As long as the files of a message that was never sent are kept
 /// (`assets::release`).
 pub(in crate::runtime) const TOO_OLD_MS: i64 = 7 * 86_400_000;
 const BATCH: i64 = 64;
+/// A message that could not be sent for this long is not sent any more: the
+/// person has seen it stand still. The three wakes of a computer take as long.
+pub(in crate::runtime) const GIVES_UP_MS: i64 = 10 * 60_000;
+/// The message `q` waits, and nothing is going to look at it.
+const FORGOTTEN: &str = "q.state='queued' AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_drains d WHERE d.workspace_id=q.workspace_id AND d.session_id=q.session_id)";
 /// The attempt `e` carries no message this server took.
 pub(in crate::runtime) const OLD_ATTEMPT: &str = "NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue m WHERE m.workspace_id=e.workspace_id AND m.session_id=e.session_id AND m.message_id=e.message_id AND m.origin IS NOT NULL)";
 /// The message `q` waits, and this server did not take it.
@@ -53,10 +63,64 @@ impl RuntimeControl {
                 }
             }
         }
+        let forgotten: Vec<(String, String)> = sqlx::query_as(&format!("SELECT DISTINCT q.workspace_id,q.session_id FROM zuse_rust_task_command_queue q JOIN api_cloud_workspaces w USING(workspace_id) WHERE {FORGOTTEN} AND w.desired_state<>'deleted' LIMIT $1"))
+            .bind(BATCH).fetch_all(&self.pool).await?;
+        for (id, session) in forgotten {
+            match self.look_again(&id, &session, now).await {
+                Ok(0) => {}
+                Ok(found) => {
+                    tracing::warn!(workspace = %id, session = %session, found, "Messages that waited with no job to send them");
+                    done += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(workspace = %id, code = error.code, "Messages with no job not looked at yet")
+                }
+            }
+        }
         Ok(done)
     }
 
-    /// The same in one conversation. No Intern is told: that would be a new
+    /// The conversation's messages that wait with no job: the ones written
+    /// within [`GIVES_UP_MS`] get one, the others end, and their Intern hears
+    /// of it. Returns how many there were.
+    async fn look_again(&self, id: &str, session: &str, now: i64) -> Result<usize, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
+        let waiting: Vec<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND {FORGOTTEN} ORDER BY q.position,q.queue_id FOR UPDATE OF q"))
+            .bind(id).bind(session).fetch_all(&mut *tx).await?;
+        if waiting.is_empty() {
+            return Ok(0);
+        }
+        for message in &waiting {
+            if message["updated_at"].as_i64().unwrap_or(0) <= now - GIVES_UP_MS {
+                self.gives_up_tx(&mut tx, &row, session, message, now)
+                    .await?;
+            }
+        }
+        self.enqueue_task_drain_tx(&mut tx, &row, session, now)
+            .await?;
+        tx.commit().await?;
+        self.notify_task_drain();
+        Ok(waiting.len())
+    }
+
+    /// A waiting message is not sent any more: it reads as not started, with
+    /// Retry.
+    pub(in crate::runtime) async fn gives_up_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+        message: &Value,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        let id = required(row, "workspace_id")?;
+        let command = self.never_sent_tx(tx, row, session, message, now).await?;
+        transitions::unsendable_tx(tx, id, &command, "not_started", now).await?;
+        self.ended_tx(tx, row, &[command], now).await
+    }
+
+    /// What nobody ran for a week, in one conversation. No Intern is told: that would be a new
     /// message about something from long ago, and could start its computer.
     pub(in crate::runtime) async fn end_leftovers(
         &self,
