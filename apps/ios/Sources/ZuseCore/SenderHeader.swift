@@ -49,6 +49,12 @@ public struct SentMessage: Equatable, Sendable {
       guard ids.hasSuffix("."), let session = ids.dropLast().range(of: ", session "),
         session.lowerBound > ids.startIndex, session.upperBound < ids.dropLast().endIndex
       else { return nil }
+      // An Intern's own header may follow, and says who it is.
+      if Self.prefixes.contains(where: { body.hasPrefix($0) }), let named = SentMessage(String(body))
+      {
+        self = named
+        return
+      }
       name = "Intern"
       text = String(body)
       report = nil

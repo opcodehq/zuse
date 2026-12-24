@@ -46,7 +46,9 @@ data class SentMessage(
                 val workspace = ids.substringBefore(", session ", "")
                 val session = ids.substringAfter(", session ", "")
                 val whole = session.endsWith(".") && session.length > 1 && workspace.isNotEmpty()
-                return if (whole) SentMessage("Intern", body) else null
+                if (!whole) return null
+                // An Intern's own header may follow, and says who it is.
+                return (if (prefixes.any(body::startsWith)) of(body) else null) ?: SentMessage("Intern", body)
             }
             val prefix = prefixes.firstOrNull(text::startsWith) ?: return null
             val sender =
