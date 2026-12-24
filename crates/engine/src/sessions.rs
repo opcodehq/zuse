@@ -2792,21 +2792,6 @@ impl SessionsEngine {
         Ok(self.end_carried_question(chat_id, |_| true)? || stopped)
     }
 
-    /// End the in-flight turn so another prompt can take its place ("send
-    /// now"), keeping the runtime and its background work. Its streaming
-    /// entry is stamped `aborted`; this waits (bounded) for that settlement
-    /// so callers observe a consistent doc. Returns whether there was a turn
-    /// (or runtime) to stop.
-    ///
-    /// A driver that [`Harness::stops_turn_in_place`] ends only the turn: the
-    /// runtime parks with its background work — subagents, background shells
-    /// — still running, and the next prompt routes into it. Drivers without
-    /// that, runs whose harness has not started yet, and stops that do not
-    /// settle fall back to [`Self::terminate`].
-    pub async fn stop_turn(&self, chat_id: &str) -> Result<bool, EngineError> {
-        self.stop_turn_mode(chat_id, false).await
-    }
-
     /// Parking cannot silently replace an unsupported or unsettled harness.
     /// Failure leaves execution fenced; the caller must not acknowledge RAM sleep.
     /// Stop every working turn for a memory sleep, keeping its runtime. A
@@ -2819,7 +2804,7 @@ impl SessionsEngine {
             if self.awaiting_input(&id) {
                 continue;
             }
-            self.stop_turn_mode(&id, true).await?;
+            self.settle_turn(&id).await?;
         }
         Ok(())
     }
@@ -2830,13 +2815,13 @@ impl SessionsEngine {
             .is_some_and(|session| session.status == SessionStatus::AwaitingInput)
     }
 
-    async fn stop_turn_mode(
-        &self,
-        chat_id: &str,
-        preserve_runtime: bool,
-    ) -> Result<bool, EngineError> {
-        if preserve_runtime && !self.turn_in_flight(chat_id) {
-            return Ok(false);
+    /// End the chat's turn and keep its runtime with its background work:
+    /// subagents and background shells run on, and the next prompt routes
+    /// into it. The turn's streaming entry is stamped `aborted`; this waits
+    /// (bounded) for that, so callers observe a consistent doc.
+    async fn settle_turn(&self, chat_id: &str) -> Result<(), EngineError> {
+        if !self.turn_in_flight(chat_id) {
+            return Ok(());
         }
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         let target = lock(&self.inner.runs)
@@ -2853,15 +2838,12 @@ impl SessionsEngine {
                 )
             });
         let Some((run_id, turn, pending, ledger)) = target else {
-            if preserve_runtime {
-                return Err(EngineError::Other(
-                    "runtime_memory_sleep_harness_unsupported".into(),
-                ));
-            }
-            return self.terminate(chat_id).await;
+            return Err(EngineError::Other(
+                "runtime_memory_sleep_harness_unsupported".into(),
+            ));
         };
         if !self.turn_in_flight(chat_id) {
-            return Ok(false); // parked between turns: nothing to stop
+            return Ok(()); // parked between turns: nothing to stop
         }
         // Unpark questions first: the stopped turn can never be answered.
         if let Some(handle) = lock(&self.inner.runs)
@@ -2884,17 +2866,13 @@ impl SessionsEngine {
                 || turn.stop_settled(epoch)
                 || !self.turn_in_flight(chat_id)
             {
-                return Ok(true);
+                return Ok(());
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        if preserve_runtime {
-            return Err(EngineError::Other(
-                "runtime_memory_sleep_turn_unsettled".into(),
-            ));
-        }
-        tracing::warn!(chat = %chat_id, "turn stop did not settle; tearing the runtime down");
-        self.terminate(chat_id).await
+        Err(EngineError::Other(
+            "runtime_memory_sleep_turn_unsettled".into(),
+        ))
     }
 
     /// Tear the chat's live runtime down (protocol interrupt, then the

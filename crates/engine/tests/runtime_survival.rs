@@ -386,11 +386,11 @@ async fn a_message_orphaned_by_a_dying_runtime_replays_as_sent() {
     rig.core.chat_runtime.stop_runs().await;
 }
 
-/// "Send now" replaces the in-flight turn but keeps the runtime and its
+/// A memory sleep ends the in-flight turn but keeps the runtime and its
 /// background work; the user's Stop is a hard boundary that tears all of it
 /// down, and the next message starts a fresh process.
 #[tokio::test]
-async fn send_now_keeps_the_runtime_and_stop_tears_it_down() {
+async fn a_memory_sleep_keeps_the_runtime_and_stop_tears_it_down() {
     let rig = rig();
     rig.core
         .sessions
@@ -410,8 +410,8 @@ async fn send_now_keeps_the_runtime_and_stop_tears_it_down() {
     )
     .await;
 
-    // Send now: the turn ends in place.
-    assert!(rig.core.sessions.stop_turn(CHAT).await.unwrap());
+    // The turn ends in place.
+    let parked = rig.core.chat_runtime.park().await.unwrap();
     assert_eq!(status(&rig.core), Some(SessionStatus::Idle));
     let doc = rig.core.doc_host.open(CHAT).unwrap();
     assert!(
@@ -420,13 +420,10 @@ async fn send_now_keeps_the_runtime_and_stop_tears_it_down() {
             .unwrap()
             .iter()
             .any(|entry| entry.status == Some(MessageStatus::Aborted)),
-        "the replaced turn reads as stopped"
+        "the turn reads as stopped"
     );
     assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0, "no teardown");
-    assert!(
-        !rig.core.sessions.stop_turn(CHAT).await.unwrap(),
-        "a parked runtime has no turn to stop"
-    );
+    rig.core.chat_runtime.resume(parked).unwrap();
     rig.core
         .sessions
         .dispatch(CHAT, HarnessId::Mock, request("hold: again"), None)

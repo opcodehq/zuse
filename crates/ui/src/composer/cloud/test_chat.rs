@@ -39,6 +39,8 @@ pub(in crate::composer) struct Chat {
     pub(in crate::composer) settings: Value,
     /// Whether the read says the queue is paused.
     pub(in crate::composer) paused: bool,
+    /// The server's refusal of the read.
+    pub(in crate::composer) refusal: Value,
     runtime: &'static tokio::runtime::Runtime,
     _entered: tokio::runtime::EnterGuard<'static>,
 }
@@ -108,6 +110,9 @@ impl Chat {
         }
         if self.paused {
             said["paused"] = json!({});
+        }
+        if !self.refusal.is_null() {
+            said["refusal"] = self.refusal.clone();
         }
         let watch = self.earlier.clone();
         self.say_to(&watch, said, cx);
@@ -181,6 +186,7 @@ impl Chat {
             records: Vec::new(),
             settings: Value::Null,
             paused: false,
+            refusal: Value::Null,
             _entered: entered,
         };
         (chat, engine)

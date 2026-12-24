@@ -5572,12 +5572,11 @@ impl EngineRpc {
             }
             methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW => {
                 let p: chat_queue::QueuedMessageParams = parse_params(params)?;
-                let sent = if method == methods::SEND_QUEUED_MESSAGE_NOW {
-                    self.doc_host.send_queued_now(&p.chat_id, &p.id).await
-                } else {
-                    self.doc_host.steer_queued_now(&p.chat_id, &p.id).await
-                }
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let sent = self
+                    .doc_host
+                    .send_queued_now(&p.chat_id, &p.id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&chat_queue::Sent {
                     sent,
                     command_id: None,

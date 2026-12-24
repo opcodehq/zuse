@@ -16,7 +16,6 @@
 use super::*;
 use crate::turn_activity::cloud::queued;
 use zuse_doc::QueuedMessage;
-use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_protocol::messages::{MessageRecord, held};
 
 /// The records that wait in the queue, in the order they will be sent.
@@ -36,8 +35,6 @@ fn row(record: &MessageRecord) -> QueuedMessage {
         .filter_map(|asset| zuse_engine::cloud::task_commands::asset_ref(asset).ok())
         .collect();
     attachments.extend(input.computer_files.iter().cloned());
-    // An app from before edits were one act holds it while it edits.
-    let editing = record.held_reason.as_deref() == Some(held::BEING_EDITED);
     QueuedMessage {
         id: record.message_id.clone(),
         text: input.text.clone(),
@@ -46,14 +43,9 @@ fn row(record: &MessageRecord) -> QueuedMessage {
         issued_by: String::new(),
         issued_at: record.accepted_at,
         edited_at: None,
-        delivery_gate: editing.then(|| QueueDeliveryGate::Editing {
-            lease_id: String::new(),
-            owner_device_id: "another device".into(),
-            owner_instance_id: String::new(),
-            acquired_at_ms: 0,
-            expires_at_ms: 0,
-            base_text_hash: String::new(),
-        }),
+        // An act wins over the edit an older app holds it for, so nothing
+        // blocks a row here.
+        delivery_gate: None,
     }
 }
 
@@ -167,9 +159,6 @@ mod tests {
         assert_eq!(rows[0].text, "typed-last");
         assert_eq!(rows[1].attachments, ["/data/uploads/1-notes.txt"]);
         assert!(rows.iter().all(|row| row.delivery_gate.is_none()));
-        // One an older app is editing can't be acted on meanwhile.
-        let editing = row(&held_at("edited", 1, held::BEING_EDITED));
-        assert!(editing.delivery_gate.is_some());
     }
 
     use super::super::test_chat::Chat;
@@ -184,6 +173,19 @@ mod tests {
             record["intent"] = json!("queue");
         }
         record
+    }
+    /// The chat's row, with its saved choices confirmed: its queue acts.
+    fn open(chat: &Chat, cx: &mut gpui::TestAppContext) {
+        chat.state.update(cx, |state, _| {
+            state.chats = vec![
+                serde_json::from_value(json!({"id":"session","deviceId":"cloud:task",
+                    "archived":false,"cwd":".","createdAt":"2026-12-01T00:00:00Z",
+                    "config":{"harness":"codex","model":"gpt-6.1-sol","reasoning":null,
+                        "modelOptions":{},"sandbox":"danger-full-access"}}))
+                .unwrap(),
+            ];
+            state.confirm_configuration_for_test();
+        });
     }
     fn asked_of_a_queue(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Vec<Value> {
         let queue = [methods::WATCH_QUEUE, methods::CLOUD_RPC];
@@ -258,16 +260,7 @@ mod tests {
     #[gpui::test]
     fn a_queue_verb_names_the_revision_of_its_record(cx: &mut gpui::TestAppContext) {
         let mut chat = Chat::new(cx);
-        chat.state.update(cx, |state, _| {
-            state.chats = vec![
-                serde_json::from_value(json!({"id":"session","deviceId":"cloud:task",
-                    "archived":false,"cwd":".","createdAt":"2026-12-01T00:00:00Z",
-                    "config":{"harness":"codex","model":"gpt-6.1-sol","reasoning":null,
-                        "modelOptions":{},"sandbox":"danger-full-access"}}))
-                .unwrap(),
-            ];
-            state.confirm_configuration_for_test();
-        });
+        open(&chat, cx);
         chat.records = vec![
             sent("first", "held", Some(1), 4),
             sent("second", "held", Some(2), 5),
@@ -295,7 +288,7 @@ mod tests {
         assert_eq!(act["params"]["messageId"], "first");
         assert_eq!(
             act["params"]["act"],
-            json!({"verb":"send-now","revision":7})
+            json!({"verb":"join-turn","revision":7})
         );
         chat.answer(&act, receipt(8), cx);
         chat.composer.update(cx, |c, cx| c.move_queued(1, 0, cx));
@@ -327,6 +320,42 @@ mod tests {
         assert_eq!(act["params"]["act"]["verb"], "edit");
         assert_eq!(act["params"]["act"]["revision"], 12);
         assert_eq!(act["params"]["act"]["content"]["text"], "first, edited");
+    }
+
+    /// Send the one waiting message now, held for `reason`: the acts asked.
+    fn sent_now(reason: &str, files: Value, cx: &mut gpui::TestAppContext) -> Vec<Value> {
+        let mut chat = Chat::new(cx);
+        open(&chat, cx);
+        let mut waits = sent("and this", "held", Some(1), 3);
+        waits["heldReason"] = json!(reason);
+        waits["input"]["computerFiles"] = files;
+        chat.records = vec![sent("running", "started", None, 1), waits];
+        chat.say(cx);
+        while chat.next(cx).is_some() {}
+        chat.composer
+            .update(cx, |c, cx| c.activate_latest_queued(cx));
+        std::iter::from_fn(|| chat.next(cx))
+            .filter(|asked| asked["method"] == methods::ACT_ON_MESSAGE)
+            .map(|asked| json!([asked["params"]["messageId"], asked["params"]["act"]]))
+            .collect()
+    }
+
+    /// Sending a waiting message now is one act that joins the running turn,
+    /// with a file or without: never one that stops it.
+    #[gpui::test]
+    fn a_waiting_message_sent_now_joins_the_turn(cx: &mut gpui::TestAppContext) {
+        let joins = [json!(["and this", {"verb":"join-turn","revision":3}])];
+        for files in [json!([]), json!(["/data/uploads/shot.png"])] {
+            assert_eq!(sent_now(held::TURN_RUNNING, files, cx), joins);
+        }
+    }
+
+    /// An older app has it open for editing: the act wins, so the row's
+    /// button works.
+    #[gpui::test]
+    fn a_message_being_edited_elsewhere_can_be_sent_now(cx: &mut gpui::TestAppContext) {
+        let joins = [json!(["and this", {"verb":"join-turn","revision":3}])];
+        assert_eq!(sent_now(held::BEING_EDITED, json!([]), cx), joins);
     }
 
     /// A message the server placed to run waits for its computer as the

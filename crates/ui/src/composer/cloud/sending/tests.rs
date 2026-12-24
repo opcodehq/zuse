@@ -1079,6 +1079,34 @@ fn a_cloud_queue_edit_is_one_act_at_the_revision_it_was_read(cx: &mut gpui::Test
     });
 }
 
+/// A chat the server does not show says so with the reason's code: it is
+/// about no message, so without a reference, and what was read stays.
+#[gpui::test]
+fn a_chat_the_server_refuses_to_read_says_so(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.records = vec![held_for("waits", held::COMPUTER_ASLEEP, 1)];
+    chat.say(cx);
+    let said = |chat: &Chat, cx: &mut gpui::TestAppContext| -> (Option<String>, bool, usize) {
+        chat.composer.read_with(cx, |c, cx| {
+            let row = c.cloud_read_refused_row(crate::theme::Theme::of(cx));
+            (
+                c.cloud_read_refused(),
+                row.is_some(),
+                c.cloud_records().len(),
+            )
+        })
+    };
+    assert_eq!(said(&chat, cx), (None, false, 1));
+    chat.refusal =
+        json!({"reason":"conversation-unavailable","code":"cloud_task_session_not_registered"});
+    chat.say(cx);
+    let wanted = "This chat is no longer available. (conversation-unavailable)";
+    assert_eq!(said(&chat, cx), (Some(wanted.into()), true, 1));
+    chat.refusal = Value::Null;
+    chat.say(cx);
+    assert_eq!(said(&chat, cx), (None, false, 1));
+}
+
 /// A message held as `reason`, placed to run.
 fn held_for(id: &str, reason: &str, at: i64) -> Value {
     json!({"messageId":id,"sessionId":"session","state":"held","heldReason":reason,"attempt":1,

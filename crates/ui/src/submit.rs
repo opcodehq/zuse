@@ -408,7 +408,6 @@ impl Route {
                 },
                 "changed",
             ),
-            methods::SEND_QUEUED_MESSAGE_NOW => (Verb::SendNow, "sent"),
             methods::STEER_QUEUED_MESSAGE_NOW => (Verb::JoinTurn, "sent"),
             // An edit is the composer's own act, at the revision it read.
             _ => {
