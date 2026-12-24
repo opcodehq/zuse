@@ -1998,9 +1998,10 @@ impl SessionsEngine {
             // Preparing takes the Interns locks and may read the Drive, so
             // it never runs on a runtime worker.
             let (store, chat) = (interns.clone(), chat_id.to_owned());
+            let message = message_id.clone();
             request = tokio::task::spawn_blocking(move || {
                 store
-                    .prepare_request(&chat, harness_id, &mut request)
+                    .prepare_message(&chat, harness_id, message.as_deref(), &mut request)
                     .map(|()| request)
             })
             .await
