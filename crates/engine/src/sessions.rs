@@ -2635,11 +2635,19 @@ impl SessionsEngine {
         // A coordinator reads an owner message steered into its running turn
         // as the owner's request, whatever that turn was doing. A native
         // command (`/compact`, `/review`) stays as typed, so its provider
-        // still routes it as a command.
-        let framed = (!native_command(prompt, harness_id))
-            .then(|| self.inner.interns.get())
-            .flatten()
-            .and_then(|interns| interns.steered_request(chat_id, &user_id, prompt));
+        // still routes it as a command. A thread's report is recorded here,
+        // which reads its reply: never on a runtime worker.
+        let framed = match self.inner.interns.get() {
+            Some(interns) if !native_command(prompt, harness_id) => {
+                let (store, chat) = (interns.clone(), chat_id.to_owned());
+                let (message, text) = (user_id.clone(), prompt.to_owned());
+                tokio::task::spawn_blocking(move || store.steered_request(&chat, &message, &text))
+                    .await
+                    .map_err(|e| EngineError::Other(e.to_string()))?
+                    .map_err(|e| EngineError::Other(e.to_string()))?
+            }
+            _ => None,
+        };
         let agent_prompt = framed.as_deref().unwrap_or(prompt);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, agent_prompt, &history_sent)?;
         let delivered = bootstrap.as_deref().unwrap_or(agent_prompt);
@@ -7548,7 +7556,7 @@ mod update_checkpoint_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One armed pause: the next publication of `chat` stops after its
@@ -7996,7 +8004,7 @@ mod tests {
 
     use zuse_protocol::{HarnessId, RunRequest, SandboxLevel};
 
-    fn request() -> RunRequest {
+    pub(crate) fn request() -> RunRequest {
         RunRequest {
             plan: false,
             mcp: None,
@@ -8049,8 +8057,8 @@ mod tests {
 
     /// A live Codex mailbox fixture uses the native driver's real preflight,
     /// recording exactly what would reach its RPC loop.
-    struct CodexMailboxFixture {
-        received: mpsc::UnboundedSender<String>,
+    pub(crate) struct CodexMailboxFixture {
+        pub(crate) received: mpsc::UnboundedSender<String>,
     }
     #[async_trait::async_trait]
     impl Harness for CodexMailboxFixture {
