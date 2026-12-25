@@ -3,7 +3,61 @@ use super::*;
 use crate::submit::StopTarget;
 use crate::turn_activity::cloud::{LAUNCH_ECHO, to_stop};
 
+/// A Stop ends its turn well before this many seconds with its computer. An
+/// agent that doesn't listen is ended by force after a few.
+const STOP_ENDS_TURN: u32 = 10;
+
 impl Composer {
+    /// The turn `chat` shows, by the message it began with.
+    pub(in crate::composer) fn shown_turn(&self, chat: &str, cx: &App) -> Option<String> {
+        let state = self.state.read(cx);
+        let shown = state.selected_chat.as_deref() == Some(chat);
+        let mut entries = state.transcript.iter().rev().filter(|_| shown);
+        let began = entries.find(|entry| entry.role == zuse_model::MessageRole::User);
+        began.map(|entry| entry.id.clone())
+    }
+
+    /// A Stop of a turn no message began may reach nothing although it was
+    /// taken: a computer on older software knows of none. If `turn` goes on,
+    /// say so. Only time with its computer connected counts: a server switch
+    /// or a wake holds the Stop up, and it still comes.
+    pub(in crate::composer) fn watch_stop(
+        &self,
+        chat: String,
+        turn: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if turn.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let mut left = STOP_ENDS_TURN;
+            while left > 0 {
+                let second = Duration::from_secs(1);
+                cx.background_executor().timer(second).await;
+                let connected = this.read_with(cx, |composer, cx| {
+                    let goes_on = composer.shown_turn(&chat, cx) == turn;
+                    let state = composer.state.read(cx);
+                    (goes_on && composer.stoppable(&chat, cx)).then_some(
+                        !state.remote_reconnecting
+                            && state.connection == crate::state::ConnectionStatus::Ready,
+                    )
+                });
+                match connected {
+                    Ok(Some(connected)) => left -= u32::from(connected),
+                    _ => return,
+                }
+            }
+            let _ = this.update(cx, |composer, cx| {
+                tracing::warn!(%chat, "a Stop was taken, and its turn goes on");
+                composer.failure = Some("Stop failed: the reply is still running.".into());
+                composer.failure_key = Some(chat);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// What a Stop pressed in `chat` now is for. The message is named from
     /// the moment it is sent: its turn has no other name for a while.
     pub(in crate::composer) fn stop_target(&self, chat: &str, cx: &App) -> StopTarget {
@@ -608,6 +662,54 @@ mod tests {
         let (activity, stop, row, _) = shown(&chat, cx);
         assert_eq!(activity, Default::default());
         assert!(!stop && row == ChatIndicator::Idle, "asleep: {row:?}");
+    }
+
+    /// ZAP-78: a Stop was taken and the reply ran to its end, without a word.
+    #[gpui::test]
+    fn a_stop_that_reached_nothing_says_so(cx: &mut gpui::TestAppContext) {
+        for after in ["runs on", "ended", "next turn", "reconnects"] {
+            let mut chat = open(true, cx);
+            chat.say(cx);
+            let began = |chat: &Chat, id: &str, cx: &mut gpui::TestAppContext| {
+                let entry =
+                    json!({"id":id,"role":"user","createdAt":1,"deviceId":"here","parts":[]});
+                let now = chrono::Utc::now();
+                let session = json!({"id":"s","chatId":"session","deviceId":"here",
+                    "status":"working","startedAt":now,"updatedAt":now});
+                chat.state.update(cx, |state, cx| {
+                    state
+                        .transcript
+                        .push(serde_json::from_value(entry).unwrap());
+                    state.sessions = vec![serde_json::from_value(session).unwrap()];
+                    cx.notify();
+                });
+            };
+            began(&chat, "opening", cx);
+            press(&chat, cx);
+            let sent = asked(&mut chat, cx);
+            chat.answer(stops(&sent)[0], json!({"data":{"noCurrentRun":true}}), cx);
+            assert_eq!(chat.failure(cx), None, "{after}: not known yet");
+            match after {
+                "ended" => chat.state.update(cx, |state, cx| {
+                    state.sessions.clear();
+                    cx.notify();
+                }),
+                "next turn" => began(&chat, "report", cx),
+                // A server switch: the Stop waits for the computer.
+                "reconnects" => chat.state.update(cx, |state, cx| {
+                    state.remote_reconnecting = true;
+                    cx.notify();
+                }),
+                _ => {}
+            }
+            for _ in 0..11 {
+                chat.wait(Duration::from_secs(1), cx);
+            }
+            let said = chat
+                .failure(cx)
+                .is_some_and(|said| said.starts_with("Stop failed"));
+            assert_eq!(said, after == "runs on", "{after}");
+        }
     }
 
     /// A Stop that didn't get through says so, and Stop works again.

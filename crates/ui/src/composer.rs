@@ -13556,6 +13556,7 @@ impl Composer {
             return;
         }
         let target = self.stop_target(&chat_id, cx);
+        let turn = self.shown_turn(&chat_id, cx);
         self.interrupting.insert(chat_id.clone(), target.clone());
         let stop = route.stop(&chat_id, &target, cx);
         // Pressed is pressed: nothing the screen does, another chat, account
@@ -13570,6 +13571,9 @@ impl Composer {
                     composer.interrupting.remove(&chat_id);
                 }
                 let Err(error) = answer else {
+                    if target == crate::submit::StopTarget::Turn {
+                        composer.watch_stop(chat_id, turn, cx);
+                    }
                     return;
                 };
                 tracing::warn!(chat = %chat_id, %error, "a Stop did not get through");

@@ -134,8 +134,8 @@ impl ChatRuntime {
         self.docs.place_cloud_command(chat, command, place)
     }
 
-    /// Bind a cloud Stop to the one run it targets (`(command, message)`), or
-    /// to whatever is running when `None`.
+    /// Bind a cloud Stop to the one run it targets (`(command, message)`). One
+    /// that names its own command is for whatever runs; `None` stops nothing.
     pub fn bind_interrupt(
         &self,
         chat: &str,

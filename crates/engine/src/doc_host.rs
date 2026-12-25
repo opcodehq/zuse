@@ -7042,11 +7042,40 @@ impl DocHost {
                         })?;
                     let target: Option<(String, String)> = serde_json::from_str(&bound)
                         .map_err(|_| EngineError::Other("cloud_interrupt_target_invalid".into()))?;
-                    if let Some((_command, message)) = target {
+                    if let Some((command, message)) = target {
                         let place = self.inner.store.cloud_command_place(chat_id, &entry.id)?;
-                        sessions
-                            .stop_admitted_message(chat_id, &message, place)
-                            .await?;
+                        if command == entry.id {
+                            // It names itself: the server knew of no turn. One
+                            // this computer started after it was pressed is
+                            // behind it, and only the time says so.
+                            if let Some(place) = place {
+                                for later in handle.doc.read_commands()? {
+                                    if let SessionCommandPayload::Run { message_id, .. } =
+                                        &later.payload
+                                        && later.issued_at > entry.issued_at
+                                        && self
+                                            .inner
+                                            .store
+                                            .cloud_command_place(chat_id, &later.id)?
+                                            .is_none()
+                                    {
+                                        sessions.place_message(
+                                            chat_id,
+                                            message_id,
+                                            place + 1,
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
+                            if !sessions.stop_running(chat_id, place).await? {
+                                tracing::info!(chat = %chat_id, "a Stop found nothing that runs");
+                            }
+                        } else {
+                            sessions
+                                .stop_admitted_message(chat_id, &message, place)
+                                .await?;
+                        }
                     }
                     return Ok(Outcome::Applied);
                 }

@@ -963,8 +963,20 @@ impl RuntimeControl {
         let pause_queue = pause_queue_on_interrupt && !matches!(stops, interrupt::Stops::Over);
         let stopped_waiting = matches!(stops, interrupt::Stops::Waiting);
         let taken_back = pause_queue && !stopped_waiting;
+        let no_current_run =
+            !matches!(stops, interrupt::Stops::This(_) | interrupt::Stops::Waiting);
         let interrupt = match stops {
             interrupt::Stops::This(bound) => Some(bound),
+            // Nothing the server knows of runs, but its computer may have a
+            // turn it started itself: a Stop that names itself is for that
+            // one. One that names nothing asks nothing of the computer.
+            interrupt::Stops::Nothing if pause_queue_on_interrupt => {
+                Some(interrupt::BoundInterrupt {
+                    command_id: command.into(),
+                    message_id: command.into(),
+                    cancelled_before_dispatch: false,
+                })
+            }
             _ => None,
         };
         if pause_queue {
@@ -1099,7 +1111,7 @@ impl RuntimeControl {
                     .as_ref()
                     .is_some_and(|v| v.cancelled_before_dispatch)
             );
-            acceptance["noCurrentRun"] = json!(interrupt.is_none() && !stopped_waiting);
+            acceptance["noCurrentRun"] = json!(no_current_run);
             if pause_queue {
                 acceptance["queuePaused"] = json!(true);
             }

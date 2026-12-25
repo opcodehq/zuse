@@ -248,6 +248,12 @@ impl ChatSurface {
     /// chats frame has synced (manual selection wins; no chats → the
     /// new-session canvas shows). It replaces the boot canvas in history.
     pub(super) fn boot_select_chat(&mut self, cx: &mut Context<Self>) {
+        // The app landed on a chat hosted elsewhere: this computer's chats get
+        // no landing of their own once that one is left.
+        if self.chat.front.cloud().is_some() || self.chat.front.remote().is_some() {
+            self.local_state
+                .update(cx, |state, _| state.auto_selected = true);
+        }
         if self.chat.front.cloud().is_some() {
             return;
         }
