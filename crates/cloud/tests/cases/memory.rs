@@ -73,24 +73,23 @@ impl RetainedProvider for MemoryFixture {
     ) -> Result<(), ProviderError> {
         assert_eq!(workspace, "ws-bob");
         self.inner.launches.fetch_add(1, Ordering::SeqCst);
-        let status =
-            tokio::process::Command::new(std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN").unwrap())
-                .args([
-                    "--workspace-id",
-                    workspace,
-                    "--generation",
-                    "2",
-                    "--storage-incarnation-id",
-                    "packaged-storage",
-                    "--data-dir",
-                ])
-                .arg(&self.data)
-                .args(["notify-resume", "--operation-id", &directive.operation_id])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .await
-                .map_err(|_| ProviderError::Unavailable)?;
+        let status = guest_program()
+            .args([
+                "--workspace-id",
+                workspace,
+                "--generation",
+                "2",
+                "--storage-incarnation-id",
+                "packaged-storage",
+                "--data-dir",
+            ])
+            .arg(&self.data)
+            .args(["notify-resume", "--operation-id", &directive.operation_id])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .map_err(|_| ProviderError::Unavailable)?;
         // The computer's supervisor accepts a repeated delivery of a wake the
         // guest already took: by then the guest has closed its wake socket.
         let mut delivered = self.delivered.lock().unwrap();
