@@ -40,6 +40,26 @@ fn child_result(text: &str) -> bool {
     let line = text.lines().next().unwrap_or_default();
     line.starts_with("Child ") && (line.ends_with(") Completed:") || line.ends_with(") Error:"))
 }
+/// What the children finished and their parent has not heard yet.
+fn finished_children(state: &mut Checkpoint) -> Vec<Message> {
+    let mut messages = Vec::new();
+    for child in &mut state.agents {
+        if child.parent_id.is_some()
+            && !child.completed_delivery
+            && matches!(child.status, Status::Completed | Status::Error)
+        {
+            messages.push(Message::text(
+                Role::User,
+                format!(
+                    "Child {} ({}) {:?}:\n{}",
+                    child.name, child.id, child.status, child.summary
+                ),
+            ));
+            child.completed_delivery = true;
+        }
+    }
+    messages
+}
 #[derive(Clone)]
 pub struct Options {
     pub model: String,
@@ -742,6 +762,14 @@ impl Engine {
     /// conversation: the model reads what happened and decides.
     async fn settle_cut_off_calls(&self, agent_id: &str) -> Result<(), Error> {
         let mut state = self.0.state.lock().await;
+        if !self.cut_off(&mut state, agent_id, false)? {
+            return Ok(());
+        }
+        self.persist(&state).await
+    }
+    /// `every` call without an outcome, or only those that must not run again
+    /// by themselves.
+    fn cut_off(&self, state: &mut Checkpoint, agent_id: &str, every: bool) -> Result<bool, Error> {
         let mut settled = vec![];
         for call in &state.agent(agent_id)?.pending_calls {
             let key = format!("{agent_id}:{}", call.id);
@@ -751,7 +779,7 @@ impl Engine {
                     let signed = receipt.signature.as_ref();
                     let changed = signed.is_some_and(|signed| signed != &digest);
                     let cut_off = matches!(receipt.status, ReceiptStatus::Started)
-                        && (signed.is_none() || !self.0.host.replay_safe(&call.name));
+                        && (every || signed.is_none() || !self.0.host.replay_safe(&call.name));
                     if !changed && !cut_off {
                         continue;
                     }
@@ -759,7 +787,7 @@ impl Engine {
                 }
                 // The model ordered this call expecting the one before it to
                 // finish, and a person may have pressed Stop to prevent it.
-                None if !settled.is_empty() => NEVER_RAN,
+                None if every || !settled.is_empty() => NEVER_RAN,
                 None => continue,
             };
             settled.push((
@@ -771,10 +799,57 @@ impl Engine {
                 },
             ));
         }
-        if settled.is_empty() {
-            return Ok(());
-        }
+        let any = !settled.is_empty();
         state.tools.extend(settled);
+        Ok(any)
+    }
+    /// A person stopped the turn, and [`Self::interrupt`] has ended it. What is
+    /// unfinished in the conversation will not be done, by any of its agents,
+    /// and the conversation says so. INVARIANT SILENT-17: every other end (the
+    /// computer sleeps, updates or is lost) leaves the turn to go on.
+    pub async fn call_off(&self) -> Result<(), Error> {
+        let mut state = self.0.state.lock().await;
+        let mut stopped = vec![];
+        for agent in &state.agents {
+            if matches!(agent.status, Status::Running | Status::Interrupted) {
+                stopped.push(agent.id.clone());
+            }
+        }
+        // The root last: it also hears what its children had finished.
+        stopped.sort_by_key(|id| *id == state.root_id);
+        let children = stopped.iter().any(|id| *id != state.root_id);
+        for id in stopped {
+            self.cut_off(&mut state, &id, true)?;
+            let calls = std::mem::take(&mut state.agent_mut(&id)?.pending_calls);
+            let mut rest = vec![];
+            for call in calls {
+                let receipt = state.tools.get(&format!("{id}:{}", call.id));
+                let output = receipt.and_then(|receipt| receipt.output.as_ref());
+                rest.push(Message::tool(
+                    &call,
+                    output.ok_or(Error::InvalidCheckpoint)?,
+                ));
+            }
+            let root = id == state.root_id;
+            if root {
+                rest.extend(finished_children(&mut state));
+            }
+            let agent = state.agent_mut(&id)?;
+            if !root {
+                rest.extend(agent.mailbox.drain(..).map(|mail| mail.message()));
+                agent.status = Status::Idle;
+            }
+            agent.history.extend(rest);
+            let open = agent.history.last().is_some_and(|last| match last.role {
+                Role::System => false,
+                Role::User => !last.is_called_off(),
+                Role::Assistant => root && children,
+                Role::Tool => true,
+            });
+            if open {
+                agent.history.push(Message::called_off());
+            }
+        }
         self.persist(&state).await
     }
     async fn run_agent(&self, agent_id: &str, cancel: &CancellationToken) -> Result<(), Error> {
@@ -1052,22 +1127,7 @@ impl Engine {
                 }
                 check(cancel)?;
                 let mut state = self.0.state.lock().await;
-                let mut messages = Vec::new();
-                for child in &mut state.agents {
-                    if child.parent_id.is_some()
-                        && !child.completed_delivery
-                        && matches!(child.status, Status::Completed | Status::Error)
-                    {
-                        messages.push(Message::text(
-                            Role::User,
-                            format!(
-                                "Child {} ({}) {:?}:\n{}",
-                                child.name, child.id, child.status, child.summary
-                            ),
-                        ));
-                        child.completed_delivery = true;
-                    }
-                }
+                let messages = finished_children(&mut state);
                 let delivered = !messages.is_empty();
                 state.agent_mut(agent_id)?.history.extend(messages);
                 if delivered || !state.agent(agent_id)?.mailbox.is_empty() {
@@ -1130,7 +1190,7 @@ impl Engine {
             agent.history.iter().rev().find(|m| {
                 m.role != Role::System && !(m.role == Role::User && evidence(&m.plain()))
             });
-        if since.is_some_and(|m| m.role == Role::User) {
+        if since.is_some_and(|m| m.role == Role::User && !m.is_called_off()) {
             return Err(Error::unanswered());
         }
         let said = agent

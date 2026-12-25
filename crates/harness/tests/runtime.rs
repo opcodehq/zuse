@@ -134,7 +134,10 @@ impl Host for Fixture {
             self.release.notified().await;
             return Ok(output("child survived", vec![]));
         }
-        if self.mode.load(Ordering::Relaxed) == 3 {
+        if [3, 16].contains(&self.mode.load(Ordering::Relaxed)) {
+            if self.mode.load(Ordering::Relaxed) == 16 {
+                (input.text)("One, two, thr".into());
+            }
             self.blocked.notify_one();
             self.release.notified().await;
         }
@@ -1191,4 +1194,180 @@ async fn every_conversation_is_told_to_deal_with_each_waiting_message() {
             }
         }
     }
+}
+
+/// Each message but the standing instructions, in a few words.
+fn outline(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|message| message.role != Role::System)
+        .map(|message| match message.role {
+            _ if message.is_called_off() => "STOPPED".into(),
+            Role::Tool => {
+                let result = message.content[0]["output"]["value"].as_str().unwrap();
+                let cut_off = is_cut_off(result);
+                if cut_off { "cut off" } else { result }.to_owned()
+            }
+            _ => message.plain(),
+        })
+        .collect()
+}
+async fn stop(engine: &Engine) {
+    engine.interrupt(None).await.unwrap();
+    engine.call_off().await.unwrap();
+}
+
+/// INVARIANT SILENT-17: wherever a person's Stop ends a turn, the conversation
+/// says so behind everything the turn had, once, and the next message follows.
+/// That models obey the note is seen in the real app.
+#[tokio::test]
+async fn a_stopped_turn_is_called_off_for_the_next_message() {
+    const BEFORE_ANY_TEXT: usize = 3;
+    const IN_THE_TEXT: usize = 16;
+    const DURING_A_CALL: usize = 1;
+    for mode in [BEFORE_ANY_TEXT, IN_THE_TEXT, DURING_A_CALL] {
+        let calls = ["one", "two"].map(|id| call(id, "edit", json!({"path":id})));
+        let f = Fixture::new(match mode {
+            DURING_A_CALL => vec![output("editing", calls.to_vec())],
+            _ => vec![],
+        });
+        f.mode.store(mode, Ordering::Relaxed);
+        let e = engine(f.clone()).await;
+        let joined = e.enqueue("joined".into(), "root", "and this".into(), vec![], false);
+        joined.await.unwrap();
+        let turn = {
+            let e = e.clone();
+            tokio::spawn(async move { e.send("count".into(), vec![]).await })
+        };
+        f.blocked.notified().await;
+        stop(&e).await;
+        turn.await.unwrap().unwrap();
+        stop(&e).await;
+        e.close().await.unwrap();
+
+        let mut expected = vec!["and this", "count"];
+        if mode == DURING_A_CALL {
+            expected.extend(["editing", "cut off"]);
+            expected.push(
+                "This call did not run: the call before it was cut off. Make it again if it is still needed.",
+            );
+        }
+        expected.push("STOPPED");
+        let saved = lock(&f.store).clone().unwrap();
+        let history = saved.agent("root").unwrap().history.clone();
+        assert_eq!(outline(&history), expected, "{mode}");
+        // A summary keeps the first task word for word, so also its end.
+        let summary = Compaction {
+            covered: history.len(),
+            summary: "short".into(),
+        };
+        assert_eq!(
+            outline(&prompt::render(&history, Some(&summary))),
+            ["and this", "STOPPED", "Durable context summary:\nshort"]
+        );
+
+        f.mode.store(0, Ordering::Relaxed);
+        lock(&f.responses).push_back(output("answered", vec![]));
+        let e = engine(f.clone()).await;
+        e.send("only this".into(), vec![]).await.unwrap();
+        expected.push("only this");
+        let requests = lock(&f.requests);
+        let [(_, first), (_, next)] = &requests[..] else {
+            panic!("{} requests", requests.len());
+        };
+        assert_eq!(outline(next), expected, "{mode}");
+        let bytes = |messages: &[Message]| serde_json::to_string(messages).unwrap();
+        assert_eq!(bytes(&next[..first.len()]), bytes(first), "the cache holds");
+        let told = format!("{:?}", lock(&f.events));
+        assert!(!told.contains("not from the person"), "{told}");
+    }
+}
+
+/// Only a person's Stop calls anything off, and only what was unfinished.
+#[tokio::test]
+async fn nothing_else_is_called_off() {
+    let f = Fixture::new(vec![output("answered", vec![])]);
+    let e = engine(f.clone()).await;
+    stop(&e).await;
+    let history = |f: &Fixture| {
+        let saved = lock(&f.store).clone().unwrap();
+        outline(&saved.agent("root").unwrap().history)
+    };
+    assert!(history(&f).is_empty(), "nothing was read");
+    e.send("first".into(), vec![]).await.unwrap();
+    stop(&e).await;
+    assert_eq!(history(&f), ["first", "answered"]);
+
+    // The computer goes away in the middle: the turn goes on.
+    f.mode.store(3, Ordering::Relaxed);
+    let turn = {
+        let e = e.clone();
+        tokio::spawn(async move { e.send("second".into(), vec![]).await })
+    };
+    f.blocked.notified().await;
+    e.close().await.unwrap();
+    turn.await.unwrap().unwrap();
+    f.mode.store(0, Ordering::Relaxed);
+    lock(&f.responses).push_back(output("answered too", vec![]));
+    let e = engine(f.clone()).await;
+    e.send(String::new(), vec![]).await.unwrap();
+    assert_eq!(history(&f), ["first", "answered", "second", "answered too"]);
+}
+
+/// A Stop ends the turn's children with it. The next message does not start
+/// them again, and the agent keeps what others had finished.
+#[tokio::test]
+async fn a_stop_calls_off_the_children_too() {
+    let spawn = call("spawn", "spawn_agent", json!({"message":"look"}));
+    let f = Fixture::new(vec![
+        output("starting", vec![spawn]),
+        output("wait", vec![]),
+    ]);
+    f.mode.store(8, Ordering::Relaxed);
+    let e = engine(f.clone()).await;
+    let turn = {
+        let e = e.clone();
+        tokio::spawn(async move { e.send("research".into(), vec![]).await })
+    };
+    f.blocked.notified().await;
+    while e.snapshot().await.agent("root").unwrap().summary != "wait" {
+        tokio::task::yield_now().await;
+    }
+    stop(&e).await;
+    turn.await.unwrap().unwrap();
+    let mut state = e.snapshot().await;
+    e.close().await.unwrap();
+    let child = state.agents.iter_mut().find(|a| a.parent_id.is_some());
+    let child = child.unwrap();
+    assert_eq!(child.status, Status::Idle);
+    assert_eq!(outline(&child.history).last().unwrap(), "STOPPED");
+    let root = outline(&state.agent("root").unwrap().history);
+    assert_eq!(root[root.len() - 2..], ["wait", "STOPPED"]);
+
+    f.mode.store(0, Ordering::Relaxed);
+    let asked = lock(&f.requests).len();
+    lock(&f.responses).push_back(output("answered", vec![]));
+    let e = engine(f.clone()).await;
+    e.send("something else".into(), vec![]).await.unwrap();
+    assert_eq!(lock(&f.requests).len(), asked + 1, "a child ran again");
+    let root = e.snapshot().await.agent("root").unwrap().status;
+    assert_eq!(root, Status::Completed);
+
+    // One had finished, and the root had not heard it yet.
+    let child = state.agents.iter_mut().find(|a| a.parent_id.is_some());
+    let child = child.unwrap();
+    child.status = Status::Completed;
+    child.summary = "found it".into();
+    let root = state.agent_mut("root").unwrap();
+    root.status = Status::Interrupted;
+    root.history.truncate(root.history.len() - 2);
+    *lock(&f.store) = Some(state);
+    let e = engine(f.clone()).await;
+    stop(&e).await;
+    let root = outline(&e.snapshot().await.agent("root").unwrap().history);
+    let [.., result, note] = &root[..] else {
+        panic!("{root:?}");
+    };
+    assert!(result.ends_with("found it"), "{root:?}");
+    assert_eq!(note, "STOPPED");
 }

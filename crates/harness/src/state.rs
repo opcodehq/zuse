@@ -52,7 +52,19 @@ pub struct Message {
     #[serde(flatten)]
     pub metadata: Shared<BTreeMap<String, Value>>,
 }
+/// Saved where a person stopped a turn. In the user's role, like the lines
+/// about finished children: the system's is one block in front of everything.
+/// Saved conversations hold these words; new ones must still know them.
+const CALLED_OFF: &str = "[This note is not from the person. They pressed Stop here, and that ended the turn. Everything asked above that was not finished is called off, also when it was several messages: do not start it, continue it or answer it unless a later message asks for it again or says to go on. What was already done stays as it is. Only what comes after this note is waiting for you.]";
 impl Message {
+    pub(crate) fn called_off() -> Self {
+        Self::text(Role::User, CALLED_OFF)
+    }
+    /// Whether this is the note that a person stopped the turn, and no message
+    /// of theirs.
+    pub fn is_called_off(&self) -> bool {
+        self.role == Role::User && self.content == CALLED_OFF
+    }
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self {
             role,

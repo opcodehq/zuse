@@ -323,7 +323,8 @@ pub(super) async fn start(
     // for its answer (the process died, the model request failed), any attempt
     // goes on from there: nothing is said or done twice. So does a turn whose
     // question is answered now. Answers that no call takes are said by the
-    // prompt, as a message of their own.
+    // prompt, as a message of their own. So is a message after a person stopped
+    // its turn: the conversation has called the first one off.
     let read = match (&identity, &mut saved) {
         (Some(identity), Some(state)) if answers.is_empty() || answered => (answered
             || state
@@ -339,7 +340,9 @@ pub(super) async fn start(
         resuming_request = !finished
             && (answered
                 || agent.history.last().is_some_and(|message| {
-                    message.role != zuse_harness::Role::Assistant || message.has_tool_calls()
+                    !message.is_called_off()
+                        && (message.role != zuse_harness::Role::Assistant
+                            || message.has_tool_calls())
                 }));
         if !resuming_request && (identity.resumed || answered) {
             // The same attempt never runs a second time. Its answer is saved.
@@ -680,6 +683,11 @@ pub(super) async fn start(
         // so that each can be sent again. A dropped stream must retain
         // retryable mail.
         let _ = engine.interrupt(None).await;
+        if controls.turn.ended_for_good()
+            && let Err(error) = engine.call_off().await
+        {
+            tracing::warn!(%error, "the conversation does not say that its turn was stopped");
+        }
         let dropped = mapper
             .steers
             .iter()

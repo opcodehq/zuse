@@ -1164,14 +1164,18 @@ impl Chat {
         let code = code.into();
         lock(&self.failing.failures).insert(request, Error::Model { code, status });
     }
-    /// Whether `message` waits unread in the agent's saved mailbox.
-    fn has_mail(&self, message: &str) -> bool {
+    /// The agent's saved conversation.
+    fn saved(&self) -> zuse_harness::Checkpoint {
         use sha2::{Digest, Sha256};
         let root = lock(&self.fixture.seen)[0].root.clone();
         let journal = self.root.path().join("profile").join("harness");
         let journal = journal.join(format!("{:x}", Sha256::digest(root.as_bytes())));
         let state = zuse_harness::journal::JournalStore::inspect(&journal);
-        let state = state.unwrap().unwrap();
+        state.unwrap().unwrap()
+    }
+    /// Whether `message` waits unread in the agent's saved mailbox.
+    fn has_mail(&self, message: &str) -> bool {
+        let state = self.saved();
         let mut mail = state.agents.iter().flat_map(|agent| &agent.mailbox);
         mail.any(|mail| mail.id == message)
     }
@@ -1407,6 +1411,88 @@ async fn an_update_after_the_answer_was_saved_never_runs_the_turn_again() {
     let shown = chat.shown();
     assert!(shown.contains("here is the answer"), "{shown}");
     chat.core.shutdown().await;
+}
+
+/// The person's messages in `history`, each by its name, and where it says that
+/// a turn was stopped.
+fn outline(history: &[zuse_harness::Message]) -> Vec<String> {
+    let said = history.iter().filter(|message| message.role == Role::User);
+    said.map(|message| {
+        if message.is_called_off() {
+            return "STOPPED".into();
+        }
+        let text = message.plain();
+        let name = text.split("the words of ").nth(1).unwrap_or(&text);
+        name.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    })
+    .collect()
+}
+/// A person stops "one" before any text; then comes another message, or its
+/// Retry. The model hears that "one" was stopped, and a Retry asks for it anew:
+/// whole, behind the note. The person never sees the note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_message_runs_again_only_when_it_is_sent_again() {
+    use crate::execution_progress::State;
+    for restart in [false, true] {
+        for next in ["one", "two"] {
+            let mut chat = Chat::new(vec![]);
+            chat.fixture.block_root.store(true, Ordering::Release);
+            chat.send("one", 1).await;
+            chat.working().await;
+            let sessions = chat.core.sessions.clone();
+            let stop = sessions.stop_admitted_message("chat", "one", None);
+            assert!(stop.await.unwrap());
+            assert_eq!(chat.ended("one", 1).await, State::Cancelled);
+            chat.fixture.block_root.store(false, Ordering::Release);
+            if restart {
+                chat = chat.restart().await;
+            }
+            let attempt = if next == "one" { 2 } else { 1 };
+            chat.send(next, attempt).await;
+            assert_eq!(chat.ended(next, attempt).await, State::Completed);
+            let heard = |chat: &Chat| {
+                let seen = lock(&chat.fixture.seen);
+                outline(&seen.last().unwrap().messages)
+            };
+            assert_eq!(heard(&chat), ["one", "STOPPED", next]);
+            if next == "two" {
+                chat.send("one", 2).await;
+                assert_eq!(chat.ended("one", 2).await, State::Completed);
+                assert_eq!(heard(&chat), ["one", "STOPPED", "two", "one"]);
+            }
+            let shown = chat.shown();
+            assert!(!shown.contains("not from the person"), "{shown}");
+            chat.core.shutdown().await;
+        }
+    }
+}
+/// The computer goes away in the middle of the turn: nobody stopped it, so the
+/// same message goes on, asked once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_its_computer_ended_is_not_called_off() {
+    use crate::execution_progress::State;
+    for crash in [false, true] {
+        let chat = Chat::new(vec![]);
+        chat.fixture.block_root.store(true, Ordering::Release);
+        chat.send("one", 1).await;
+        chat.working().await;
+        let chat = if crash {
+            dies(chat).await
+        } else {
+            chat.fixture.block_root.store(false, Ordering::Release);
+            let chat = chat.restart().await;
+            lock(&chat.facts).clear();
+            chat
+        };
+        assert_eq!(outline(&chat.saved().agents[0].history), ["one"]);
+        chat.send("one", 2).await;
+        assert_eq!(chat.ended("one", 1).await, State::Completed);
+        assert_eq!(outline(&chat.saved().agents[0].history), ["one"]);
+        chat.core.shutdown().await;
+    }
 }
 
 /// The agent works on "one" and has not read `unread`.

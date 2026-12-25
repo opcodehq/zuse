@@ -148,6 +148,7 @@ pub struct TurnControl {
     /// Epoch ms the runtime last showed progress: an agent event the host
     /// read, or a change in its background work. 0 before any.
     activity_at: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    ended_for_good: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 /// One background task as a driver reports it; the host stamps its times.
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +226,18 @@ impl TurnControl {
     /// Host: end the in-flight turn, keeping the runtime and its background work.
     pub fn stop_turn(&self) {
         self.stop_turn_epoch();
+    }
+    /// Host: a person ends the runtime with its turn, which will not go on by
+    /// itself as it does after a restart or in another runtime. Say it before
+    /// the runtime is interrupted.
+    pub fn end_for_good(&self) {
+        self.ended_for_good
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    /// Driver: what [`Self::end_for_good`] said.
+    pub fn ended_for_good(&self) -> bool {
+        self.ended_for_good
+            .load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn cancel_steers(&self) -> u64 {
         let epoch = {

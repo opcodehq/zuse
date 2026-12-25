@@ -3378,6 +3378,9 @@ impl SessionsEngine {
                 h.website_turn.cancel();
                 if !replaced {
                     h.turn.cancel_steers();
+                    if !shutting_down.load(Acquire) {
+                        h.turn.end_for_good();
+                    }
                 }
                 (
                     h.interrupt_token.clone(),

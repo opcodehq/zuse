@@ -16,6 +16,8 @@ fn context<'a>(
 ) -> impl Iterator<Item = Cow<'a, Message>> {
     let split = checkpoint.map_or(0, |c| c.covered.min(history.len()));
     let task = history[..split].iter().find(|m| m.role == Role::User);
+    // Kept word for word, the first task needs the note that it was stopped.
+    let called_off = history[..split].iter().find(|m| m.is_called_off());
     let summary = checkpoint.map(|c| {
         Message::text(
             Role::User,
@@ -26,6 +28,7 @@ fn context<'a>(
         .iter()
         .filter(|m| m.role == Role::System)
         .chain(task)
+        .chain(called_off)
         .map(Cow::Borrowed)
         .chain(summary.map(Cow::Owned))
         .chain(history[split..].iter().map(Cow::Borrowed))
