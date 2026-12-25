@@ -4,6 +4,7 @@ import { state } from "@/core/store";
 import { shelfFor, type Shelf } from "@/core/activity-model";
 import { stateOf } from "@/core/attention-model";
 import { owner, ownerKey, type Owner } from "@/features/plugins-cloud/account";
+import { followChanges } from "@/features/plugins-cloud/changes";
 import { cloud, loadContext, loadWorkspaces } from "@/features/plugins-cloud/cloud/state";
 import { pinnedIds } from "./pins";
 import { policyFor } from "./attention";
@@ -73,4 +74,4 @@ createRoot(() => {
     if (key && connected === "connected") { void loadContext(); void loadWorkspaces(); }
   });
 });
-if (typeof window !== "undefined") setInterval(() => { if (owner() && state.connection.kind === "connected") void loadWorkspaces(); }, 15000);
+if (typeof window !== "undefined") followChanges(["workspace"], () => { if (owner() && state.connection.kind === "connected") void loadWorkspaces(true); }, 15_000);

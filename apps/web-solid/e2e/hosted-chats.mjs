@@ -102,6 +102,21 @@ try {
     assert.deepEqual([...new Set(hosted.watched())].sort(), [2, 3]);
     assert.equal(hosted.world.sockets, 1, "every chat works over the page's own connection");
   });
+  await step("an open page asks for nothing until something changed", async () => {
+    await page.waitFor(`${frame}.contentWindow.__zuse.state.connection.kind === "connected"`, WAKE + 5000);
+    await new Promise(done => setTimeout(done, 3000));
+    const from = hosted.world.requests.length;
+    const since = () => hosted.world.requests.slice(from).map(row => row.method);
+    // Longer than the timers its lists and panels had.
+    await new Promise(done => setTimeout(done, 20_000));
+    assert.deepEqual(since(), []);
+    hosted.rows[7].title = "Renamed elsewhere";
+    hosted.changed("workspace");
+    await within(1500, "document.querySelector('.app-sidebar').innerText.includes('Renamed elsewhere')", "a change made elsewhere");
+    await new Promise(done => setTimeout(done, 1500));
+    assert.equal(since().filter(method => method === "CloudWorkspaces").length, 1, since().join(" "));
+    console.log(`    read for one change: ${since().join(" ")}`);
+  });
   await step("a chat left long enough picks its computer up again", async () => {
     await open(1);
     await within(200, reads("Reply 11 of chat 1"), "the chat");

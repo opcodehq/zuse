@@ -9,6 +9,7 @@
 ### Changed
 
 - On the web, the Computers button above a cloud chat's message box is gone. A command for your own computer still asks there, and has Stop while it runs.
+- On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.
 - On the web, your chats are there as soon as the page opens, a cloud chat shows its messages without waiting for its computer, and going back to a recent chat is instant.
 - On the web, the sign-in page shows at once instead of a "Connecting to your environment" card, and panels show the shape of what is loading instead of a spinner.
 

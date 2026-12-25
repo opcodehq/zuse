@@ -8,6 +8,7 @@ import { view as page } from "@/core/view";
 import { hostedBrowser } from "@/core/auth";
 import { cloudController, MESSAGES } from "@/features/connection/cloud";
 import { owner, ownerKey, type Owner } from "@/features/plugins-cloud/account";
+import { followChanges } from "@/features/plugins-cloud/changes";
 import { createEffect, createRoot, createStore, untrack } from "solid-js";
 import { deleteAttachments, loadAttachments } from "../attachmentStore";
 import { cloudParams, openCloud } from "../cloudTarget";
@@ -216,16 +217,12 @@ const follow = () => createRoot(() => {
     const queue = ((state.queue[id] ?? []) as QueuedMessage[]).map(row => `${row.id}:${row.revision}:${!!row.deliveryGate}`);
     return [id, state.epoch, status === "working" || status === "awaitingInput", ...queue].join("|");
   }, key => { if (key) void refreshConversation(key.split("|")[0]!); });
-  // Nothing announces a message on its way to a computer that isn't connected, so it is read until it arrives.
+  // The account's feed says when a message on its way got further, also while its computer isn't connected.
   createEffect(() => {
     const id = page.selectedChatId;
     return id && live(id).length ? id : null;
   }, id => {
     if (!id) return;
-    let timer: ReturnType<typeof setTimeout>;
-    let pause = 2_000;
-    const next = () => { timer = setTimeout(async () => { if (!document.hidden) await refreshConversation(id); pause = Math.min(pause * 1.5, 15_000); next(); }, pause); };
-    next();
-    return () => clearTimeout(timer);
+    return followChanges(["task-command-queue", "task-command-progress"], () => void refreshConversation(id), 5_000, 30_000);
   });
 });
