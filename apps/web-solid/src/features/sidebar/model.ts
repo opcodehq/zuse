@@ -215,6 +215,10 @@ const BODY_INSET = 4;
 const LIST_GAP = 2;
 const SECTION_GAP = 12;
 const PROJECT_GAP = 2;
+
+/** Gap above a heading. Projects sit close together, but the first one follows other content, so it gets the gap a section gets. */
+const headingGap = (items: Item[], project: boolean) =>
+  project && (!items.length || items.some((item) => item.kind === "group" && item.project)) ? PROJECT_GAP : SECTION_GAP;
 const THREADS_GAP = 10;
 
 export interface Layout {
@@ -365,7 +369,7 @@ export function layout(input: LayoutInput): Layout {
     const project = org === "projects";
     for (const group of groups) {
       const open = !isCollapsed(group.key);
-      const gap = project ? PROJECT_GAP : SECTION_GAP;
+      const gap = headingGap(items, project);
       const first = group.chats[0];
       const spaceId = project
         ? (first?.spaceId && state.spaces[first.spaceId] ? first.spaceId : projectMembers(group.key)[0]?.id ?? null)
@@ -451,7 +455,7 @@ function appendCloud(items: Item[], org: string, at: number) {
   const project = org === "projects";
   for (const group of groups) {
     const open = !isCollapsed(group.key);
-    const gap = project ? PROJECT_GAP : SECTION_GAP;
+    const gap = headingGap(items, project);
     const known = project ? cloudProject(group.entries[0]?.projectId) : undefined;
     items.push({ kind: "group", key: `g:${group.key}`, top: gap, size: gap + HEADER, groupKey: group.key, label: group.label, project, spaceId: null,
       cloud: known && { projectId: known.projectId, repository: String(known.repositoryIdentity ?? "") }, open, count: group.entries.length });
