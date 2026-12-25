@@ -400,6 +400,18 @@ async fn a_pass_lasts_through_a_sleep_but_not_past_its_computer(
     assert!(accepted().await, "waking");
     set("ready", "ready", operation("wake-1", "resume", "ready")).await;
     assert!(accepted().await, "awake again");
+    // The computer also reads its model list with the pass, before a turn.
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let models = crate::inference::models_relay(
+        state.store.clone(),
+        state.runtime.as_deref(),
+        headers,
+        Some("computer"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(models.0["data"][0]["id"], "fixture/model");
 
     let awake: (Value, i64) = sqlx::query_as("SELECT w.request_config,o.generation FROM api_cloud_workspaces w JOIN zuse_rust_control_owners o ON o.resource_id=w.workspace_id WHERE w.workspace_id='computer'")
         .fetch_one(pool)
