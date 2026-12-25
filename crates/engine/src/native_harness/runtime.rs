@@ -189,18 +189,18 @@ async fn attachments(paths: &[String]) -> Result<Attachments, HarnessError> {
     }
     Ok(result)
 }
-async fn emit(
-    tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
+fn emit(
+    tx: &mpsc::UnboundedSender<Result<AgentEvent, HarnessError>>,
     event: Result<AgentEvent, HarnessError>,
     stop: &tokio_util::sync::CancellationToken,
 ) -> bool {
-    tokio::select! {biased;_=stop.cancelled()=>false,result=tx.send(event)=>result.is_ok()}
+    !stop.is_cancelled() && tx.send(event).is_ok()
 }
 fn send(
     engine: Engine,
     prompt: String,
     images: Vec<Image>,
-    tx: mpsc::Sender<Event>,
+    tx: mpsc::UnboundedSender<Event>,
     admission: tokio_util::sync::CancellationToken,
     delivery_id: Option<String>,
 ) -> JoinHandle<()> {
@@ -230,12 +230,10 @@ fn send(
             Ok(Err(error)) => error.to_string(),
             Err(_) => "Native session failed. Inspect the durable journal before retrying.".into(),
         };
-        let _ = tx
-            .send(Event::Paused {
-                agent_id: root,
-                reason: error,
-            })
-            .await;
+        let _ = tx.send(Event::Paused {
+            agent_id: root,
+            reason: error,
+        });
     })
 }
 /// Summarizes a nearly full Intern conversation once its reply is out, so the
@@ -429,14 +427,13 @@ pub(super) async fn start(
     drop(initial);
     let attachment_callbacks = callbacks.clone();
     let mode = Arc::new(Mutex::new(host::mode(&request)));
-    let (event_tx, mut events) = mpsc::channel(256);
+    let (event_tx, mut events) = mpsc::unbounded_channel();
     let notices = Arc::new(Notices(OnceLock::new()));
     let native = Arc::new(OnceLock::<Arc<NativeTools>>::new());
     let app = Arc::new(Application {
         models: harness.models.clone(),
         events: event_tx.clone(),
         stop: stop.clone(),
-        overflow: std::sync::atomic::AtomicBool::new(false),
         callbacks: callbacks.clone(),
         mode: mode.clone(),
         tools,
@@ -502,7 +499,8 @@ pub(super) async fn start(
         .get()
         .cloned()
         .ok_or_else(|| failure("Native tools did not initialize"))?;
-    let (tx, rx) = mpsc::channel(256);
+    // Never full either, or the end of a turn could not be said.
+    let (tx, rx) = mpsc::unbounded_channel();
     let stream_stop = stop.clone();
     tokio::spawn(async move {
         let _lease = controls.execution_lease.take();
@@ -536,12 +534,12 @@ pub(super) async fn start(
             admission.cancel();
             if let Some(id) = &initial_delivery {
                 if let Err(error) = engine.withdraw_deliveries(std::slice::from_ref(id)).await {
-                    let _ = emit(&tx, Err(failure(error)), &stop).await;
+                    let _ = emit(&tx, Err(failure(error)), &stop);
                     stop.cancel();
                 }
             }
         }
-        if tx.send(Ok(started)).await.is_ok() {
+        if tx.send(Ok(started)).is_ok() {
             task = Some(send(
                 engine.clone(),
                 if resuming_request {
@@ -560,6 +558,7 @@ pub(super) async fn start(
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
         let mut steering_open = true;
         let mut ahead: Option<SummaryAhead> = None;
+        let mut chosen = (request.model.clone(), request.reasoning);
         // Mail an earlier process left unread, which this one read with its own
         // message (see `RunIdentity::sent_again` for what it does not read).
         // The host does not know that and may hand it over again.
@@ -595,7 +594,7 @@ pub(super) async fn start(
                     // is sent again.
                     match engine.withdraw_deliveries(&unread).await {
                         Ok(ids) => for id in ids { mapper.steers.remove(&id); controls.turn.forget_steer(&id); },
-                        Err(error) => { let _ = emit(&tx, Err(failure(error)), &stop).await; break; }
+                        Err(error) => { let _ = emit(&tx, Err(failure(error)), &stop); break; }
                     }
                 },
                 event=events.recv()=>{
@@ -610,7 +609,7 @@ pub(super) async fn start(
                     }
                     let route = match engine.route(Mapper::agent(&event)).await {
                         Ok(route) => route,
-                        Err(error) => { let _ = emit(&tx, Err(failure(error)), &stop).await; break; }
+                        Err(error) => { let _ = emit(&tx, Err(failure(error)), &stop); break; }
                     };
                     if let Event::MailConsumed { delivery_id, .. } = &event {
                         controls.turn.forget_steer(delivery_id);
@@ -624,7 +623,7 @@ pub(super) async fn start(
                         failed = translated;
                         break;
                     }
-                    for event in translated { if !emit(&tx, Ok(event), &stop).await { stop.cancel(); break; } }
+                    for event in translated { if !emit(&tx, Ok(event), &stop) { stop.cancel(); break; } }
                     if ended { stopped = false; }
                     if answered && app.coordinator()
                         && !ahead.as_ref().is_some_and(SummaryAhead::running)
@@ -653,7 +652,14 @@ pub(super) async fn start(
                         }
                         if let Some(config) = steer.config {
                             if tokio::fs::canonicalize(&config.cwd).await? != PathBuf::from(&request.cwd) || (config.mcp.is_some() && config.mcp != request.mcp) { return Err(failure("The next prompt needs a different native runtime")); }
-                            engine.reconfigure(harness.options(&config, &stop).await?).await.map_err(failure)?;
+                            // A turn at work has all it needs for the model it
+                            // runs on. To ask the server again would hold up
+                            // its words, and end it when there is no answer.
+                            let choice = (config.model.clone(), config.reasoning);
+                            if !working || choice != chosen {
+                                engine.reconfigure(harness.options(&config, &stop).await?).await.map_err(failure)?;
+                                chosen = choice;
+                            }
                             *host::lock(&mode) = host::mode(&config);
                             engine.set_permission_mode(host::permission_mode(&config));
                         }
@@ -665,7 +671,7 @@ pub(super) async fn start(
                         if !working { admission = tokio_util::sync::CancellationToken::new(); admitted = false; stopped = false; working = true; task = Some(send(engine.clone(), String::new(), vec![], event_tx.clone(), admission.clone(), None)); }
                         Ok::<_, HarnessError>(())
                     }.await;
-                    if let Err(error) = result { let _ = emit(&tx, Err(error), &stop).await; break; }
+                    if let Err(error) = result { let _ = emit(&tx, Err(error), &stop); break; }
                 },
                 _=ticker.tick()=>{},
             }
@@ -688,7 +694,7 @@ pub(super) async fn start(
             .cloned()
             .collect::<Vec<_>>();
         if let Err(error) = engine.forget_deliveries(&dropped).await {
-            let _ = tx.try_send(Err(failure(error)));
+            let _ = tx.send(Err(failure(error)));
         }
         // The host sends again what a runtime that ended by itself never read.
         // Kept here, the next turn would read all of it at once.
@@ -709,7 +715,7 @@ pub(super) async fn start(
                 && let Ok(route) = engine.route(&root).await
             {
                 for event in mapper.translate(event, &route, stopped) {
-                    let _ = tx.try_send(Ok(event));
+                    let _ = tx.send(Ok(event));
                 }
             }
         }
@@ -717,12 +723,15 @@ pub(super) async fn start(
         controls.turn.set_background(0);
         harness.models.remove_root(&root);
         for event in failed {
-            let _ = tx.send(Ok(event)).await;
+            let _ = tx.send(Ok(event));
         }
-        let overflow = app.overflow.load(std::sync::atomic::Ordering::Acquire);
-        if !tx.is_closed() && (working || overflow) {
-            let _ = tx.try_send(Ok(AgentEvent::Done { status: if overflow { DoneStatus::Errored } else { DoneStatus::Interrupted }, result: None,
-                error: overflow.then(|| "The native event buffer filled. The durable conversation is preserved; continue after inspecting its last step.".into()), session_id: Some(session) }));
+        if working {
+            let _ = tx.send(Ok(AgentEvent::Done {
+                status: DoneStatus::Interrupted,
+                result: None,
+                error: None,
+                session_id: Some(session),
+            }));
         }
     });
     let guard = stream_stop.drop_guard();
