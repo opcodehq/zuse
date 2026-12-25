@@ -19,7 +19,7 @@ use crate::composer::draft_disk;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use crate::state::{FailedNote, MessageNote};
 use crate::submit::{Message, Settings, Taken, refusal_text};
-use crate::transcript::TranscriptEvent;
+use crate::transcript::{Transcript, TranscriptEvent};
 use crate::turn_activity::cloud::held_needs_notice;
 use gpui::{AsyncApp, WeakEntity};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -165,7 +165,7 @@ fn held_wording(reason: &str) -> (String, &'static str) {
 
 impl Composer {
     /// Send, queue or steer a cloud chat's message, as a chat on this device
-    /// does. `false` when this is no cloud chat.
+    /// does. Whether it went out; `None` when this is no cloud chat.
     #[cfg(test)]
     pub(in crate::composer) fn send_cloud_task(
         &mut self,
@@ -173,7 +173,7 @@ impl Composer {
         queue: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.send_cloud_task_as(text, queue, false, cx)
+        self.send_cloud_task_as(text, queue, false, cx) == Some(true)
     }
     pub(in crate::composer) fn send_cloud_task_as(
         &mut self,
@@ -181,7 +181,7 @@ impl Composer {
         queue: bool,
         steer: bool,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<bool> {
         self.send_cloud_message(text, queue, steer, false, cx)
     }
     /// Send `text` alone (a reply from a form in the chat). It was never the
@@ -192,7 +192,7 @@ impl Composer {
         queue: bool,
         steer: bool,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<bool> {
         self.send_cloud_message(text, queue, steer, true, cx)
     }
     fn send_cloud_message(
@@ -202,15 +202,13 @@ impl Composer {
         steer: bool,
         alone: bool,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(task) = &self.cloud.native else {
-            return false;
-        };
+    ) -> Option<bool> {
+        let task = self.cloud.native.as_ref()?;
         if self.cloud.registering {
             // A shown reason (a failed attempt being retried) stays visible.
             self.failure.get_or_insert_with(|| STILL_OPENING.into());
             cx.notify();
-            return true;
+            return Some(false);
         }
         let target = send_plan::Target::CloudChat {
             limit: AttachmentLimit::new(task.attachment_limit),
@@ -238,7 +236,7 @@ impl Composer {
             Ok(kind) => kind,
             Err(refusal) => {
                 self.refuse(refusal, cx);
-                return true;
+                return Some(false);
             }
         };
         let target = task.target.clone();
@@ -248,7 +246,7 @@ impl Composer {
             && let Err(refusal) = settings
         {
             self.refuse(refusal, cx);
-            return true;
+            return Some(false);
         }
         // What the agent reads; the take keeps the user's own words and the
         // staged context apart, so a returned message restages both.
@@ -280,7 +278,7 @@ impl Composer {
         }
         let shown = with_pictures(&take.prompt(), take.files(), intent_of(kind));
         self.deliver(Route::Cloud(target), message, take, shown, ahead, cx);
-        true
+        Some(true)
     }
     /// The settings the picker shows for this chat: the server's, with what
     /// this person picked since. The message carries them.
@@ -303,22 +301,22 @@ impl Composer {
     /// any send takes it: it reads as sent, the way a local chat's does, this
     /// computer's engine uploads its files and the server wakes the computer
     /// for it. `alone`: `text` is a reply from a form in the chat, and the
-    /// draft stays as it is. `false` when this is no such computer or chat,
-    /// or there is nothing to send.
+    /// draft stays as it is. Whether it went out; `None` when this is no such
+    /// computer or chat, or there is nothing to send.
     pub(in crate::composer) fn send_while_away(
         &mut self,
         text: String,
         steer: bool,
         alone: bool,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<bool> {
         let state = self.state.read(cx);
         if !(state.cloud_computer_coming_up() || state.cloud_wake_failed()) {
-            return false;
+            return None;
         }
         let (Some(chat), Some(target)) = (state.selected_chat.clone(), state.cloud_target(cx))
         else {
-            return false;
+            return None;
         };
         let staged = match alone {
             true => Vec::new(),
@@ -333,7 +331,7 @@ impl Composer {
         if chat != self.current_key
             || (text.trim().is_empty() && staged.is_empty() && notes == 0 && captures == 0)
         {
-            return false;
+            return None;
         }
         // What one message to a cloud conversation carries, as a cloud chat
         // checks it: a refusal says why, and the draft stays.
@@ -354,7 +352,7 @@ impl Composer {
             Ok(kind) => intent_of(kind),
             Err(refusal) => {
                 self.refuse(refusal, cx);
-                return true;
+                return Some(false);
             }
         };
         // The chat's own settings are read from its computer: until they are
@@ -401,7 +399,7 @@ impl Composer {
         // The server wakes it for the message; this opens the live view.
         crate::state::AppState::wake_computer(self.state.clone(), cx);
         self.deliver(route, message, take, shown, ahead, cx);
-        true
+        Some(true)
     }
 
     pub(in crate::composer) fn origin(&self) -> Origin {
@@ -993,14 +991,26 @@ impl Composer {
             }
         });
     }
-    /// A press in this composer's transcript that is about a message. The one
-    /// answer to it, whichever view shows the chat.
-    pub(crate) fn on_transcript_event(&mut self, event: &TranscriptEvent, cx: &mut Context<Self>) {
+    /// A press in `transcript`, this composer's chat. The one answer to it,
+    /// whichever view shows the chat. No catch-all: a new event is answered
+    /// here or named as the view's.
+    pub(crate) fn on_transcript_event(
+        &mut self,
+        transcript: &Entity<Transcript>,
+        event: &TranscriptEvent,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             TranscriptEvent::StageContext(context) => self.stage_context(context.clone(), cx),
-            TranscriptEvent::FocusRefusedDraft => {
+            TranscriptEvent::FocusRefusedDraft | TranscriptEvent::FindClosed => {
                 self.focus_pending = true;
                 cx.notify();
+            }
+            TranscriptEvent::SendUiBlockReply { row_id, text } => {
+                let sent = self.send_reply(text.clone(), cx);
+                transcript.update(cx, |transcript, cx| {
+                    transcript.ui_block_reply_sent(row_id, sent, cx)
+                });
             }
             TranscriptEvent::RetryMessage(id) => self.act_on_outcome(id, Verb::Retry, cx),
             TranscriptEvent::DismissMessage(id) => self.act_on_outcome(id, Verb::Dismiss, cx),
@@ -1009,7 +1019,15 @@ impl Composer {
                 let about = watch.map(|(of, _)| (of.workspace_id.clone(), id.clone()));
                 crate::diagnostics::copy(about, cx);
             }
-            _ => {}
+            // The view's: they open something beside the chat, or load it.
+            TranscriptEvent::LoadEarlierHistory
+            | TranscriptEvent::OpenSubagent { .. }
+            | TranscriptEvent::OpenChildChat { .. }
+            | TranscriptEvent::OpenInternThread { .. }
+            | TranscriptEvent::OpenInternAutomation { .. }
+            | TranscriptEvent::OpenWorkflowAgent { .. }
+            | TranscriptEvent::ForkChat { .. }
+            | TranscriptEvent::UiBlockPlugin(_) => {}
         }
     }
     /// The newest message, when it failed or its computer lost it part way

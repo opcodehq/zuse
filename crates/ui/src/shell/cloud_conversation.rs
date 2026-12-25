@@ -418,12 +418,15 @@ impl CloudConversation {
                 }),
                 _ => {}
             }),
-            cx.subscribe(&transcript, |this: &mut Self, _, event, cx| match event {
-                crate::transcript::TranscriptEvent::LoadEarlierHistory => this.load_older(cx),
-                event => this
-                    .composer
-                    .update(cx, |composer, cx| composer.on_transcript_event(event, cx)),
-            }),
+            cx.subscribe(
+                &transcript,
+                |this: &mut Self, transcript, event, cx| match event {
+                    crate::transcript::TranscriptEvent::LoadEarlierHistory => this.load_older(cx),
+                    event => this.composer.update(cx, |composer, cx| {
+                        composer.on_transcript_event(&transcript, event, cx)
+                    }),
+                },
+            ),
             cx.observe(&composer, |_: &mut Self, _, cx| cx.notify()),
             cx.observe(&state, |this: &mut Self, state, cx| {
                 if !this.availability.revoked()
@@ -4146,5 +4149,200 @@ mod tests {
         status.send(owner_status()).unwrap();
         fixture.pump(cx);
         fixture.assert_intact(cx, "scope back");
+    }
+
+    /// A cloud chat on a computer that answers nothing, whose agent just
+    /// showed a form.
+    fn chat_with_a_form(
+        config: Value,
+        cx: &mut TestAppContext,
+    ) -> (
+        tokio::runtime::Runtime,
+        std::sync::Arc<RecordingController>,
+        Entity<CloudConversation>,
+        tempfile::TempDir,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        });
+        let service = std::sync::Arc::new(RecordingController(Default::default()));
+        let view = {
+            let _entered = runtime.enter();
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                service.clone(),
+            ));
+            cx.new(|cx| {
+                CloudConversation::new(
+                    CloudTarget {
+                        controller: controller.into(),
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    config,
+                    Value::Null,
+                    boot(directory.path()),
+                    cx,
+                )
+            })
+        };
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+            let mut history = retained_history(false);
+            history["head"]["transcript"]["reset"] = crate::transcript::shown_form::rows();
+            view.apply_history(history, cx);
+            view.composer.update(cx, |composer, cx| {
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("half a thought", cx))
+            });
+        });
+        (runtime, service, view, directory)
+    }
+    /// The texts handed to this computer's engine as messages of the chat.
+    fn messages(
+        runtime: &tokio::runtime::Runtime,
+        service: &RecordingController,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        for _ in 0..12 {
+            cx.run_until_parked();
+            runtime.block_on(async { tokio::task::yield_now().await });
+        }
+        let calls = service.0.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(method, _)| method == methods::OUTBOX_SEND)
+            .map(|(_, params)| {
+                assert_eq!(params["conversation"]["workspaceId"], "task");
+                let text = params["submit"]["content"]["text"].as_str();
+                text.unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    /// Staging, 2026-12-24: Submit on a form the agent showed in a cloud chat
+    /// turned the form grey and sent nothing; the answer was lost.
+    #[gpui::test]
+    fn a_forms_answer_is_a_message_of_the_cloud_chat(cx: &mut TestAppContext) {
+        use crate::transcript::shown_form;
+        let config = json!({"workspaceId":"task","agent":"codex","model":"gpt-6.1-sol",
+            "runtimeMode":"full-access"});
+        let (runtime, service, view, _directory) = chat_with_a_form(config, cx);
+        let _entered = runtime.enter();
+        let transcript = view.read_with(cx, |view, _| view.transcript.clone());
+        let cx = shown_form::window(&transcript, cx);
+        assert!(shown_form::submit(cx));
+        assert_eq!(messages(&runtime, &service, cx), [shown_form::ANSWER]);
+        view.read_with(cx, |view, cx| {
+            let echoed = view.state.read(cx).pending_echoes().len();
+            assert_eq!(echoed, 1, "it is in the chat at once");
+            let draft = view.composer.read(cx).input.read(cx).text().to_owned();
+            assert_eq!(draft, "half a thought", "the draft is untouched");
+        });
+        shown_form::submit(cx);
+        assert_eq!(messages(&runtime, &service, cx).len(), 1, "sent once");
+    }
+
+    /// An answer that can't go out leaves the form as it was: the same press
+    /// sends it once the chat takes messages.
+    fn refused_answer_can_be_sent_again(config: Value, cx: &mut TestAppContext) {
+        use crate::transcript::shown_form;
+        let (runtime, service, view, _directory) = chat_with_a_form(config, cx);
+        let _entered = runtime.enter();
+        let transcript = view.read_with(cx, |view, _| view.transcript.clone());
+        let cx = shown_form::window(&transcript, cx);
+        assert!(shown_form::submit(cx));
+        assert!(messages(&runtime, &service, cx).is_empty());
+        view.update(cx, |view, cx| {
+            let target = view.target.clone();
+            view.composer.update(cx, |composer, cx| {
+                let config = json!({"agent":"codex","model":"gpt-6.1-sol",
+                    "runtimeMode":"full-access"});
+                composer.set_cloud_task(target, config, cx);
+            });
+        });
+        assert!(shown_form::submit(cx));
+        assert_eq!(messages(&runtime, &service, cx), [shown_form::ANSWER]);
+    }
+    #[gpui::test]
+    fn a_forms_answer_waits_for_the_chats_settings(cx: &mut TestAppContext) {
+        refused_answer_can_be_sent_again(json!({}), cx);
+    }
+    #[gpui::test]
+    fn a_refused_form_answer_can_be_sent_again(cx: &mut TestAppContext) {
+        refused_answer_can_be_sent_again(json!({"agent":"codex"}), cx);
+    }
+
+    /// The saved copy of a chat sends a form's answer as typed text goes
+    /// there; an archived one takes none, and its form says so.
+    #[gpui::test]
+    fn a_saved_copys_form_sends_and_an_archived_ones_takes_no_input(cx: &mut TestAppContext) {
+        use crate::{cloud_history, transcript::shown_form};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        });
+        for (state, answers) in [("paused", vec![shown_form::ANSWER]), ("archived", vec![])] {
+            let mut saved = retained_history(false);
+            saved["head"]["transcript"]["reset"] = shown_form::rows();
+            let workspace = json!({"workspaceId":"task","chatId":"session",
+                "initialSessionId":"session","branch":"main","state":state,
+                "desiredState":state,"statusCode":state,"revision":1});
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                std::sync::Arc::new(RecordingController(Default::default())),
+            ));
+            let history = cx.new(|cx| {
+                cloud_history::CloudHistory::new(
+                    controller.into(),
+                    serde_json::from_value(workspace).unwrap(),
+                    serde_json::from_value(saved["head"].clone()).unwrap(),
+                    "owner".into(),
+                    cx,
+                )
+            });
+            let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let heard = sent.clone();
+            let _events = cx.update(|cx| {
+                cx.subscribe(&history, move |_, event, _| {
+                    if let cloud_history::Event::Resume { text, send, .. } = event {
+                        assert!(send);
+                        heard.borrow_mut().push(text.clone());
+                    }
+                })
+            });
+            let transcript = history.read_with(cx, |history, _| history.transcript_for_test());
+            let cx = shown_form::window(&transcript, cx);
+            assert!(shown_form::submit(cx));
+            assert_eq!(*sent.borrow(), answers, "{state}");
+        }
+    }
+
+    /// Closing the find bar puts the cursor back in the chat's own composer.
+    #[gpui::test]
+    fn closing_find_returns_to_the_cloud_chats_composer(cx: &mut TestAppContext) {
+        let (runtime, _service, view, _directory) = chat_with_a_form(json!({}), cx);
+        let _entered = runtime.enter();
+        view.update(cx, |view, cx| {
+            view.composer.update(cx, |c, _| c.focus_pending = false);
+            view.transcript.update(cx, |_, cx| {
+                cx.emit(crate::transcript::TranscriptEvent::FindClosed)
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| assert!(view.composer.read(cx).focus_pending));
     }
 }

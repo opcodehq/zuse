@@ -6084,6 +6084,8 @@ impl ChatSurface {
     ) {
         match event {
             TranscriptEvent::StageContext(_)
+            | TranscriptEvent::FindClosed
+            | TranscriptEvent::SendUiBlockReply { .. }
             | TranscriptEvent::FocusRefusedDraft
             | TranscriptEvent::RetryMessage(_)
             | TranscriptEvent::DismissMessage(_)
@@ -6143,13 +6145,6 @@ impl ChatSurface {
                 if let Some(source) = source {
                     self.fork_chat(source, *target, cx);
                 }
-            }
-            TranscriptEvent::FindClosed => self.focus_transcript_composer(&transcript, cx),
-            TranscriptEvent::SendUiBlockReply { row_id, text } => {
-                let sent = self.send_transcript_reply(&transcript, text.clone(), cx);
-                transcript.update(cx, |transcript, cx| {
-                    transcript.ui_block_reply_sent(row_id, sent, cx)
-                });
             }
             TranscriptEvent::UiBlockPlugin(action) => {
                 self.run_ui_block_plugin_action(action.clone(), cx)

@@ -66,6 +66,8 @@ mod find;
 mod image_generation;
 mod inline_images;
 mod row_model;
+#[cfg(test)]
+pub(crate) mod shown_form;
 pub(crate) use row_model::{PreparedTranscript, TranscriptPreparation};
 use row_model::{RowModel, RowSource};
 
@@ -9633,7 +9635,8 @@ impl Transcript {
     }
 
     /// A `show_ui` block. Only blocks in the transcript's latest entry take
-    /// input; a reply goes out through this chat's composer.
+    /// input; a reply goes out through this chat's composer, which an
+    /// archived chat has not.
     fn render_ui_block(
         &mut self,
         row_id: &SharedString,
@@ -9641,7 +9644,13 @@ impl Transcript {
         spec: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let archived = |chat: &zuse_protocol::Chat| chat.archived;
         let interactive = self.doc_override.is_none()
+            && !self
+                .state
+                .read(cx)
+                .selected_chat_row()
+                .is_some_and(archived)
             && self
                 .row_model
                 .rows()
@@ -9815,7 +9824,7 @@ impl Transcript {
         std::rc::Rc::new(plugins.read(cx).directory())
     }
 
-    /// The shell's answer to [`TranscriptEvent::SendUiBlockReply`]: lock the
+    /// The answer to [`TranscriptEvent::SendUiBlockReply`]: lock the
     /// block as sent, or unlock it with a toast when nothing went out.
     pub fn ui_block_reply_sent(
         &mut self,
@@ -9837,7 +9846,7 @@ impl Transcript {
             crate::toast::show(
                 cx,
                 crate::toast::ToastKind::Error,
-                "Couldn't send your response. Open this chat to send it.",
+                "Couldn't send your response.",
             );
         }
     }
