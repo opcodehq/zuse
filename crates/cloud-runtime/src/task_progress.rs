@@ -254,6 +254,9 @@ impl Publisher {
     /// crashed process left unstarted. It may have ended one while this
     /// computer was away, and offered it to the person again. One it does not
     /// confirm in time is reported lost instead of run.
+    ///
+    /// It also hears first what the crashed process lost, before this one asks
+    /// for more: it sends that again, in its place before what came after.
     pub async fn confirm_carried(
         &self,
         authority: &Authority,
@@ -261,7 +264,7 @@ impl Publisher {
         cancel: &CancellationToken,
     ) -> Result<()> {
         let carried = std::mem::take(&mut *self.unconfirmed.lock().unwrap());
-        if carried.is_empty() {
+        if carried.is_empty() && self.next()?.is_none() {
             return Ok(());
         }
         let mut db = self.connect()?;
@@ -2440,6 +2443,56 @@ mod tests {
             assert_eq!(progress_state(&progress), "starting", "{ack:?}");
             confirmed_then_drained(&core, &progress, accepted).await;
             assert_eq!(progress_state(&progress), "completed", "{ack:?}");
+            core.shutdown().await;
+        }
+    }
+    /// INVARIANT MSG-57: after a crash the server hears what was lost before
+    /// the computer asks it for more, or it would hand out first what was sent
+    /// after that. A server that takes no report holds nothing up.
+    #[tokio::test]
+    async fn a_crash_is_told_before_the_computer_asks_for_more() {
+        let refused: Answer = |_| {
+            (
+                axum::http::StatusCode::CONFLICT,
+                json!({"error":"cloud_task_progress_runtime_fenced"}),
+            )
+        };
+        let unavailable: Answer = |_| {
+            (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error":"unavailable"}),
+            )
+        };
+        for (answer, told) in [
+            (accepted as Answer, true),
+            (refused, false),
+            (unavailable, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let applied = Some("applied");
+            let (core, progress) =
+                restarted_after_admission(dir.path(), applied, true, &boot(), Start::Redeliver)
+                    .await;
+            assert_eq!(progress_state(&progress), "outcome-unknown");
+            let (authority, seen, task) = server(answer).await;
+            let (_boot, updates) = watch::channel(boot());
+            // It gives up after half a minute, which need not pass here.
+            tokio::time::pause();
+            let from = tokio::time::Instant::now();
+            progress
+                .confirm_carried(&authority, &updates, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(from.elapsed() <= CONFIRM_CARRIED + Duration::from_secs(1));
+            tokio::time::resume();
+            let seen = seen.lock().unwrap().clone();
+            let last = seen.last().expect("the server was asked");
+            if told {
+                assert_eq!(last["state"], "outcome-unknown");
+                assert_eq!(last["errorCode"], "runtime-process-lost");
+            }
+            assert_eq!(progress.next().unwrap().is_none(), told);
+            task.abort();
             core.shutdown().await;
         }
     }
