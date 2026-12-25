@@ -2376,11 +2376,12 @@ mod tests {
                 shell.project_open_folder(Some("/home/me/Developer".into()), cx);
                 assert!(shell.project_setup.is_none());
                 assert!(shell.add_space.is_some());
-                shell.add_space.as_mut().unwrap().browser = Loadable::Ready(FolderListing {
-                    path: "/home/me/Developer".into(),
-                    entries: Vec::new(),
-                    truncated: false,
-                });
+                shell.add_space.as_mut().unwrap().browser =
+                    Loadable::Ready(zuse_protocol::FolderListing {
+                        path: "/home/me/Developer".into(),
+                        entries: Vec::new(),
+                        truncated: false,
+                    });
                 shell.start_add_space_new_folder(cx);
                 assert!(shell.add_space.as_ref().unwrap().new_folder.is_some());
 

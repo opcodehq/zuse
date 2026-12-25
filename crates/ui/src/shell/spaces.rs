@@ -5702,10 +5702,9 @@ impl Shell {
     }
 
     pub(super) fn start_add_space_new_folder(&mut self, cx: &mut Context<Self>) {
-        let can_open = self
-            .add_space
-            .as_ref()
-            .is_some_and(|flow| flow.step == ProjectStep::Folders && flow.browser.ready().is_some());
+        let can_open = self.add_space.as_ref().is_some_and(|flow| {
+            flow.step == ProjectStep::Folders && flow.browser.ready().is_some()
+        });
         if !can_open {
             return;
         }
@@ -5794,20 +5793,16 @@ impl Shell {
                             {
                                 shell.add_space_descend(path.to_owned(), false, cx);
                             }
-                        } else if let Some(draft) = shell
-                            .add_space
-                            .as_mut()
-                            .and_then(|f| f.new_folder.as_mut())
+                        } else if let Some(draft) =
+                            shell.add_space.as_mut().and_then(|f| f.new_folder.as_mut())
                         {
                             draft.busy = false;
                             draft.error = Some("The folder could not be created.".into());
                         }
                     }
                     Err(err) => {
-                        if let Some(draft) = shell
-                            .add_space
-                            .as_mut()
-                            .and_then(|f| f.new_folder.as_mut())
+                        if let Some(draft) =
+                            shell.add_space.as_mut().and_then(|f| f.new_folder.as_mut())
                         {
                             draft.busy = false;
                             draft.error = Some(err.to_string().into());
