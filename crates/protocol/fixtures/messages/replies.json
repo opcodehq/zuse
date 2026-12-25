@@ -1,0 +1,164 @@
+{
+  "_about": "Each reply is {status, body}. `answer` says how every sender must read it: receipt, refused (final) or none (send the same bytes again).",
+  "accepted": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "accepted",
+      "attempt": 1,
+      "revision": 42,
+      "reference": "7ZK3M9QA"
+    }
+  },
+  "held": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "held",
+      "attempt": 1,
+      "revision": 42,
+      "heldReason": "computer-asleep"
+    }
+  },
+  "joined-a-turn-keeping-the-settings": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "delivered",
+      "attempt": 1,
+      "revision": 42,
+      "reference": "7ZK3M9QA",
+      "settingsKept": "model-not-offered"
+    }
+  },
+  "repeat-of-a-started-message": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "started",
+      "attempt": 1,
+      "revision": 57
+    }
+  },
+  "retried": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "accepted",
+      "attempt": 2,
+      "revision": 61
+    }
+  },
+  "cancelled": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "cancelled",
+      "attempt": 1,
+      "revision": 43
+    }
+  },
+  "cancel-of-an-id-never-seen": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "cancelled",
+      "attempt": 1,
+      "revision": 43
+    }
+  },
+  "late-submit-after-its-cancel": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "cancelled",
+      "attempt": 1,
+      "revision": 43
+    }
+  },
+  "cancel-of-a-started-message": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "started",
+      "attempt": 1,
+      "revision": 57
+    }
+  },
+  "from-a-newer-server": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "teleporting",
+      "attempt": 2,
+      "revision": 9,
+      "heldReason": "solar-flare",
+      "mood": "calm"
+    }
+  },
+  "refused": {
+    "status": 409,
+    "answer": "refused",
+    "body": {
+      "reason": "plan-or-credits-needed",
+      "code": "workspace_plan_required",
+      "reference": "7ZK3M9QA"
+    }
+  },
+  "timeout": {
+    "status": 0,
+    "answer": "none",
+    "body": null
+  },
+  "server-error": {
+    "status": 503,
+    "answer": "none",
+    "body": {
+      "error": "unavailable"
+    }
+  },
+  "server-error-that-looks-like-a-refusal": {
+    "status": 500,
+    "answer": "none",
+    "body": {
+      "reason": "invalid",
+      "code": "x"
+    }
+  },
+  "bare-404": {
+    "status": 404,
+    "answer": "none",
+    "body": null
+  },
+  "404-from-an-older-server": {
+    "status": 404,
+    "answer": "none",
+    "body": {
+      "error": "not_found"
+    }
+  },
+  "200-with-garbage": {
+    "status": 200,
+    "answer": "none",
+    "body": "<html>gateway</html>"
+  },
+  "4xx-with-an-old-error-body": {
+    "status": 400,
+    "answer": "none",
+    "body": {
+      "error": {
+        "code": "cloud_task_input_invalid"
+      }
+    }
+  }
+}

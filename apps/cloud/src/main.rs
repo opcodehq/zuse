@@ -8,6 +8,7 @@ use zuse_cloud::{
         Budget, ProcessDb, Role,
         wake::{Cadence, Reason, Work, sleep_or_notify},
     },
+    inference::Models,
     routes::{AppState, router},
     runtime::{
         RuntimeConfig, RuntimeControl,
@@ -347,7 +348,10 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // One JSON object a line: the fields of a line (`message_id`, `ref`,
+    // `code`, ...) are found by name, not cut out of a sentence.
     tracing_subscriber::fmt()
+        .json()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_span_events(
             if std::env::var("ZUSE_DEPLOYMENT_ENVIRONMENT").as_deref() == Ok("staging")
@@ -1695,6 +1699,7 @@ async fn main() -> Result<()> {
             ];
             let mut asset_cleanup_at = 0;
             let mut intern_reports_at = 0;
+            let mut message_watch_at = 0;
             let mut idle_sleep_at = 0;
             // Condition-based retirement sweeps have no due time; they run as
             // hourly maintenance (and after a missed-notification wake).
@@ -1959,6 +1964,14 @@ async fn main() -> Result<()> {
                     }
                     intern_reports_at = now_ms() + 1000;
                 }
+                // Messages that sit where none should become operator alerts
+                // within a minute; timeline rows past their retention go.
+                if now_ms() >= message_watch_at {
+                    if let Err(error) = runtime.watch_messages_once(now_ms()).await {
+                        tracing::warn!(code = error.code, "Message watch deferred");
+                    }
+                    message_watch_at = now_ms() + 60_000;
+                }
                 // Expired uploads are already unauthorized. Their physical
                 // purge is bounded maintenance, not part of every task wake.
                 if now_ms() >= asset_cleanup_at {
@@ -2053,6 +2066,7 @@ async fn main() -> Result<()> {
                         Some(idle_sleep_at),
                         Some(asset_cleanup_at),
                         Some(intern_reports_at),
+                        Some(message_watch_at),
                     ]);
                     zuse_cloud::db::wake::next_wait(now_ms(), next, cadence)
                 };
@@ -2121,8 +2135,11 @@ async fn main() -> Result<()> {
             let config = Config::from_env()?;
             // Every subsystem below shares these pools; none opens its own.
             let db = process_db(&config.database_url, Role::Serve).await?;
+            let models = Models::from_env(db.pool.clone())?;
             let runtime = match RuntimeConfig::from_env()? {
-                Some(settings) => Some(RuntimeControl::open(db.pool.clone(), settings).await?),
+                Some(settings) => {
+                    Some(RuntimeControl::open(db.pool.clone(), settings, &models).await?)
+                }
                 None => None,
             };
             let runtime_enabled = runtime.is_some();
@@ -2231,19 +2248,11 @@ async fn main() -> Result<()> {
                     .with_native_follow_ups();
                 store = store.with_billing_control(billing);
             }
-            let boundless = zuse_cloud::boundless::BoundlessControl::from_env(db.pool.clone())?
-                .map(std::sync::Arc::new);
-            if let Some(boundless) = &boundless {
-                store = store.with_boundless(boundless.clone());
-                boundless.clone().spawn_sync_loop();
+            store = store.with_models(&models, db.pool.clone());
+            if let Some(plan) = &models.plan {
+                plan.clone().spawn_sync_loop();
             }
-            if let Some(mut inference) = zuse_cloud::inference::Inference::from_env()? {
-                // Plan-covered models of accounts with the add-on run on the
-                // plan; every other request stays on credits.
-                if let Some(boundless) = &boundless {
-                    inference = inference.with_plan(boundless.clone());
-                }
-                store = store.with_inference(inference, db.pool.clone());
+            if models.credits.is_some() {
                 if let Some(runtime) = &runtime {
                     runtime.configure_managed_inference(&store)?;
                 }
@@ -2483,7 +2492,8 @@ async fn serve_gateway() -> Result<()> {
     let settings = RuntimeConfig::from_env()?
         .context("Gateway requires ZUSE_CLOUD_RUNTIME_WRITES=true for lease fencing")?;
     let db = process_db(&config.database_url, Role::Gateway).await?;
-    let runtime = RuntimeControl::open(db.pool.clone(), settings).await?;
+    let models = Models::from_env(db.pool.clone())?;
+    let runtime = RuntimeControl::open(db.pool.clone(), settings, &models).await?;
     let state = AppState {
         store: Store::from_pool(db.read_only_pool()),
         identity: WorkosIdentity::new(&config)?,
@@ -2597,7 +2607,8 @@ async fn writable_runtime(role: Role) -> Result<(Arc<RuntimeControl>, ProcessDb)
         .context("This command requires ZUSE_CLOUD_RUNTIME_WRITES=true")?;
     let url = env::var("ZUSE_CLOUD_DATABASE_URL").context("ZUSE_CLOUD_DATABASE_URL is required")?;
     let db = process_db(&url, role).await?;
-    let runtime = RuntimeControl::open(db.pool.clone(), settings).await?;
+    let models = Models::from_env(db.pool.clone())?;
+    let runtime = RuntimeControl::open(db.pool.clone(), settings, &models).await?;
     runtime.allocation_ready().await.map_err(|error| {
         anyhow::anyhow!(
             "{}; apply migration 0004_allocations.sql before running the allocation worker",

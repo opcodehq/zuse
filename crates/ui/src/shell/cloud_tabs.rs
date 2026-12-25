@@ -1062,6 +1062,62 @@ mod tests {
         }))
         .unwrap()
     }
+    /// UI fault of 2026-12-24: the app started in a cloud Intern, and the
+    /// first New thread opened this computer's latest chat, which the start
+    /// had never landed on. What was typed next went there.
+    #[gpui::test]
+    fn the_first_new_thread_after_a_start_in_a_cloud_chat_is_empty(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        for cloud in [true, false] {
+            let window = draft_shell(cx, dir.path());
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                std::sync::Arc::new(Pending),
+            ));
+            let mut step = |f: &mut dyn FnMut(&mut Shell, &mut Context<Shell>)| {
+                window.update(cx, |shell, _, cx| f(shell, cx)).unwrap();
+                cx.run_until_parked();
+            };
+            step(&mut |shell, cx| {
+                if cloud {
+                    shell.open_cloud_conversation(
+                        crate::state::CloudTarget {
+                            controller: controller.clone().into(),
+                            subject: "owner".into(),
+                            organization: None,
+                            workspace: "intern".into(),
+                            initial_session: "intern-session".into(),
+                        },
+                        json!({"workspaceId":"intern","projectId":"p"}),
+                        json!({}),
+                        cx,
+                    );
+                }
+            });
+            step(&mut |shell, cx| {
+                shell.state.update(cx, |state, cx| {
+                    state.apply_chats(vec![local_chat_row("local-a")]);
+                    state.chats_synced = true;
+                    cx.notify();
+                });
+            });
+            step(&mut |shell, cx| {
+                let landed = shell.state.read(cx).selected_chat.clone();
+                assert_eq!(landed.as_deref(), (!cloud).then_some("local-a"));
+                shell.open_new_session(None, cx);
+            });
+            step(&mut |shell, cx| {
+                shell.state.update(cx, |_, cx| cx.notify());
+            });
+            step(&mut |shell, cx| {
+                assert_eq!(shell.state.read(cx).selected_chat, None, "cloud: {cloud}");
+            });
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        }
+    }
     /// A new chat headed Local comes back Local with its text, though New
     /// thread would otherwise start on Cloud here.
     #[gpui::test]

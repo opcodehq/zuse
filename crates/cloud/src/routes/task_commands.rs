@@ -1,5 +1,8 @@
 //! Authenticated API command plane. No handler acquires a runtime connection.
 use super::*;
+use crate::runtime::messages::refusal;
+use axum::extract::rejection::QueryRejection;
+use zuse_protocol::messages::{Act, ReadQuery, Receipt, Records, RefusalReason, Submit, Verb};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,36 +19,19 @@ pub(super) struct SessionsQuery {
 pub(super) struct AssetQuery {
     offset: Option<usize>,
 }
-/// See [`zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING`].
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SubmitQuery {
-    #[serde(default)]
-    queue_while_waiting: bool,
-}
-
+/// `queueWhileWaiting` ([`zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING`])
+/// is still sent by released apps. Every message waits for its computer now,
+/// so it says nothing.
 pub(super) async fn submit(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Query(query): Query<SubmitQuery>,
     Json(request): Json<zuse_protocol::cloud_task_commands::Request>,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let session = request.session_id.clone();
-    let options = crate::runtime::task_commands::Submit {
-        queue_while_waiting: query.queue_while_waiting,
-        slack: false,
-        agent: false,
-    };
     let response = match runtime(&state)?
-        .task_command_submit_with(
-            &id,
-            &access,
-            request,
-            options,
-            chrono::Utc::now().timestamp_millis(),
-        )
+        .released_app_submit(&id, &access, request, chrono::Utc::now().timestamp_millis())
         .await
     {
         Ok(response)
@@ -112,6 +98,169 @@ pub(super) async fn sessions(
             .await?,
     ))
 }
+pub(super) async fn settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session)): Path<(String, String)>,
+) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .conversation_settings(&id, &access, &session)
+            .await?,
+    ))
+}
+/// A refusal is a reply whose body says so; anything else keeps the body
+/// every other route answers with, which a sender reads as no answer.
+pub(super) struct NotTaken(Response);
+impl IntoResponse for NotTaken {
+    fn into_response(self) -> Response {
+        self.0
+    }
+}
+fn not_taken(message: Option<&str>) -> impl FnOnce(ApiError) -> NotTaken + '_ {
+    move |error| NotTaken(crate::runtime::messages::refusal::reply(error, message))
+}
+/// The asset ids of the files a message carries.
+fn files_of(content: &zuse_protocol::messages::Content) -> Vec<String> {
+    content
+        .attachments
+        .iter()
+        .map(|file| file.asset_id.clone())
+        .collect()
+}
+/// What every sender reads as malformed, never as a reason to send again.
+fn malformed<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(body)| body)
+        .map_err(|_| ApiError::bad_request(crate::runtime::messages::refusal::MALFORMED))
+}
+fn after_message(state: &AppState, id: &str, session: &str, receipt: &Receipt) {
+    if receipt.held_reason.as_deref() == Some(zuse_protocol::messages::held::COMPUTER_UPDATING) {
+        // It waits until the update commits: ask the runtime to poll now.
+        state.gateway.nudge_runtime_update(id);
+    }
+    if let Some(control) = &state.runtime {
+        control.dispatch_task_drain(id, Some(session));
+    }
+}
+/// `POST …/conversations/{session}/messages`.
+pub(super) async fn message_submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session)): Path<(String, String)>,
+    body: Result<Json<Submit>, JsonRejection>,
+) -> Result<Json<Receipt>, NotTaken> {
+    let access = state
+        .access(&headers, AccessKind::Content)
+        .await
+        .map_err(not_taken(None))?;
+    let submit = malformed(body).map_err(not_taken(None))?;
+    let message = submit.message_id.clone();
+    let files = files_of(&submit.content);
+    let control = runtime(&state).map_err(not_taken(Some(&message)))?;
+    let receipt = match control
+        .message_submit(
+            &id,
+            &access,
+            &session,
+            submit,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+    {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            let refusal = control.refusal(&id, &error, Some(&message), &files).await;
+            return Err(NotTaken(refusal::reply_with(error, refusal)));
+        }
+    };
+    after_message(&state, &id, &session, &receipt);
+    Ok(Json(receipt))
+}
+/// `POST …/conversations/{session}/messages/{message}/act`.
+pub(super) async fn message_act(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session, message)): Path<(String, String, String)>,
+    body: Result<Json<Act>, JsonRejection>,
+) -> Result<Json<Receipt>, NotTaken> {
+    let access = state
+        .access(&headers, AccessKind::Content)
+        .await
+        .map_err(not_taken(None))?;
+    let act = malformed(body).map_err(not_taken(Some(&message)))?;
+    let control = runtime(&state).map_err(not_taken(Some(&message)))?;
+    let receipt = match control
+        .message_act(
+            &id,
+            &access,
+            &session,
+            &message,
+            &act,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+    {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            let files = match &act.verb {
+                Verb::Edit { content } => files_of(content),
+                // The files the message already has, when one of them is
+                // why it can't run again.
+                _ if refusal::refusal_of(&error, None)
+                    .is_some_and(|refusal| refusal.reason == RefusalReason::FileMissing) =>
+                {
+                    let named = ReadQuery {
+                        since: None,
+                        ids: Some(message.clone()),
+                        limit: None,
+                    };
+                    control
+                        .message_records(&id, &access, &session, &named)
+                        .await
+                        .ok()
+                        .and_then(|read| read.records.into_iter().next())
+                        .map(|record| {
+                            record
+                                .input
+                                .attachments
+                                .into_iter()
+                                .map(|file| file.asset_id)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+                _ => vec![],
+            };
+            let refusal = control.refusal(&id, &error, Some(&message), &files).await;
+            return Err(NotTaken(refusal::reply_with(error, refusal)));
+        }
+    };
+    after_message(&state, &id, &session, &receipt);
+    Ok(Json(receipt))
+}
+/// `GET …/conversations/{session}/messages?since=&ids=&limit=`.
+pub(super) async fn message_records(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session)): Path<(String, String)>,
+    query: Result<Query<ReadQuery>, QueryRejection>,
+) -> Result<Json<Records>, NotTaken> {
+    let access = state
+        .access(&headers, AccessKind::Content)
+        .await
+        .map_err(not_taken(None))?;
+    let Query(query) = query
+        .map_err(|_| ApiError::bad_request(crate::runtime::messages::refusal::MALFORMED))
+        .map_err(not_taken(None))?;
+    Ok(Json(
+        runtime(&state)
+            .map_err(not_taken(None))?
+            .message_records(&id, &access, &session, &query)
+            .await
+            .map_err(not_taken(None))?,
+    ))
+}
 pub(super) async fn progress(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -130,6 +279,25 @@ pub(super) async fn progress(
         control.dispatch_task_drain(&id, None);
     }
     Ok(Json(response))
+}
+
+/// A turn the computer started itself; see `self_started_turn`.
+pub(super) async fn self_started(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(turn): Json<crate::runtime::messages::SelfStarted>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        runtime(&state)?
+            .self_started_turn(
+                &id,
+                runtime_bearer(&headers)?,
+                &turn,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
 }
 
 pub(super) async fn background_work(

@@ -432,6 +432,139 @@ async fn incomplete_streams_and_capability_mismatches_fail_closed() {
     ));
 }
 
+/// The standing instructions go with every request, whatever the protocol.
+#[test]
+fn every_protocol_sends_the_standing_instructions() {
+    let mut request = input();
+    let rule = Message::text(Role::System, "the standing rule");
+    Arc::make_mut(&mut request.messages)[0] = rule;
+    for protocol in [
+        Protocol::Responses,
+        Protocol::Messages,
+        Protocol::ChatCompletions,
+        Protocol::GenerateContent,
+    ] {
+        let mut route = Route::subscription("chatgpt").unwrap();
+        route.protocol = protocol;
+        let credential = Credential {
+            connection_id: "account".into(),
+            access_token: "unused".into(),
+            authorization_generation: 0,
+            route,
+        };
+        let body = request::body(&request, &credential).unwrap().to_string();
+        assert_eq!(body.matches("the standing rule").count(), 1, "{body}");
+    }
+}
+
+/// SILENT-15: a response that ends properly without text or a call is no
+/// error, on any protocol. It is counted, and leaves no message a provider
+/// could refuse later. One that breaks its own promise of a call, or never
+/// ends, still fails.
+#[tokio::test]
+async fn a_finished_response_without_words_is_no_failure_and_leaves_no_message() {
+    let responses = |output: Value| {
+        vec![
+            json!({"type":"response.completed","response":{"status":"completed","output":output,"usage":{"input_tokens":30,"output_tokens":2}}}),
+        ]
+    };
+    let messages = |blocks: Vec<Value>, stop: &str| {
+        let mut events =
+            vec![json!({"type":"message_start","message":{"usage":{"input_tokens":30}}})];
+        for (index, block) in blocks.into_iter().enumerate() {
+            events.push(json!({"type":"content_block_start","index":index,"content_block":block}));
+        }
+        events.push(json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":2}}));
+        events.push(json!({"type":"message_stop"}));
+        events
+    };
+    let generated = |parts: Value| {
+        vec![
+            json!({"candidates":[{"content":{"parts":parts},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":2}}),
+        ]
+    };
+    let chat = |delta: Value, reason: &str| {
+        vec![
+            json!({"choices":[{"delta":delta}]}),
+            json!({"choices":[{"delta":{},"finish_reason":reason}],"usage":{"prompt_tokens":30,"completion_tokens":2}}),
+        ]
+    };
+    let blank = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":" \n"}]});
+    let reasoning = json!({"type":"reasoning","id":"r1","encrypted_content":"private"});
+    let thinking = json!({"type":"thinking","thinking":"private","signature":"signed"});
+    let cases = [
+        (Protocol::Responses, responses(json!([]))),
+        (Protocol::Responses, responses(json!([reasoning]))),
+        (Protocol::Responses, responses(json!([blank]))),
+        (Protocol::Messages, messages(vec![], "end_turn")),
+        (Protocol::Messages, messages(vec![thinking], "end_turn")),
+        (
+            Protocol::Messages,
+            messages(vec![json!({"type":"text","text":""})], "end_turn"),
+        ),
+        (Protocol::GenerateContent, generated(json!([]))),
+        (Protocol::GenerateContent, generated(json!([{"text":""}]))),
+        (
+            Protocol::GenerateContent,
+            generated(json!([{"text":"private","thought":true}])),
+        ),
+        (Protocol::ChatCompletions, chat(json!({}), "stop")),
+        (
+            Protocol::ChatCompletions,
+            chat(
+                json!({"content":" \n","reasoning_content":"private"}),
+                "stop",
+            ),
+        ),
+    ];
+    let send = async |protocol, events: Vec<Value>, request: ModelInput| {
+        let (credential, body) =
+            fixture(protocol, events, protocol == Protocol::ChatCompletions).await;
+        let output = NativeTransport::new()
+            .unwrap()
+            .request(request, credential)
+            .await;
+        (output, body.await.unwrap())
+    };
+    for (protocol, events) in cases {
+        let case = format!("{protocol:?} {events:?}");
+        let (output, _) = send(protocol, events.clone(), input()).await;
+        let output = output.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert!(output.messages.is_empty(), "{case}");
+        assert!(output.calls.is_empty() && output.text.is_empty(), "{case}");
+        assert_eq!(output.usage.input_tokens, 30, "{case}");
+        assert_eq!(output.usage.output_tokens, 2, "{case}");
+        let mut next = input();
+        Arc::make_mut(&mut next.messages).extend(output.messages);
+        let (_, body) = send(protocol, events, next).await;
+        let body = body.to_string();
+        for trace in ["private", "\"role\":\"assistant\"", "\"role\":\"model\""] {
+            assert!(!body.contains(trace), "{case}: {body}");
+        }
+    }
+    for (protocol, events, reason) in [
+        (
+            Protocol::Messages,
+            messages(vec![], "tool_use"),
+            "empty_model_response",
+        ),
+        (
+            Protocol::ChatCompletions,
+            chat(json!({}), "tool_calls"),
+            "empty_model_response",
+        ),
+        (Protocol::Responses, vec![], "stream_incomplete"),
+        (Protocol::Messages, vec![], "stream_incomplete"),
+        (Protocol::GenerateContent, vec![], "stream_incomplete"),
+    ] {
+        let (output, _) = send(protocol, events, input()).await;
+        assert!(
+            matches!(&output, Err(Error::Model { code, .. }) if code == reason),
+            "{protocol:?}: {output:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn physical_request_metering_and_partial_usage_survive_errors() {
     let directory = tempfile::tempdir().unwrap();
@@ -865,4 +998,74 @@ fn images_reach_a_route_without_vision_as_a_note_not_a_failure() {
     let wire = request::body(&request, &credential).unwrap().to_string();
     assert!(wire.contains("data:image/png;base64,aW1hZ2U="));
     assert!(!wire.contains("Image not shown"));
+}
+
+/// The note of a stopped turn keeps its place, behind the results of the calls
+/// and before the next message, and leaves the standing instructions alone.
+#[test]
+fn the_note_of_a_stopped_turn_keeps_its_place_in_every_protocol() {
+    let mut stopped = input();
+    let said = |role, part| Message {
+        role,
+        content: json!([part]).into(),
+        metadata: Default::default(),
+    };
+    Arc::make_mut(&mut stopped.messages).extend([
+        said(
+            Role::Assistant,
+            json!({"type":"tool-call","toolCallId":"call_1","toolName":"edit","input":{}}),
+        ),
+        said(
+            Role::Tool,
+            json!({"type":"tool-result","toolCallId":"call_1","toolName":"edit","output":{"type":"text","value":"the result"}}),
+        ),
+    ]);
+    let before = stopped.messages.clone();
+    Arc::make_mut(&mut stopped.messages)
+        .extend([Message::called_off(), Message::text(Role::User, "the next")]);
+    let note = Message::called_off().plain();
+    for (protocol, history, roles) in [
+        (Protocol::Responses, "input", "user - - user user"),
+        (Protocol::Messages, "messages", "user assistant user"),
+        (
+            Protocol::GenerateContent,
+            "contents",
+            "user model user user user",
+        ),
+        (
+            Protocol::ChatCompletions,
+            "messages",
+            "system user assistant tool user user",
+        ),
+    ] {
+        let mut route = Route::subscription("chatgpt").unwrap();
+        route.protocol = protocol;
+        let credential = Credential {
+            connection_id: "account".into(),
+            access_token: "unused".into(),
+            authorization_generation: 0,
+            route,
+        };
+        let body = request::body(&stopped, &credential).unwrap();
+        let sent = body[history].as_array().unwrap();
+        let sent_roles = sent.iter().map(|m| m["role"].as_str().unwrap_or("-"));
+        assert_eq!(
+            sent_roles.collect::<Vec<_>>().join(" "),
+            roles,
+            "{protocol:?}"
+        );
+        assert!(!body.to_string().contains("zuseStopped"), "{protocol:?}");
+        let wire = body[history].to_string();
+        let place = |text: &str| wire.find(text).expect(text);
+        assert!(place("the result") < place(&note), "{protocol:?}");
+        assert!(place(&note) < place("the next"), "{protocol:?}");
+        let earlier = ModelInput {
+            messages: before.clone(),
+            ..stopped.clone()
+        };
+        assert_eq!(
+            request::fingerprint(&earlier, &credential),
+            request::fingerprint(&stopped, &credential)
+        );
+    }
 }

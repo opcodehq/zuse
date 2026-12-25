@@ -275,8 +275,19 @@ impl UserImageControl {
             return Ok(*ready);
         }
         let mut tx = self.pool.begin().await?;
-        let ready = schema_ready_tx(&mut tx).await?;
+        let ready = self.available_tx(&mut tx).await?;
         tx.commit().await?;
+        Ok(ready)
+    }
+    /// [`Self::available`] for a caller that already holds a transaction.
+    pub(crate) async fn available_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<bool, ApiError> {
+        if let Some(ready) = self.ready.get() {
+            return Ok(*ready);
+        }
+        let ready = schema_ready_tx(tx).await?;
         // Only a present schema is cached; a later migration is picked up.
         if ready {
             let _ = self.ready.set(true);

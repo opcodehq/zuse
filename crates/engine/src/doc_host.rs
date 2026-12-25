@@ -42,7 +42,7 @@ use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
-use crate::sessions::{SessionsEngine, SteerOutcome, TurnReading};
+use crate::sessions::{Ending, SessionsEngine, SteerOutcome, TurnReading};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -568,8 +568,6 @@ enum QueueSend {
     NextTurn,
     /// Something is running and can take input mid-turn: steer it in.
     Steer,
-    /// The user said now: stop what is running first.
-    Interrupt,
 }
 
 const ATTACHMENT_ONLY_PROMPT: &str = "See the attached image(s).";
@@ -1217,29 +1215,39 @@ impl ChatDocHandle {
         Ok(())
     }
 
-    /// An answer reached a question whose turn is gone. Its card closes, and
-    /// the chat says why the answer was not used; the refusal itself never
-    /// reaches the person. A question that was answered stays as it is.
-    fn refuse_late_answer(&self, request_id: &str, dismissed: bool) -> Result<(), DocError> {
+    /// An answer reached a question nobody waits for any more. Its card
+    /// closes, and the chat says why the answer was not used; the refusal
+    /// itself never reaches the person. A question that was answered stays as
+    /// it is, and so does an open one while its agent runs (`live`). Returns
+    /// what is left to say in a reply that is still being written.
+    fn refuse_late_answer(
+        &self,
+        request_id: &str,
+        dismissed: bool,
+        live: bool,
+    ) -> Result<Option<&'static str>, DocError> {
         let asked = self.doc.read_entries()?.into_iter().find(|entry| {
             entry.parts.iter().any(|part| {
-                matches!(part, MessagePart::Input { request_id: id, answers, .. }
-                    if id == request_id && answers.is_empty())
+                matches!(part, MessagePart::Input { request_id: id, answers, resolved, .. }
+                    if id == request_id && answers.is_empty() && (*resolved || !live))
             })
         });
         let Some(entry) = asked else {
-            return Ok(());
+            return Ok(None);
         };
         self.doc.resolve_input(request_id, &[])?;
-        if !dismissed {
-            self.doc.append_error_part(
-                &entry.id,
-                &format!("{request_id}-late"),
-                "Your answer was not used: this question ended when its computer restarted. Send it as a new message.",
-            )?;
+        let why = if live {
+            "Your answer was not used: this question was already closed. Send it as a new message."
+        } else {
+            "Your answer was not used: this question ended when its computer restarted. Send it as a new message."
+        };
+        let writing = live && entry.status == Some(MessageStatus::Streaming);
+        if !dismissed && !writing {
+            self.doc
+                .append_error_part(&entry.id, &format!("{request_id}-late"), why)?;
         }
         self.publish_messages();
-        Ok(())
+        Ok((!dismissed && writing).then_some(why))
     }
 
     fn publish_messages(&self) {
@@ -2204,7 +2212,7 @@ impl DocHost {
         // A queue already present when a handle is materialized came from a
         // persisted snapshot (or a synced checkpoint), not from a prompt the
         // user submitted to this live engine. Keep that recovered work frozen
-        // until an explicit prompt / Send now / Steer action thaws it. Rows
+        // until an explicit prompt or Send now thaws it. Rows
         // appended after the handle exists retain the normal automatic drain.
         let recovered_queue_pending = !initial_queue.is_empty();
         let recovered_pause = if managed_cold_open && recovered_queue_pending {
@@ -4445,17 +4453,16 @@ impl DocHost {
         self.drain_queue(handle).await;
     }
 
-    /// "Send this one now": take it out of the queue and put it in front of the
-    /// agent, interrupting whatever is running. Deliberately blunt — it is the
-    /// explicit override. The empty-composer Enter gesture reaches this path
-    /// only when the selected provider cannot steer the row. `false` when
-    /// another device already took it.
+    /// Send one queued row now, without ever stopping a turn: a running turn
+    /// that takes messages gets it, one that takes none has it as the next
+    /// message, and with nothing running it runs. `false` when another device
+    /// already took it.
     pub async fn send_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
         self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
-        // Sending one now sends ONE: the lock keeps the flush out of the idle
-        // window the interrupt opens, and out of the take itself.
+        // Sending one now sends ONE: the lock keeps the flush out of the take.
         let _drain = handle.drain_lock.lock().await;
+        // A file goes into a turn as its path in the prompt, as a typed steer's.
         if run_queue(chat_queue::claimable(
             &mut DocQueue::new(&handle),
             id,
@@ -4466,58 +4473,9 @@ impl DocHost {
         {
             return Ok(false);
         }
-        let Some(item) = handle.doc.take_queued(id)? else {
-            return Ok(false);
-        };
-        let was_paused = handle.set_queue_paused(false);
-        handle.publish_queue();
-        if let Err(err) = self
-            .dispatch_queued(&handle, &item, QueueSend::Interrupt)
-            .await
-        {
-            if was_paused {
-                handle.set_queue_paused(true);
-            }
-            // Put it back rather than swallowing what the user typed — at the
-            // head, because the user just said this one was the urgent one.
-            let _ = handle.doc.insert_queued(0, &item);
-            handle.publish_queue();
-            return Err(err);
-        }
-        Ok(true)
-    }
-
-    /// Promote one held row without ever interrupting a turn. A live,
-    /// steerable turn receives it as steering; if that turn has already ended,
-    /// it starts normally as the next turn. Turn-boundary providers retain it
-    /// in their mailbox until ready. Attachment-bearing rows stay untouched.
-    pub async fn steer_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
-        self.require_host(chat_id)?;
-        let handle = self.open(chat_id)?;
-        let _drain = handle.drain_lock.lock().await;
-        if run_queue(chat_queue::claimable(
-            &mut DocQueue::new(&handle),
-            id,
-            None,
-            true,
-        ))?
-        .is_none()
-        {
-            return Ok(false);
-        }
-        // In an Intern's coordinator chat, steering redirects the Intern right
-        // away: stop the in-flight turn in place (keeping the warm runtime
-        // alive when supported) so the Intern drops its old reply and answers
-        // the new message instead.
-        if let Some(sessions) = self.sessions()
-            && sessions.is_intern_coordinator(chat_id)
-            && sessions.turn_in_flight(chat_id)
-        {
-            let _ = sessions.stop_turn(chat_id).await;
-        }
         if self
             .sessions()
-            .is_some_and(|sessions| sessions.defers_to_turn_end(chat_id, None))
+            .is_some_and(|sessions| sessions.waits_for_turn_end(chat_id))
         {
             // Send next: lead the ordinary rows; the drain delivers it the
             // moment the current turn ends.
@@ -4536,13 +4494,14 @@ impl DocHost {
         };
         let was_paused = handle.set_queue_paused(false);
         handle.publish_queue();
-        // Always attempt the non-interrupting path first. If no turn exists,
+        // Always attempt the running turn first. If no turn exists,
         // `dispatch_queued` falls through to NextTurn; if a new turn appeared
         // after our capability check, the prompt steers that turn instead.
         if let Err(err) = self.dispatch_queued(&handle, &item, QueueSend::Steer).await {
             if was_paused {
                 handle.set_queue_paused(true);
             }
+            // Put it back rather than swallowing what the user typed.
             let _ = handle.doc.insert_queued(0, &item);
             handle.publish_queue();
             return Err(err);
@@ -4760,7 +4719,8 @@ impl DocHost {
         };
         let handle = self.open_local(chat_id)?;
         sessions.notice(chat_id, notice);
-        if self.interrupt_and_pause_queue(&sessions, &handle).await? {
+        let why = Ending::Close(None);
+        if self.end_and_pause_queue(&sessions, &handle, why).await? {
             return Ok(true);
         }
         // Parked with nothing the queue logic counts as work, yet still
@@ -4797,7 +4757,8 @@ impl DocHost {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
         handle.set_queue_paused(true);
-        sessions.interrupt(&handle.chat_id).await
+        let why = Ending::Close(None);
+        sessions.end_chat(&handle.chat_id, why).await
     }
 
     /// Put moved queue rows on a chat that has just arrived, after any it
@@ -4846,21 +4807,23 @@ impl DocHost {
     /// drains closes the race between clicking Cancel and the status watcher.
     /// A parked runtime still running background work is stopped too: the
     /// idle reaper spares it, so Stop is what ends that work.
-    async fn interrupt_and_pause_queue(
+    async fn end_and_pause_queue(
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
+        why: Ending<'_>,
     ) -> Result<bool, EngineError> {
         let _drain = handle.drain_lock.lock().await;
         if !sessions.turn_in_flight(&handle.chat_id)
             && !sessions.holds_background_work(&handle.chat_id)
+            && !sessions.holds_unread(&handle.chat_id)
             && sessions.carried_question_message(&handle.chat_id).is_none()
         {
             return Ok(false);
         }
         handle.set_queue_paused(true);
         self.cancel_held_sends(handle);
-        match sessions.interrupt(&handle.chat_id).await {
+        match sessions.end_chat(&handle.chat_id, why).await {
             Ok(true) => Ok(true),
             Ok(false) => {
                 handle.set_queue_paused(false);
@@ -4950,13 +4913,6 @@ impl DocHost {
                 SteerOutcome::NotSteerable => {}
             }
         }
-        // Same reading of "busy" as the drain: a turn parked on a question is
-        // still a turn, and it has to be stopped before this one starts.
-        // The message replaces the turn, not the agent: its background work
-        // keeps running (only the user's Stop tears that down).
-        if send == QueueSend::Interrupt && sessions.turn_in_flight(chat_id) {
-            sessions.stop_turn(chat_id).await?;
-        }
         let previous = sessions.last_request(chat_id);
         // ... and on its model, effort and options, not the chat's saved ones.
         let request = held.or_else(|| {
@@ -4978,8 +4934,16 @@ impl DocHost {
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
-        self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
+        let run = self
+            .dispatch_with_source_context(
+                &sessions,
+                chat_id,
+                harness,
+                request,
+                Some(message_id.clone()),
+            )
             .await?;
+        sessions.report_if_stopped(chat_id, &message_id, &run);
         // Cleanup follows successful admission; failure must not put an admitted turn back in the queue.
         if let Err(error) = handle.doc.set_queued_run_request(&item.id, None) {
             tracing::warn!(chat=%chat_id,%error,"queued request cleanup failed");
@@ -5360,6 +5324,15 @@ impl DocHost {
         }
     }
 
+    /// Kept like a Stop's target below: outside the replicated document.
+    pub(crate) fn place_cloud_command(
+        &self,
+        chat: &str,
+        command: &str,
+        place: i64,
+    ) -> Result<(), EngineError> {
+        Ok(self.inner.store.place_cloud_command(chat, command, place)?)
+    }
     /// Private authority metadata is retained outside the replicated document.
     /// A late Stop is bound to one Run and must never retarget a later message.
     pub(crate) fn bind_cloud_interrupt(
@@ -5383,6 +5356,12 @@ impl DocHost {
             .authorize_cloud_interrupt(chat, command, target)?;
         if let Some((target, message)) = target {
             self.inner.store.stop_cloud_run(chat, target, message)?;
+            if let Some(place) = self.inner.store.cloud_command_place(chat, command)? {
+                self.inner.store.place_cloud_stop(chat, command, place)?;
+                if let Some(sessions) = self.sessions() {
+                    sessions.place_stop(chat, Some(place));
+                }
+            }
         }
         Ok(())
     }
@@ -5465,6 +5444,39 @@ impl DocHost {
         })();
         executing.remove(command_id);
         result
+    }
+
+    /// A Stop reached this mailbox message before the chat's durable queue had
+    /// it, so no drain can have given it to an agent: it never runs, and stays
+    /// in the transcript as the person wrote it. Its admission is over by now.
+    /// `false`: it may have got further, and nothing is changed.
+    pub(crate) fn stop_unsent_command(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+        message_id: &str,
+        prompt: &str,
+        at: i64,
+    ) -> Result<bool, EngineError> {
+        if !self.is_host(chat_id) {
+            return Ok(false);
+        }
+        let handle = self.open_local(chat_id)?;
+        let queued = handle
+            .doc
+            .read_commands()?
+            .iter()
+            .any(|entry| entry.id == command_id);
+        if queued
+            || self.inner.store.is_processed(command_id)?
+            || lock(&self.inner.executing).contains(command_id)
+        {
+            return Ok(false);
+        }
+        self.inner.store.mark_processed(command_id)?;
+        handle.write_user_message(message_id, prompt, at.min(now_ms()))?;
+        self.persist_fork(&handle)?;
+        Ok(true)
     }
 
     /// Upgrade adapter for launches accepted before canonical mailbox queue receipts existed.
@@ -6359,7 +6371,10 @@ impl DocHost {
                     continue;
                 }
             }
-            match self.claim_command_execution(&entry.id) {
+            let late = matches!(disposition, CommandDisposition::Execute)
+                && matches!(entry.payload, SessionCommandPayload::Run { .. })
+                && self.inner.canonical_cloud_commands.load(Ordering::Acquire);
+            match self.claim_command_execution(&entry.id, late) {
                 Ok(true) => {}
                 Ok(false) => {
                     // Another drain may have completed after this snapshot
@@ -6399,6 +6414,11 @@ impl DocHost {
                         Ok(outcome) => outcome,
                         Err(err) => Outcome::rejected(err.to_string()),
                     };
+                    // An end that came before the claim is still an end.
+                    if late && let Err(err) = self.inner.store.mark_processed(&entry.id) {
+                        tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
+                        return;
+                    }
                     self.write_outcome(handle, &entry.id, &outcome);
                 }
             }
@@ -6540,11 +6560,20 @@ impl DocHost {
     /// Claim both the live execution slot and the durable ledger. A stale
     /// Pending snapshot must not execute after its first drainer has finished
     /// and released the live slot.
-    fn claim_command_execution(&self, command: &str) -> Result<bool, EngineError> {
+    ///
+    /// With `late`, only the live slot: a server-admitted run takes the ledger
+    /// just before its agent gets the prompt ([`Self::execute_inner`]), so a
+    /// crash while it is still being prepared leaves it to run after a restart.
+    fn claim_command_execution(&self, command: &str, late: bool) -> Result<bool, EngineError> {
         if !lock(&self.inner.executing).insert(command.to_string()) {
             return Ok(false);
         }
-        match self.inner.store.mark_processed(command) {
+        let claimed = if late {
+            self.inner.store.is_processed(command).map(|taken| !taken)
+        } else {
+            self.inner.store.mark_processed(command)
+        };
+        match claimed {
             Ok(true) => Ok(true),
             Ok(false) => {
                 lock(&self.inner.executing).remove(command);
@@ -6658,6 +6687,67 @@ impl DocHost {
         matches!((at(&entry.id), at(&stop)), (Some(at), Some(stop)) if at < stop)
     }
 
+    /// A cloud Stop ended the prompt `entry` before it could start: its own,
+    /// or one the server put behind it that was for something.
+    fn cancelled_by_bound_stop(
+        &self,
+        sessions: &SessionsEngine,
+        handle: &ChatDocHandle,
+        entry: &SessionCommandEntry,
+    ) -> Result<bool, EngineError> {
+        let chat_id = &handle.chat_id;
+        let message = match &entry.payload {
+            SessionCommandPayload::Run { message_id, .. } => message_id,
+            SessionCommandPayload::Steer { message_id, .. } => {
+                message_id.as_ref().unwrap_or(&entry.id)
+            }
+            _ => return Ok(false),
+        };
+        if !self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        // A Stop of an earlier attempt at this message is not for this one.
+        // Before the check: a Stop is stored for its command first, so one for
+        // this command is either found here or waits at the dispatch.
+        sessions.forget_cancelled_message(chat_id, message);
+        let store = &self.inner.store;
+        if store.cloud_run_stopped(chat_id, &entry.id, message)? {
+            return Ok(true);
+        }
+        if let Some(place) = store.cloud_command_place(chat_id, &entry.id)? {
+            sessions.place_message(chat_id, message, place, store.last_cloud_stop(chat_id)?);
+            return Ok(sessions.ended_by_stop(chat_id, message));
+        }
+        // Admitted by software that kept no places: a Stop that is listed
+        // after it and was sent after it.
+        let commands = handle.doc.read_commands()?;
+        let later = commands.iter().skip_while(|c| c.id != entry.id).skip(1);
+        for stop in later {
+            if matches!(stop.payload, SessionCommandPayload::Interrupt {})
+                && stop.status == SessionCommandStatus::Applied
+                && stop.issued_at >= entry.issued_at
+                && store
+                    .cloud_interrupt_target(chat_id, &stop.id)?
+                    .is_some_and(|target| target != "null")
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// What a prompt's dispatch came to. A message a Stop cancelled on its way
+    /// has no run to report its end, so its command does.
+    fn dispatched(&self, run: &str, started: Outcome) -> Outcome {
+        if run != crate::sessions::STOPPED_BEFORE_DISPATCH {
+            started
+        } else if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
+            Outcome::CancelledByBoundStop
+        } else {
+            Outcome::CancelledByStop
+        }
+    }
+
     /// A prompt that will not run is still the user's message: it stays in
     /// the transcript, unrun. A message already there is left as it is.
     fn keep_unrun_message(&self, handle: &ChatDocHandle, entry: &SessionCommandEntry) {
@@ -6726,20 +6816,15 @@ impl DocHost {
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
             return Ok(Outcome::CancelledByStop);
         }
+        if self.cancelled_by_bound_stop(sessions, handle, entry)? {
+            self.keep_unrun_message(handle, entry);
+            return Ok(Outcome::CancelledByBoundStop);
+        }
         match &entry.payload {
             SessionCommandPayload::Run {
                 request,
                 message_id,
             } => {
-                if self.inner.canonical_cloud_commands.load(Ordering::Acquire)
-                    && self
-                        .inner
-                        .store
-                        .cloud_run_stopped(chat_id, &entry.id, message_id)?
-                {
-                    return Ok(Outcome::CancelledByBoundStop);
-                }
-
                 if self
                     .inner
                     .project_creation
@@ -6893,7 +6978,7 @@ impl DocHost {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
                     }
                 }
-                if sessions.defers_to_turn_end(chat_id, Some((harness, &request))) {
+                if self.waits_for_turn_end(sessions, chat_id) {
                     self.hold_until_turn_end(
                         handle,
                         message_id,
@@ -6912,26 +6997,32 @@ impl DocHost {
                 // to a no-op.
                 if let Err(err) = handle.write_user_message(
                     message_id,
-                    &request.prompt,
+                    zuse_protocol::cloud_task_commands::unmark_cut_off(&request.prompt).0,
                     entry.issued_at.min(now_ms()),
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
                 }
+                // From here the agent may have it.
+                self.inner.store.mark_processed(&entry.id)?;
                 let held = handle.queue_hold_mark();
-                self.dispatch_with_source_context(
-                    sessions,
-                    chat_id,
-                    harness,
-                    request,
-                    Some(message_id.clone()),
-                )
-                .await?;
+                let run = self
+                    .dispatch_with_source_context(
+                        sessions,
+                        chat_id,
+                        harness,
+                        request,
+                        Some(message_id.clone()),
+                    )
+                    .await?;
                 // A fresh user-authored turn is the deliberate action that
                 // thaws a queue frozen by Cancel. Clear only after dispatch
                 // succeeds so a failed send cannot silently unfreeze it, and
                 // never a hold placed while it was starting.
-                handle.thaw_queue_unless_held_since(held);
-                Ok(Outcome::Applied)
+                let outcome = self.dispatched(&run, Outcome::Applied);
+                if outcome == Outcome::Applied {
+                    handle.thaw_queue_unless_held_since(held);
+                }
+                Ok(outcome)
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
                 self.deliver_prompt(
@@ -6954,8 +7045,47 @@ impl DocHost {
                         })?;
                     let target: Option<(String, String)> = serde_json::from_str(&bound)
                         .map_err(|_| EngineError::Other("cloud_interrupt_target_invalid".into()))?;
-                    if let Some((_command, message)) = target {
-                        sessions.stop_admitted_message(chat_id, &message).await?;
+                    if let Some((command, message)) = target {
+                        let place = self.inner.store.cloud_command_place(chat_id, &entry.id)?;
+                        // Sent by a move of the chat, or by a released app's
+                        // Send now to let its message run: no Stop.
+                        let why = if entry.id.starts_with("handoff-interrupt-")
+                            || entry.id.starts_with("interrupt:")
+                        {
+                            Ending::Close(place)
+                        } else {
+                            Ending::Stop(place)
+                        };
+                        if command == entry.id {
+                            // It names itself: the server knew of no turn. One
+                            // this computer started after it was pressed is
+                            // behind it, and only the time says so.
+                            if let Some(place) = place {
+                                for later in handle.doc.read_commands()? {
+                                    if let SessionCommandPayload::Run { message_id, .. } =
+                                        &later.payload
+                                        && later.issued_at > entry.issued_at
+                                        && self
+                                            .inner
+                                            .store
+                                            .cloud_command_place(chat_id, &later.id)?
+                                            .is_none()
+                                    {
+                                        sessions.place_message(
+                                            chat_id,
+                                            message_id,
+                                            place + 1,
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
+                            if !sessions.stop_running(chat_id, why).await? {
+                                tracing::info!(chat = %chat_id, "a Stop found nothing that runs");
+                            }
+                        } else {
+                            sessions.end_message(chat_id, &message, why).await?;
+                        }
                     }
                     return Ok(Outcome::Applied);
                 }
@@ -6983,7 +7113,8 @@ impl DocHost {
                         .collect();
                     sessions.cancel_sent_messages(&handle.chat_id, earlier);
                 }
-                self.interrupt_and_pause_queue(sessions, handle).await?;
+                self.end_and_pause_queue(sessions, handle, Ending::Stop(None))
+                    .await?;
                 Ok(Outcome::Applied)
             }
             SessionCommandPayload::ChatCommand {
@@ -7032,11 +7163,14 @@ impl DocHost {
                 {
                     return Ok(outcome);
                 }
+                let live = sessions.has_run(chat_id);
+                if (live || canonical)
+                    && let Some(why) =
+                        handle.refuse_late_answer(request_id, answers.is_empty(), live)?
+                {
+                    sessions.notice(chat_id, why);
+                }
                 if canonical {
-                    // A live run settles its own questions.
-                    if !sessions.has_run(chat_id) {
-                        handle.refuse_late_answer(request_id, answers.is_empty())?;
-                    }
                     return Ok(Outcome::rejected(
                         "This input request is no longer active; send a new task message.",
                     ));
@@ -7140,7 +7274,8 @@ impl DocHost {
                 .then_some(Outcome::Applied));
         }
         let answer = respond_input_prompt(&questions, answers);
-        let Some(carried) = sessions.take_carried_question(chat_id, request_id, answer)? else {
+        let Some(carried) = sessions.take_carried_question(chat_id, request_id, answer, answers)?
+        else {
             return Ok(None);
         };
         let mut request = carried.request;
@@ -7159,6 +7294,7 @@ impl DocHost {
         }
         let harness = self.harness_for_request(chat_id, &request);
         let message = carried.message_id;
+        sessions.resume_with_answers(chat_id, &message, carried.answers);
         let started = self
             .dispatch_with_source_context(
                 sessions,
@@ -7184,6 +7320,14 @@ impl DocHost {
         }
         started?;
         Ok(Some(Outcome::AnsweredAsNewTurn))
+    }
+
+    /// Whether a prompt is to wait in the queue for the end of the turn. On a
+    /// cloud computer nothing takes it from there once a Stop has ended that
+    /// turn: the dispatch itself waits for a run that is ending.
+    fn waits_for_turn_end(&self, sessions: &SessionsEngine, chat_id: &str) -> bool {
+        let canonical = self.inner.canonical_cloud_commands.load(Ordering::Acquire);
+        sessions.waits_for_turn_end(chat_id) && (!canonical || sessions.has_lasting_run(chat_id))
     }
 
     /// Park a prompt for a turn-boundary agent in the visible queue instead
@@ -7251,13 +7395,7 @@ impl DocHost {
         // transcript when it is actually delivered. Never interrupt to hurry
         // steering.
         let prompt = self.resolve_prompt_attachments(prompt);
-        // A live turn without a mailbox can't take it either: the fresh
-        // dispatch below would interrupt it.
-        let unsteerable_turn =
-            sessions.turn_in_flight(chat_id) && !sessions.live_run_steerable(chat_id);
-        if !prompt.trim().is_empty()
-            && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
-        {
+        if !prompt.trim().is_empty() && self.waits_for_turn_end(sessions, chat_id) {
             let id = message_id.unwrap_or_else(new_id);
             self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
             return Ok(Outcome::HeldUntilTurnEnd);
@@ -7297,10 +7435,14 @@ impl DocHost {
                 // images; this prompt's own refs (if any) ride its text.
                 request.attachments = Vec::new();
                 let harness = self.harness_for_request(chat_id, &request);
-                self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
+                let run = self
+                    .dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
                     .await?;
-                handle.thaw_queue_unless_held_since(held);
-                Ok(Outcome::QueuedAsNewTurn)
+                let outcome = self.dispatched(&run, Outcome::QueuedAsNewTurn);
+                if outcome == Outcome::QueuedAsNewTurn {
+                    handle.thaw_queue_unless_held_since(held);
+                }
+                Ok(outcome)
             }
             SteerOutcome::DeferredByUpdate => {
                 let id = message_id.unwrap_or_else(new_id);
@@ -8594,7 +8736,7 @@ mod consumed_pending_tests {
             .insert(entry.id.clone());
         store.mark_processed(&entry.id).unwrap();
         assert!(!host.reject_consumed_pending(&handle, &stale[0]).unwrap());
-        assert!(!host.claim_command_execution(&stale[0].id).unwrap());
+        assert!(!host.claim_command_execution(&stale[0].id, false).unwrap());
         assert!(lock(&host.inner.executing).contains(&entry.id));
         handle
             .doc
@@ -8604,7 +8746,7 @@ mod consumed_pending_tests {
         assert!(!host.reject_consumed_pending(&handle, &stale[0]).unwrap());
         // The first drain is finished: the live slot is free, but a second
         // drain holding the old Pending snapshot must still lose the claim.
-        assert!(!host.claim_command_execution(&stale[0].id).unwrap());
+        assert!(!host.claim_command_execution(&stale[0].id, false).unwrap());
         assert!(!lock(&host.inner.executing).contains(&entry.id));
         assert_eq!(
             handle.doc.read_commands().unwrap()[0].status,
@@ -8627,11 +8769,30 @@ mod consumed_pending_tests {
         );
         // A genuinely new command owns the slot until its executor releases
         // it; a losing contender must not clear that ownership.
-        assert!(host.claim_command_execution("fresh-command").unwrap());
-        assert!(!host.claim_command_execution("fresh-command").unwrap());
+        // A server-admitted run is claimed just before its agent gets it: a
+        // crash while it is prepared leaves it to run after the restart.
+        assert!(host.claim_command_execution("late-command", true).unwrap());
+        assert!(!host.claim_command_execution("late-command", true).unwrap());
+        assert!(!host.inner.store.is_processed("late-command").unwrap());
+        lock(&host.inner.executing).remove("late-command");
+        host.inner.store.mark_processed("late-command").unwrap();
+        assert!(!host.claim_command_execution("late-command", true).unwrap());
+        assert!(
+            host.claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
+        assert!(
+            !host
+                .claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
         assert!(lock(&host.inner.executing).contains("fresh-command"));
         lock(&host.inner.executing).remove("fresh-command");
-        assert!(!host.claim_command_execution("fresh-command").unwrap());
+        assert!(
+            !host
+                .claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
         assert!(!lock(&host.inner.executing).contains("fresh-command"));
         host.shutdown_workers().await;
     }

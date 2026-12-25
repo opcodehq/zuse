@@ -176,7 +176,9 @@ impl WorkspaceView {
         self.right_open = true;
         self.right_tab = tab.into();
         if self.cloud.cached {
-            let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            if !self.cloud_read_only() {
+                let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            }
             cx.notify();
             return;
         }
@@ -235,6 +237,10 @@ impl WorkspaceView {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
+        // No turn to stop yet: the message that would start one is taken back.
+        if self.take_back_cloud_message(cx) {
+            return;
+        }
         if let Some(chat) = &self.selected {
             self.call(
                 methods::QUEUE_COMMAND,

@@ -75,30 +75,8 @@ pub fn response_started(messages: &[zuse_model::SessionMessageEntry], message: &
                 })
         })
 }
-pub(crate) fn awaiting_response(
-    session: &str,
-    admissions: &[Value],
-    messages: &[zuse_model::SessionMessageEntry],
-    bridge: Option<&Value>,
-) -> bool {
-    admissions
-        .iter()
-        .chain(bridge.filter(|bridge| {
-            !admissions
-                .iter()
-                .any(|row| row["commandId"] == bridge["commandId"])
-        }))
-        .any(|command| {
-            command["sessionId"] == session
-                && matches!(
-                    command["executionState"].as_str(),
-                    Some("accepted" | "queued" | "starting" | "running")
-                )
-                && command["messageId"]
-                    .as_str()
-                    .is_some_and(|message| !response_started(messages, message))
-        })
-}
+/// What a chat says while its computer starts: nothing about the computer.
+pub(crate) const THINKING: &str = "Thinking…";
 /// Project only observed stage states. Unreported work remains pending, and
 /// concurrent receipts stay concurrent rather than becoming a fictional order.
 pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
@@ -108,6 +86,7 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
         lifecycle,
         "paused" | "pausing" | "archived" | "archiving" | "deleting" | "deleted"
     );
+    let refused = zuse_protocol::cloud_computers::RefusedStart::of(status);
     let computer = if matches!(
         phase,
         "syncing-repository" | "repository-syncing" | "starting-agent" | "running"
@@ -115,7 +94,7 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
         || status["runtimeIngressReady"] == true
     {
         StepState::Completed
-    } else if lifecycle == "failed" {
+    } else if lifecycle == "failed" || refused.is_some() {
         StepState::Failed
     } else if !inactive {
         StepState::Running
@@ -181,7 +160,9 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
             || transport.is_some());
     let transport_failed = matches!(transport, Some("blocked" | "failed"));
     let busy = visible && !failed && lifecycle != "blocked" && !transport_failed;
-    let title = if let Some(failure) = failure {
+    let title = if let Some(refused) = refused {
+        refused.title().into()
+    } else if let Some(failure) = failure {
         failure.title.into()
     } else if failed {
         "Computer preparation needs attention".into()
@@ -194,7 +175,7 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
     } else if awaiting_response {
         "Waiting for agent response".into()
     } else {
-        "Waiting for computer preparation".into()
+        THINKING.into()
     };
     let next = if failed {
         "Review the failed step below. Your saved message will not be resent."
@@ -427,6 +408,19 @@ pub(crate) fn issue(code: &str) -> Option<Issue> {
 #[cfg(test)]
 mod github_link_tests {
     use super::*;
+
+    /// A computer that starts has no words of its own in the chat; one that
+    /// can't is a failure.
+    #[test]
+    fn a_normal_start_never_says_it_waits_for_the_computer() {
+        let row = serde_json::json!({"state":"provisioning","startupPhase":"starting-agent"});
+        let starting = progress(&row, false);
+        assert!(starting.busy);
+        assert_eq!(starting.title, THINKING);
+        let failed = serde_json::json!({"state":"failed"});
+        assert!(!progress(&failed, false).busy);
+        assert!(progress(&failed, false).title.contains("needs attention"));
+    }
 
     #[test]
     fn an_unlinked_github_offers_to_link_it() {

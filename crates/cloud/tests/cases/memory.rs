@@ -73,24 +73,23 @@ impl RetainedProvider for MemoryFixture {
     ) -> Result<(), ProviderError> {
         assert_eq!(workspace, "ws-bob");
         self.inner.launches.fetch_add(1, Ordering::SeqCst);
-        let status =
-            tokio::process::Command::new(std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN").unwrap())
-                .args([
-                    "--workspace-id",
-                    workspace,
-                    "--generation",
-                    "2",
-                    "--storage-incarnation-id",
-                    "packaged-storage",
-                    "--data-dir",
-                ])
-                .arg(&self.data)
-                .args(["notify-resume", "--operation-id", &directive.operation_id])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .await
-                .map_err(|_| ProviderError::Unavailable)?;
+        let status = guest_program()
+            .args([
+                "--workspace-id",
+                workspace,
+                "--generation",
+                "2",
+                "--storage-incarnation-id",
+                "packaged-storage",
+                "--data-dir",
+            ])
+            .arg(&self.data)
+            .args(["notify-resume", "--operation-id", &directive.operation_id])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .map_err(|_| ProviderError::Unavailable)?;
         // The computer's supervisor accepts a repeated delivery of a wake the
         // guest already took: by then the guest has closed its wake socket.
         let mut delivered = self.delivered.lock().unwrap();
@@ -121,7 +120,10 @@ async fn memory_tick(api: &GuestApi, provider: &MemoryFixture) {
     assert_eq!(error.code, "cloud_lifecycle_fenced", "{error:?}");
     let job: String = sqlx::query_scalar("SELECT j.state FROM zuse_rust_jobs j JOIN api_cloud_workspaces w ON w.workspace_id=j.resource_id WHERE w.workspace_id='ws-bob' AND j.kind='workspace-lifecycle' AND j.payload->>'operationId'=w.request_config#>>'{rustLifecycleOperation,id}'")
         .fetch_one(&api.pool).await.unwrap();
-    assert_eq!(job, "completed", "only a completed operation fences its step");
+    assert_eq!(
+        job, "completed",
+        "only a completed operation fences its step"
+    );
 }
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL and current packaged guest"]
@@ -165,7 +167,7 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    if tokio::time::timeout(Duration::from_secs(10), async {
         while !transcript
             .recv()
             .await
@@ -175,7 +177,13 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
         {}
     })
     .await
-    .unwrap();
+    .is_err()
+    {
+        panic!(
+            "no reply to the first message: {}",
+            api.message_state(&log).await
+        );
+    }
     drop(transcript);
     // Let the mock's completed turn settle before the idle parking boundary.
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -332,7 +340,12 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
     let mut retained_messages = Vec::new();
     let initial: zuse_doc::TranscriptUpdate = serde_json::from_value(initial).unwrap();
     zuse_doc::apply_transcript_frame(&mut retained_messages, initial.frame).unwrap();
-    client.client.call(zuse_rpc::methods::RELAY_COMMAND, json!({"chatId":"session-bob","entry":{"id":"memory-followup","issuedBy":"cloud-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"memory-followup-message","request":{"prompt":"Continue after retained memory sleep","harness":"mock","model":"fixture","cwd":checkout,"sandbox":"workspace-write","autoApprove":false}}}})).await.unwrap();
+    api.send(
+        "session-bob",
+        "memory-followup-message",
+        "Continue after retained memory sleep",
+    )
+    .await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let current: zuse_doc::TranscriptUpdate =

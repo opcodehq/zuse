@@ -118,6 +118,67 @@ public struct CloudAgentCatalog: Codable, Equatable, Sendable {
   public init(providers: [Agent]) { self.providers = providers }
 }
 
+/// The models one cloud chat can run, as `…/model-catalog` lists them whether or not its computer
+/// is awake: the server holds a message's model to the same list. The rules are
+/// `Offers::picker_catalog` in crates/protocol/src/cloud_launch.rs, and the cases both are held to
+/// crates/protocol/fixtures/messages/chat-models.json.
+public struct CloudChatModels: Decodable, Sendable {
+  struct Payer: Decodable, Sendable { let kind: String }
+  struct Offer: Decodable, Sendable {
+    let agent: String
+    let name: String
+    let payer: Payer
+    let models: [CloudAgentCatalog.Model]
+    let defaultModel: String?
+    var usable: Bool { ["connection", "credits"].contains(payer.kind) && !models.isEmpty }
+  }
+  struct Offers: Decodable, Sendable { let offers: [Offer] }
+  let catalog: CloudAgentCatalog?
+  let offers: Offers?
+
+  public var listed: CloudAgentCatalog {
+    struct Row {
+      let id: String
+      let name: String
+      var defaultModel = ""
+      var models: [CloudAgentCatalog.Model] = []
+    }
+    var rows: [Row] = []
+    for offer in offers?.offers.filter(\.usable) ?? [] {
+      for model in offer.models {
+        // Credit and native subscription models run in Zuse's own harness, whoever pays.
+        let native = Self.runsInZuse(offer.agent, model.id)
+        let id = native ? "zuse" : offer.agent
+        let at = rows.firstIndex { $0.id == id } ?? rows.count
+        if at == rows.count { rows.append(Row(id: id, name: native ? "Zuse" : offer.name)) }
+        if !rows[at].models.contains(where: { $0.id == model.id }) { rows[at].models.append(model) }
+        if rows[at].defaultModel.isEmpty, offer.defaultModel == model.id {
+          rows[at].defaultModel = model.id
+        }
+      }
+    }
+    guard !rows.isEmpty else {
+      return CloudAgentCatalog(providers: catalog?.providers.filter { !$0.models.isEmpty } ?? [])
+    }
+    return CloudAgentCatalog(
+      providers: rows.map { row in
+        // Credits are never a default; a subscription model always is.
+        let first = row.models.first { !$0.id.hasPrefix("managed/") }?.id ?? ""
+        return .init(
+          id: row.id, name: row.name,
+          defaultModel: row.defaultModel.isEmpty ? first : row.defaultModel, models: row.models)
+      })
+  }
+  private static func runsInZuse(_ agent: String, _ model: String) -> Bool {
+    switch agent {
+    case "codex": model.hasPrefix("chatgpt/")
+    case "grok": model.hasPrefix("supergrok/")
+    case "zuse": ["managed/", "chatgpt/", "supergrok/"].contains { model.hasPrefix($0) }
+    default: false
+    }
+  }
+}
+
 extension ModelProvider {
   /// The model picker's catalog for a cloud launch: one provider per agent harness.
   public static func cloud(_ catalog: CloudAgentCatalog) -> [ModelProvider] {

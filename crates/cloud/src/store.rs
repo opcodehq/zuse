@@ -369,14 +369,6 @@ impl Store {
         }
     }
 
-    pub fn with_boundless(
-        mut self,
-        boundless: std::sync::Arc<crate::boundless::BoundlessControl>,
-    ) -> Self {
-        self.boundless = Some(boundless);
-        self
-    }
-
     pub async fn ready(&self) -> Result<(), ApiError> {
         if let Some(plugins) = &self.plugins {
             plugins.ready().await?;
@@ -552,6 +544,7 @@ impl Store {
                 public["lastTeammateMessageAt"] = json!(at);
             }
         }
+        crate::runtime::messages::read::tell_turns(&self.pool, &mut visible).await?;
         Ok(visible)
     }
 

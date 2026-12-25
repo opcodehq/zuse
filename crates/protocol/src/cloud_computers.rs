@@ -2,6 +2,43 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// A computer's start that ended without a computer. Its row stays on
+/// `provisioning`: this alone says that nothing is starting any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefusedStart<'a> {
+    /// The start to ask for again (`CLOUD_ALLOCATION_RETRY`), while this
+    /// person may.
+    pub retry: Option<&'a str>,
+    no_room: bool,
+}
+impl<'a> RefusedStart<'a> {
+    /// The field of a workspace row that says so.
+    pub const FIELD: &'static str = "allocationRecovery";
+    pub fn of(row: &'a serde_json::Value) -> Option<Self> {
+        let start = &row[Self::FIELD];
+        (start["state"] == "rejected").then(|| Self {
+            retry: start["operationId"]
+                .as_str()
+                .filter(|_| start["retryAvailable"] == true),
+            no_room: start["reason"] == "no-computer",
+        })
+    }
+    pub fn title(self) -> &'static str {
+        if self.no_room {
+            "No computer is available right now"
+        } else {
+            "The computer couldn't start"
+        }
+    }
+    pub fn detail(self) -> &'static str {
+        if self.no_room {
+            "Try again in a few minutes. Your messages are kept."
+        } else {
+            "Try again. Your messages are kept."
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderId {

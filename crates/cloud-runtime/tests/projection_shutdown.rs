@@ -563,3 +563,124 @@ async fn editing_an_older_entry_invalidates_prefix_from_edited_index_onward() {
     core.shutdown().await;
     server.abort();
 }
+
+/// What a connected app shows and what the server has saved are written by
+/// two roads from one conversation: the live watch joins a turn's segments,
+/// the saved copy lists them. The app must not take the saved copy of what
+/// it shows for an older one, or it would stop following the server.
+#[tokio::test]
+async fn the_saved_copy_of_a_live_transcript_is_not_older_than_it() {
+    use zuse_doc::{MessagePart, MessageStatus, SegmentWriter, SessionMessageEntry};
+    use zuse_model::cloud::precedes_shown;
+    use zuse_protocol::AgentEvent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = setup(dir.path()).await;
+    let database = EngineProfile::legacy_personal(dir.path(), "owner")
+        .store_root()
+        .join("docs.sqlite3");
+    let key = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+    let publisher = Publisher::open(&database, &key).unwrap();
+    let boot = boot();
+    let handle = core.doc_host.open_local("session").unwrap();
+    let live = handle.watch_messages();
+    // What the publisher would upload now, opened as the app opens it.
+    let save = async || -> Vec<SessionMessageEntry> {
+        publisher
+            .capture(&core, &boot, &[handle.clone()], false)
+            .await
+            .unwrap();
+        let db = rusqlite::Connection::open(&database).unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT uploads FROM zuse_cloud_projection_outbox WHERE session_id='session'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        db.execute("UPDATE zuse_cloud_projection_outbox SET uploads=NULL", [])
+            .unwrap();
+        let uploads: Vec<Upload> = serde_json::from_str(&raw).unwrap();
+        let upload = &uploads[0];
+        let head: Head = TranscriptKey::parse(&key)
+            .unwrap()
+            .open("task", "session", &upload.cursor, None, &upload.ciphertext)
+            .unwrap();
+        let zuse_doc::TranscriptFrame::Reset { reset } = head.transcript.frame else {
+            panic!("complete head required");
+        };
+        reset.to_vec()
+    };
+    let user = |id: &str| -> SessionMessageEntry {
+        serde_json::from_value(json!({
+            "id": id, "role": "user", "deviceId": core.device_id, "createdAt": 1,
+            "parts": [{"kind": "text", "id": "t0", "text": "Look at the build"}]
+        }))
+        .unwrap()
+    };
+    let event = |value: Value| -> AgentEvent { serde_json::from_value(value).unwrap() };
+    let doc = handle.doc_arc();
+    doc.push_message(&user("ask")).unwrap();
+
+    // One segment as the engine writes it, saved after every step.
+    let steps = [
+        json!({"type":"reasoningDelta","text":"The log first."}),
+        json!({"type":"textDelta","text":"Looking"}),
+        json!({"type":"textDelta","text":" at the log."}),
+        json!({"type":"toolCall","id":"run","call":{"kind":"exec","command":"make"}}),
+        json!({"type":"toolResult","id":"run","isError":false,"output":"line\n".repeat(20_000)}),
+        json!({"type":"inputRequested","requestId":"which","questions":[
+            {"id":"q","header":"Target","question":"Which one?","options":["a","b"]}]}),
+        json!({"type":"inputResolved","requestId":"which","answers":[]}),
+        json!({"type":"textDelta","text":"Building a."}),
+    ];
+    let mut folded: Vec<MessagePart> = Vec::new();
+    let mut saved: Vec<Vec<SessionMessageEntry>> = Vec::new();
+    let mut written = {
+        let writer = SegmentWriter::begin(&doc, "turn", &core.device_id, 2).unwrap();
+        writer.into_state()
+    };
+    for step in steps {
+        zuse_doc::fold_event_into_parts(&mut folded, &event(step));
+        let mut writer = SegmentWriter::resume(&doc, written.0, written.1);
+        writer.sync(&folded).unwrap();
+        written = writer.into_state();
+        saved.push(save().await);
+    }
+    doc.set_message_status("turn", MessageStatus::Complete)
+        .unwrap();
+    saved.push(save().await);
+    // The turn's later segments name their parts from the start again.
+    for (id, text) in [("turn-2", "Half way."), ("turn-3", "Done.")] {
+        let segment: SessionMessageEntry = serde_json::from_value(json!({
+            "id": id, "role": "assistant", "deviceId": core.device_id, "createdAt": 3,
+            "status": "complete", "continuationOf": "turn",
+            "parts": [{"kind": "reasoning", "id": "r0", "text": "Next."},
+                      {"kind": "text", "id": "t1", "text": text}]
+        }))
+        .unwrap();
+        doc.push_message(&segment).unwrap();
+        saved.push(save().await);
+    }
+    let shown = || live.borrow().entries.to_vec();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while shown().last().is_none_or(|row| row.parts.len() < 9) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the live transcript has every segment");
+    let screen = shown();
+    assert_eq!(screen.len(), 2, "the segments are one message on screen");
+    let (current, earlier) = saved.split_last().unwrap();
+    assert_eq!(current.len(), 4, "and three in the saved copy");
+    assert!(!precedes_shown(current, &screen), "the same moment");
+    for (step, copy) in earlier.iter().enumerate() {
+        assert!(precedes_shown(copy, &screen), "saved at step {step}");
+        assert!(!precedes_shown(current, copy), "current after step {step}");
+    }
+    // A message later the saved copy is the newer one.
+    doc.push_message(&user("ask-again")).unwrap();
+    assert!(!precedes_shown(&save().await, &screen));
+    core.shutdown().await;
+}

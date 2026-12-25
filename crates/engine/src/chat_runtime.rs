@@ -112,8 +112,30 @@ impl ChatRuntime {
             .quarantine_mailbox_command(chat, command, fingerprint)
     }
 
-    /// Bind a cloud Stop to the one run it targets (`(command, message)`), or
-    /// to whatever is running when `None`.
+    /// End a mailbox message a Stop reached while it was still being prepared.
+    /// `false`, with nothing changed, unless it is certain that it never
+    /// entered the chat's queue.
+    pub fn stop_unsent(
+        &self,
+        chat: &str,
+        command: &str,
+        message: &str,
+        prompt: &str,
+        at: i64,
+    ) -> Result<bool, EngineError> {
+        self.docs
+            .stop_unsent_command(chat, command, message, prompt, at)
+    }
+
+    /// Keep the place the server gave `command` among the computer's commands.
+    /// It decides what a Stop ends, not when either one gets here. Before
+    /// [`Self::bind_interrupt`] and [`Self::admit`].
+    pub fn place(&self, chat: &str, command: &str, place: i64) -> Result<(), EngineError> {
+        self.docs.place_cloud_command(chat, command, place)
+    }
+
+    /// Bind a cloud Stop to the one run it targets (`(command, message)`). One
+    /// that names its own command is for whatever runs; `None` stops nothing.
     pub fn bind_interrupt(
         &self,
         chat: &str,
@@ -193,11 +215,16 @@ impl ChatRuntime {
         self.runs.carried_question_message(chat)
     }
 
+    /// Whether `message`'s turn waits for the answer to a carried question.
+    pub fn carries_question_of(&self, chat: &str, message: &str) -> bool {
+        self.runs.carries_question_of(chat, message)
+    }
+
     /// End the question `message` carried in this chat without an answer: its
     /// card closes and its turn is reported cancelled. `false` if there is none.
     pub fn end_carried_question(&self, chat: &str, message: &str) -> Result<bool, EngineError> {
         self.runs
-            .end_carried_question(chat, |kept| kept.message_id == message)
+            .end_carried_question(chat, |kept| kept.is_of(message))
     }
 
     /// Call before the shutdown of a computer about to be replaced: it carries

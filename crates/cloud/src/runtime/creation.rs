@@ -6,14 +6,13 @@ use crate::{access::Access, store::Workspace};
 use zuse_protocol::cloud::CloudRuntimeMode;
 
 pub use zuse_protocol::cloud::CloudWorkspaceCreateRequest as CreateWorkspace;
-/// Files still uploading may only join a server-admitted first turn, which
-/// the mailbox holds until they are committed. Their metadata must already
-/// be what the later commit records.
+/// Files still uploading join the first turn, which the mailbox holds until
+/// they are committed. Their metadata must already be what the later commit
+/// records.
 fn valid_pending_attachments(body: &CreateWorkspace) -> bool {
     let mut uploads = std::collections::HashSet::new();
-    body.initial_message_delivery.as_deref() == Some(zuse_protocol::cloud_task_commands::MODE)
-        && body.attachments.len() + body.pending_attachments.len()
-            <= zuse_protocol::cloud_assets::MAX_ASSETS
+    body.attachments.len() + body.pending_attachments.len()
+        <= zuse_protocol::cloud_assets::MAX_ASSETS
         && body.pending_attachments.iter().all(|file| {
             let name = zuse_protocol::cloud_assets::committed_name(&file.original_name);
             !file.upload_id.is_empty()
@@ -53,10 +52,7 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
             "invalid_cloud_connection_or_environment",
         ));
     }
-    if body.attachments.len() > zuse_protocol::cloud_assets::MAX_ASSETS
-        || (!body.attachments.is_empty()
-            && body.initial_message_delivery.as_deref() == Some("mailbox-v1"))
-    {
+    if body.attachments.len() > zuse_protocol::cloud_assets::MAX_ASSETS {
         return Err(ApiError::bad_request("invalid_launch_attachments"));
     }
     if !body.pending_attachments.is_empty() && !valid_pending_attachments(body) {
@@ -158,7 +154,7 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     if body
         .initial_message_delivery
         .as_deref()
-        .is_some_and(|s| !matches!(s, "mailbox-v1" | "server-admitted-v2"))
+        .is_some_and(|s| s != zuse_protocol::cloud_task_commands::MODE)
     {
         return Err(ApiError::bad_request("invalid_initial_message_delivery"));
     }
@@ -180,8 +176,8 @@ pub(super) struct SlackLaunch<'a> {
     request: Option<&'a zuse_protocol::slack::MessageSource>,
 }
 
-pub(super) fn starts_alongside_checkout(managed: bool, brokered: bool, enabled: bool) -> bool {
-    managed && brokered && enabled
+pub(super) fn starts_alongside_checkout(brokered: bool, enabled: bool) -> bool {
+    brokered && enabled
 }
 
 pub fn valid_git_ref(value: &str) -> bool {
@@ -315,6 +311,13 @@ impl RuntimeControl {
             }
         }
         validate(&body)?;
+        // The server takes every new computer's messages, and reads what it
+        // admits in one batch.
+        if self.authority.is_none() || !self.task_command_creation_available().await? {
+            return Err(ApiError::conflict(
+                "cloud_task_command_admission_unavailable",
+            ));
+        }
         // Decided once, by the shared rule; everything below reads it.
         let billing = agent_id(&body.agent)
             .and_then(|agent| zuse_protocol::cloud_launch::Billing::of(agent, &body.model));
@@ -322,13 +325,7 @@ impl RuntimeControl {
             !billing.is_credits() && billing.harness() == zuse_protocol::HarnessId::Zuse
         });
         let credits = billing.is_some_and(|billing| billing.is_credits());
-        if body.agent == "zuse"
-            && (!credits
-                || body.agent_connection_id.is_some()
-                || self.authority.is_none()
-                || body.initial_message_delivery.as_deref()
-                    != Some(zuse_protocol::cloud_task_commands::MODE))
-        {
+        if body.agent == "zuse" && (!credits || body.agent_connection_id.is_some()) {
             return Err(ApiError::conflict("managed_inference_launch_unavailable"));
         }
         let launch_choice = launch_choice(&body, credits)?;
@@ -418,7 +415,6 @@ impl RuntimeControl {
         // remains gated by the fresh selected-user Git grant during preparation.
         let deferred_repository_access = self.fast_start_accounts.contains(&access.owner_id)
             && access.membership.is_none()
-            && self.authority.is_some()
             && body.provider_id == "boxd"
             && body.agent == "codex"
             && body.agent_connection_id.is_some()
@@ -457,20 +453,9 @@ impl RuntimeControl {
         } else {
             None
         };
-        if access.membership.is_some() && self.authority.is_none() {
-            return Err(ApiError::conflict("workspace_runtime_update_required"));
-        }
         self.scope_admission(access).await?;
-        if self.authority.is_none() {
-            if body.provider_id != "boxd" {
-                return Err(ApiError::bad_request("cloud_provider_unavailable"));
-            }
-            if body.size_id.as_deref().is_some_and(|s| s != "default") {
-                return Err(ApiError::bad_request("cloud_size_unavailable"));
-            }
-        }
         let owner = &access.owner_id;
-        if self.authority.is_some() && body.agent_connection_id.is_none() && !credits {
+        if body.agent_connection_id.is_none() && !credits {
             return Err(ApiError::conflict("agent_connection_required"));
         }
         let body_digest = self.master.digest_api(
@@ -498,7 +483,13 @@ impl RuntimeControl {
             .map(serde_json::to_value)
             .transpose()
             .map_err(|_| ApiError::bad_request("zapper_thread_invalid"))?;
-        let batched = self.authority.is_some() && self.admission_batch_available().await?;
+        let plan_models = match self.inference.get() {
+            Some(inference) => inference.covered(owner).await,
+            None => Default::default(),
+        };
+        // From here to the commit nothing may ask the pool for a connection or
+        // wait on the network: the account's lock and an Intern's row are
+        // held, and a full pool would wait for this very transaction.
         let mut tx = self
             .pool
             .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
@@ -523,39 +514,13 @@ impl RuntimeControl {
             self.automation_launch_fence(&mut tx, owner, &body.idempotency_key)
                 .await?;
         }
-        let facts = if batched {
-            Some(
-                self.read_admission_batch_tx(&mut tx, access, &body, now)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        let prior = if let Some(facts) = &facts {
-            if facts.get("deleted") == true {
-                return Err(ApiError::conflict("cloud_workspace_deleted"));
-            }
-            facts.optional("prior")
-        } else {
-            // Serializes idempotency and branch admission with other Rust creates for this account.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(format!("cloud-create:{owner}"))
-                .execute(&mut *tx)
-                .await?;
-            let tombstones: bool = crate::db::schema::present_in(
-                &mut *tx,
-                "SELECT to_regclass('zuse_rust_deletions') IS NOT NULL",
-            )
+        let facts = self
+            .read_admission_batch_tx(&mut tx, access, &body, now)
             .await?;
-            if tombstones {
-                let deleted:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_deletions WHERE account_id=$1 AND idempotency_digest=$2 AND (expires_at IS NULL OR expires_at>$3))").bind(owner).bind(self.delete_idempotency(owner,&body.idempotency_key)).bind(now).fetch_one(&mut *tx).await?;
-                if deleted {
-                    return Err(ApiError::conflict("cloud_workspace_deleted"));
-                }
-            }
-            let prior:Option<Value>=sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND idempotency_key=$2").bind(owner).bind(&body.idempotency_key).fetch_optional(&mut *tx).await?;
-            prior
-        };
+        if facts.get("deleted") == true {
+            return Err(ApiError::conflict("cloud_workspace_deleted"));
+        }
+        let prior = facts.optional("prior");
         if let Some(row) = prior {
             // Threads created before 2026-12-24 recorded the derived body;
             // remove `body_digest` here once no retry of one can still come.
@@ -575,19 +540,6 @@ impl RuntimeControl {
                 .await?;
         }
         let repository_authorization = repository_authorization.transpose()?;
-        // Rollback may disable new version-two creation without stranding
-        // existing tasks or their idempotent creation receipts.
-        if body.initial_message_delivery.as_deref()
-            == Some(zuse_protocol::cloud_task_commands::MODE)
-            && !self.command_admission_creation
-        {
-            return Err(ApiError::conflict(
-                "cloud_task_command_admission_unavailable",
-            ));
-        }
-        if facts.is_none() {
-            crate::images::deletion::snapshot_read_guard(&mut tx, owner, None).await?;
-        }
         let candidate_pin = self
             .staging_candidate
             .as_ref()
@@ -618,12 +570,7 @@ impl RuntimeControl {
             crate::project_caches::pilot::capacity_tx(&mut tx, None).await?;
         }
         let staging_allowance = candidate_pin.is_some_and(|p| p.allow_staging_compute);
-        let entitled = if let Some(facts) = &facts {
-            facts.get("entitled") == true
-        } else {
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_entitlements WHERE account_id=$1 AND kind='cloud-workspace' AND (status IN ('active','grace') OR (status='ended' AND paid_through>$2)) AND (paid_through IS NULL OR paid_through>$2))").bind(owner).bind(now).fetch_one(&mut *tx).await?
-        };
-        if !entitled && !staging_allowance {
+        if facts.get("entitled") != true && !staging_allowance {
             return Err(ApiError::forbidden("cloud_entitlement_required"));
         }
         let mut connection_owner = None;
@@ -634,13 +581,11 @@ impl RuntimeControl {
             } else {
                 body.agent.as_str()
             };
-            let selected = if let Some(facts) = &facts {
-                facts.get("connectionOwner").as_str().map(str::to_owned)
-            } else {
-                sqlx::query_scalar("SELECT owner_id FROM cloud_agent_connections WHERE owner_id IN ($1,$2) AND connection_id=$3 AND agent=$4 AND state='connected'").bind(owner).bind(&access.actor.account_id).bind(connection).bind(agent).fetch_optional(&mut *tx).await?
-            };
-            let selected =
-                selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
+            let selected = facts
+                .get("connectionOwner")
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
             // The starter's own connection in this workspace, or a shared one.
             let member =
                 crate::connections::connection_member(&mut *tx, &selected, connection).await?;
@@ -664,29 +609,22 @@ impl RuntimeControl {
                 .await?;
             }
             // What the agent advertised on this account's computers, so a
-            // chat launched on one of those models seals its real name. Read
-            // outside the transaction: a failed read only means the curated
-            // list applies, and must not abort the creation.
+            // chat launched on one of those models seals its real name. No
+            // list means the curated one applies.
             if agent == "antigravity" {
                 advertised =
-                    crate::connections::advertised::read(&self.pool, &selected, connection, agent)
-                        .await
-                        .ok()
-                        .flatten();
+                    crate::connections::advertised::read(&mut *tx, &selected, connection, agent)
+                        .await?;
             }
             connection_owner = Some(selected);
         }
         if !staging_allowance {
             crate::billing::require_hosted_creation_capacity(&mut tx, owner, now).await?;
-            if let Some(facts) = &facts {
-                crate::billing::require_hosted_capability(&mut tx, owner, now).await?;
-                crate::billing::validate_capacity_snapshot(
-                    facts.optional("billingPeriod"),
-                    facts.get("billingTotals"),
-                )?;
-            } else {
-                crate::billing::require_capacity(&mut tx, owner, now).await?;
-            }
+            crate::billing::require_hosted_capability(&mut tx, owner, now).await?;
+            crate::billing::validate_capacity_snapshot(
+                facts.optional("billingPeriod"),
+                facts.get("billingTotals"),
+            )?;
             // A workspace member at their own monthly limit cannot start computers.
             crate::billing::require_member_capacity(
                 &mut tx,
@@ -695,25 +633,18 @@ impl RuntimeControl {
                 now,
             )
             .await?;
-            let plan = if let Some(facts) = &facts {
-                facts
-                    .optional("billingPeriod")
-                    .as_ref()
-                    .and_then(crate::billing::plans::period_plan)
-            } else {
-                crate::billing::plans::current_plan(&mut *tx, owner, now).await?
-            };
+            let plan = facts
+                .optional("billingPeriod")
+                .as_ref()
+                .and_then(crate::billing::plans::period_plan);
             crate::billing::plans::size_allowed(
                 plan,
                 body.size_id.as_deref().unwrap_or("default"),
             )?;
         }
-        let project = if let Some(facts) = &facts {
-            facts.optional("project")
-        } else {
-            sqlx::query_scalar("SELECT to_jsonb(p) FROM api_cloud_projects p WHERE project_id=$1 AND account_id=$2 AND included=true FOR SHARE").bind(&body.project_id).bind(owner).fetch_optional(&mut *tx).await?
-        };
-        let project = project.ok_or_else(|| ApiError::not_found("cloud_project_not_found"))?;
+        let project = facts
+            .optional("project")
+            .ok_or_else(|| ApiError::not_found("cloud_project_not_found"))?;
         if let (Some(github), Some(authorization)) = (&github_authority, &repository_authorization)
         {
             github
@@ -729,67 +660,39 @@ impl RuntimeControl {
             .get()
             .and_then(|authority| authority.github.as_ref())
             .is_some_and(|g| g.enabled(owner));
-        let build: Option<Value> = if self.authority.is_some() {
-            None
+        // Every computer boots a managed release, until project caches carry
+        // that release identity and their own compatible preparation
+        // attestation.
+        if project["visibility"] != "public" && !github_enabled {
+            return Err(ApiError::conflict("github_runtime_credentials_required"));
+        }
+        let records = facts
+            .get("bases")
+            .as_array()
+            .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?;
+        let build = if let Some(pin) = candidate_pin {
+            let row = records
+                .first()
+                .ok_or_else(|| ApiError::conflict("staging_managed_base_candidate_unavailable"))?;
+            pin.source_from_locked_record(
+                row,
+                owner,
+                &body.provider_id,
+                &body.agent,
+                &body.model,
+                body.size_id.as_deref().unwrap_or("default"),
+                owner.starts_with("organization:"),
+                now,
+            )?
         } else {
-            sqlx::query_scalar("SELECT to_jsonb(b) FROM api_cloud_project_builds b WHERE account_id=$1 AND provider=$2 AND state='ready' AND (settings->>'rustRuntimeCheckoutProjectId'=$3 OR settings->'rustRuntimeRepositoryLayouts' ? $3) AND NOT EXISTS(SELECT 1 FROM api_cloud_snapshots s WHERE (s.provider=b.provider OR (b.provider='boxd' AND s.provider='box')) AND s.snapshot_id=b.snapshot_id AND s.state IN ('deleting','deleted')) ORDER BY updated_at DESC,build_id DESC LIMIT 1 FOR SHARE")
-            .bind(owner).bind(&body.provider_id).bind(&body.project_id).fetch_optional(&mut *tx).await?
-        };
-        // Legacy account images have no certified selected-connection/harness contract.
-        // The authority path uses a managed release until project caches carry that
-        // release identity and their own compatible preparation attestation.
-        let build = match build.filter(|_| project["state"] == "ready" && self.authority.is_none())
-        {
-            Some(build) => build,
-            None if self.authority.is_some() && (body.agent_connection_id.is_some() || credits) => {
-                if project["visibility"] != "public" && !github_enabled {
-                    return Err(ApiError::conflict("github_runtime_credentials_required"));
-                }
-                if let Some(facts) = &facts {
-                    let records = facts
-                        .get("bases")
-                        .as_array()
-                        .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?;
-                    if let Some(pin) = candidate_pin {
-                        let row = records.first().ok_or_else(|| {
-                            ApiError::conflict("staging_managed_base_candidate_unavailable")
-                        })?;
-                        pin.source_from_locked_record(
-                            row,
-                            owner,
-                            &body.provider_id,
-                            &body.agent,
-                            &body.model,
-                            body.size_id.as_deref().unwrap_or("default"),
-                            owner.starts_with("organization:"),
-                            now,
-                        )?
-                    } else {
-                        crate::managed_bases::source_from_locked_records(
-                            records,
-                            &body.provider_id,
-                            &body.agent,
-                            &body.model,
-                            body.size_id.as_deref().unwrap_or("default"),
-                            owner.starts_with("organization:"),
-                        )?
-                    }
-                } else {
-                    crate::managed_bases::candidate::source_for(
-                        &mut tx,
-                        self.staging_candidate.as_deref(),
-                        owner,
-                        &body.provider_id,
-                        &body.agent,
-                        &body.model,
-                        body.size_id.as_deref().unwrap_or("default"),
-                        owner.starts_with("organization:"),
-                        now,
-                    )
-                    .await?
-                }
-            }
-            None => return Err(ApiError::conflict("cloud_project_not_ready")),
+            crate::managed_bases::source_from_locked_records(
+                records,
+                &body.provider_id,
+                &body.agent,
+                &body.model,
+                body.size_id.as_deref().unwrap_or("default"),
+                owner.starts_with("organization:"),
+            )?
         };
         // The account's user image (built from its setup script) replaces the
         // managed base snapshot when one is ready on a still-verified base. A
@@ -797,9 +700,8 @@ impl RuntimeControl {
         // the pinned base, so the pin still decides the base.
         let pinned =
             candidate_pin.is_some() || !build["settings"]["managedCandidateSha256"].is_null();
-        let (build, user_image) = if self.authority.is_some()
-            && build["settings"]["managedReleaseId"].is_string()
-            && self.user_image_control.available().await?
+        let (build, user_image) = if build["settings"]["managedReleaseId"].is_string()
+            && self.user_image_control.available_tx(&mut tx).await?
         {
             let size = body.size_id.as_deref().unwrap_or("default");
             let organization = owner.starts_with("organization:");
@@ -829,15 +731,9 @@ impl RuntimeControl {
         } else {
             (build, None)
         };
-        let managed = build["settings"]["managedReleaseId"].is_string();
-        let server_admitted = body.initial_message_delivery.as_deref()
-            == Some(zuse_protocol::cloud_task_commands::MODE);
-        if server_admitted
-            && (!managed
-                || facts.is_none()
-                || build["settings"]["rustCommandAdmissionVersion"]
-                    != zuse_protocol::cloud_task_commands::VERSION
-                || !self.task_command_creation_available().await?)
+        if !build["settings"]["managedReleaseId"].is_string()
+            || build["settings"]["rustCommandAdmissionVersion"]
+                != zuse_protocol::cloud_task_commands::VERSION
         {
             return Err(ApiError::conflict(
                 "cloud_task_command_admission_unavailable",
@@ -846,9 +742,13 @@ impl RuntimeControl {
         let LaunchCredits {
             catalog: inference_catalog,
             unread: credits_unread,
-        } = if server_admitted && build["settings"]["rustManagedInferenceVersion"] == 1 {
+        } = if build["settings"]["rustManagedInferenceVersion"] == 1 {
             match self.inference.get() {
-                Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
+                Some(inference) => {
+                    inference
+                        .launch_catalog(&mut tx, owner, &plan_models)
+                        .await?
+                }
                 None => Default::default(),
             }
         } else {
@@ -871,11 +771,7 @@ impl RuntimeControl {
             return Err(ApiError::conflict("workspace_runtime_update_required"));
         }
         let github_user_id = if github_enabled {
-            if let Some(facts) = &facts {
-                facts.get("githubUserId").as_i64().filter(|id| *id > 0)
-            } else {
-                sqlx::query_scalar::<_,Option<i64>>("SELECT github_user_id FROM zuse_rust_github_users WHERE actor_id=$1 AND state='connected' AND NOT refresh_uncertain").bind(&access.actor.account_id).fetch_optional(&mut *tx).await?.flatten().filter(|id|*id>0)
-            }
+            facts.get("githubUserId").as_i64().filter(|id| *id > 0)
         } else {
             None
         };
@@ -888,40 +784,23 @@ impl RuntimeControl {
             return Err(ApiError::conflict("github_runtime_credentials_required"));
         }
 
-        let environment = if self.authority.is_some() || body.environment_revision.is_some() {
-            let record: Option<(i64, Value)> = if let Some(facts) = &facts {
-                let row = facts
-                    .optional("environment")
-                    .map(|v| {
-                        v["revision"]
-                            .as_i64()
-                            .map(|revision| (revision, v["recipe"].clone()))
-                            .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))
-                    })
-                    .transpose()?;
-                if body
-                    .environment_revision
-                    .is_some_and(|revision| revision > 0)
-                    && row.is_none()
-                {
-                    return Err(ApiError::conflict("environment_revision_not_found"));
-                }
-                row
-            } else if let Some(revision) = body.environment_revision {
-                if revision == 0 {
-                    None
-                } else {
-                    let row = sqlx::query_as("SELECT revision,recipe FROM cloud_environment_versions WHERE owner_id=$1 AND project_id=$2 AND revision=$3")
-                        .bind(owner).bind(&body.project_id).bind(revision).fetch_optional(&mut *tx).await?;
-                    if row.is_none() {
-                        return Err(ApiError::conflict("environment_revision_not_found"));
-                    }
-                    row
-                }
-            } else {
-                sqlx::query_as("SELECT revision,recipe FROM cloud_environment_versions WHERE owner_id=$1 AND project_id=$2 ORDER BY revision DESC LIMIT 1")
-                    .bind(owner).bind(&body.project_id).fetch_optional(&mut *tx).await?
-            };
+        let environment = {
+            let record = facts
+                .optional("environment")
+                .map(|v| {
+                    v["revision"]
+                        .as_i64()
+                        .map(|revision| (revision, v["recipe"].clone()))
+                        .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))
+                })
+                .transpose()?;
+            if body
+                .environment_revision
+                .is_some_and(|revision| revision > 0)
+                && record.is_none()
+            {
+                return Err(ApiError::conflict("environment_revision_not_found"));
+            }
             if build["settings"]["rustEnvironmentRecipeVersion"] != 1 {
                 return Err(ApiError::conflict("environment_runtime_update_required"));
             }
@@ -934,9 +813,7 @@ impl RuntimeControl {
                 serde_json::from_value(recipe.clone())
                     .map_err(|_| ApiError::conflict("environment_recipe_invalid"))?;
             parsed.validate().map_err(ApiError::bad_request)?;
-            Some((revision, recipe))
-        } else {
-            None
+            (revision, recipe)
         };
         let mut workload_bindings = std::collections::BTreeSet::new();
         for id in body.secret_bindings.as_deref().unwrap_or_default() {
@@ -947,9 +824,8 @@ impl RuntimeControl {
             .into_iter()
             .flatten()
             .chain(
-                environment
-                    .as_ref()
-                    .and_then(|(_, recipe)| recipe["secretBindings"].as_array())
+                environment.1["secretBindings"]
+                    .as_array()
                     .into_iter()
                     .flatten(),
             )
@@ -963,36 +839,25 @@ impl RuntimeControl {
         }
         let mut workload_bindings = workload_bindings.into_iter().collect::<Vec<_>>();
         if !workload_bindings.is_empty() {
-            if !managed || build["settings"]["rustWorkloadSecretsVersion"] != 1 {
+            if build["settings"]["rustWorkloadSecretsVersion"] != 1 {
                 return Err(ApiError::conflict(
                     "workload_secret_runtime_update_required",
                 ));
             }
-            if let Some(facts) = &facts {
-                self.validate_workload_binding_rows(
-                    owner,
-                    &body.project_id,
-                    &workload_bindings,
-                    facts
-                        .get("secretRows")
-                        .as_array()
-                        .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?,
-                )?;
-            } else {
-                self.validate_workload_bindings_tx(
-                    &mut tx,
-                    owner,
-                    &body.project_id,
-                    &workload_bindings,
-                )
-                .await?;
-            }
+            self.validate_workload_binding_rows(
+                owner,
+                &body.project_id,
+                &workload_bindings,
+                facts
+                    .get("secretRows")
+                    .as_array()
+                    .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?,
+            )?;
         }
         // The creator's personal secrets reach only this creator's chats. Shared
         // bindings stay; the grant prefers the creator's value for a name both
         // have. Runtimes without workload secrets simply don't get them.
         if let Some(member) = &access.membership
-            && managed
             && build["settings"]["rustWorkloadSecretsVersion"] == 1
         {
             workload_bindings.extend(
@@ -1036,14 +901,11 @@ impl RuntimeControl {
                 return Err(ApiError::conflict("cloud_project_runtime_update_required"));
             }
         }
-        // Accept only attested Rust layouts, including legacy single-project images.
+        // Accept only attested Rust layouts.
         if build["settings"]["runtimeRpcProtocol"] != zuse_protocol::cloud_gateway::RUST_RPC
             || build["settings"]["rustRuntimeStorageFormat"]
                 != zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT
             || build["settings"]["rustSessionCommandVersion"] != 1
-            || (!managed
-                && layout.is_none()
-                && build["settings"]["rustRuntimeCheckoutProjectId"] != body.project_id)
             || super::resolver::connection_id(&build["settings"]).is_some()
         {
             return Err(ApiError::conflict("cloud_project_runtime_update_required"));
@@ -1077,8 +939,7 @@ impl RuntimeControl {
         // A cache is optional and usable only after its separate runtime/provider
         // certification. Candidate or mutable-ref requests retain managed-base boot.
         // A setup chat edits the account's image, so it boots that image.
-        let project_cache = if managed
-            && !setup
+        let project_cache = if !setup
             && workload_bindings.is_empty()
             && project["visibility"] == "public"
             && build["settings"]["managedCandidateSha256"].is_null()
@@ -1089,8 +950,7 @@ impl RuntimeControl {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             && self.project_cache_control.available_tx(&mut tx).await?
         {
-            if let (Some((_, recipe)), Some(release), Some(repository)) = (
-                environment.as_ref(),
+            if let (Some(release), Some(repository)) = (
                 build["settings"]["managedReleaseId"].as_str(),
                 project["repository_identity"].as_str(),
             ) {
@@ -1103,7 +963,7 @@ impl RuntimeControl {
                     release,
                     snapshot,
                     &body.base_ref,
-                    recipe,
+                    &environment.1,
                 )
                 .await?
             } else {
@@ -1119,68 +979,45 @@ impl RuntimeControl {
             .map(|hit| hit.artifact_id.as_str())
             .or(user_image.as_ref().map(|hit| hit.artifact_id.as_str()))
             .unwrap_or(snapshot);
-        let staging: bool = if facts.is_some() {
-            true
-        } else {
-            crate::db::schema::present_in(
-                &mut *tx,
-                "SELECT to_regclass('zuse_rust_launch_staging') IS NOT NULL",
-            )
-            .await?
-        };
-        let staged: Option<(String, i64)> = if let Some(facts) = &facts {
-            facts
-                .optional("staging")
-                .map(|v| {
-                    Ok::<_, ApiError>((
-                        v["workspace_id"]
-                            .as_str()
-                            .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?
-                            .to_owned(),
-                        v["expires_at"]
-                            .as_i64()
-                            .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?,
-                    ))
-                })
-                .transpose()?
-        } else if staging {
-            sqlx::query_as("SELECT workspace_id,expires_at FROM zuse_rust_launch_staging WHERE account_id=$1 AND idempotency_digest=$2 FOR UPDATE").bind(owner).bind(self.launch_idempotency(access,&body.idempotency_key)).fetch_optional(&mut *tx).await?
-        } else {
-            None
-        };
+        let staged = facts
+            .optional("staging")
+            .map(|v| {
+                Ok::<_, ApiError>((
+                    v["workspace_id"]
+                        .as_str()
+                        .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?
+                        .to_owned(),
+                    v["expires_at"]
+                        .as_i64()
+                        .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?,
+                ))
+            })
+            .transpose()?;
         if staged.as_ref().is_some_and(|(_, expiry)| *expiry <= now) {
             return Err(ApiError::conflict("cloud_launch_upload_expired"));
         }
         let id = staged.map(|(id, _)| id).unwrap_or_else(|| {
             facts
-                .as_ref()
-                .and_then(|f| f.get("workspaceId").as_str())
+                .get("workspaceId")
+                .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("workspace_{}", uuid::Uuid::new_v4().simple()))
         });
         if !body.attachments.is_empty() {
-            if !staging {
-                return Err(ApiError::unavailable("cloud_launch_asset_schema_not_ready"));
-            }
             if build["settings"]["rustLaunchAssetsVersion"] != 1 {
                 return Err(ApiError::conflict(
                     "cloud_launch_attachments_runtime_update_required",
                 ));
             }
-            if let Some(facts) = &facts {
-                self.verify_launch_asset_rows(
-                    owner,
-                    &id,
-                    &body.attachments,
-                    facts
-                        .get("assetRows")
-                        .as_array()
-                        .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?,
-                )?;
-            } else {
-                self.verify_launch_assets(&mut tx, owner, &id, &body.attachments)
-                    .await?;
-            }
+            self.verify_launch_asset_rows(
+                owner,
+                &id,
+                &body.attachments,
+                facts
+                    .get("assetRows")
+                    .as_array()
+                    .ok_or_else(|| ApiError::unavailable("cloud_admission_read_invalid"))?,
+            )?;
         }
         // Files still uploading join the first turn under the ids their
         // commit will have; the mailbox holds the turn until they are ready.
@@ -1198,11 +1035,7 @@ impl RuntimeControl {
             })
             .collect::<Result<Vec<_>, ApiError>>()?;
         if !pending.is_empty() {
-            if !server_admitted
-                || facts.is_none()
-                || !staging
-                || !self.launch_attachment_hold_ready(&mut tx).await?
-            {
+            if !self.launch_attachment_hold_ready(&mut tx).await? {
                 return Err(ApiError::unavailable(
                     "cloud_launch_attachment_hold_unavailable",
                 ));
@@ -1234,22 +1067,14 @@ impl RuntimeControl {
             .branch
             .clone()
             .unwrap_or_else(|| format!("cloud-{}", &id[10..22]));
-        let in_use = if let Some(facts) = &facts {
-            facts.get("branchInUse") == true
-        } else {
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE project_id=$1 AND branch=$2 AND state<>'deleted')").bind(&body.project_id).bind(&branch).fetch_one(&mut *tx).await?
-        };
-        if in_use {
+        if facts.get("branchInUse") == true {
             return Err(ApiError::conflict("cloud_branch_in_use"));
         }
         let command = super::launch_command_id(&id);
         let turn = super::launch_turn_id(&id);
         // A Slack chat is named for the request as its sender wrote it, not
         // the attributed prompt around it.
-        let slack_request = slack.and_then(|slack| slack.request).filter(|_| {
-            body.initial_message_delivery.as_deref()
-                == Some(zuse_protocol::cloud_task_commands::MODE)
-        });
+        let slack_request = slack.and_then(|slack| slack.request);
         let title = match slack_request {
             Some(zuse_protocol::slack::MessageSource::Slack { text, .. }) => {
                 launch_title(Some(text), &branch)
@@ -1266,12 +1091,6 @@ impl RuntimeControl {
         if !launch_assets.is_empty() {
             intent["attachments"] = json!(launch_assets);
         }
-        let mailbox =
-            server_admitted || body.initial_message_delivery.as_deref() == Some("mailbox-v1");
-        let admitted_message = body.first_message.clone();
-        if !mailbox && let Some(message) = body.first_message {
-            intent["firstMessage"] = json!(message);
-        }
         let ciphertext = self
             .master
             .seal(
@@ -1283,7 +1102,7 @@ impl RuntimeControl {
             .master
             .create_transcript_key(owner, &id)
             .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
-        let mut config = json!({"rustActorId":access.actor.account_id,"runtimeGeneration":1,"gatewayEpoch":1,"rustCreateRequestDigest":digest,"rustNativeTranscriptEnabled":self.transcript_objects.is_some(),"rustCommandMailboxEnabled":mailbox,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"title":title,"agent":body.agent,"initialTurnId":turn,"providerAuthMode":if brokered{"broker-v1"}else{"legacy-image"},"runtimeMode":intent["runtimeMode"],"permissions":intent["permissions"],"repositoryCache":"account-image","rustRepositoryCheckout":{"branch":branch,"baseRef":body.base_ref},"startupTimings":{"requestedAt":now}});
+        let mut config = json!({"rustActorId":access.actor.account_id,"runtimeGeneration":1,"gatewayEpoch":1,"rustCreateRequestDigest":digest,"rustNativeTranscriptEnabled":self.transcript_objects.is_some(),"rustCommandMailboxEnabled":true,"commandDeliveryMode":zuse_protocol::cloud_task_commands::MODE,"rustCommandAdmissionVersion":zuse_protocol::cloud_task_commands::VERSION,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"title":title,"agent":body.agent,"initialTurnId":turn,"providerAuthMode":if brokered{"broker-v1"}else{"legacy-image"},"runtimeMode":intent["runtimeMode"],"permissions":intent["permissions"],"repositoryCache":"account-image","rustRepositoryCheckout":{"branch":branch,"baseRef":body.base_ref},"startupTimings":{"requestedAt":now}});
         if let Some(author) = automation_author {
             let name: String = author
                 .chars()
@@ -1313,13 +1132,10 @@ impl RuntimeControl {
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
-        if starts_alongside_checkout(managed, brokered, self.fast_start_accounts.contains(owner)) {
+        if starts_alongside_checkout(brokered, self.fast_start_accounts.contains(owner)) {
             config["rustFastStartVersion"] = json!(1);
         }
-        if managed
-            && crate::providers::manifest::by_name(&body.provider_id)
-                .is_some_and(|m| m.guest_start())
-        {
+        if crate::providers::manifest::by_name(&body.provider_id).is_some_and(|m| m.guest_start()) {
             // The first start waits inside the computer (allocation::guest_start).
             config[crate::runtime::allocation::guest_start::VERSION_KEY] = json!(1);
         }
@@ -1327,11 +1143,6 @@ impl RuntimeControl {
             if authority.pilot.project_id == body.project_id && body.provider_id == "boxd" {
                 config["stagingProjectCachePilotSha256"] = json!(authority.pilot.fingerprint()?);
             }
-        }
-        if server_admitted {
-            config["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
-            config["rustCommandAdmissionVersion"] =
-                json!(zuse_protocol::cloud_task_commands::VERSION);
         }
         if deferred_repository_access {
             config["rustRepositoryAuthorizationMode"] = json!("preparation-v1");
@@ -1362,44 +1173,42 @@ impl RuntimeControl {
                 };
             config["sharingPolicy"] = json!({"audience":audience,"permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
         }
-        if managed {
-            if build["settings"]["rustGithubCliVersion"] == 1 {
-                config["rustGithubCliVersion"] = json!(1);
-            }
-            if build["settings"]["rustRecreationVersion"] == 1 {
-                config["rustRecreationVersion"] = json!(1);
-            }
-            if build["settings"]["rustRuntimeRepairVersion"] == 1 {
-                config["rustRuntimeRepairVersion"] = json!(1);
-            }
-            if build["settings"]["rustRuntimeSupervisorVersion"] == 1 {
-                config["rustRuntimeSupervisorVersion"] = json!(1);
-            }
-            if build["settings"]["rustToolOutputVersion"] == 1 {
-                config["rustToolOutputVersion"] = json!(1);
-            }
-            if build["settings"]["rustMemorySleepVersion"] == 1 {
-                config["rustMemorySleepVersion"] = json!(1);
-            }
-            config["rustProviderControllerVersion"] = json!(1);
-            config["computerSizeId"] = json!(body.size_id.as_deref().unwrap_or("default"));
-            config["rustPreparationVersion"] = json!(1);
-            config["managedReleaseId"] = build["settings"]["managedReleaseId"].clone();
-            for key in [
-                "providerArtifactBinding",
-                "initialRuntimeBootstrap",
-                "managedCandidateSha256",
-                "managedCandidateArtifactId",
-                "managedBaseReadiness",
-            ] {
-                if !build["settings"][key].is_null() {
-                    config[key] = build["settings"][key].clone();
-                }
-            }
-            config["repositoryCache"] = json!("none");
-            config["rustRepositoryCheckout"]["repositoryUrl"] = project["repository_url"].clone();
-            config["rustRepositoryCheckout"]["fetchRemote"] = json!(true);
+        if build["settings"]["rustGithubCliVersion"] == 1 {
+            config["rustGithubCliVersion"] = json!(1);
         }
+        if build["settings"]["rustRecreationVersion"] == 1 {
+            config["rustRecreationVersion"] = json!(1);
+        }
+        if build["settings"]["rustRuntimeRepairVersion"] == 1 {
+            config["rustRuntimeRepairVersion"] = json!(1);
+        }
+        if build["settings"]["rustRuntimeSupervisorVersion"] == 1 {
+            config["rustRuntimeSupervisorVersion"] = json!(1);
+        }
+        if build["settings"]["rustToolOutputVersion"] == 1 {
+            config["rustToolOutputVersion"] = json!(1);
+        }
+        if build["settings"]["rustMemorySleepVersion"] == 1 {
+            config["rustMemorySleepVersion"] = json!(1);
+        }
+        config["rustProviderControllerVersion"] = json!(1);
+        config["computerSizeId"] = json!(body.size_id.as_deref().unwrap_or("default"));
+        config["rustPreparationVersion"] = json!(1);
+        config["managedReleaseId"] = build["settings"]["managedReleaseId"].clone();
+        for key in [
+            "providerArtifactBinding",
+            "initialRuntimeBootstrap",
+            "managedCandidateSha256",
+            "managedCandidateArtifactId",
+            "managedBaseReadiness",
+        ] {
+            if !build["settings"][key].is_null() {
+                config[key] = build["settings"][key].clone();
+            }
+        }
+        config["repositoryCache"] = json!("none");
+        config["rustRepositoryCheckout"]["repositoryUrl"] = project["repository_url"].clone();
+        config["rustRepositoryCheckout"]["fetchRemote"] = json!(true);
         if let Some(hit) = &project_cache {
             config["rustProjectCache"] = hit.config();
             config["rustProjectCache"]["baseArtifactBinding"] =
@@ -1449,10 +1258,8 @@ impl RuntimeControl {
             config["rustWorkloadSecretsVersion"] = json!(1);
             config["workloadSecretBindings"] = json!(workload_bindings);
         }
-        if let Some((revision, recipe)) = environment {
-            config["environmentRevision"] = json!(revision);
-            config["environmentRecipe"] = recipe;
-        }
+        config["environmentRevision"] = json!(environment.0);
+        config["environmentRecipe"] = environment.1;
         if codex_brokered {
             config["codexAuthMode"] = json!("broker-v1");
         }
@@ -1460,7 +1267,6 @@ impl RuntimeControl {
         // the checkout starts from that copy and fetches only what changed,
         // through the same authenticated fetch a clone uses.
         if let Some(hit) = &user_image
-            && managed
             && layout.is_none()
             && config["rustRepositoryCheckout"]["fetchRemote"] == true
             && let Some(baked) = project["repository_identity"]
@@ -1481,173 +1287,115 @@ impl RuntimeControl {
                 config["rustRepositoryCheckout"]["fetchRemote"] = json!(true);
             }
         }
-        if let Some(facts) = &facts {
-            if facts
-                .get("unavailableSnapshots")
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|id| id == snapshot))
-            {
-                return Err(ApiError::conflict("cloud_snapshot_unavailable"));
-            }
-            let mut admission = intent.clone();
-            admission["firstMessage"] = json!(admitted_message);
-            let mut plan = self.fresh_admission_plan(
-                super::admission_batch::FreshAdmissionWrite {
-                    workspace_id: id.clone(),
-                    owner_id: owner.clone(),
-                    project_id: body.project_id.clone(),
-                    build_id: build["build_id"].as_str().map(str::to_owned),
-                    managed_release_id: config["managedReleaseId"].as_str().map(str::to_owned),
-                    provider: body.provider_id.clone(),
-                    chat_id: chat,
-                    session_id: session,
-                    branch,
-                    base_ref: body.base_ref.clone(),
-                    wrapped_transcript_key: wrapped,
-                    idempotency_key: body.idempotency_key.clone(),
-                    request_config: config,
-                    command_id: command,
-                    turn_id: turn,
-                    launch_ciphertext: ciphertext,
-                    initial_task_command: None,
-                    admission_ciphertext: String::new(),
-                    launch_expires_at: now + 86_400_000,
-                    operation_id: String::new(),
-                    snapshot_id: selected_snapshot.to_owned(),
-                    machine_name: String::new(),
-                    storage_incarnation_id: String::new(),
-                    sealed_boot_token: String::new(),
-                    boot_token_hash: String::new(),
-                    boot_expires_at: 0,
-                    job_id: String::new(),
-                    now,
-                },
-                &admission,
-            )?;
-            if server_admitted {
-                let release_id = plan.request_config["managedReleaseId"]
-                    .as_str()
-                    .ok_or_else(|| ApiError::conflict("cloud_task_managed_policy_required"))?;
-                let record = facts
-                    .get("bases")
-                    .as_array()
-                    .and_then(|rows| rows.iter().find(|row| row["release_id"] == release_id))
-                    .ok_or_else(|| ApiError::conflict("cloud_task_managed_policy_required"))?;
-                let release = if plan.request_config["managedCandidateSha256"].is_string() {
-                    &record["candidate_manifest"]
-                } else {
-                    &record["runtime_manifest"]
-                };
-                // The first message runs on the runtime the base boots. One
-                // too old for this many files would refuse it only after the
-                // computer started; refuse it now, while the draft is open.
-                if zuse_protocol::cloud_task_commands::needs_message_attachments_capability(
-                    launch_assets.len(),
-                    launch_assets
-                        .iter()
-                        .fold(0usize, |sum, a| sum.saturating_add(a.size_bytes)),
-                ) && !self
-                    .runtime_takes_many_files(
-                        &mut *tx,
-                        release["manifest"]["commandAdmission"]["runtimeSha256"]
-                            .as_str()
-                            .unwrap_or_default(),
-                    )
-                    .await?
-                {
-                    return Err(ApiError::conflict(
-                        zuse_protocol::cloud_assets::LAUNCH_LIMITED,
-                    ));
-                }
-                // The Slack request keeps its Slack label when the runtime
-                // this computer boots reads it; an older one gets the member.
-                if let Some(request) = slack_request
-                    && Self::runtime_release_has(
-                        &mut *tx,
-                        release["manifest"]["commandAdmission"]["runtimeSha256"]
-                            .as_str()
-                            .unwrap_or_default(),
-                        zuse_protocol::cloud_task_commands::SLACK_SESSION_SOURCE_CAPABILITY,
-                    )
-                    .await?
-                {
-                    admission[zuse_protocol::cloud_task_commands::LAUNCH_SLACK_SOURCE] =
-                        json!(request);
-                }
-                let initial_row = json!({"workspace_id":plan.workspace_id,"account_id":plan.owner_id,"chat_id":plan.chat_id,"initial_session_id":plan.session_id,"wrapped_transcript_key":plan.wrapped_transcript_key,"request_config":plan.request_config,"state":"provisioning","desired_state":"ready","runtime_state":"offline"});
-                plan.initial_task_command = Some(self.prepare_initial_task_command(
-                    &initial_row,
-                    access,
-                    &admission,
-                    release,
-                    now,
-                )?);
-            }
-            let row = self.write_fresh_admission_batch_tx(&mut tx, &plan).await?;
-            if !pending.is_empty() {
-                self.reserve_pending_assets_tx(&mut tx, owner, &plan.workspace_id, &pending, now)
-                    .await?;
-            }
-            if server_admitted && !launch_assets.is_empty() {
-                // The first message's files are bound to its launch command.
-                self.hold_assets_tx(
-                    &mut tx,
-                    &plan.workspace_id,
-                    super::assets::Holder::Command {
-                        session: &plan.session_id,
-                        command: &plan.command_id,
-                    },
-                    &launch_assets,
-                    now,
-                )
-                .await?;
-            }
-            tx.commit().await?;
-            super::lifecycle::wakeup::send();
-            return Ok((create_response(row), true));
+        if facts
+            .get("unavailableSnapshots")
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == snapshot))
+        {
+            return Err(ApiError::conflict("cloud_snapshot_unavailable"));
         }
-        // The legacy path remains usable before the additive managed-base migration.
-        let (source_column, source_value) = if managed {
-            (",managed_release_id", ",$12->>'managedReleaseId'")
-        } else {
-            ("", "")
-        };
-        let statement = format!(
-            "INSERT INTO api_cloud_workspaces(workspace_id,account_id,project_id,build_id,provider,runtime_state,chat_id,initial_session_id,branch,base_ref,state,desired_state,status_code,wrapped_transcript_key,idempotency_key,request_config,next_action_at,revision,created_at,updated_at,last_activity_at{source_column}) VALUES($1,$2,$3,$4,$5,'offline',$6,$7,$8,$9,'queued','ready','provisioning-queued',$10,$11,$12,$13,0,$13,$13,$13{source_value})"
-        );
-        sqlx::query(&statement)
-            .bind(&id)
-            .bind(owner)
-            .bind(&body.project_id)
-            .bind(build["build_id"].as_str())
-            .bind(&body.provider_id)
-            .bind(&chat)
-            .bind(&session)
-            .bind(&branch)
-            .bind(&body.base_ref)
-            .bind(wrapped)
-            .bind(&body.idempotency_key)
-            .bind(config)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("INSERT INTO api_cloud_workspace_launch_intents(workspace_id,account_id,chat_id,session_id,turn_id,command_id,ciphertext,expires_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(&id).bind(owner).bind(&chat).bind(&session).bind(&turn).bind(&command).bind(ciphertext).bind(now+86_400_000).bind(now).execute(&mut *tx).await?;
         let mut admission = intent.clone();
-        admission["firstMessage"] = json!(admitted_message);
-        self.save_task_admission_tx(&mut tx, owner, &id, &session, &admission, now)
-            .await?;
-        sqlx::query("INSERT INTO zuse_rust_control_owners(resource_kind,resource_id,backend,generation,updated_at) VALUES('workspace',$1,'rust',1,$2)").bind(&id).bind(now).execute(&mut *tx).await?;
-        self.queue_allocation_tx(&mut tx, &id, selected_snapshot, now)
-            .await?;
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        admission["firstMessage"] = json!(body.first_message);
+        let mut plan = self.fresh_admission_plan(
+            super::admission_batch::FreshAdmissionWrite {
+                workspace_id: id.clone(),
+                owner_id: owner.clone(),
+                project_id: body.project_id.clone(),
+                build_id: build["build_id"].as_str().map(str::to_owned),
+                managed_release_id: config["managedReleaseId"].as_str().map(str::to_owned),
+                provider: body.provider_id.clone(),
+                chat_id: chat,
+                session_id: session,
+                branch,
+                base_ref: body.base_ref.clone(),
+                wrapped_transcript_key: wrapped,
+                idempotency_key: body.idempotency_key.clone(),
+                request_config: config,
+                command_id: command,
+                turn_id: turn,
+                launch_ciphertext: ciphertext,
+                initial_task_command: None,
+                admission_ciphertext: String::new(),
+                launch_expires_at: now + 86_400_000,
+                operation_id: String::new(),
+                snapshot_id: selected_snapshot.to_owned(),
+                machine_name: String::new(),
+                storage_incarnation_id: String::new(),
+                sealed_boot_token: String::new(),
+                boot_token_hash: String::new(),
+                boot_expires_at: 0,
+                job_id: String::new(),
+                now,
+            },
+            &admission,
+        )?;
+        let release_id = plan.request_config["managedReleaseId"]
+            .as_str()
+            .ok_or_else(|| ApiError::conflict("cloud_task_managed_policy_required"))?;
+        let record = facts
+            .get("bases")
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["release_id"] == release_id))
+            .ok_or_else(|| ApiError::conflict("cloud_task_managed_policy_required"))?;
+        let release = if plan.request_config["managedCandidateSha256"].is_string() {
+            &record["candidate_manifest"]
+        } else {
+            &record["runtime_manifest"]
+        };
+        // The first message runs on the runtime the base boots. One
+        // too old for this many files would refuse it only after the
+        // computer started; refuse it now, while the draft is open.
+        if zuse_protocol::cloud_task_commands::needs_message_attachments_capability(
+            launch_assets.len(),
+            launch_assets
+                .iter()
+                .fold(0usize, |sum, a| sum.saturating_add(a.size_bytes)),
+        ) && !self
+            .runtime_takes_many_files(
+                &mut *tx,
+                release["manifest"]["commandAdmission"]["runtimeSha256"]
+                    .as_str()
+                    .unwrap_or_default(),
+            )
+            .await?
+        {
+            return Err(ApiError::conflict(
+                zuse_protocol::cloud_assets::LAUNCH_LIMITED,
+            ));
+        }
+        let initial_row = json!({"workspace_id":plan.workspace_id,"account_id":plan.owner_id,"chat_id":plan.chat_id,"initial_session_id":plan.session_id,"wrapped_transcript_key":plan.wrapped_transcript_key,"request_config":plan.request_config,"state":"provisioning","desired_state":"ready","runtime_state":"offline"});
+        plan.initial_task_command =
+            Some(self.prepare_initial_task_command(&initial_row, access, &admission, release)?);
+        let row = self.write_fresh_admission_batch_tx(&mut tx, &plan).await?;
+        if !pending.is_empty() {
+            self.reserve_pending_assets_tx(&mut tx, owner, &plan.workspace_id, &pending, now)
+                .await?;
+        }
+        // The first message is accepted with its computer, like any
+        // message: one record, its files held for its command. A Slack
+        // request keeps its label where the runtime this computer
+        // boots reads it; an older one gets the member.
+        use super::messages::Origin;
+        let origin = if slack.is_some() {
+            Origin::Chat
+        } else if automation_author.is_some() {
+            Origin::Automation
+        } else {
+            Origin::Launch
+        };
+        self.accept_launch_tx(
+            &mut tx,
+            &row,
+            access,
+            &admission,
+            origin,
+            slack_request,
+            now,
         )
-        .bind(&id)
-        .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
         super::lifecycle::wakeup::send();
-        Ok((create_response(row), true))
+        return Ok((create_response(row), true));
     }
 }
 /// The chat's name until it is renamed: the first line of the first message
@@ -1674,7 +1422,6 @@ fn launch_title(first_message: Option<&str>, branch: &str) -> String {
     }
 }
 pub(super) fn create_response(row: Value) -> Value {
-    let mailbox = row["request_config"]["rustCommandMailboxEnabled"] == true;
     let v2 =
         row["request_config"]["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE;
     let mut response = json!({"workspace":Workspace{row}.public()});
@@ -1683,8 +1430,6 @@ pub(super) fn create_response(row: Value) -> Value {
     if v2 {
         response["initialMessageDelivery"] = json!(zuse_protocol::cloud_task_commands::MODE);
         response["workspace"]["taskCommandCanEdit"] = json!(true);
-    } else if mailbox {
-        response["initialMessageDelivery"] = json!("mailbox-v1");
     }
     response
 }

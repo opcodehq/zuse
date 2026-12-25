@@ -19,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -81,7 +82,7 @@ fun Composer(workspace: WorkspaceViewModel) {
     val placeholder =
         when {
             dictation.active -> "Listening…"
-            workspace.source != null && !workspace.connected -> "Reconnecting to your computer…"
+            workspace.source != null && !workspace.connected && !workspace.cloudTakesMessages -> "Reconnecting to your computer…"
             running -> "Send a follow-up…"
             else -> "Ask Zuse"
         }
@@ -102,7 +103,7 @@ fun Composer(workspace: WorkspaceViewModel) {
             workspace.draft,
             workspace::updateDraft,
             expanded,
-            workspace.inputsReady,
+            workspace.canType,
             placeholder = placeholder,
             onFocus = { focused = it },
             focusRequester = input,
@@ -154,17 +155,22 @@ fun Composer(workspace: WorkspaceViewModel) {
                             session?.providerId.orEmpty(),
                             session?.model.orEmpty(),
                         ),
-                        workspace.synced && workspace.catalog.isNotEmpty(),
                         provider = session?.providerId.orEmpty(),
+                        blocked = workspace.modelsBlocked,
                     ) {
-                        modelMenu = true
+                        val blocked = workspace.modelsBlocked
+                        if (blocked != null) workspace.error = blocked
+                        else {
+                            modelMenu = true
+                            workspace.refreshModels()
+                        }
                     }
                 if (expanded)
                     DictationButton(
                         dictation,
                         { workspace.draft },
                         workspace::updateDraft,
-                        enabled = workspace.inputsReady,
+                        enabled = workspace.canType,
                     )
                 ComposerSend(sendEnabled, stopping) {
                     dictation.end()
@@ -181,6 +187,8 @@ fun Composer(workspace: WorkspaceViewModel) {
             { modelMenu = false },
             options = workspace.selectedModelOptions,
             onOptions = { workspace.selectedModelOptions = it },
+            problem = workspace.modelsProblem,
+            onRetry = workspace::refreshModels,
         ) { agent, model ->
             workspace.changeModel(agent, model)
         }
@@ -329,11 +337,21 @@ fun ComposerSend(
 }
 
 @Composable
-fun ModelTrigger(name: String, enabled: Boolean = true, provider: String = "", onClick: () -> Unit) {
+fun ModelTrigger(
+    name: String,
+    enabled: Boolean = true,
+    provider: String = "",
+    /** Why the model can't be changed now: the button is dimmed, and a tap still says so. */
+    blocked: String? = null,
+    onClick: () -> Unit,
+) {
     TextButton(
         onClick,
         enabled = enabled,
-        modifier = Modifier.height(30.dp),
+        modifier =
+            Modifier.height(30.dp).alpha(if (blocked == null) 1f else .5f).semantics {
+                blocked?.let { stateDescription = it }
+            },
         shape = RoundedCornerShape(15.dp),
         colors = ButtonDefaults.textButtonColors(containerColor = chromeFill, disabledContainerColor = chromeFill),
         contentPadding = PaddingValues(horizontal = 10.dp),
@@ -394,9 +412,9 @@ fun QueuedMessages(workspace: WorkspaceViewModel) {
 @Composable
 private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
     val busy = row.id in workspace.actingOnQueue
-    val online = workspace.connected
+    val online = workspace.connected || workspace.cloudTakesMessages
     val title =
-        row.text.trim().replace('\n', ' ').ifEmpty {
+        SentMessage.line(row.text).ifEmpty {
             if (row.files == 1) "1 file" else "${row.files} files"
         }
     Row(
@@ -406,9 +424,9 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
         Row(
             Modifier.weight(1f)
                 .fillMaxHeight()
-                // Its files can't come back into the composer.
+                // Only with every file of it: a local computer's queue doesn't say which they are.
                 .clickable(
-                    enabled = online && !busy && !row.editing && row.files == 0,
+                    enabled = online && !busy && !row.editing && row.files == row.attachments.size,
                     onClickLabel = "Edit in the composer",
                 ) {
                     workspace.rewrite(row)
@@ -423,21 +441,32 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
                 Modifier.size(16.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                row.waitText?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         if (busy) {
             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
             }
         } else {
-            QueueAction.promotion(row, workspace.activeTurnId != null)?.let { action ->
+            if (!row.editing) {
                 TextButton(
-                    { workspace.actOnQueue(action, row) },
+                    { workspace.actOnQueue(QueueAction.Send, row) },
                     enabled = online,
                     modifier = Modifier.height(32.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
@@ -447,10 +476,7 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         ),
                 ) {
-                    Text(
-                        if (action == QueueAction.Steer) "Steer" else "Send",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                    Text("Send now", style = MaterialTheme.typography.labelMedium)
                 }
             }
             SmallIcon(

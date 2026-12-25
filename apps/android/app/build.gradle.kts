@@ -47,6 +47,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions.unitTests.isIncludeAndroidResources = true
     // Play upload key: read from ~/.gradle/gradle.properties (ZUSE_UPLOAD_*), never committed.
     val uploadStore = providers.gradleProperty("ZUSE_UPLOAD_STORE_FILE").orNull
     signingConfigs {
@@ -95,6 +96,12 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.10.2")
     implementation("io.noties.markwon:ext-tables:4.6.2")
     implementation("io.noties.markwon:ext-strikethrough:4.6.2")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation(platform("androidx.compose:compose-bom:2025.05.01"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.05.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.6.2")
@@ -140,6 +147,15 @@ val buildPairingNative by
     }
 
 android.sourceSets["main"].jniLibs.srcDir(pairingLibraries)
+
+// The unit tests answer for the cloud on this machine, where the staging profile's API is. Built
+// for any other profile their requests would go to a real one.
+val testedProfile = providers.gradleProperty("deploymentProfile").orElse("production").get()
+tasks.withType<Test>().configureEach {
+    doFirst {
+        require(testedProfile == "staging") { "Run the app's unit tests with -PdeploymentProfile=staging" }
+    }
+}
 
 tasks.named("preBuild").configure { dependsOn(buildPairingNative) }
 

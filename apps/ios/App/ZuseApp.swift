@@ -1241,7 +1241,9 @@ struct WorkspaceView: View {
         && !workspace.connectionIssue)
     let messages =
       live && !(workspace.transcript.messages.isEmpty && opening)
-      ? workspace.transcript.messages : kept
+      ? workspace.shownMessages : kept
+    let settle: ((String, Bool) -> Void)? =
+      live ? { id, retry in Task { await workspace.settle(id, retry: retry) } } : nil
     return ChatColumn {
       Isolated { if live { composer } else { restingComposer(session) } }
     } conversation: { composerHeight in
@@ -1263,7 +1265,7 @@ struct WorkspaceView: View {
         messages: messages, sending: live ? workspace.sendingMessages : [],
         sessionID: session.id, rpc: workspace.rpc,
         running: live && workspace.transcript.activeTurnID != nil,
-        starting: live ? workspace.cloudStartup?.inline : nil,
+        starting: live ? workspace.startingInChat : nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: composerHeight + 44,
         hasEarlier: live && workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
@@ -1281,6 +1283,7 @@ struct WorkspaceView: View {
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
       #endif
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
+      .environment(\.settleMessage, settle)
       .environment(\.chatAgent, session.providerId)
       // With no rows yet the list has no width of its own.
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1297,17 +1300,69 @@ struct WorkspaceView: View {
           .allowsHitTesting(false)
         }
       }
-      if live, !workspace.waitingMessages.isEmpty {
+      if live,
+        !workspace.waitingMessages.isEmpty || !workspace.messageNotices.isEmpty
+          || !workspace.unansweredMessages.isEmpty || !workspace.refusedMessages.isEmpty
+          || !workspace.heldMessages.isEmpty
+      {
         ScrollView(.horizontal) {
           HStack {
+            ForEach(workspace.messageNotices) { notice in
+              VStack(alignment: .leading, spacing: 5) {
+                // The transcript has its words, or will once it is read.
+                if !workspace.hasRow(notice) { Text(SentMessage.line(notice.text)).lineLimit(2) }
+                HStack {
+                  Text(notice.endText).foregroundStyle(.secondary)
+                  Text(MessageCodes.reference(notice.outcomeCode, of: notice.messageID))
+                    .foregroundStyle(.tertiary).textSelection(.enabled)
+                  if notice.canRetry {
+                    Button("Retry") { Task { await workspace.settle(notice, retry: true) } }
+                  }
+                  Button("Dismiss") { Task { await workspace.settle(notice, retry: false) } }
+                }
+                .disabled(workspace.actingOnQueue.contains(notice.id))
+              }.font(.caption).padding(10).frame(maxWidth: 320).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
+            // Placed to run, and only a person can get it going: it says why, never just waits.
+            ForEach(workspace.heldMessages) { held in
+              VStack(alignment: .leading, spacing: 5) {
+                if let words = held.shownWords { Text(SentMessage.line(words)).lineLimit(2) }
+                Text(held.waitText ?? "").lineLimit(3).foregroundStyle(.secondary)
+                  .textSelection(.enabled)
+              }.font(.caption).padding(10).frame(maxWidth: 320).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
+            // A refusal is final and says why; a message still on its way says only that.
+            ForEach(workspace.refusedMessages + workspace.unansweredMessages) { row in
+              VStack(alignment: .leading, spacing: 5) {
+                Text(row.text).lineLimit(2)
+                HStack {
+                  Text(waiting(row)).lineLimit(3)
+                    .foregroundStyle(row.refusal == nil ? .secondary : Color.red)
+                  if row.cancelling == nil {
+                    Button(row.refusal == nil ? "Remove" : "Dismiss", role: .destructive) {
+                      Task { await workspace.remove(row) }
+                    }
+                  }
+                }
+                if let refusal = row.refusal {
+                  Text(refusal.detail(of: row.id)).foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                }
+              }.font(.caption).padding(10).frame(maxWidth: 280).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
             ForEach(workspace.waitingMessages) { message in
               VStack(alignment: .leading, spacing: 5) {
                 Text(message.text).lineLimit(2)
                 HStack {
-                  Text(message.delivery == .queued ? "Queued" : "Delivery unconfirmed")
-                    .foregroundStyle(.secondary)
-                  if message.delivery == .uncertain {
-                    Button("Retry") {
+                  Text(waiting(message)).lineLimit(3)
+                    .foregroundStyle(message.rejected == nil ? .secondary : Color.red)
+                  if message.rejected != nil
+                    || (message.delivery == .uncertain && !workspace.sendsItself(message))
+                  {
+                    Button(message.rejected == nil ? "Retry" : "Try again") {
                       Task { await workspace.flushOutbox(retryID: message.id) }
                     }
                   }
@@ -1338,6 +1393,15 @@ struct WorkspaceView: View {
     .task(id: drawn && !live && workspace.sessionPages[session.id] == nil) {
       if drawn && !live { await workspace.loadSessionPage(session.id) }
     }
+  }
+  /// What a local computer's message still on this device waits for.
+  private func waiting(_ message: PendingMessage) -> String {
+    if let reason = message.rejected { return "Not sent · " + reason }
+    return message.delivery == .queued ? "Queued" : "Delivery unconfirmed"
+  }
+  /// What a cloud message still on this device waits for.
+  private func waiting(_ row: OutboxRow) -> String {
+    WorkspaceModel.status(of: row)
   }
   /// The composer's place in a session that isn't open.
   private func restingComposer(_ session: SessionRow) -> some View {
@@ -1508,6 +1572,11 @@ struct WorkspaceView: View {
         Spacer(minLength: 4)
         Button("Retry") { workspace.retrySessionRestoration() }
       }.font(.caption).padding(.horizontal, 12).padding(.vertical, 9).floatingGlass(radius: 14)
+    } else if workspace.chatGone {
+      Text(MessageCodes.chatGone).font(.caption).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 9).floatingGlass(radius: 14)
+        .accessibilityIdentifier("chat-gone")
     } else if workspace.connectionState == "Preview · offline",
       !ProcessInfo.processInfo.arguments.contains("--store-preview")
     {
@@ -1574,14 +1643,17 @@ struct WorkspaceView: View {
   {
     if let session {
       ModelPickerButton(
-        catalog: modelCatalog, providerID: session.providerId, modelID: session.model,
+        catalog: shownModels, providerID: session.providerId, modelID: session.model,
         // An Intern's agent is chosen on its own page.
         lockedProvider: isSampleCatalog
-          || (switchesAgents && !workspace.interns.keepsChat(session.id))
+          || ((switchesAgents || workspace.isCloudChat) && !workspace.interns.keepsChat(session.id))
           ? nil : session.providerId,
         sample: isSampleCatalog, showsReasoning: showsReasoning,
         modelOptions: Binding(
-          get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 })
+          get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 }),
+        blocked: modelPickerBlocked,
+        problem: workspace.isCloudChat ? workspace.chatModelsProblem : nil,
+        refresh: { workspace.refreshChatModels() }
       ) { agent, model in
         #if DEBUG
           if isSampleCatalog {
@@ -1590,10 +1662,10 @@ struct WorkspaceView: View {
           }
         #endif
         // Without the model in the catalog its levels are unknown.
-        let picked = modelCatalog.first { $0.id == agent }?.models.first { $0.id == model }
+        let picked = shownModels.first { $0.id == agent }?.models.first { $0.id == model }
         workspace.setModel(
           model, agent: agent, levels: picked.map { $0.reasoning?.options?.map(\.id) ?? [] })
-      }.disabled(modelPickerDisabled)
+      }
     }
   }
   private var isSampleCatalog: Bool {
@@ -1603,14 +1675,21 @@ struct WorkspaceView: View {
       return false
     #endif
   }
-  private var modelPickerDisabled: Bool {
-    #if DEBUG
-      if ProcessInfo.processInfo.arguments.contains("--native-preview") {
-        return modelCatalog.isEmpty
-      }
-    #endif
-    return !workspace.sessionReady || workspace.connectionState != "Connected"
-      || (workspace.transcript.activeTurnID != nil && !switchesAgents) || modelCatalog.isEmpty
+  /// A cloud chat's models are the cloud's to list, whatever its computer is doing.
+  private var shownModels: [ModelProvider] {
+    workspace.isCloudChat && !isSampleCatalog ? workspace.chatModels : modelCatalog
+  }
+  /// Why the open chat's model can't be changed right now; nil when it can.
+  private var modelPickerBlocked: String? {
+    if isSampleCatalog { return nil }
+    if workspace.isCloudChat { return workspace.chatGone ? MessageCodes.chatGone : nil }
+    if !workspace.sessionReady || workspace.connectionState != "Connected" {
+      return "This computer isn’t connected. You can change the model once it is back."
+    }
+    if workspace.transcript.activeTurnID != nil, !switchesAgents {
+      return "You can change the model once this reply is finished."
+    }
+    return modelCatalog.isEmpty ? "This computer hasn’t listed its models yet." : nil
   }
   private var sendControl: some View {
     Button {

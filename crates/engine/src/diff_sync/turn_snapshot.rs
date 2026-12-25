@@ -782,6 +782,30 @@ mod tests {
         (root, repos, data_dir)
     }
 
+    /// Git writes the index only under `index.lock`. The snapshot at a turn's
+    /// start took it and made a cloud computer's `git switch` fail, and its
+    /// setup with it.
+    #[tokio::test]
+    async fn a_turn_snapshot_never_takes_the_checkouts_index_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, repos, _) = fixture(tmp.path()).await;
+        let index = root.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        // The same content with another time: `status` would store that the
+        // file is unchanged.
+        let file = std::fs::File::options()
+            .write(true)
+            .open(root.join("a.txt"))
+            .unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        file.set_modified(past).unwrap();
+        super::snapshot_tree(&repos, &root).await.unwrap();
+        assert!(
+            std::fs::read(&index).unwrap() == before,
+            "the turn snapshot wrote the index"
+        );
+    }
+
     /// Every file under the checkout's object database, relative to it.
     pub(super) fn checkout_objects(root: &Path) -> BTreeSet<PathBuf> {
         fn collect(dir: &Path, base: &Path, out: &mut BTreeSet<PathBuf>) {

@@ -42,12 +42,25 @@ impl Harness for Approvals {
                 let content = request.prompt == "content";
                 // `cmd:<command>` asks about that command.
                 let command = request.prompt.strip_prefix("cmd:").unwrap_or("cargo test");
-                let mut approval = ToolApproval::new(
-                    "fixture:exec",
-                    serde_json::json!({"command":command}),
-                    "Yes",
-                    "No",
-                );
+                // `intern-action:<action>` asks about that change to an
+                // Intern. An Intern's chat adds its own text around it.
+                let intern = request.prompt.rsplit_once("intern-action:");
+                let intern = intern.map(|(_, action)| {
+                    let mut values = serde_json::Deserializer::from_str(action).into_iter();
+                    let action: serde_json::Value = values.next().unwrap().unwrap();
+                    action
+                });
+                let (tool, input) = match intern {
+                    Some(action) => (
+                        "zuse:intern_command",
+                        serde_json::json!({
+                            "commandId": "one", "internId": "seo",
+                            "action": action,
+                        }),
+                    ),
+                    None => ("fixture:exec", serde_json::json!({"command":command})),
+                };
+                let mut approval = ToolApproval::new(tool, input, "Yes", "No");
                 approval.force_prompt = request.prompt == "forced";
                 if request.prompt == "reserved" {
                     approval.deny_label = permission::ALLOW_PROJECT.into();
@@ -170,10 +183,21 @@ async fn run_in(
                     "only host-owned tool callbacks get permission presentation"
                 );
                 if let Some(display) = &questions[0].approval_prompt {
+                    let intern = prompt.starts_with("intern-action:");
                     assert_eq!(
                         display.action.detail(),
-                        prompt.strip_prefix("cmd:").unwrap_or("cargo test")
+                        if intern {
+                            "intern command"
+                        } else {
+                            prompt.strip_prefix("cmd:").unwrap_or("cargo test")
+                        }
                     );
+                    if intern {
+                        assert_eq!(
+                            questions[0].question,
+                            "Delete this Intern? This can't be undone."
+                        );
+                    }
                     assert_eq!(
                         display.persistent_allowed,
                         prompt != "forced"
@@ -285,6 +309,41 @@ async fn a_intern_does_routine_work_without_asking() {
     )
     .await;
     assert_eq!(prompts, 2);
+}
+
+/// Seen 2026-12-24 on staging: the owner told an Intern to resume its thread,
+/// and the Intern had to ask them whether it may message it.
+#[tokio::test]
+async fn an_intern_messages_its_own_threads_without_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path());
+    core.registry.register(Arc::new(Approvals(HarnessId::Zuse)));
+    let cwd = dir.path().to_str().unwrap();
+    let create = zuse_protocol::interns::parse_command(serde_json::json!({
+        "commandId": "create", "internId": "seo", "action": {"type": "create", "config": {
+            "name": "seo agent", "purpose": "", "homeDeviceId": core.device_id,
+            "repositories": [], "coordinatorModel": {"harness": "zuse"},
+            "workerDeviceId": core.device_id, "maxConcurrentWorkers": 1, "maxFollowups": 1
+        }}
+    }))
+    .unwrap();
+    let intern = core.interns.command(create).unwrap().unwrap();
+    let chat = intern.coordinator_chat_id;
+    let auto = || RunPosture::from(SandboxLevel::Auto);
+    let zuse = HarnessId::Zuse;
+    for action in [
+        r#"{"type":"messageWorker","chatId":"a","text":"Go on","automatic":false}"#,
+        r#"{"type":"stopWorker","chatId":"a"}"#,
+    ] {
+        let prompt = format!("intern-action:{action}");
+        let (prompts, replies, _) =
+            run_in(&core, cwd, auto(), &prompt, None, zuse, chat.clone()).await;
+        assert_eq!((prompts, replies), (0, vec!["Yes".into(); 2]), "{action}");
+    }
+    // What can't be undone still asks, in plain words (see `run_in`).
+    let delete = r#"intern-action:{"type":"delete"}"#;
+    let (prompts, replies, _) = run_in(&core, cwd, auto(), delete, None, zuse, chat).await;
+    assert_eq!((prompts, replies), (2, vec!["No".into(); 2]));
 }
 
 /// The runtime's preparation check, as a cloud computer's note names it.

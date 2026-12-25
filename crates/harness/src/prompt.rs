@@ -15,7 +15,12 @@ fn context<'a>(
     checkpoint: Option<&Compaction>,
 ) -> impl Iterator<Item = Cow<'a, Message>> {
     let split = checkpoint.map_or(0, |c| c.covered.min(history.len()));
-    let task = history[..split].iter().find(|m| m.role == Role::User);
+    let mut covered = history[..split].iter();
+    let task = covered.find(|m| m.role == Role::User);
+    // Kept word for word, the first task needs the note if its turn was stopped.
+    let called_off = covered
+        .find(|m| m.is_called_off() || m.role == Role::Assistant && !m.has_tool_calls())
+        .filter(|m| m.is_called_off());
     let summary = checkpoint.map(|c| {
         Message::text(
             Role::User,
@@ -26,6 +31,7 @@ fn context<'a>(
         .iter()
         .filter(|m| m.role == Role::System)
         .chain(task)
+        .chain(called_off)
         .map(Cow::Borrowed)
         .chain(summary.map(Cow::Owned))
         .chain(history[split..].iter().map(Cow::Borrowed))

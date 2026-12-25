@@ -41,7 +41,9 @@
 //!
 //! Flows 18-22 pull a fault switch on the stack (`faults`), so they run on
 //! the local target only and are skipped on staging:
-//! 18. the runtime is killed mid-turn: nothing is lost or delivered twice;
+//! 18. the runtime is killed under a turn that has acted: its message shows
+//!     with Retry and is not run again by itself, the next message is
+//!     answered, and Retry runs it once more;
 //! 19. the model fails, sends nothing or sends only keepalives: tried again
 //!     once, then shown with a Retry that works;
 //! 20. an image sent to a model that cannot view images gets a reply, and so
@@ -102,6 +104,11 @@ pub(super) struct Target {
     /// Whether the model list has credit models. A stack without them says
     /// so where they are checked and moves on.
     pub(super) credit_models: bool,
+    /// Whether the computers record a message as stopped when another one joins
+    /// its turn, as releases up to 0.29.4 do (MSG-30). Those also start a
+    /// message that a Stop ended before the agent read it (MSG-46).
+    #[serde(default)]
+    pub(super) stops_joined_messages: bool,
     /// Whether flow 8 switches to the team workspace first. Staging keeps
     /// running it in the workspace its account opens in.
     #[serde(default)]
@@ -174,6 +181,7 @@ impl Target {
                 team_org: STAGING_TEAM_ORG.into(),
                 team_project: STAGING_TEAM_PROJECT.into(),
                 credit_models: true,
+                stops_joined_messages: false,
                 team_chat: false,
                 known_failures: Default::default(),
                 token_command: command("ZUSE_GATE_TOKEN_COMMAND").ok_or(
@@ -236,10 +244,160 @@ pub(super) struct Gate<'a> {
     pub(super) shell: Entity<Shell>,
     pub(super) state: Entity<AppState>,
     runtime: tokio::runtime::Handle,
+    /// Where the app keeps its data.
+    data: tempfile::TempDir,
+    session: Session,
     started: Instant,
     /// Every toast that appeared, in order: they fade, failures still name them.
     toasts: Vec<String>,
     timeline: Vec<String>,
+}
+
+/// The gate's account signed in to one app's data, its token kept fresh.
+struct Session {
+    _account: zuse_engine::account::Account,
+    refresher: tokio::task::JoinHandle<()>,
+}
+
+impl Session {
+    fn open(
+        access: &Target,
+        runtime: &tokio::runtime::Handle,
+        data_dir: &std::path::Path,
+        token: String,
+    ) -> Result<Self, String> {
+        let account = zuse_engine::account::Account::release_gate_sign_in(data_dir, token)
+            .map_err(|error| format!("installing the token: {error}"))?;
+        let refreshed = account.clone();
+        let access = access.clone();
+        let refresher = runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(TOKEN_EVERY).await;
+                let access = access.clone();
+                match tokio::task::spawn_blocking(move || access.token()).await {
+                    Ok(Ok(token)) => {
+                        if let Err(error) = refreshed.release_gate_install(token) {
+                            eprintln!("release gate: token refresh refused: {error}");
+                        }
+                    }
+                    Ok(Err(error)) => eprintln!("release gate: token refresh failed: {error}"),
+                    Err(_) => {}
+                }
+            }
+        });
+        Ok(Self {
+            _account: account,
+            refresher,
+        })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.refresher.abort();
+    }
+}
+
+/// Copy an app's data for the next start of it. This process still holds the
+/// stopped engine's lock, so a second start in it needs its own folder. A quit
+/// app's stores closed with its process; here they may still be closing, which
+/// moves saved rows between a store's files and removes some of them. So SQLite
+/// copies a store itself, with every saved row, and never file by file.
+fn copy_data(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let named = |path: &std::path::Path, error: std::io::Error| {
+        std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+    };
+    for entry in std::fs::read_dir(from).map_err(|error| named(from, error))? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            std::fs::create_dir_all(&to)?;
+            copy_data(&from, &to)?;
+        } else if kind.is_file()
+            && ![".lock", "-wal", "-shm", "-journal"]
+                .iter()
+                .any(|end| name.ends_with(end))
+        {
+            if is_store(&from).map_err(|error| named(&from, error))? {
+                copy_store(&from, &to)
+                    .map_err(|error| named(&from, std::io::Error::other(error)))?;
+            } else {
+                std::fs::copy(&from, &to).map_err(|error| named(&from, error))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` is an SQLite database, by its first bytes.
+fn is_store(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path)?
+        .take(16)
+        .read_to_end(&mut start)?;
+    Ok(start == b"SQLite format 3\0")
+}
+
+fn copy_store(from: &std::path::Path, to: &std::path::Path) -> rusqlite::Result<()> {
+    let from = rusqlite::Connection::open(from)?;
+    from.busy_timeout(Duration::from_secs(5))?;
+    let mut to = rusqlite::Connection::open(to)?;
+    rusqlite::backup::Backup::new(&from, &mut to)?.run_to_completion(
+        i32::MAX,
+        Duration::from_millis(1),
+        None,
+    )
+}
+
+/// Start the app over `data_dir`, as opening it does.
+fn open_app<'a>(
+    cx: &'a mut TestAppContext,
+    runtime: &tokio::runtime::Handle,
+    data_dir: &std::path::Path,
+) -> (Entity<AppState>, Entity<Shell>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_tokio::init_from_handle(cx, runtime.clone());
+        let mut ui = settings::UiSettings::default();
+        ui.onboarding_completed = true;
+        settings::init(ui, data_dir.to_path_buf(), cx);
+        crate::history::init(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            cx,
+        );
+        gpui_base::init(cx);
+        cx.set_global(Theme::default());
+        crate::app_menus::init(cx);
+        apply_keymap(
+            cx,
+            &settings::KeymapConfig::default(),
+            settings::ComposerSendBehavior::default(),
+        );
+    });
+    let boot = EngineBootConfig {
+        target: None,
+        data_dir: data_dir.to_path_buf(),
+        ipc_port: free_port(),
+        // Workspace sync stays off, as in a build without a relay.
+        edge_url: "http://127.0.0.1:1".into(),
+        edge_token: None,
+        org_id: None,
+        workos_client_id: None,
+        default_harness: zuse_protocol::HarnessId::ClaudeCode,
+    };
+    let state = cx.new(|cx| {
+        let mut state = AppState::new();
+        state.watch_clock_transitions(cx);
+        state
+    });
+    cx.update(|cx| AppState::bootstrap(state.clone(), boot.clone(), cx));
+    let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(state.clone(), boot, cx));
+    (state, shell, cx)
 }
 
 /// Run `body` as flow `flow` against staging, and fail the test with the
@@ -276,92 +434,41 @@ pub(super) fn run(
     let token = access
         .token()
         .unwrap_or_else(|error| panic!("{}", infra(flow, &format!("minting a token: {error}"))));
-    let account = zuse_engine::account::Account::release_gate_sign_in(directory.path(), token)
-        .unwrap_or_else(|error| {
-            panic!("{}", infra(flow, &format!("installing the token: {error}")))
-        });
-    let refresher = {
-        let account = account.clone();
-        let access = access.clone();
-        runtime.spawn(async move {
-            loop {
-                tokio::time::sleep(TOKEN_EVERY).await;
-                let access = access.clone();
-                match tokio::task::spawn_blocking(move || access.token()).await {
-                    Ok(Ok(token)) => {
-                        if let Err(error) = account.release_gate_install(token) {
-                            eprintln!("release gate: token refresh refused: {error}");
-                        }
-                    }
-                    Ok(Err(error)) => eprintln!("release gate: token refresh failed: {error}"),
-                    Err(_) => {}
-                }
-            }
-        })
-    };
+    let session = Session::open(&access, runtime.handle(), directory.path(), token)
+        .unwrap_or_else(|error| panic!("{}", infra(flow, &error)));
 
     cx.executor().allow_parking();
-    let data_dir = directory.path().to_path_buf();
-    cx.update(|cx| {
-        gpui_tokio::init_from_handle(cx, runtime.handle().clone());
-        let mut ui = settings::UiSettings::default();
-        ui.onboarding_completed = true;
-        settings::init(ui, data_dir.clone(), cx);
-        crate::history::init(
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            cx,
-        );
-        gpui_base::init(cx);
-        cx.set_global(Theme::default());
-        crate::app_menus::init(cx);
-        apply_keymap(
-            cx,
-            &settings::KeymapConfig::default(),
-            settings::ComposerSendBehavior::default(),
-        );
-    });
-    let boot = EngineBootConfig {
-        target: None,
-        data_dir,
-        ipc_port: free_port(),
-        // Workspace sync stays off, as in a build without a relay.
-        edge_url: "http://127.0.0.1:1".into(),
-        edge_token: None,
-        org_id: None,
-        workos_client_id: None,
-        default_harness: zuse_protocol::HarnessId::ClaudeCode,
-    };
-    let state = cx.new(|cx| {
-        let mut state = AppState::new();
-        state.watch_clock_transitions(cx);
-        state
-    });
-    cx.update(|cx| AppState::bootstrap(state.clone(), boot.clone(), cx));
-    let (shell, vcx) = cx.add_window_view(|_, cx| Shell::new(state.clone(), boot, cx));
+    let (state, shell, vcx) = open_app(cx, runtime.handle(), directory.path());
     let mut gate = Gate {
         flow,
         cx: vcx,
         shell,
         state: state.clone(),
         runtime: runtime.handle().clone(),
+        data: directory,
+        session,
         started: Instant::now(),
         toasts: vec![],
         timeline: vec![],
     };
     let outcome = gate.signed_in().and_then(|()| body(&mut gate));
     let summary = gate.timeline.join("\n  ");
+    let state = gate.state.clone();
     let engine = gate.cx.update(|_, cx| state.read(cx).engine().cloned());
-    drop(gate);
-    refresher.abort();
+    let Gate {
+        data,
+        session,
+        shell,
+        state,
+        ..
+    } = gate;
+    drop((shell, state));
     if let Some(engine) = engine {
         let _ = runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(20), engine.shutdown()).await
         });
     }
-    drop(account);
+    drop((session, data));
     let known = access
         .known_failures
         .get(flow.split(' ').next().unwrap_or_default());
@@ -441,6 +548,9 @@ impl Gate<'_> {
         self.cx.executor().advance_clock(TICK);
         self.cx.run_until_parked();
         self.cx.update(|window, cx| {
+            // The test window delivers no display frames of its own; without
+            // them a scroll or a glide stays where it began.
+            window.simulate_next_frame(cx);
             window.refresh();
             window.draw(cx).clear();
         });
@@ -588,6 +698,47 @@ impl Gate<'_> {
                 crate::toast::messages(cx)
             )
         })
+    }
+
+    /// Quit the app and open it again on the data it left: nothing of the old
+    /// one's state is in memory. It is open again whatever went wrong on the
+    /// way, so what the flow made can still be deleted, and the failure told.
+    pub(super) fn restart_app(&mut self) -> Result<(), String> {
+        let state = self.state.clone();
+        let engine = self.cx.update(|_, cx| state.read(cx).engine().cloned());
+        let next = Box::leak(Box::new(self.cx.new_app()));
+        TestAppContext::update(self.cx, |cx| cx.shutdown());
+        let data = tempfile::tempdir().map_err(|error| error.to_string())?;
+        // The sign-in moves to the next start. In this process the old engine
+        // comes up again once it stops; signed in, it would keep the account's
+        // one event feed from the next.
+        let account = std::path::Path::new("account");
+        let login = account.join("session.json");
+        let moved = std::fs::create_dir_all(data.path().join(account))
+            .and_then(|()| std::fs::rename(self.data.path().join(&login), data.path().join(&login)))
+            .map_err(|error| format!("moving the sign-in: {error}"));
+        let stopped = engine.map_or(Ok(()), |engine| {
+            self.runtime
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_secs(20), engine.shutdown()).await
+                })
+                .map(drop)
+                .map_err(|_| "the engine did not stop within 20 s".to_owned())
+        });
+        let copied = copy_data(self.data.path(), data.path())
+            .map_err(|error| format!("copying the app's data: {error}"));
+        let signed = target()
+            .token()
+            .and_then(|token| Session::open(target(), &self.runtime, data.path(), token))
+            .map(|session| self.session = session);
+        let (state, shell, cx) = open_app(next, &self.runtime, data.path());
+        self.data = data;
+        (self.state, self.shell, self.cx) = (state, shell, cx);
+        self.note("the app was quit and opened again");
+        if let Err(error) = moved.and(stopped).and(copied).and(signed) {
+            return Err(self.failure("the app is quit and opened again on its data", &error));
+        }
+        self.signed_in()
     }
 
     /// The app is up and signed in to the staging account with Cloud.
@@ -1018,4 +1169,66 @@ fn flow_24_intern_threads_on_two_models(cx: &mut TestAppContext) {
         cx,
         everyday::intern_threads_on_two_models,
     );
+}
+
+#[gpui::test]
+fn flow_25_message_after_stop(cx: &mut TestAppContext) {
+    run("25 A message after Stop", cx, faults::message_after_stop);
+}
+
+#[gpui::test]
+fn flow_26_stop_with_a_message_waiting(cx: &mut TestAppContext) {
+    run(
+        "26 Stop with a message waiting",
+        cx,
+        faults::stop_with_a_message_waiting,
+    );
+}
+
+/// The stopped engine closes its stores a moment after it stopped: they fold
+/// up while they are copied, and what they held is in the copy all the same.
+#[test]
+fn stores_that_close_while_they_are_copied_are_copied_whole() {
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
+    let old = tempfile::tempdir().unwrap();
+    let path = old.path().join("docs.sqlite3");
+    let open = |path: &std::path::Path| {
+        let store = rusqlite::Connection::open(path).unwrap();
+        store.busy_timeout(Duration::from_secs(5)).unwrap();
+        store
+    };
+    open(&path)
+        .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE docs(id INTEGER PRIMARY KEY);")
+        .unwrap();
+    let (saved, over) = (AtomicI64::new(0), AtomicBool::new(false));
+    let failed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(SeqCst) {
+                let store = open(&path);
+                store
+                    .execute("INSERT INTO docs DEFAULT VALUES", [])
+                    .unwrap();
+                saved.fetch_add(1, SeqCst);
+            }
+        });
+        let failed = (0..200).find_map(|round| {
+            let next = tempfile::tempdir().unwrap();
+            let before = saved.load(SeqCst);
+            if let Err(error) = copy_data(old.path(), next.path()) {
+                return Some(format!("copy {round}: {error}"));
+            }
+            let docs = open(&next.path().join("docs.sqlite3")).query_row(
+                "SELECT count(*) FROM docs",
+                [],
+                |row| row.get::<_, i64>(0),
+            );
+            match docs {
+                Ok(docs) if docs >= before => None,
+                docs => Some(format!("copy {round}: {docs:?} of {before} saved")),
+            }
+        });
+        over.store(true, SeqCst);
+        failed
+    });
+    assert_eq!(failed, None);
 }

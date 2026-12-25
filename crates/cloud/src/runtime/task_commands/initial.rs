@@ -1,34 +1,19 @@
-//! Pure encrypted preparation for the original creation transaction. No SQL or
-//! provider call is performed here; the four-execution admission batch owns it.
+//! What a new computer's conversation is created with, and its first message.
+//! The preparation is pure and sealed; the admission batch writes it. The
+//! first message is accepted after it, in the same transaction.
 use super::*;
-use zuse_cloud_runtime::mailbox::CommandKey;
-use zuse_protocol::{
-    cloud_commands::{CloudSessionCommand, CommandEnvelope},
-    session_commands::SessionCommandPayload,
-};
+use zuse_protocol::session_commands::SessionCommandPayload;
 
+/// What a new computer's conversation starts with: its sealed policy and
+/// session. Its first message is not here; [`RuntimeControl::accept_launch_tx`]
+/// accepts it like any other.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::runtime) struct InitialPrepared {
     policy_ciphertext: String,
     session_ciphertext: String,
-    actor_id: String,
-    command: Option<InitialCommand>,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InitialCommand {
-    request_digest: String,
-    envelope: CommandEnvelope,
-    envelope_bytes: i64,
-    presentation_ciphertext: String,
-    acceptance: Value,
 }
 impl RuntimeControl {
-    pub(crate) fn with_task_command_creation(mut self, enabled: bool) -> Self {
-        self.command_admission_creation = enabled;
-        self
-    }
     /// The command admission version a new chat of `owner` may launch with:
     /// what the desktop reads as the launch context's
     /// `commandAdmissionVersion`.
@@ -68,7 +53,7 @@ impl RuntimeControl {
         }))
     }
     pub(crate) async fn task_command_creation_available(&self) -> Result<bool, ApiError> {
-        if !self.command_admission_creation || !self.admission_batch_available().await? {
+        if !self.admission_batch_available().await? {
             return Ok(false);
         }
         self.task_command_delivery_available().await
@@ -79,7 +64,7 @@ impl RuntimeControl {
         &self,
     ) -> Result<bool, ApiError> {
         Ok(*self.task_command_schema_ready.get_or_try_init(||async {
-            let ready:bool=sqlx::query_scalar("SELECT bool_and(to_regclass(name) IS NOT NULL AND coalesce(has_table_privilege(to_regclass(name),'SELECT'),false) AND coalesce(has_table_privilege(to_regclass(name),'INSERT'),false) AND coalesce(has_table_privilege(to_regclass(name),'UPDATE'),false) AND coalesce(has_table_privilege(to_regclass(name),'DELETE'),false)) AND NOT EXISTS(SELECT 1 FROM (VALUES('zuse_rust_task_command_execution','priority'),('zuse_rust_task_command_execution','wait_for_control_id'),('zuse_rust_task_command_drains','last_error'),('zuse_rust_task_command_queue','edit_lease_hash')) AS required_columns(relation,column_name) WHERE NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass(required_columns.relation) AND attname=required_columns.column_name AND NOT attisdropped)) FROM unnest(ARRAY['zuse_rust_task_command_policies','zuse_rust_task_command_sessions','zuse_rust_task_command_actions','zuse_rust_task_command_execution','zuse_rust_task_command_queue','zuse_rust_task_command_drains','zuse_rust_mailboxes','zuse_rust_mailbox_commands']) AS names(name)").fetch_one(&self.pool).await?;
+            let ready:bool=sqlx::query_scalar("SELECT bool_and(to_regclass(name) IS NOT NULL AND coalesce(has_table_privilege(to_regclass(name),'SELECT'),false) AND coalesce(has_table_privilege(to_regclass(name),'INSERT'),false) AND coalesce(has_table_privilege(to_regclass(name),'UPDATE'),false) AND coalesce(has_table_privilege(to_regclass(name),'DELETE'),false)) AND NOT EXISTS(SELECT 1 FROM (VALUES('zuse_rust_task_command_execution','priority'),('zuse_rust_task_command_execution','wait_for_control_id'),('zuse_rust_task_command_drains','last_error'),('zuse_rust_task_command_queue','edit_lease_hash'),('zuse_rust_task_command_queue','held_reason'),('zuse_rust_task_command_execution','notice_open')) AS required_columns(relation,column_name) WHERE NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass(required_columns.relation) AND attname=required_columns.column_name AND NOT attisdropped)) FROM unnest(ARRAY['zuse_rust_task_command_policies','zuse_rust_task_command_sessions','zuse_rust_task_command_actions','zuse_rust_task_command_execution','zuse_rust_task_command_queue','zuse_rust_task_command_drains','zuse_rust_mailboxes','zuse_rust_mailbox_commands']) AS names(name)").fetch_one(&self.pool).await?;
             Ok::<bool,ApiError>(ready)
         }).await?)
     }
@@ -89,7 +74,6 @@ impl RuntimeControl {
         access: &Access,
         intent: &Value,
         release: &Value,
-        now: i64,
     ) -> Result<InitialPrepared, ApiError> {
         if !command_mode(row) {
             return Err(error("server_command_admission_update_required"));
@@ -161,7 +145,6 @@ impl RuntimeControl {
             );
             return Err(error("cloud_task_model_option_invalid"));
         }
-        let (sandbox, auto) = launch_sandbox(&policy.runtime_mode);
         let config = launch_config(&policy);
         let seal = |kind: &str, key: &str, value: &Value| {
             self.master
@@ -184,136 +167,93 @@ impl RuntimeControl {
             "metadata",
             &json!({"title":intent["title"],"config":config}),
         )?;
+        Ok(InitialPrepared {
+            policy_ciphertext,
+            session_ciphertext,
+        })
+    }
+
+    /// Accept a new computer's first message, in the transaction that creates
+    /// the computer: both are kept or neither. It enters through
+    /// [`RuntimeControl::accept_labelled_tx`] as the run its launch asked for,
+    /// under the launch's own command and turn ids, so asking again is the
+    /// same message. `row` is the computer as just written; `source` is the
+    /// chat app's label when one started it.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::runtime) async fn accept_launch_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        access: &Access,
+        intent: &Value,
+        origin: Origin,
+        source: Option<&zuse_protocol::slack::MessageSource>,
+        now: i64,
+    ) -> Result<(), ApiError> {
         let assets: Vec<zuse_protocol::cloud_assets::Asset> =
             serde_json::from_value(intent.get("attachments").cloned().unwrap_or(json!([])))
                 .map_err(|_| error("cloud_task_command_invalid"))?;
         let prompt = intent["firstMessage"].as_str().unwrap_or_default();
-        let command = if prompt.trim().is_empty() && assets.is_empty() {
-            None
-        } else {
-            let cid = required(intent, "commandId")?;
-            let mid = required(intent, "turnId")?;
-            let payload:SessionCommandPayload=serde_json::from_value(json!({"kind":"run","messageId":mid,"request":{"prompt":prompt,"harness":config["harness"],"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"cwd":".","sandbox":sandbox,"autoApprove":auto,"resume":null,"worktree":null,"mcp":null,"attachments":[]}})).map_err(|_|error("cloud_task_command_invalid"))?;
-            let request = wire::Request {
-                command_id: cid.into(),
-                session_id: session.into(),
-                action: wire::Action::Submit {
-                    message_id: mid.into(),
-                    payload: payload.clone(),
-                    attachments: assets.clone(),
-                    based_on: None,
-                },
-                wake: wire::WakePolicy::PreserveSleep,
-            };
-            validation::request(&request)?;
-            let request_text = zeroize::Zeroizing::new(
-                serde_json::to_string(&request).map_err(|_| error("cloud_task_command_invalid"))?,
-            );
-            let request_digest = self
-                .master
-                .digest_api(&context(owner, id, session, "action", cid), &request_text);
-            // Set only by creation, for a Slack request on a runtime that
-            // reads Slack session commands.
-            let slack: Option<zuse_protocol::slack::MessageSource> = intent
-                .get(wire::LAUNCH_SLACK_SOURCE)
-                .map(|source| serde_json::from_value(source.clone()))
-                .transpose()
-                .map_err(|_| error("cloud_task_command_invalid"))?;
-            let native = CloudSessionCommand {
-                command_id: cid.into(),
-                session_id: session.into(),
+        if prompt.trim().is_empty() && assets.is_empty() {
+            return Ok(());
+        }
+        self.authorize_task_command_row(row, access, true)?;
+        let id = required(row, "workspace_id")?;
+        let session = required(row, "initial_session_id")?;
+        let command = required(intent, "commandId")?;
+        let message = required(intent, "turnId")?;
+        // Asked again: the launch already has its message.
+        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2)")
+            .bind(id).bind(command).fetch_one(&mut **tx).await?;
+        if known {
+            return Ok(());
+        }
+        let (policy, _) = self.task_policy_tx(tx, row).await?;
+        let config = launch_config(&policy);
+        let (sandbox, auto) = launch_sandbox(&policy.runtime_mode);
+        let payload:SessionCommandPayload=serde_json::from_value(json!({"kind":"run","messageId":message,"request":{"prompt":prompt,"harness":config["harness"],"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"cwd":".","sandbox":sandbox,"autoApprove":auto,"resume":null,"worktree":null,"mcp":null,"attachments":[]}})).map_err(|_|error("cloud_task_command_invalid"))?;
+        let request = wire::Request {
+            command_id: command.into(),
+            session_id: session.into(),
+            action: wire::Action::Submit {
+                message_id: message.into(),
                 payload,
+                attachments: assets,
                 based_on: None,
-                expires_at: None,
-                author: None,
-                source: slack.clone(),
-                runtime_binding: Some(wire::RuntimeBinding {
-                    version: wire::VERSION,
-                    policy_revision: 1,
-                    model_catalog: None,
-                    interrupt_command_id: None,
-                    interrupt_message_id: None,
-                    cwd_relative: ".".into(),
-                    attachments: assets.clone(),
-                    session: None,
-                }),
-            };
-            let key = self
-                .master
-                .open_transcript_key(owner, id, required(row, "wrapped_transcript_key")?)
-                .map_err(ApiError::unavailable_because(
-                    "cloud_command_key_unavailable",
-                ))?;
-            let key = CommandKey::parse(&key).map_err(ApiError::unavailable_because(
-                "cloud_command_key_unavailable",
-            ))?;
-            let bytes = zeroize::Zeroizing::new(
-                serde_json::to_vec(&native).map_err(|_| error("cloud_task_command_invalid"))?,
-            );
-            if bytes.len() > 131_072 {
-                return Err(ApiError::bad_request("cloud_task_command_too_large"));
-            }
-            let mut envelope = CommandEnvelope {
-                protocol_version: zuse_protocol::cloud_commands::PROTOCOL_VERSION,
-                workspace_id: id.into(),
-                session_id: session.into(),
-                command_id: cid.into(),
-                kind: zuse_protocol::cloud_commands::session_command_kind(native.payload.kind())
-                    .into(),
-                fingerprint: key.fingerprint(&bytes),
-                schema_version: 1,
-                key_version: 1,
-                destruction_fence: super::super::mailbox::destruction_fence(row),
-                created_at: now,
-                iv: String::new(),
-                ciphertext: String::new(),
-                dependencies: vec![],
-                actor: match slack {
-                    Some(_) => Some(
-                        zuse_protocol::cloud_commands::CommandActor::Slack {
-                            member: access.command_principal(),
-                        }
-                        .to_value(),
-                    ),
-                    None => authorized_actor(access),
-                },
-                author: row["request_config"]["automationAuthor"]
-                    .as_str()
-                    .map(|name| json!({"name":name})),
-            };
-            let (iv, ciphertext) =
-                key.encrypt(&envelope, &bytes)
-                    .map_err(ApiError::unavailable_because(
-                        "cloud_command_encryption_failed",
-                    ))?;
-            envelope.iv = iv;
-            envelope.ciphertext = ciphertext;
-            if !envelope.eligible() {
-                return Err(ApiError::bad_request("cloud_command_not_eligible"));
-            }
-            let envelope_bytes = serde_json::to_vec(&envelope)
-                .map_err(|_| error("cloud_task_command_invalid"))?
-                .len() as i64;
-            if envelope_bytes > zuse_protocol::cloud_commands::MAX_MAILBOX_BYTES {
-                return Err(error("cloud_mailbox_full"));
-            }
-            Some(InitialCommand {
-                request_digest,
-                envelope,
-                envelope_bytes,
-                presentation_ciphertext: seal(
-                    "presentation",
-                    cid,
-                    &json!({"messageId":mid,"text":prompt,"attachments":assets,"runCatalog":policy.catalog}),
-                )?,
-                acceptance: json!({"commandId":cid,"durablyAdmitted":true,"workspaceSequence":1,"revision":1,"acceptedAt":now,"state":"waiting-for-runtime","deliveryState":"waiting-for-runtime","executionState":"queued"}),
-            })
+            },
+            wake: wire::WakePolicy::PreserveSleep,
         };
-        Ok(InitialPrepared {
-            policy_ciphertext,
-            session_ciphertext,
-            actor_id: access.actor.account_id.clone(),
-            command,
-        })
+        validation::request(&request)?;
+        let digest = self.master.digest_api(
+            &context(&access.owner_id, id, session, "action", command),
+            &zeroize::Zeroizing::new(
+                serde_json::to_string(&request).map_err(|_| error("cloud_task_command_invalid"))?,
+            ),
+        );
+        let accepted = self
+            .accept_labelled_tx(
+                tx,
+                row,
+                access,
+                &request,
+                origin,
+                messages::Named::Judged,
+                source,
+                now,
+            )
+            .await?;
+        let held = accepted.queue_error();
+        let mut acceptance = accepted.acceptance;
+        acceptance["commandId"] = json!(command);
+        acceptance["durablyAdmitted"] = json!(true);
+        // One that waits leaves by the drain, as any waiting message does.
+        self.enqueue_task_drain_tx(tx, row, session, now).await?;
+        if let Some(reason) = held {
+            tracing::info!(workspace = %id, message, reason, "First message waits for its computer");
+            sqlx::query("UPDATE zuse_rust_task_command_drains SET last_error=$3 WHERE workspace_id=$1 AND session_id=$2")
+                .bind(id).bind(session).bind(reason).execute(&mut **tx).await?;
+        }
+        self.save_task_action_tx(tx, id, access, &request, &digest, &acceptance, now)
+            .await
     }
 }

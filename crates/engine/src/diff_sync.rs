@@ -1416,8 +1416,13 @@ async fn capture_git_in<S: AsRef<OsStr>>(
     if let Some(snapshot) = snapshot {
         snapshot.apply_to(&mut cmd);
     }
-    // Read-only commands: a caller that gives up (a timed-out snapshot, a
-    // dropped request) takes its git child down with it.
+    // Read-only commands. `status` would otherwise hold the index lock while
+    // it looks, to store what it learned. That fails the git command somebody
+    // else runs here at that moment (a cloud computer switching to its
+    // branch, the agent), and one killed below leaves its lock behind.
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    // A caller that gives up (a timed-out snapshot, a dropped request) takes
+    // its git child down with it.
     cmd.kill_on_drop(true);
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());

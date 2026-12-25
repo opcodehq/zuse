@@ -55,6 +55,12 @@ mod launch_report;
 pub mod lifecycle;
 pub(crate) mod machine_layout;
 pub mod mailbox;
+/// The message path's model test (SIMPLE-PLAN.md 5a) lives with the other
+/// database tests of this crate's integration folder.
+#[cfg(test)]
+#[path = "../tests/message_model/mod.rs"]
+mod message_model;
+pub mod messages;
 mod object_writes;
 mod orchestration_creation;
 pub mod preparation;
@@ -85,7 +91,6 @@ pub struct RuntimeConfig {
     staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     master: MasterKey,
     signer: TicketSigner,
-    command_admission_creation: bool,
     idle_ms: i64,
     creation_accounts: crate::access_policy::Accounts,
     legacy_auth_url: Option<String>,
@@ -130,15 +135,6 @@ impl RuntimeConfig {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect(),
-            // Current desktops send every follow-up message as a task
-            // command; a workspace created without command admission accepts
-            // only its first message. On unless explicitly turned off.
-            command_admission_creation: match env::var("ZUSE_CLOUD_COMMAND_ADMISSION_V2") {
-                Err(env::VarError::NotPresent) => true,
-                Ok(v) if v == "true" => true,
-                Ok(v) if v == "false" => false,
-                _ => anyhow::bail!("Invalid ZUSE_CLOUD_COMMAND_ADMISSION_V2"),
-            },
             idle_ms,
             master: MasterKey::parse(&encryption)
                 .map_err(|_| anyhow::anyhow!("Invalid cloud data encryption key"))?,
@@ -152,6 +148,11 @@ impl RuntimeConfig {
 /// renewal for 20s locally, always inside this window.
 pub(crate) const GATEWAY_LEASE_MS: i64 = 25_000;
 
+/// Asked after each durable write of the message path with the write's name:
+/// true makes the call fail as if the server died before it answered.
+#[cfg(test)]
+pub(crate) type Fault = Arc<dyn Fn(&'static str) -> bool + Send + Sync>;
+
 mod model_proxy;
 pub struct RuntimeControl {
     preview_provider: Option<crate::tunnels::previews::PreviewProvider>,
@@ -163,6 +164,9 @@ pub struct RuntimeControl {
     inference: std::sync::OnceLock<Arc<crate::inference::Inference>>,
     pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
+    /// Test seam ([`RuntimeControl::with_fault`]).
+    #[cfg(test)]
+    fault: Option<Fault>,
     /// Set once the attachment release schema is seen; never cached as absent.
     asset_release_schema: std::sync::atomic::AtomicBool,
     startup_schema: tokio::sync::OnceCell<(bool, bool, bool)>,
@@ -172,7 +176,6 @@ pub struct RuntimeControl {
     pub(crate) user_image_control: crate::project_caches::user_images::worker::UserImageControl,
     task_command_schema_ready: tokio::sync::OnceCell<bool>,
     update_swap_schema_ready: tokio::sync::OnceCell<bool>,
-    command_admission_creation: bool,
     recreation_schema_ready: tokio::sync::OnceCell<bool>,
     fast_start_accounts: crate::access_policy::Accounts,
     master: MasterKey,
@@ -237,6 +240,24 @@ struct Receipt {
 }
 
 impl RuntimeControl {
+    /// Test seam for the message model: one hook, no production switch.
+    #[cfg(test)]
+    pub(crate) fn with_fault(mut self, fault: Fault) -> Self {
+        self.fault = Some(fault);
+        self
+    }
+    /// A durable write of the message path just committed. Outside tests
+    /// this is nothing.
+    #[inline]
+    pub(in crate::runtime) fn wrote(&self, _write: &'static str) -> Result<(), ApiError> {
+        #[cfg(test)]
+        if self.fault.as_ref().is_some_and(|fault| fault(_write)) {
+            return Err(ApiError::unavailable("fault_after_write"));
+        }
+        Ok(())
+    }
+}
+impl RuntimeControl {
     /// The scope Drive, on the same object storage as transcripts.
     pub fn drive(&self) -> Result<crate::drive::Drive<'_>, ApiError> {
         let objects = self
@@ -292,18 +313,26 @@ impl RuntimeControl {
         self
     }
     /// Opens runtime control on the process's shared pool
-    /// ([`crate::db::ProcessDb`]); it never builds a pool of its own.
-    pub async fn open(pool: PgPool, config: RuntimeConfig) -> anyhow::Result<Arc<Self>> {
+    /// ([`crate::db::ProcessDb`]); it never builds a pool of its own. It asks
+    /// for `models` so that no process can take a message without being able
+    /// to tell whether it may run.
+    pub async fn open(
+        pool: PgPool,
+        config: RuntimeConfig,
+        models: &crate::inference::Models,
+    ) -> anyhow::Result<Arc<Self>> {
         let policy = crate::access_policy::AccessPolicy::from_env()?;
         let fast_start_accounts = policy.accounts_from_env("ZUSE_CLOUD_FAST_START_ACCOUNTS");
         let mut control = Self::from_pool(pool, config.master, config.signer);
+        if let Some(credits) = &models.credits {
+            let _ = control.inference.set(credits.clone());
+        }
         control.preview_provider = crate::tunnels::previews::PreviewProvider::from_env()?;
         control.transcript_objects = crate::objects::R2::from_env()?;
         control.publications = publications::Config::from_env()?;
         control.runtime_releases = runtime_updates::RuntimeReleaseConfig::from_env()?;
         control.harness_bundles = harness_updates::HarnessBundleConfig::from_env()?;
         control.idle_ms = config.idle_ms;
-        control.command_admission_creation = config.command_admission_creation;
         control.recovery_enabled = config.recovery_enabled;
         control.recovery_workspaces = config.recovery_workspaces;
         control.creation_accounts = config.creation_accounts;
@@ -372,11 +401,12 @@ impl RuntimeControl {
             inference: std::sync::OnceLock::new(),
             recreation_schema_ready: tokio::sync::OnceCell::new(),
             admission_batch_schema: tokio::sync::OnceCell::new(),
+            #[cfg(test)]
+            fault: None,
             asset_release_schema: std::sync::atomic::AtomicBool::new(false),
             startup_schema: tokio::sync::OnceCell::new(),
             task_command_schema_ready: tokio::sync::OnceCell::new(),
             update_swap_schema_ready: tokio::sync::OnceCell::new(),
-            command_admission_creation: false,
             fast_start_accounts: Default::default(),
             pool,
             master,
@@ -452,7 +482,7 @@ impl RuntimeControl {
         self.task_command_delivery_available().await?;
         if self.creation_enabled() {
             self.admission_batch_available().await?;
-            if self.command_admission_creation && !self.task_command_creation_available().await? {
+            if !self.task_command_creation_available().await? {
                 return Err(ApiError::unavailable("cloud_task_command_schema_not_ready"));
             }
             self.allocation_ready().await?;
@@ -1026,6 +1056,8 @@ impl RuntimeControl {
                 if response["commandPolicyRevision"].is_null() {
                     response["commandPolicyRevision"] = json!(1);
                 }
+                response[zuse_protocol::cloud_task_commands::REDELIVER_FIELD] = json!(true);
+                self.tell_it_keeps_tx(&mut tx, id, generation).await?;
                 // An Intern here starts each worker thread on its own computer.
                 response["zapperThreads"] = json!(true);
             }

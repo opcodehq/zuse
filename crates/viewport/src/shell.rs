@@ -358,6 +358,8 @@ impl WorkspaceView {
         }
         let provider = self.composer_provider();
         let working = self.is_working();
+        // Stop also takes back a message that is not a turn yet.
+        let stoppable = working || self.cloud_can_take_back();
         let has_draft =
             !self.input.read(cx).value(cx).trim().is_empty() || !self.attachments.is_empty();
         let starting = self.cloud_startup_pending();
@@ -424,7 +426,7 @@ impl WorkspaceView {
                 |view| view.child(self.cloud_toolbar(cx)),
             )
             .when(
-                !self.queue.is_empty() || (self.queue_paused && self.cloud_server_commands()),
+                !self.queue.is_empty() || (self.queue_paused && self.cloud_conversation()),
                 |view| view.child(self.queue_view(cx)),
             )
             .when(self.queue_edit.is_some(), |view| {
@@ -689,7 +691,7 @@ impl WorkspaceView {
                             .when_some(self.context_control(cx), |view, control| {
                                 view.child(control)
                             })
-                            .when(working && self.queue_edit.is_none(), |d| {
+                            .when(stoppable && self.queue_edit.is_none(), |d| {
                                 d.child(
                                     icon_button(
                                         "stop",
@@ -705,26 +707,31 @@ impl WorkspaceView {
                                     .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
                                 )
                             })
-                            .when((!working || has_draft) && self.queue_edit.is_none(), |d| {
-                                d.child(
-                                    crate::styling::round_icon_action(
-                                        "send",
-                                        if working { "queue-send" } else { "arrow-up" },
-                                        if working {
-                                            "Queue message"
-                                        } else {
-                                            "Send message"
-                                        },
-                                        has_draft
-                                            && (self.connected || self.cloud.cached)
-                                            && !self.transcript_blocked()
-                                            && !self.cloud_model_change_pending(),
+                            .when(
+                                (!stoppable || has_draft) && self.queue_edit.is_none(),
+                                |d| {
+                                    d.child(
+                                        crate::styling::round_icon_action(
+                                            "send",
+                                            if working { "queue-send" } else { "arrow-up" },
+                                            if working {
+                                                "Queue message"
+                                            } else {
+                                                "Send message"
+                                            },
+                                            has_draft
+                                                && (self.connected || self.cloud.cached)
+                                                && !self.transcript_blocked()
+                                                && !self.cloud_model_change_pending(),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.submit(&Submit, window, cx)
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| this.submit(&Submit, window, cx),
-                                    )),
-                                )
-                            }),
+                                },
+                            ),
                     ),
             )
             .into_any_element()
@@ -876,6 +883,9 @@ impl WorkspaceView {
                     zuse_model::MessagePart::MessageSource { source, .. } => Some(source),
                     _ => None,
                 });
+                let unrun = self.cloud_unrun(&entry.id);
+                // The contents of its files may be gone with its Retry.
+                let named_only = unrun.is_some();
                 column()
                     .id(SharedString::from(format!("message-{}", entry.id)))
                     .group("message")
@@ -902,6 +912,7 @@ impl WorkspaceView {
                                     text.as_str()
                                 };
                                 Some(if user {
+                                    let text = zuse_protocol::presentation::intern_threads::delegated_message(text);
                                     let attribution = zuse_protocol::presentation::intern_message::parse_display(text).or_else(|| source.and_then(|s| crate::intern_issues::visible_sender(Some(s.sender()), cx)).map(|sender| (sender, text)));
                                     let parsed = zuse_protocol::message_attachments::parse(attribution.as_ref().map(|(_, body)| *body).unwrap_or(text));
                                     if let Some((sender, body)) = attribution.as_ref().filter(|(s, _)| s.activity) {
@@ -915,7 +926,7 @@ impl WorkspaceView {
                                                     .child(parsed.text.clone())))
                                             .when(attribution.is_some(), |d| d.child(crate::intern_issues::sender_footer(parsed.text.clone(), entry.created_at)))
                                             .children(parsed.attachments.iter().map(|attachment| {
-                                                if zuse_protocol::attachment_mentions::is_image_path(&attachment.path) {
+                                                if !named_only && zuse_protocol::attachment_mentions::is_image_path(&attachment.path) {
                                                     self.image_preview(&attachment.path, &attachment.name, 384., cx)
                                                 } else {
                                                     row().gap_2().px_3().py_2().rounded_lg().bg(rgb(RAISED))
@@ -996,6 +1007,10 @@ impl WorkspaceView {
                             _ => None,
                         }),
                     )
+                    .when_some(unrun, |d, unrun| d.child(self.unrun_reason(&entry.id, unrun, cx)))
+                    .when_some(self.cloud_settings_kept(&entry.id), |d, said| {
+                        d.child(row().justify_end().child(label(said).text_size(px(11.)).text_color(rgb(MUTED))))
+                    })
                     .child(row().absolute().left_0().right_0().bottom(px(-25.)).h(px(22.)).when(user, |d| d.justify_end()).child(
                         icon_button(SharedString::from(format!("copy-message-{}", entry.id)), "copy", crate::localization::text("chat-assistant_message_actions_copy_message", cx))
                             .opacity(0.).group_hover("message", |d| d.opacity(1.))

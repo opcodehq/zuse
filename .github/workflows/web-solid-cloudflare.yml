@@ -7,6 +7,10 @@ on:
       - apps/web-solid/**
       - packages/analytics/**
       - crates/web-link/**
+      # The message contract the web client is tested against.
+      - crates/protocol/fixtures/messages/**
+      - crates/protocol/src/messages.rs
+      - crates/protocol/src/bin/fake-messages.rs
       - crates/remote/**
       - crates/ui/assets/**
       - Cargo.lock
@@ -17,6 +21,10 @@ on:
       - apps/web-solid/**
       - packages/analytics/**
       - crates/web-link/**
+      # The message contract the web client is tested against.
+      - crates/protocol/fixtures/messages/**
+      - crates/protocol/src/messages.rs
+      - crates/protocol/src/bin/fake-messages.rs
       - crates/remote/**
       - crates/ui/assets/**
       - Cargo.lock
@@ -33,7 +41,7 @@ concurrency:
 
 jobs:
   build:
-    timeout-minutes: 4
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -69,7 +77,20 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
+      # The sender suite every sender of messages passes, against the contract's fake server.
+      - name: Build the fake message server
+        run: cargo build -p zuse-protocol --bin fake-messages
       - run: bun run test
+        env:
+          ZUSE_FAKE_MESSAGES: ${{ github.workspace }}/target/debug/fake-messages
+      - name: Walk a cloud chat in a browser
+        run: ZUSE_CHROME="$(command -v google-chrome)" node e2e/cloud-chat.mjs
+        env:
+          ZUSE_PREVIEW_OUT: ${{ runner.temp }}/cloud-chat
+      - name: Click through an agent's questions in a browser
+        run: ZUSE_CHROME="$(command -v google-chrome)" node e2e/question.mjs
+        env:
+          ZUSE_PREVIEW_OUT: ${{ runner.temp }}/question
       - run: bun run test:edge
       - run: bun run build:cloudflare
       - name: Require the paired transport in the bundle

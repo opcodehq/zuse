@@ -8,101 +8,13 @@ fn asset() -> Asset {
         sha256: "fixture-digest".into(),
     }
 }
-fn run(cwd: &str, files: Vec<String>) -> Value {
-    json!({"chatId":"session-a","cloudCommandId":"action-a","command":{"kind":"run","messageId":"user-a","request":{"prompt":zuse_protocol::message_attachments::with_attachments("inspect",&files),"harness":"codex","model":"model-a","reasoning":null,"modelOptions":{},"cwd":cwd,"sandbox":"workspace-write","autoApprove":false,"resume":null,"attachments":files,"worktree":null,"mcp":null}}})
+fn interrupt() -> Value {
+    json!({"chatId":"session-a","cloudCommandId":"stop-a","command":{"kind":"interrupt"}})
 }
 #[test]
-fn unresolved_machine_paths_and_unreviewed_queue_revisions_fail_closed() {
-    assert!(
-        normalize(
-            methods::QUEUE_COMMAND,
-            &run(".", vec!["/Users/test/secret.txt".into()])
-        )
-        .is_err()
-    );
-    // A chat whose folder the computer owns (a cloud Intern's own chat shows
-    // its absolute folder there) runs in that folder: the path never leaves
-    // this device, and the send is not refused.
-    for owned in ["/home/zuse/.zuse-data/interns/z1", "/Users/test/repo", "~"] {
-        let sent =
-            serde_json::to_value(normalize(methods::QUEUE_COMMAND, &run(owned, vec![])).unwrap())
-                .unwrap();
-        assert_eq!(sent["action"]["payload"]["request"]["cwd"], ".", "{owned}");
-    }
-    assert!(normalize(methods::QUEUE_COMMAND, &run("../outside", vec![])).is_err());
-    let relative = serde_json::to_value(
-        normalize(methods::QUEUE_COMMAND, &run("packages/api", vec![])).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        relative["action"]["payload"]["request"]["cwd"],
-        "packages/api"
-    );
-
-    let mut request = run(".", vec![]);
-    request["command"]["request"]["mcp"] = json!({"command":"/Users/test/tool","args":[]});
-    assert!(normalize(methods::QUEUE_COMMAND, &request).is_err());
-    assert!(
-        normalize(
-            methods::SEND_QUEUED_MESSAGE_NOW,
-            &json!({"cloudCommandId":"action-a","chatId":"session-a","id":"queued-a"})
-        )
-        .is_err()
-    );
-    let result=normalize(methods::MOVE_QUEUED_MESSAGE,&json!({"cloudCommandId":"action-a","chatId":"session-a","id":"queued-a","revision":7,"toIndex":2})).unwrap();
-    assert_eq!(
-        serde_json::to_value(result).unwrap()["action"],
-        json!({"type":"move","queueId":"queued-a","revision":7,"toIndex":2})
-    );
-}
-#[test]
-fn queued_identity_survives_promotion_and_assets_roundtrip_without_local_paths() {
+fn assets_roundtrip_without_local_paths() {
     let reference = asset_ref(&asset()).unwrap();
     assert!(parse_asset_ref(&reference).unwrap() == asset());
-    let request=normalize(methods::QUEUE_MESSAGE,&json!({"cloudCommandId":"action-a","chatId":"session-a","text":"later","attachments":[reference],"holdForTurnEnd":true})).unwrap();
-    let value = serde_json::to_value(request).unwrap();
-    assert_eq!(value["action"]["queueId"], value["action"]["messageId"]);
-    assert_eq!(value["action"]["holdForTurnEnd"], true);
-    let page=queue_page(json!({"items":[{"id":"q","text":"later","revision":8,"attachments":[asset()],"editing":{"actorId":"someone","deviceId":"phone","expiresAt":12}}]}),0).unwrap();
-    assert!(
-        page["items"][0]["attachments"][0]
-            .as_str()
-            .unwrap()
-            .starts_with(ASSET_PREFIX)
-    );
-    assert_eq!(page["items"][0]["deliveryGate"]["kind"], "editing");
-    assert_eq!(page["items"][0]["deliveryGate"]["ownerDeviceId"], "phone");
-    assert_eq!(page["items"][0]["revision"], 8);
-}
-#[test]
-fn lease_receipt_binds_reviewed_revision_text_and_exact_asset_refs() {
-    let page = queue_page(
-        json!({"items":[{"id":"q","text":"original","revision":3,"attachments":[asset()]}]}),
-        0,
-    )
-    .unwrap();
-    let value = local_reply(
-        methods::BEGIN_QUEUED_MESSAGE_EDIT,
-        &json!({"id":"q","revision":3}),
-        json!({"id":"q","revision":3,"leaseId":"lease-a","expiresAt":9000}),
-        Some(&page),
-    )
-    .unwrap();
-    assert_eq!(value["text"], "original");
-    assert_eq!(
-        value["baseTextHash"],
-        format!("{:x}", Sha256::digest(b"original"))
-    );
-    assert!(zuse_protocol::presentation::queue_edit_lease(&value).is_some());
-    assert!(
-        local_reply(
-            methods::BEGIN_QUEUED_MESSAGE_EDIT,
-            &json!({"id":"q","revision":2}),
-            json!({"leaseId":"lease-a","expiresAt":9000}),
-            Some(&page)
-        )
-        .is_err()
-    );
 }
 #[test]
 fn admission_projection_is_not_a_runtime_checkpoint_and_uses_canonical_user_mid() {
@@ -117,7 +29,9 @@ fn admission_projection_is_not_a_runtime_checkpoint_and_uses_canonical_user_mid(
     assert_eq!(reset[0].id, "turn:workspace-a");
     assert_eq!(head.chat.thread_id.as_deref(), Some("thread-a"));
 }
-async fn sleeping_task_http_admission(wake: Option<wire::WakePolicy>) -> Value {
+/// What the server is sent when `QueueCommand` with `params` reaches a
+/// sleeping cloud computer: one admission, and no connection to the computer.
+async fn admitted_while_asleep(params: Value) -> Value {
     use axum::{
         Json, Router,
         routing::{get, post},
@@ -138,10 +52,6 @@ async fn sleeping_task_http_admission(wake: Option<wire::WakePolicy>) -> Value {
     let account = auth.user_id().unwrap();
     let api = Arc::new(CloudApi::new(&origin).unwrap());
     assert!(api.environments.get(&account, "workspace-a").is_none());
-    let mut params = run(".", vec![]);
-    if let Some(wake) = wake {
-        params["wake"] = json!(wake);
-    }
     let reply = maybe_forward(
         api.clone(),
         auth,
@@ -165,116 +75,20 @@ async fn sleeping_task_http_admission(wake: Option<wire::WakePolicy>) -> Value {
     server.abort();
     recorded
 }
-#[tokio::test]
-async fn foreground_user_send_carries_explicit_wake_in_the_same_http_admission_without_guest_connection()
- {
-    assert_eq!(
-        sleeping_task_http_admission(Some(wire::WakePolicy::ExplicitResume)).await["wake"],
-        "explicit-resume"
-    );
-}
-
 #[test]
-fn only_explicit_foreground_runs_request_wake_and_background_actions_preserve_sleep() {
-    let mut foreground = run(".", vec![]);
-    foreground["wake"] = json!("explicit-resume");
-    let selected = normalize(methods::QUEUE_COMMAND, &foreground).unwrap();
-    assert_eq!(
-        serde_json::to_value(selected).unwrap()["wake"],
-        "explicit-resume"
-    );
-    foreground["wake"] = Value::Null;
-    assert_eq!(
-        serde_json::to_value(normalize(methods::QUEUE_COMMAND, &foreground).unwrap()).unwrap()["wake"],
-        "preserve-sleep"
-    );
-    foreground["wake"] = json!("invalid-wake");
-    assert!(normalize(methods::QUEUE_COMMAND, &foreground).is_err());
-    for (method, extra) in [
-        (methods::QUEUE_MESSAGE, json!({"text":"background"})),
-        (
-            methods::UPDATE_QUEUED_MESSAGE,
-            json!({"id":"queued-row","revision":1,"text":"edited"}),
-        ),
-        (
-            methods::CREATE_THREAD_SESSION,
-            json!({"title":"Empty conversation"}),
-        ),
+fn session_creation_and_controls_preserve_sleep_whatever_the_caller_asks() {
+    let mut stop = interrupt();
+    stop["wake"] = json!("explicit-resume");
+    let session = json!({"chatId":"session-a","cloudCommandId":"background-command","wake":"explicit-resume","title":"Empty conversation"});
+    for (method, params) in [
+        (methods::QUEUE_COMMAND, stop),
+        (methods::CREATE_THREAD_SESSION, session),
     ] {
-        let mut params = json!({"chatId":"session-a","cloudCommandId":"background-command","wake":"explicit-resume"});
-        params
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
         assert_eq!(
             serde_json::to_value(normalize(method, &params).unwrap()).unwrap()["wake"],
             "preserve-sleep"
         );
     }
-}
-
-#[test]
-fn queued_row_steer_is_explicit_and_only_startup_refusals_retry_briefly() {
-    let mut p = json!({"cloudCommandId":"steer-row","chatId":"session-a","id":"q","revision":1});
-    let request = normalize(methods::STEER_QUEUED_MESSAGE_NOW, &p).unwrap();
-    assert!(matches!(
-        request.action,
-        wire::Action::SteerNow { explicit: true, .. }
-    ));
-    let mut legacy = serde_json::to_value(&request).unwrap();
-    legacy["action"].as_object_mut().unwrap().remove("explicit");
-    let legacy: wire::Request = serde_json::from_value(legacy).unwrap();
-    assert!(matches!(
-        legacy.action,
-        wire::Action::SteerNow {
-            explicit: false,
-            ..
-        }
-    ));
-    assert!(
-        serde_json::to_value(&legacy).unwrap()["action"]
-            .get("explicit")
-            .is_none()
-    );
-    p["explicit"] = json!(false);
-    assert!(matches!(
-        normalize(methods::STEER_QUEUED_MESSAGE_NOW, &p)
-            .unwrap()
-            .action,
-        wire::Action::SteerNow {
-            explicit: false,
-            ..
-        }
-    ));
-    let elapsed = std::time::Duration::from_secs;
-    assert!(retry_starting_steer(
-        &request.action,
-        Some("cloud_task_steer_turn_required"),
-        elapsed(0)
-    ));
-    assert!(retry_starting_steer(
-        &request.action,
-        Some("cloud_task_steer_turn_required"),
-        elapsed(9)
-    ));
-    assert!(!retry_starting_steer(
-        &request.action,
-        Some("cloud_task_steer_turn_required"),
-        elapsed(10)
-    ));
-    assert!(!retry_starting_steer(
-        &request.action,
-        Some("cloud_task_steer_turn_changed"),
-        elapsed(0)
-    ));
-    assert!(!retry_starting_steer(
-        &wire::Action::SendNow {
-            queue_id: "q".into(),
-            revision: 1
-        },
-        Some("cloud_task_steer_turn_required"),
-        elapsed(0)
-    ));
 }
 
 #[test]
@@ -286,35 +100,6 @@ fn workspace_payment_refusals_explain_upgrade_and_keep_the_queue() {
         )
         .contains("paid plan")
     );
-    assert!(
-        refusal_message("workspace_plan_required")
-            .unwrap()
-            .contains("paid plan")
-    );
-    assert_eq!(
-        queue_hold_message("workspace_plan_required"),
-        Some("Waiting: this workspace needs a paid plan")
-    );
-}
-
-#[test]
-fn queued_steer_refusals_explain_the_next_action() {
-    for (code, fragment) in [
-        ("cloud_task_steer_turn_required", "still starting"),
-        ("cloud_task_steer_turn_changed", "turn changed"),
-        ("cloud_task_queue_author_review_required", "Edit and save"),
-        (
-            "cloud_task_active_selection_unavailable",
-            "settings are unavailable",
-        ),
-        ("cloud_task_steer_harness_changed", "different agent"),
-    ] {
-        let reason = format!("http 409 {code}");
-        let message = action_failure_message(code, &reason);
-        assert!(message.contains(fragment), "{code}: {message}");
-        assert!(!message.contains("not confirmed"));
-        assert!(message.ends_with(&format!("({reason})")), "{message}");
-    }
 }
 
 /// A failure the app has no sentence for still shows (and copies) its real
@@ -338,9 +123,6 @@ fn an_unknown_failure_keeps_its_original_reason() {
         message.contains("Cloud command mode is unsupported"),
         "{message}"
     );
-    // A sentence that already is the reason is not repeated.
-    let selection = "This server cannot save the selected agent with queued messages yet.";
-    assert_eq!(action_failure_message(selection, selection), selection);
 }
 
 /// What `QueueCommand` on a cloud computer returns when the server answers
@@ -378,7 +160,7 @@ async fn queue_command_answered_with(
         None,
         "workspace-a".into(),
         methods::QUEUE_COMMAND,
-        run(".", vec![]),
+        interrupt(),
         17,
     )
     .await
@@ -414,106 +196,6 @@ async fn a_command_the_server_never_answered_is_reported_as_not_admitted() {
         queue_command_answered_with(409, Some("cloud_task_session_not_registered")).await,
         zuse_rpc::RpcError::Capability(code) if code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE
     ));
-}
-
-/// ZAP-46. "Send next" on a cloud Intern's queued row reached the server
-/// with no revision (the app held none for a row queued a moment earlier)
-/// and the owner saw "The queue changed. Refresh its current revision"
-/// (2026-12-21). A queue verb that acts on the row as it is now reads the
-/// row's current revision when it has none, and sends once more at the
-/// current revision when the server says its revision is stale.
-#[tokio::test]
-async fn send_next_uses_the_rows_current_revision_and_never_surfaces_a_stale_one() {
-    use axum::{
-        Json, Router,
-        routing::{get, post},
-    };
-    use futures::StreamExt;
-    async fn send(revision: Option<i64>, listed: bool) -> (Value, Vec<Value>) {
-        let posted = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-        let capture = posted.clone();
-        let rows = if listed {
-            json!([{"id":"queued-a","messageId":"m","revision":3,"text":"later","attachments":[]}])
-        } else {
-            json!([])
-        };
-        let app = Router::new()
-            .route("/v1/cloud/workspaces/workspace-a", get(|| async {
-                Json(json!({"workspaceId":"workspace-a","state":"ready","commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2}))
-            }))
-            .route("/v1/cloud/workspaces/workspace-a/task-commands/queue", get(move || {
-                let rows = rows.clone();
-                async move { Json(json!({"items":rows})) }
-            }))
-            .route("/v1/cloud/workspaces/workspace-a/task-commands", post(move |Json(body): Json<Value>| {
-                let capture = capture.clone();
-                async move {
-                    capture.lock().unwrap().push(body.clone());
-                    if body["action"]["revision"] != 3 {
-                        return (axum::http::StatusCode::CONFLICT, Json(json!({"error":"cloud_task_queue_changed"})));
-                    }
-                    (axum::http::StatusCode::OK, Json(json!({"commandId":body["commandId"],"durablyAdmitted":true})))
-                }
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        let root = tempfile::tempdir().unwrap();
-        let mut config = crate::auth::AuthConfig::new(&origin, root.path());
-        config.workos_client_id = None;
-        let auth = Auth::new(config);
-        let account = auth.user_id().unwrap();
-        let api = Arc::new(CloudApi::new(&origin).unwrap());
-        let mut params = json!({"cloudCommandId":"action-a","chatId":"session-a","id":"queued-a","explicit":true});
-        if let Some(revision) = revision {
-            params["revision"] = json!(revision);
-        }
-        let reply = maybe_forward(
-            api,
-            auth,
-            account,
-            None,
-            "workspace-a".into(),
-            methods::STEER_QUEUED_MESSAGE_NOW,
-            params,
-            17,
-        )
-        .await
-        .expect("a stale or missing revision is never the user's error")
-        .unwrap();
-        let zuse_rpc::RpcReply::Stream(mut stream) = reply else {
-            panic!("forward reply must preserve RPC envelope")
-        };
-        let frame = stream.next().await.unwrap();
-        server.abort();
-        let posted = posted.lock().unwrap().clone();
-        (frame["ok"].clone(), posted)
-    }
-
-    // No revision held: the current one is read first, one admission.
-    let (reply, posted) = send(None, true).await;
-    assert_eq!(reply["sent"], true, "{reply}");
-    assert_eq!(posted.len(), 1);
-    assert_eq!(posted[0]["action"]["revision"], 3);
-
-    // A stale revision: refused once, then sent at the current revision
-    // under a derived id (a replay of the same click stays idempotent).
-    let (reply, posted) = send(Some(2), true).await;
-    assert_eq!(reply["sent"], true, "{reply}");
-    assert_eq!(posted.len(), 2);
-    assert_eq!(posted[1]["action"]["revision"], 3);
-    assert_ne!(posted[1]["commandId"], posted[0]["commandId"]);
-    assert_eq!(
-        posted[1]["commandId"],
-        json!(refreshed_command_id("action-a"))
-    );
-
-    // The row already left the queue: "not sent", never an error.
-    let (reply, posted) = send(None, false).await;
-    assert_eq!(reply["sent"], false, "{reply}");
-    assert!(posted.is_empty());
 }
 
 /// ZAP-47. A failure whose cause is already a sentence shows that sentence
@@ -597,4 +279,61 @@ async fn a_refused_call_leaves_an_upload_in_flight_alone() {
     if let Err(error) = committed {
         panic!("the staged file is still there: {error}");
     }
+}
+
+/// A cloud conversation's messages are sent, acted on and read as messages.
+/// A run command and the engine's queue methods are refused for it before
+/// anything is sent, never passed to a server or a computer's own queue.
+#[tokio::test]
+async fn a_queue_verb_for_a_cloud_conversation_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    // Nothing listens here: a refusal that reached the network would not
+    // name the method.
+    let origin = "http://127.0.0.1:9";
+    let mut config = crate::auth::AuthConfig::new(origin, root.path());
+    config.workos_client_id = None;
+    let auth = Auth::new(config);
+    let account = auth.user_id().unwrap();
+    let api = Arc::new(CloudApi::new(origin).unwrap());
+    for (method, params) in [
+        (
+            methods::QUEUE_MESSAGE,
+            json!({"chatId":"session-a","cloudCommandId":"action-a","text":"later"}),
+        ),
+        (methods::WATCH_QUEUE, json!({"chatId":"session-a"})),
+        (
+            methods::QUEUE_COMMAND,
+            json!({"chatId":"session-a","cloudCommandId":"action-a","command":{"kind":"run","messageId":"user-a","request":{"prompt":"inspect","cwd":"."}}}),
+        ),
+    ] {
+        let refused = maybe_forward(
+            api.clone(),
+            auth.clone(),
+            account.clone(),
+            None,
+            "workspace-a".into(),
+            method,
+            params,
+            17,
+        )
+        .await;
+        let Err(zuse_rpc::RpcError::Failed(message)) = refused else {
+            panic!("{method} must be refused for a cloud conversation")
+        };
+        assert_eq!(
+            message,
+            format!("{method} is not supported for a cloud conversation.")
+        );
+    }
+}
+
+/// Stopping a turn still goes to the server as its own command.
+#[tokio::test]
+async fn an_interrupt_for_a_cloud_conversation_is_still_forwarded() {
+    let sent = admitted_while_asleep(interrupt()).await;
+    assert_eq!(sent["commandId"], "stop-a");
+    assert_eq!(sent["sessionId"], "session-a");
+    assert_eq!(sent["action"]["type"], "submit");
+    assert_eq!(sent["action"]["payload"]["kind"], "interrupt");
+    assert_eq!(sent["wake"], "preserve-sleep");
 }

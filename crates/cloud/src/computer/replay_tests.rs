@@ -134,7 +134,7 @@ replays! {
         "starting | starting | same | Continue",
         "nothing | nothing | same | Rest",
     ],
-    // lifecycle/task_wake.rs:175 `wake_after_pause_tx`.
+    // lifecycle/task_wake.rs `wake_when_paused_tx`.
     a_message_during_a_sleep: "message-during-sleep" => [
         "nothing | nothing | same | Rest",
         "sleeping | sleeping | same | Continue",

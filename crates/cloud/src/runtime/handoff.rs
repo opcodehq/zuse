@@ -314,7 +314,14 @@ impl RuntimeControl {
         if queued {
             // Under the workspace lock every queue write takes, so no message
             // is sent to the computer or edited in between.
-            sqlx::query("UPDATE zuse_rust_task_command_queue SET state='carried',carried_handoff_id=$3,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND state='queued'").bind(id).bind(&request.session_id).bind(&handoff).bind(now).execute(&mut *tx).await?;
+            super::messages::transitions::carry_tx(
+                &mut *tx,
+                id,
+                &request.session_id,
+                &handoff,
+                now,
+            )
+            .await?;
         }
         tx.commit().await?;
         record(&created)
@@ -585,8 +592,11 @@ impl RuntimeControl {
             && carry_schema
         {
             let session = row["session_id"].as_str().ok_or_else(failed)?;
-            let restored = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='queued',carried_handoff_id=NULL,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND carried_handoff_id=$3 AND state='carried'").bind(&workspace).bind(session).bind(handoff).bind(now).execute(&mut *tx).await?;
-            if restored.rows_affected() > 0 {
+            let restored = super::messages::transitions::carried_back_tx(
+                &mut *tx, &workspace, session, handoff, now,
+            )
+            .await?;
+            if restored > 0 {
                 // Send them on when the computer can take them.
                 self.enqueue_task_drain_tx(&mut tx, computer, session, now)
                     .await?;
@@ -609,7 +619,10 @@ impl RuntimeControl {
         if !crate::db::schema::present(&self.pool, CARRY_SCHEMA).await? {
             return Ok(());
         }
-        let delivered: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_queue SET state='deleted',revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND carried_handoff_id=$3 AND state='carried' RETURNING queue_id").bind(workspace).bind(session).bind(handoff).bind(now).fetch_all(&mut **tx).await?;
+        let delivered = super::messages::transitions::carried_away_tx(
+            &mut **tx, workspace, session, handoff, now,
+        )
+        .await?;
         if !delivered.is_empty() && self.asset_release_ready(&mut **tx).await? {
             // Their holds become delivered ones, as a sent message's do, so
             // the release sweep deletes files nothing else still needs.

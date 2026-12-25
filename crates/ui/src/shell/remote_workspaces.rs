@@ -1828,8 +1828,10 @@ mod tests {
     #[derive(Default)]
     struct CloudController {
         paused: std::sync::atomic::AtomicBool,
+        /// No network: no computer can be reached.
+        offline: bool,
         wakes: std::sync::atomic::AtomicUsize,
-        /// Requests the server admitted (`CloudTaskCommand`).
+        /// Messages handed to this computer's engine (`OutboxSend`).
         admitted: std::sync::Mutex<Vec<serde_json::Value>>,
         connections: std::sync::atomic::AtomicUsize,
         /// What `CloudHistory` answers (a computer's saved history and its
@@ -1845,6 +1847,11 @@ mod tests {
         intern_transcript: bool,
         /// Every Intern automations call asked of this computer.
         automation_calls: std::sync::Mutex<Vec<serde_json::Value>>,
+        /// Every runtime repair asked for; the first one never gets an answer.
+        repairs: std::sync::Mutex<Vec<serde_json::Value>>,
+        /// Every Intern command asked for, and what the next one answers.
+        intern_commands: std::sync::Mutex<Vec<serde_json::Value>>,
+        intern_answer: std::sync::Mutex<Option<Result<serde_json::Value, String>>>,
     }
 
     #[async_trait::async_trait]
@@ -1860,6 +1867,25 @@ mod tests {
             if method == zuse_protocol::control::INTERN_AUTOMATIONS {
                 self.automation_calls.lock().unwrap().push(params);
                 return Ok(zuse_rpc::RpcReply::Value(json!([])));
+            }
+            if method == methods::CLOUD_RUNTIME_REPAIR {
+                let mut repairs = self.repairs.lock().unwrap();
+                repairs.push(params.clone());
+                if repairs.len() == 1 {
+                    return Err(zuse_rpc::RpcError::Transport("connection lost".into()));
+                }
+                return Ok(zuse_rpc::RpcReply::Value(json!({
+                    "accountId": "owner", "organizationId": null,
+                    "workspaceId": params["workspaceId"],
+                    "runtimeRepair": {"operationId": "repair-1", "state": "quiescing"}})));
+            }
+            if method == zuse_protocol::control::INTERN_COMMAND {
+                self.intern_commands.lock().unwrap().push(params);
+                return match self.intern_answer.lock().unwrap().take() {
+                    Some(Ok(value)) => Ok(zuse_rpc::RpcReply::Value(value)),
+                    Some(Err(why)) => Err(zuse_rpc::RpcError::Failed(why)),
+                    None => Err(zuse_rpc::RpcError::UnknownMethod(method.to_owned())),
+                };
             }
             if self.intern_transcript && method == methods::WATCH_DOC_MESSAGES {
                 return Ok(automation_turn_stream());
@@ -1888,20 +1914,22 @@ mod tests {
             // The server's admission of a message from a cloud computer's
             // composer (a cloud chat's or a cloud Intern's, one path): a
             // foreground run asks it to wake a sleeping computer.
-            if method == methods::CLOUD_TASK_COMMAND {
-                let request = params["request"].clone();
-                if request["wake"] == "explicit-resume" && self.paused.load(SeqCst) {
+            if method == methods::OUTBOX_SEND {
+                // The server wakes a sleeping computer for a message that
+                // runs now.
+                if params["submit"]["intent"] == "run" && self.paused.load(SeqCst) {
                     self.wakes.fetch_add(1, SeqCst);
                 }
-                self.admitted.lock().unwrap().push(request.clone());
-                return Ok(zuse_rpc::RpcReply::Value(json!({
-                    "accountId": params["expectedAccountId"],
-                    "organizationId": params["expectedOrganizationId"],
-                    "data": {"commandId": request["commandId"], "durablyAdmitted": true},
-                })));
+                self.admitted.lock().unwrap().push(params.clone());
+                return Ok(zuse_rpc::RpcReply::Value(
+                    crate::composer::cloud::test_chat::taken(&params),
+                ));
             }
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
+                methods::CLOUD_ENVIRONMENT if self.offline => {
+                    return Err(zuse_rpc::RpcError::Transport("no network".into()));
+                }
                 methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
                     self.wakes.fetch_add(1, SeqCst);
                     json!({"state":"starting"})
@@ -2132,6 +2160,21 @@ mod tests {
         Entity<AppState>,
         &mut gpui::VisualTestContext,
     ) {
+        cloud_intern_window_for(cx, controller, "user:owner")
+    }
+
+    /// [`cloud_intern_window`], with Interns turned on for `scope`.
+    fn cloud_intern_window_for<'a>(
+        cx: &'a mut TestAppContext,
+        controller: std::sync::Arc<CloudController>,
+        scope: &str,
+    ) -> (
+        tempfile::TempDir,
+        tokio::runtime::Runtime,
+        Entity<Shell>,
+        Entity<AppState>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2142,7 +2185,11 @@ mod tests {
         cx.update(|cx| {
             gpui_tokio::init_from_handle(cx, runtime.handle().clone());
             settings::update(settings::SavePolicy::Immediate, cx, |settings| {
-                settings.experimental_interns.insert("user:owner".into());
+                settings.experimental_interns.insert(scope.into());
+                // First-run onboarding covers the window and takes its clicks.
+                settings
+                    .onboarding_completed_workspaces
+                    .insert("personal:owner".into());
             });
         });
         let state = cx.new(|_| AppState::new());
@@ -2525,6 +2572,156 @@ mod tests {
         );
     }
 
+    /// An Intern whose computer failed a set-up step says why on its page and
+    /// offers Retry, instead of "Computer starting" for good. Retry starts the
+    /// computer's one repair, also when pressed again after a lost answer. A
+    /// teammate reads the reason without Retry. (TRANS-8)
+    #[gpui::test]
+    fn an_interns_page_says_why_its_computer_failed_and_retries(cx: &mut TestAppContext) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        state.update(cx, |state, _| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                zuse_rpc::memory_client(controller.clone()),
+            ));
+        });
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_intern_chat(&coordinator, cx)
+        }));
+        root.update(cx, |shell, cx| {
+            // Its fade-out waits for a clock this test never moves, over the page.
+            shell.splash = SplashPhase::Gone;
+            shell.intern_ui.panel_chat = Some(coordinator.clone());
+            cx.notify();
+        });
+        let row = |failed: bool, owned: bool| {
+            let mut row = serde_json::json!({"workspaceId": "seo-computer", "owned": owned,
+                "state": "setup", "desiredState": "ready", "statusCode": "repository-syncing",
+                "runtimeRepairAvailable": failed,
+                "preparation": {"repository": {"state": "running"}}});
+            if failed {
+                row["statusCode"] = "repository_preparation_failed".into();
+                row["preparation"]["repository"] = serde_json::json!({"state": "failed",
+                    "errorCode": "repository_preparation_failed"});
+            }
+            row
+        };
+        let shows = |row: Option<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
+            state.update(cx, |state, cx| {
+                if let Some(row) = row {
+                    state.cloud_intern_computers.insert("seo".into(), row);
+                }
+                cx.notify();
+            });
+            pump_cloud(&runtime, cx);
+            settings_redraw(cx);
+            // The panel slides open on the real clock: a click lands on Retry
+            // only once it stands still.
+            let mut stood = None;
+            loop {
+                let at = cx.debug_bounds("intern-overview-status");
+                if at == stood {
+                    break;
+                }
+                stood = at;
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                settings_redraw(cx);
+            }
+            (
+                cx.debug_bounds("intern-overview-status").is_some(),
+                cx.debug_bounds("intern-setup-issue").is_some(),
+                cx.debug_bounds("intern-setup-retry"),
+            )
+        };
+        let seen = shows(Some(row(false, true)), cx);
+        assert!(seen.0 && !seen.1 && seen.2.is_none(), "starting: {seen:?}");
+        let seen = shows(Some(row(true, false)), cx);
+        assert!(seen.1 && seen.2.is_none(), "a teammate: {seen:?}");
+        let seen = shows(Some(row(true, true)), cx);
+        assert!(seen.1, "the reason shows");
+        let retry = seen.2.expect("Retry shows");
+        // The first answer is lost: Retry stays, and asks for the same repair.
+        cx.simulate_click(retry.center(), gpui::Modifiers::default());
+        let seen = shows(None, cx);
+        assert_eq!(controller.repairs.lock().unwrap().len(), 1);
+        let retry = seen.2.expect("Retry stays after a lost answer");
+        cx.simulate_click(retry.center(), gpui::Modifiers::default());
+        let seen = shows(None, cx);
+        assert!(seen.0 && !seen.1 && seen.2.is_none(), "retrying: {seen:?}");
+        let repairs = controller.repairs.lock().unwrap().clone();
+        assert_eq!(repairs.len(), 2);
+        assert_eq!(repairs[0], repairs[1], "one repair, however often pressed");
+        assert_eq!(repairs[0]["workspaceId"], "seo-computer");
+        assert_eq!(repairs[0]["expectedAccountId"], "owner");
+        assert_eq!(repairs[0]["action"], "start");
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.cloud_intern_computer_status("seo"),
+                Some(zuse_protocol::interns::ComputerStatus::Starting)
+            );
+        });
+    }
+
+    /// A cloud Intern the server refuses keeps New Intern open with the
+    /// reason in it. Create again asks for the same Intern; once the server
+    /// has it, the dialog closes and that Intern's chat opens, its computer
+    /// still starting.
+    #[gpui::test]
+    fn new_intern_says_why_it_was_refused_and_opens_once_accepted(cx: &mut TestAppContext) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        state.update(cx, |state, _| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                zuse_rpc::memory_client(controller.clone()),
+            ));
+        });
+        root.update(cx, |shell, cx| {
+            shell.fill_cloud_intern_for_test("Release", cx)
+        });
+        let create = |answer: Result<serde_json::Value, String>,
+                      cx: &mut gpui::VisualTestContext| {
+            *controller.intern_answer.lock().unwrap() = Some(answer);
+            root.update(cx, |shell, cx| shell.submit_intern_form(false, cx));
+            pump_cloud(&runtime, cx);
+            settings_redraw(cx);
+            (
+                cx.debug_bounds("intern-page").is_some(),
+                cx.debug_bounds("intern-create-refused").is_some(),
+            )
+        };
+        let seen = create(Err("This account has no computers left.".into()), cx);
+        let sent = controller.intern_commands.lock().unwrap().len();
+        let notice = root.read_with(cx, |shell, _| shell.sidebar_notice.clone());
+        assert_eq!(sent, 1, "asked of the server, {notice:?}");
+        assert_eq!(seen, (true, true), "refused: the dialog stays, with why");
+        let id = controller.intern_commands.lock().unwrap()[0]["internId"].clone();
+        let mut accepted = serde_json::to_value(seo_intern()).unwrap();
+        accepted["id"] = id.clone();
+        accepted["coordinatorChatId"] = "new-intern-chat".into();
+        accepted["cloudWorkspaceId"] = "new-computer".into();
+        let seen = create(Ok(accepted), cx);
+        assert_eq!(seen, (false, false), "accepted: the dialog closes");
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new(
+                crate::computers::cloud_key("new-computer"),
+                "new-intern-chat"
+            ))
+        );
+        let commands = controller.intern_commands.lock().unwrap();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(
+            commands[1]["internId"], id,
+            "one Intern, however often sent"
+        );
+    }
+
     /// The Interns icon with a teammate's cloud Intern known but not read
     /// yet shows the Interns list, never New Intern, and opens that Intern
     /// on its own computer once its record arrives. (ZAP-40)
@@ -2859,49 +3056,195 @@ mod tests {
         });
     }
 
-    /// A message sent to a cloud Intern whose computer sleeps wakes it, and
-    /// waits held for it, to go once it is back.
-    #[gpui::test]
-    fn sending_to_a_sleeping_cloud_intern_wakes_its_computer(cx: &mut TestAppContext) {
-        let controller = std::sync::Arc::new(CloudController {
+    /// The seo Intern's computer, asleep, with its saved history on the
+    /// server.
+    fn sleeping_computer() -> CloudController {
+        CloudController {
             paused: true.into(),
+            history: std::sync::Mutex::new(Some(saved_intern_history(
+                &seo_intern().coordinator_chat_id,
+                "paused",
+                "Report posted",
+            ))),
             ..Default::default()
-        });
-        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
-        let _entered = runtime.enter();
+        }
+    }
+
+    /// The same computer without a network: only the copy on this disk
+    /// answers.
+    fn unreachable_computer() -> CloudController {
+        let mut saved = saved_intern_history(
+            &seo_intern().coordinator_chat_id,
+            "paused",
+            "from this disk",
+        );
+        saved["provisional"] = serde_json::json!(true);
+        CloudController {
+            offline: true,
+            cached: std::sync::Mutex::new(Some(saved)),
+            ..Default::default()
+        }
+    }
+
+    /// The app starts on the Intern that was in front when it quit.
+    /// What this computer knows arrives in turn: the account, with the
+    /// Interns it listed last, then the chats here, then who uses this
+    /// computer (another name than the account's, and the one Interns are
+    /// turned on for). `listed`: the account still has the Intern.
+    fn start_on_an_intern(
+        cx: &mut TestAppContext,
+        controller: CloudController,
+        listed: bool,
+    ) -> (
+        tempfile::TempDir,
+        tokio::runtime::Runtime,
+        Entity<Shell>,
+        Entity<AppState>,
+        &mut gpui::VisualTestContext,
+    ) {
         let coordinator = seo_intern().coordinator_chat_id;
-        list_seo_intern(&state, cx);
-        assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_intern_chat(&coordinator, cx)
-        }));
+        let (dir, runtime, root, state, cx) =
+            cloud_intern_window_for(cx, std::sync::Arc::new(controller), "user:this-computer");
+        let entered = runtime.enter();
+        state.update(cx, |state, _| state.connection = ConnectionStatus::Ready);
+        root.update(cx, |shell, _| {
+            shell.computers.saved.front = Some(ChatRef::new(
+                crate::computers::cloud_key("seo-computer"),
+                coordinator,
+            ));
+        });
+        if listed {
+            list_seo_intern(&state, cx);
+            pump_cloud(&runtime, cx);
+            settings_redraw(cx);
+        }
+        state.update(cx, |state, cx| {
+            state.apply_chats(vec![started_chat("latest-chat-here")]);
+            cx.notify();
+        });
         pump_cloud(&runtime, cx);
+        settings_redraw(cx);
+        state.update(cx, |state, cx| {
+            state.apply_auth(zuse_protocol::AuthState::SignedIn {
+                user: zuse_protocol::UserProfile {
+                    id: "this-computer".into(),
+                    email: String::new(),
+                    name: None,
+                },
+                org_id: None,
+            });
+            cx.notify();
+        });
+        pump_cloud(&runtime, cx);
+        settings_redraw(cx);
+        drop(entered);
+        (dir, runtime, root, state, cx)
+    }
+
+    /// Staging, 2026-12-24: started on a sleeping Intern, the app showed an
+    /// empty page and a "Sleeping / Wake" box. Its computer came in front
+    /// before Interns were known to be on here, so its chat was refused. The
+    /// start shows what a click shows: the chat, from its saved copy, and
+    /// nothing about the computer.
+    #[gpui::test]
+    fn starting_on_a_sleeping_intern_shows_its_history(cx: &mut TestAppContext) {
+        let (_dir, _runtime, root, state, cx) = start_on_an_intern(cx, sleeping_computer(), true);
         let key = crate::computers::cloud_key("seo-computer");
-        let source = root.read_with(cx, |shell, cx| {
-            let client = shell.computers.client_of(&key).unwrap();
-            assert!(
-                client.read(cx).computer_asleep(),
-                "{:?}",
-                client.read(cx).connection
-            );
-            shell.computers.remote_source(&key).unwrap()
+        let box_shown = cx
+            .debug_bounds("tray-computer-asleep-title Sleeping")
+            .is_some();
+        let (front, chat, rows) = root.read_with(cx, |shell, cx| {
+            let shown = shell.conversation_state(cx);
+            let shown = shown.read(cx);
+            (
+                shell.front_key(cx),
+                shown.selected_chat.clone(),
+                shown
+                    .transcript
+                    .iter()
+                    .map(|entry| entry.id.clone())
+                    .collect::<Vec<_>>(),
+            )
         });
         assert_eq!(
-            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
-            0
+            (front, chat, box_shown),
+            (key, Some(seo_intern().coordinator_chat_id), false),
+            "its chat is in front, with nothing about its computer"
         );
-        source.update(cx, |source, cx| {
-            source.hold(coordinator.clone(), "hey".into(), cx)
+        assert_eq!(rows, ["hello", "from discord", "Report posted"]);
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_chat, None, "one chat in front");
+            assert_eq!(state.interns.len(), 1, "the Interns shown stay");
+        });
+    }
+
+    /// The Intern that was in front is gone: the start opens the latest chat
+    /// here, as with nothing saved in front.
+    #[gpui::test]
+    fn starting_on_an_intern_that_is_gone_opens_the_latest_chat(cx: &mut TestAppContext) {
+        let (_dir, _runtime, root, state, cx) = start_on_an_intern(cx, sleeping_computer(), false);
+        root.read_with(cx, |shell, cx| {
+            assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_chat.as_deref(), Some("latest-chat-here"));
+        });
+    }
+
+    /// A start without a network never waits for one: the Intern in front
+    /// shows the copy saved on this disk, and an Intern this computer no
+    /// longer knows gives way to the latest chat here. (Who is signed in is
+    /// read from this disk too: `who_is_signed_in_is_known_without_a_network`
+    /// in the engine.)
+    #[gpui::test]
+    fn starting_on_an_intern_without_a_network_shows_its_saved_copy(cx: &mut TestAppContext) {
+        let (_dir, _runtime, root, _state, cx) =
+            start_on_an_intern(cx, unreachable_computer(), true);
+        root.read_with(cx, |shell, cx| {
+            let shown = shell.conversation_state(cx);
+            let shown = shown.read(cx);
+            assert_eq!(
+                shown.selected_chat,
+                Some(seo_intern().coordinator_chat_id),
+                "its chat is in front"
+            );
+            let rows: Vec<_> = shown.transcript.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(rows, ["hello", "from discord", "from this disk"]);
+        });
+    }
+
+    #[gpui::test]
+    fn starting_without_a_network_or_its_intern_opens_the_latest_chat(cx: &mut TestAppContext) {
+        let (_dir, _runtime, root, state, cx) =
+            start_on_an_intern(cx, unreachable_computer(), false);
+        root.read_with(cx, |shell, cx| {
+            assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_chat.as_deref(), Some("latest-chat-here"));
+        });
+    }
+
+    /// Interns turned off with a sleeping Intern in front: the new-chat page
+    /// of this computer, never an empty one of the Intern's.
+    #[gpui::test]
+    fn turning_interns_off_leaves_the_interns_computer(cx: &mut TestAppContext) {
+        let (_dir, runtime, root, _state, cx) = start_on_an_intern(cx, sleeping_computer(), true);
+        let _entered = runtime.enter();
+        cx.update(|_, cx| {
+            settings::update(settings::SavePolicy::Immediate, cx, |settings| {
+                settings.experimental_interns.clear();
+            });
         });
         pump_cloud(&runtime, cx);
-        assert_eq!(
-            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
-            1
+        settings_redraw(cx);
+        settings_redraw(cx);
+        assert!(
+            cx.debug_bounds("tray-computer-asleep-title Sleeping")
+                .is_none()
         );
-        source.read_with(cx, |source, _| {
-            assert_eq!(
-                source.held(&coordinator).map(|m| m.text.as_str()),
-                Some("hey")
-            );
+        root.read_with(cx, |shell, cx| {
+            assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
         });
     }
 
@@ -3096,11 +3439,12 @@ mod tests {
             sleeping_cloud_intern(cx, Some("Started"));
         let _entered = runtime.enter();
         let connections = controller.connections.load(SeqCst);
-        *controller.history.lock().unwrap() = Some(saved_intern_history(
-            &coordinator,
-            "paused",
-            "Report posted",
-        ));
+        let started = saved_intern_history(&coordinator, "paused", "Started");
+        let mut later = saved_intern_history(&coordinator, "paused", "Report posted");
+        let turn = started["head"]["transcript"]["reset"][2].clone();
+        let rows = later["head"]["transcript"]["reset"].as_array_mut();
+        rows.unwrap().insert(2, turn);
+        *controller.history.lock().unwrap() = Some(later);
         state.update(cx, |_, cx| {
             cx.emit(crate::state::CloudComputersChanged::Named(vec![
                 "seo-computer".into(),
@@ -3118,7 +3462,7 @@ mod tests {
         assert_eq!(reads[1]["incremental"], true);
         client.read_with(cx, |client, _| {
             let ids: Vec<&str> = client.transcript.iter().map(|m| m.id.as_str()).collect();
-            assert_eq!(ids, ["hello", "from discord", "Report posted"]);
+            assert_eq!(ids, ["hello", "from discord", "Started", "Report posted"]);
             let row = client.chats.iter().find(|chat| chat.id == coordinator);
             assert_eq!(
                 row.and_then(|chat| chat.last_message_preview.as_deref()),
@@ -3147,6 +3491,17 @@ mod tests {
         });
         pump_cloud(&runtime, cx);
         assert_eq!(controller.history_reads.lock().unwrap().len(), 2);
+        // A copy from before the report never takes it off the screen.
+        *controller.history.lock().unwrap() = Some(started);
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::All)
+        });
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 3);
+        client.read_with(cx, |client, _| {
+            let last = client.transcript.last().map(|row| row.id.as_str());
+            assert_eq!(last, Some("Report posted"));
+        });
     }
 
     /// The server woke the Intern's computer and it stays up: its
@@ -3310,6 +3665,89 @@ mod tests {
                 .is_none()),
             "no row once every thread is done"
         );
+    }
+
+    /// Staging, 2026-12-24: Retry under a message in an Intern's chat did
+    /// nothing. The buttons there act on that message, however it ended, and
+    /// a refusal says why.
+    #[gpui::test]
+    fn the_buttons_under_an_interns_message_act_on_it(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use zuse_protocol::methods;
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        root.update(cx, |shell, _| shell.splash = SplashPhase::Gone);
+        let intern = seo_intern();
+        let coordinator = intern.coordinator_chat_id.clone();
+        let (send, mut requests) = tokio::sync::mpsc::channel(256);
+        let (replies, receive) = tokio::sync::mpsc::channel(256);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        state.update(cx, |state, cx| {
+            let target = crate::state::CloudTarget {
+                controller: engine.clone().into(),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "seo-computer".into(),
+                initial_session: coordinator.clone(),
+            };
+            state.set_test_engine(engine.on_test_computer(target));
+            state.interns = vec![intern.clone()];
+            state.apply_chats(vec![started_chat(&coordinator)]);
+            state.select_chat(Some(coordinator.clone()), cx);
+        });
+        let composer = root.read_with(cx, |shell, cx| {
+            shell.chat_surface.read(cx).chat.composer().clone()
+        });
+        // What is asked for with `method`, once everything settled.
+        let mut asked = |method: &str, cx: &mut gpui::VisualTestContext| {
+            let mut all = Vec::new();
+            for _ in 0..4 {
+                pump_cloud(&runtime, cx);
+                settings_redraw(cx);
+                all.extend(drain(&mut requests));
+            }
+            all.retain(|request| request["method"] == method);
+            all
+        };
+        let reply = |frame: serde_json::Value| replies.try_send(format!("{frame}\n")).unwrap();
+        let watch = asked(methods::OUTBOX_WATCH, cx);
+        let watch = watch.last().expect("the chat's messages are read")["id"].clone();
+        reply(json!({"id": watch, "ok": {"stream": true}}));
+        let presses = [("retry-message", "retry"), ("dismiss-message", "dismiss")];
+        let endings = [("interrupted", "stopped"), ("failed", "not_started")];
+        let mut at = 0;
+        for (state, code) in endings {
+            for (button, verb) in presses {
+                at += 1;
+                let id = format!("message-{at}");
+                reply(json!({"id": watch, "item": {"sending": [], "records": [{
+                    "messageId": id, "sessionId": coordinator, "state": state, "attempt": 1,
+                    "revision": at, "acceptedAt": at, "noticeOpen": true, "canRetry": true,
+                    "outcomeCode": code, "input": {"text": "Check the sitemap"}}]}}));
+                asked("", cx);
+                let place = cx.debug_bounds(button).expect("the button shows");
+                cx.simulate_click(place.center(), gpui::Modifiers::default());
+                let acts = asked(methods::ACT_ON_MESSAGE, cx);
+                assert_eq!(acts.len(), 1, "{verb} on a {code} message");
+                let params = &acts[0]["params"];
+                assert_eq!(params["messageId"], id);
+                assert_eq!(params["workspaceId"], "seo-computer");
+                assert_eq!(params["act"]["verb"], verb);
+                reply(json!({"id": acts[0]["id"], "ok":
+                    {"refusal": {"reason": "invalid", "code": "cloud_workspace_deleted"}}}));
+                asked("", cx);
+                let said = composer.read_with(cx, |composer, _| composer.failure.clone());
+                let said = said.expect("a refusal says why");
+                assert!(
+                    said.starts_with(&format!("Couldn't {verb} the message")),
+                    "{said}"
+                );
+                assert!(said.contains("cloud_workspace_deleted"), "{said}");
+            }
+        }
     }
 
     /// Owner, 2026-12-21: a thread opened from the Intern's page (its
@@ -3799,7 +4237,14 @@ mod tests {
     #[gpui::test]
     fn computer_connections_reuse_one_window_and_retain_workspace_drafts(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        cx.update(gpui_tokio::init);
+        // The connection it starts is never run: a runtime with its own
+        // threads would refuse it at some moment of the test and wake this
+        // window from one of them, which the test scheduler rejects.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
         init_app(dir.path(), cx);
         let boot = test_boot(dir.path());
         let authority = zuse_remote::authority::Authority::open(dir.path()).unwrap();

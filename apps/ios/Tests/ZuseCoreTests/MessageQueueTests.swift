@@ -33,45 +33,6 @@ private let run: JSONValue = .object([
   #expect(queue.rows.map(\.editing) == [false, true])
 }
 
-@Test func aCloudFollowUpWaitsWithItsRunsChoices() {
-  let request = CloudTaskCommands.queue(commandID: "send-m1", sessionID: "s1", run: run)
-  #expect(request["commandId"].string == "send-m1")
-  let action = request["action"]
-  #expect(action["type"].string == "queue")
-  #expect(action["queueId"].string == "m1")
-  #expect(action["messageId"].string == "m1")
-  #expect(action["holdForTurnEnd"].bool)
-  #expect(action["input"]["computerFiles"] == run["request"]["attachments"])
-  // The server refuses fields it doesn't know, such as a run's folder.
-  #expect(
-    action["input"]["runSelection"]
-      == .object([
-        "harness": .string("claude-code"), "model": .string("opus"), "reasoning": .null,
-        "modelOptions": .object([:]), "sandbox": .string("workspace-write"),
-      ]))
-}
-
-@Test func aCloudQueueChangeNamesTheVersionItSaw() throws {
-  let queue = MessageQueue(
-    .object([
-      "items": .array([
-        .object([
-          "id": .string("q"), "messageId": .string("m"), "revision": .number(3),
-          "text": .string("Later"), "editing": .null,
-        ])
-      ])
-    ]))
-  let row = try #require(queue.rows.first)
-  #expect(row.messageID == "m" && !row.editing)
-  let steer = CloudTaskCommands.act(.steer, on: row, commandID: "c", sessionID: "s")
-  #expect(steer["action"]["type"].string == "steer-now")
-  #expect(steer["action"]["revision"].int == 3)
-  #expect(steer["wake"].string == "preserve-sleep")
-  #expect(
-    CloudTaskCommands.act(.remove, on: row, commandID: "c", sessionID: "s")["action"]["type"]
-      .string == "delete")
-}
-
 private func entry(_ id: String, _ text: String) -> JSONValue {
   .object([
     "id": .string(id), "role": .string("user"), "createdAt": .number(1),

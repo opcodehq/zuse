@@ -27,8 +27,6 @@ pub(crate) struct DraftStore {
     /// Chip numbers that taken drafts still hold, so a file staged while one
     /// is out never gets the same number. Each lapses when its take is gone.
     out: Vec<Reserved>,
-    /// Drafts out for a send, until it settles. Theirs stay on disk that long.
-    sending: Vec<(String, Weak<()>)>,
     /// The draft a queued message's edit displaced, with its key.
     set_aside: Option<(String, Draft)>,
 }
@@ -116,6 +114,8 @@ pub(crate) struct DraftTake {
     /// The `issue-N.md` file [`Self::with_issue`] added, which the source
     /// picker adds again on the next send.
     issue: Option<String>,
+    /// Its copy on disk, once it has one (see [`super::draft_disk`]).
+    pub(super) kept: Option<super::draft_disk::KeptTake>,
     _hold: Option<Rc<()>>,
 }
 
@@ -131,11 +131,15 @@ impl DraftTake {
     }
 
     /// A message out of the prompt it was sent as: the context items ahead of
-    /// its text are items again. `source` names the message, so one handed
+    /// its text and the review comments after it are themselves again. `source` names the message, so one handed
     /// back twice is staged once.
     pub(crate) fn from_prompt(prompt: &str, files: Vec<StagedAttachment>, source: &str) -> Self {
         let mut take = Self::detached(prompt.to_owned(), files);
         take.unfold(source);
+        if let Some((text, comments)) = crate::comments::extract_comments(&take.text) {
+            take.text = text;
+            take.comments = comments;
+        }
         take
     }
 
@@ -161,6 +165,11 @@ impl DraftTake {
     pub(crate) fn settled(mut self) -> Self {
         self._hold = None;
         self
+    }
+
+    /// Alive until the send settles.
+    pub(super) fn hold(&self) -> Weak<()> {
+        self._hold.as_ref().map(Rc::downgrade).unwrap_or_default()
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -194,6 +203,27 @@ impl DraftTake {
 
     pub(crate) fn remove_file(&mut self, id: &str) {
         self.files.retain(|file| file.id != id);
+    }
+}
+
+/// Whether `draft` has `text` in lines of its own.
+pub(super) fn says(draft: &str, text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty()
+        || draft.match_indices(text).any(|(at, _)| {
+            let (before, after) = (&draft[..at], &draft[at + text.len()..]);
+            (before.trim_end_matches(' ').is_empty() || before.ends_with('\n'))
+                && (after.trim_end().is_empty() || after.starts_with('\n'))
+        })
+}
+/// `text` ahead of `draft`; `None` when the draft says it already.
+pub(super) fn joined(text: &str, draft: &str) -> Option<String> {
+    if says(draft, text) {
+        None
+    } else if draft.trim().is_empty() {
+        Some(text.to_owned())
+    } else {
+        Some(format!("{text}\n\n{draft}"))
     }
 }
 
@@ -258,13 +288,6 @@ impl DraftStore {
             files,
             captures,
         })
-    }
-
-    /// Whether a draft taken from `key` is still being sent.
-    pub(super) fn sending(&self, key: &str) -> bool {
-        self.sending
-            .iter()
-            .any(|(from, take)| from == key && take.strong_count() > 0)
     }
 
     pub(crate) fn original_name(&self, id: &str) -> Option<&SharedString> {
@@ -500,11 +523,6 @@ impl DraftStore {
                 reserved.key = to.to_owned();
             }
         }
-        for (key, _) in &mut self.sending {
-            if key == from {
-                *key = to.to_owned();
-            }
-        }
         if let Some((aside, _)) = &mut self.set_aside
             && aside == from
         {
@@ -520,7 +538,6 @@ impl DraftStore {
             }
         }
         self.out.retain(|reserved| reserved.key != key);
-        self.sending.retain(|(from, _)| from != key);
         if self
             .set_aside
             .as_ref()
@@ -536,8 +553,6 @@ impl DraftStore {
     pub(crate) fn take(&mut self, key: &str, text: String) -> DraftTake {
         let draft = self.drafts.remove(key).unwrap_or_default();
         let hold = Rc::new(());
-        self.sending.retain(|(_, take)| take.strong_count() > 0);
-        self.sending.push((key.to_owned(), Rc::downgrade(&hold)));
         if let Some(highest) = draft.files.iter().filter_map(|file| file.mention).max() {
             self.out.push(Reserved {
                 key: key.to_owned(),
@@ -557,8 +572,38 @@ impl DraftStore {
     /// A send failed: its files and captures return to `to`, first, followed
     /// by those staged on `drain` and `to` since (merged by id). Anything
     /// staged meanwhile whose chip number the take holds is renumbered above
-    /// them. Returns the taken text for the caller to place.
+    /// them. Returns the taken text for the caller to place. While a queued
+    /// message's edit has the editor, they join the draft it set aside.
     pub(crate) fn hand_back(&mut self, take: DraftTake, to: &str, drain: &[&str]) -> String {
+        let edit = self
+            .set_aside
+            .take_if(|(aside, _)| aside == to)
+            .map(|(_, draft)| self.drafts.insert(to.to_owned(), draft));
+        let text = self.hand_back_here(take, to, drain);
+        if let Some(edit) = edit {
+            let draft = self.drafts.remove(to).unwrap_or_default();
+            self.set_aside = Some((to.to_owned(), draft));
+            if let Some(edit) = edit {
+                self.drafts.insert(to.to_owned(), edit);
+            }
+        }
+        text
+    }
+
+    /// Put `text` ahead of what `key`'s saved draft says, unless it says it
+    /// already.
+    pub(super) fn join_text(&mut self, key: &str, text: &str) {
+        let draft = match &mut self.set_aside {
+            Some((aside, draft)) if aside == key => draft,
+            _ => self.draft(key),
+        };
+        if let Some(joined) = joined(text, &draft.text) {
+            draft.text = joined;
+        }
+        self.prune(key);
+    }
+
+    fn hand_back_here(&mut self, take: DraftTake, to: &str, drain: &[&str]) -> String {
         let DraftTake {
             text,
             mut files,
@@ -975,5 +1020,32 @@ mod tests {
             numbered(store.files("chat")),
             vec![("a.txt".into(), Some(1))]
         );
+    }
+
+    /// A refused or cancelled message is a draft as it was written: its
+    /// review comments are comments again, never text in the editor.
+    #[test]
+    fn a_returned_message_has_its_notes_and_review_comments_apart_from_its_words() {
+        use crate::comments::{CommentSide, ReviewComment, with_comments};
+        let comments = [
+            ReviewComment::file("src/main.rs", 7, "rename this\n\nand: that"),
+            ReviewComment::new("src/lib.rs", CommentSide::Old, 3, "why (L): gone?"),
+            ReviewComment::new("src/lib.rs", CommentSide::New, 4, "- a list\n- of two"),
+        ];
+        let seen = |comments: &[ReviewComment]| -> Vec<_> {
+            comments
+                .iter()
+                .map(|c| (c.location(), c.side(), c.body.clone()))
+                .collect()
+        };
+        for words in ["look at my notes", ""] {
+            let note = crate::context_items::chat_annotation("chat", "Quoted", "is this right?");
+            let prompt =
+                crate::context_items::with_contexts(&with_comments(words, &comments), &[note]);
+            let take = DraftTake::from_prompt(&prompt, Vec::new(), "m1");
+            assert_eq!(take.text(), words);
+            assert_eq!(take.contexts.len(), 1);
+            assert_eq!(seen(&take.comments), seen(&comments));
+        }
     }
 }

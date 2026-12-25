@@ -301,7 +301,7 @@ impl SessionsEngine {
         let mut request = pending.request.clone();
         request.resume = None; // Resolve the provider session using normal dispatch.
         lock(&self.inner.continuing_turns).insert(chat.to_owned());
-        if let Err(error) = host
+        let started = host
             .dispatch_with_source_context(
                 self,
                 chat,
@@ -309,17 +309,24 @@ impl SessionsEngine {
                 request,
                 pending.message_id.clone(),
             )
-            .await
-        {
-            lock(&self.inner.continuing_turns).remove(chat);
-            let mut pending = pending;
-            pending.enabled = false; // A failed admission requires user action.
-            lock(&self.inner.usage_resume).update(|saved| {
-                saved.pending.entry(chat.to_owned()).or_insert(pending);
-            })?;
-            return Err(error);
+            .await;
+        match started {
+            Ok(run) => {
+                if let Some(message) = &pending.message_id {
+                    self.report_if_stopped(chat, message, &run);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                lock(&self.inner.continuing_turns).remove(chat);
+                let mut pending = pending;
+                pending.enabled = false; // A failed admission requires user action.
+                lock(&self.inner.usage_resume).update(|saved| {
+                    saved.pending.entry(chat.to_owned()).or_insert(pending);
+                })?;
+                Err(error)
+            }
         }
-        Ok(())
     }
 
     pub(super) fn start_usage_scheduler(&self) {

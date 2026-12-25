@@ -3,6 +3,7 @@
 pub(crate) mod avatars;
 pub(crate) mod questions;
 
+use crate::runtime::messages::{NewMessage, Origin};
 use crate::{access::Access, error::ApiError, routes::AppState};
 use serde_json::Value;
 use zuse_protocol::{
@@ -63,35 +64,24 @@ pub(crate) async fn queue_turn(
     source: Option<MessageSource>,
     now: i64,
 ) -> Result<(), ApiError> {
-    let options = crate::runtime::task_commands::Submit {
-        slack: source.is_some(),
-        ..Default::default()
-    };
-    let request = wire::Request {
-        command_id: command.to_owned(),
-        session_id: session.to_owned(),
-        wake: wire::WakePolicy::ExplicitResume,
-        action: wire::Action::Queue {
-            queue_id: command.to_owned(),
-            message_id: message.to_owned(),
-            input: wire::Input {
-                run_selection: None,
-                text,
-                attachments: vec![],
-                computer_files: vec![],
-                file_refs: vec![],
-                skill_refs: vec![],
-                annotations: vec![],
-                as_goal: false,
-                source,
-            },
-            hold_for_turn_end: false,
-        },
-    };
     app.runtime
         .as_ref()
         .ok_or_else(unavailable)?
-        .task_command_submit_with(workspace, access, request, options, now)
+        .accept_message(
+            workspace,
+            access,
+            NewMessage {
+                session: session.to_owned(),
+                command: command.to_owned(),
+                id: message.to_owned(),
+                input: wire::Input {
+                    source,
+                    ..wire::Input::text(text)
+                },
+                origin: Origin::Chat,
+            },
+            now,
+        )
         .await?;
     Ok(())
 }
@@ -175,6 +165,52 @@ pub(crate) async fn answer_question(
     reply: &str,
     now: i64,
 ) -> Result<(), ApiError> {
+    let answers = questions::answers(&pending.questions, reply);
+    respond(
+        app, access, workspace, session, command, message, pending, answers, now,
+    )
+    .await
+}
+
+/// Close an agent's question without an answer, as the apps' Dismiss does.
+/// The command is named by the question, so it is closed once however many
+/// messages ask for it.
+pub(crate) async fn dismiss_question(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+    pending: questions::Pending,
+    now: i64,
+) -> Result<(), ApiError> {
+    let command = questions::dismissal(session, &pending.request_id);
+    let message = format!("{command}-message");
+    respond(
+        app,
+        access,
+        workspace,
+        session,
+        &command,
+        &message,
+        pending,
+        vec![],
+        now,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn respond(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+    command: &str,
+    message: &str,
+    pending: questions::Pending,
+    answers: Vec<zuse_protocol::UserInputAnswer>,
+    now: i64,
+) -> Result<(), ApiError> {
     let request = wire::Request {
         command_id: command.to_owned(),
         session_id: session.to_owned(),
@@ -182,7 +218,7 @@ pub(crate) async fn answer_question(
         action: wire::Action::Submit {
             message_id: message.to_owned(),
             payload: SessionCommandPayload::RespondInput {
-                answers: questions::answers(&pending.questions, reply),
+                answers,
                 request_id: pending.request_id,
             },
             attachments: vec![],
@@ -281,16 +317,13 @@ pub(crate) fn task_failed(status: &Value) -> bool {
 pub(crate) enum TaskEnd {
     /// Still on its way, or finished with a result to read.
     Going,
-    /// The computer ended the turn under it (a restart, a wake that renewed
-    /// its credential, an update), not a person and not the agent. Send the
-    /// same request again, once.
-    Requeue,
     /// It will not produce the result; tell the member this, in plain words.
     Failed(&'static str),
 }
 
-/// Told when the computer interrupted a request and its one retry too.
-pub(crate) const INTERRUPTED: &str = "Your cloud computer restarted while working on this, and again on the retry. Send the request again to start over.";
+/// Told when the computer was lost under a request and the server did not, or
+/// no longer, run it again.
+pub(crate) const INTERRUPTED: &str = "Your cloud computer restarted while working on this. Open the chat in Zuse to continue, or send the request again.";
 /// Told when someone stopped the request in Zuse.
 pub(crate) const STOPPED: &str = "This request was stopped in Zuse.";
 /// Told when the agent's own sign-in was refused.
@@ -315,21 +348,18 @@ pub(crate) fn interrupted_by_computer(status: &Value, stopped_by_person: bool) -
     }
 }
 
-/// Where a request's task command stands, by its status, whether a person
-/// sent a stop for its chat since it was admitted, and whether it is already
-/// the one retry. Plain words by cause (SLACK-18): interrupted by the
-/// computer, access, anything else.
-pub(crate) fn task_end(status: &Value, stopped_by_person: bool, retried: bool) -> TaskEnd {
+/// Where a request's task command stands, by its status and whether a person
+/// sent a stop for its chat since it was admitted. Plain words by cause
+/// (SLACK-18): interrupted by the computer, access, anything else. A chat
+/// never sends a request again: the server runs a lost turn again itself, and
+/// while it does the status is not a failure.
+pub(crate) fn task_end(status: &Value, stopped_by_person: bool) -> TaskEnd {
     use zuse_protocol::failure_class::FailureClass;
     if !task_failed(status) {
         return TaskEnd::Going;
     }
     if interrupted_by_computer(status, stopped_by_person) {
-        return if retried {
-            TaskEnd::Failed(INTERRUPTED)
-        } else {
-            TaskEnd::Requeue
-        };
+        return TaskEnd::Failed(INTERRUPTED);
     }
     let code = status["errorCode"].as_str();
     if status["deliveryCategory"].as_str() == Some(crate::runtime::mailbox::SENDER_REVOKED) {
@@ -337,6 +367,7 @@ pub(crate) fn task_end(status: &Value, stopped_by_person: bool, retried: bool) -
     }
     TaskEnd::Failed(match (status["executionState"].as_str(), code) {
         (Some("cancelled"), _) => STOPPED,
+        _ if FailureClass::from_error_code(code) == Some(FailureClass::Stopped) => STOPPED,
         _ if FailureClass::from_error_code(code) == Some(FailureClass::AuthFailed) => AGENT_SIGN_IN,
         _ if FailureClass::from_error_code(code) == Some(FailureClass::ModelCapacity) => {
             "The model's provider was busy, so this request didn't finish. Send it again in a minute."
@@ -385,6 +416,10 @@ pub(crate) fn refusal_text(code: &str) -> String {
         }
         "slack_project_not_ready" => {
             "Your Slack repository isn't ready. Choose one in Zuse → Settings → Cloud → Slack, then send this again."
+        }
+        // The words the apps use for it.
+        "server_command_admission_update_required" => {
+            "This chat was started before Cloud messaging was enabled for its computer. Start a new thread to continue."
         }
         "slack_request_too_large" | "slack_thread_context_too_large" => {
             "This request is too long. Shorten it, or continue in Zuse."

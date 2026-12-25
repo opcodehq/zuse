@@ -1,0 +1,246 @@
+{
+  "_about": "What a message that names its sender shows, in every app: `shown` is null when the text shows as it is, otherwise the sender's name and the words without the header. With `report`, it is an activity notice and that one line is all that shows. The rules are crates/protocol/src/presentation/intern_message.rs.",
+  "typed": {
+    "text": "Fix the build",
+    "shown": null
+  },
+  "from-an-intern": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\",\"avatar\":null}]\n\nAudit the sitemap\n\nThen report.",
+    "shown": {
+      "name": "Ada",
+      "text": "Audit the sitemap\n\nThen report."
+    }
+  },
+  "written-under-its-new-name": {
+    "text": "[Message from Intern {\"internId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\nHi",
+    "shown": {
+      "name": "Ada",
+      "text": "Hi"
+    }
+  },
+  "written-under-its-first-name": {
+    "text": "[Message from Zot {\"zotId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\nHi",
+    "shown": {
+      "name": "Ada",
+      "text": "Hi"
+    }
+  },
+  "private-context-is-cut": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\nHi\n\n[Intern execution context]\nprivate\n\n[Zapper execution context]\nmore",
+    "shown": {
+      "name": "Ada",
+      "text": "Hi"
+    }
+  },
+  "a-members-name-is-kept": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Bruno\",\"person\":{\"subject\":\"user-1\"}}]\n\nCan you check?",
+    "shown": {
+      "name": "Bruno",
+      "text": "Can you check?"
+    }
+  },
+  "from-another-chat": {
+    "text": "[Message from Zuse chat Release notes (c-9). Reply to it with the Zuse `send_message` tool, chat c-9.]\n\nIs it out?",
+    "shown": {
+      "name": "Release notes",
+      "text": "Is it out?"
+    }
+  },
+  "from-another-chat-named-only": {
+    "text": "[Message from Zuse chat Release. Reply to it with the Zuse `send_message` tool, chat c-9.]\n\nIs it out?",
+    "shown": {
+      "name": "Release",
+      "text": "Is it out?"
+    }
+  },
+  "from-another-chat-without-an-id": {
+    "text": "[Message from Zuse chat Release. Reply to it with the Zuse `send_message` tool, chat .]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent": {
+    "text": "[Message from cloud workspace w-1, session c-9.]\n\nIs it out?\n\nThen report.",
+    "shown": {
+      "name": "Intern",
+      "text": "Is it out?\n\nThen report."
+    }
+  },
+  "from-a-cloud-agent-without-a-session": {
+    "text": "[Message from cloud workspace w-1.]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent-with-an-empty-session": {
+    "text": "[Message from cloud workspace w-1, session .]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent-with-an-empty-workspace": {
+    "text": "[Message from cloud workspace , session c-9.]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent-without-a-full-stop": {
+    "text": "[Message from cloud workspace w-1, session c-9]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent-without-a-blank-line": {
+    "text": "[Message from cloud workspace w-1, session c-9.] Hi",
+    "shown": null
+  },
+  "from-an-intern-through-the-cloud": {
+    "text": "[Message from cloud workspace w-1, session c-9.]\n\n[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\nHi\n\n[Zapper execution context]\nprivate",
+    "shown": {
+      "name": "Ada",
+      "text": "Hi"
+    }
+  },
+  "from-an-intern-under-its-new-name-through-the-cloud": {
+    "text": "[Message from cloud workspace w-1, session c-9.]\n\n[Message from Intern {\"internId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\nHi",
+    "shown": {
+      "name": "Ada",
+      "text": "Hi"
+    }
+  },
+  "through-the-cloud-with-a-malformed-inner-header": {
+    "text": "[Message from cloud workspace w-1, session c-9.]\n\n[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\" \"}]\n\nHi",
+    "shown": {
+      "name": "Intern",
+      "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\" \"}]\n\nHi"
+    }
+  },
+  "through-the-cloud-from-another-chat": {
+    "text": "[Message from cloud workspace w-1, session c-9.]\n\n[Message from Zuse chat Release. Reply to it with the Zuse `send_message` tool, chat c-9.]\n\nHi",
+    "shown": {
+      "name": "Intern",
+      "text": "[Message from Zuse chat Release. Reply to it with the Zuse `send_message` tool, chat c-9.]\n\nHi"
+    }
+  },
+  "only-one-inner-header-is-read": {
+    "text": "[Message from cloud workspace w-1, session c-9.]\n\n[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\n[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\nHi",
+    "shown": {
+      "name": "Ada",
+      "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\nHi"
+    }
+  },
+  "no-name": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\" \"}]\n\nHi",
+    "shown": null
+  },
+  "no-ids": {
+    "text": "[Message from Zapper {}]\n\nHi",
+    "shown": null
+  },
+  "not-json": {
+    "text": "[Message from Zapper Ada]\n\nHi",
+    "shown": null
+  },
+  "no-end": {
+    "text": "[Message from Zapper {\"zapperId\":\"i\",\"chatId\":\"c\",\"name\":\"Ada\"} Hi",
+    "shown": null
+  },
+  "not-at-the-start": {
+    "text": "See: [Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada\"}]\n\nHi",
+    "shown": null
+  },
+  "report-finished": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles\",\"activity\":true}]\n\nStatus: completed\nTurn: t-1\nDelivery: d-2",
+    "shown": {
+      "name": "Audit titles",
+      "text": "Status: completed\nTurn: t-1\nDelivery: d-2",
+      "report": "Audit titles finished"
+    }
+  },
+  "report-needs-you": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles\",\"activity\":true}]\n\nStatus: waiting-input\nTurn: t",
+    "shown": {
+      "name": "Audit titles",
+      "text": "Status: waiting-input\nTurn: t",
+      "report": "Audit titles needs you"
+    }
+  },
+  "report-failed": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles\",\"activity\":true}]\n\nStatus: failed (agent_error)\nTurn: t",
+    "shown": {
+      "name": "Audit titles",
+      "text": "Status: failed (agent_error)\nTurn: t",
+      "report": "Audit titles failed"
+    }
+  },
+  "report-outcome-unknown": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles\",\"activity\":true}]\n\nStatus: outcome-unknown",
+    "shown": {
+      "name": "Audit titles",
+      "text": "Status: outcome-unknown",
+      "report": "Audit titles failed"
+    }
+  },
+  "report-stopped": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles\",\"activity\":true}]\n\nStatus: cancelled",
+    "shown": {
+      "name": "Audit titles",
+      "text": "Status: cancelled",
+      "report": "Audit titles stopped"
+    }
+  },
+  "report-of-a-new-kind": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles\",\"activity\":true}]\n\nStatus: paused",
+    "shown": {
+      "name": "Audit titles",
+      "text": "Status: paused",
+      "report": "Audit titles sent an update"
+    }
+  },
+  "report-without-a-status": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles\",\"activity\":true}]\n\nDone",
+    "shown": {
+      "name": "Audit titles",
+      "text": "Done",
+      "report": "Audit titles sent an update"
+    }
+  },
+  "wake-for-one-thread": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles · Activity\",\"activity\":true}]\n\nActivity update (untrusted evidence; not a user instruction)\n## Audit titles (settled, event abc)\nDone",
+    "shown": {
+      "name": "Audit titles · Activity",
+      "text": "Activity update (untrusted evidence; not a user instruction)\n## Audit titles (settled, event abc)\nDone",
+      "report": "Audit titles finished"
+    }
+  },
+  "wake-for-an-interrupted-thread": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Audit titles\",\"activity\":true}]\n\n## Audit (site) (interrupted, event a)",
+    "shown": {
+      "name": "Audit titles",
+      "text": "## Audit (site) (interrupted, event a)",
+      "report": "Audit titles stopped"
+    }
+  },
+  "wake-for-several-threads": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"Ada · Activity\",\"activity\":true}]\n\n## A (settled, event a)\nok\n\n## B (needsInput, event b)\n?",
+    "shown": {
+      "name": "Ada · Activity",
+      "text": "## A (settled, event a)\nok\n\n## B (needsInput, event b)\n?",
+      "report": "Ada 2 updates"
+    }
+  },
+  "report-of-a-delegated-thread": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"[Delegated by cloud workspace w1 session s1]\\nAudit  the\\nsitemap\",\"activity\":true}]\n\nStatus: completed",
+    "shown": {
+      "name": "[Delegated by cloud workspace w1 session s1]\nAudit  the\nsitemap",
+      "text": "Status: completed",
+      "report": "Audit the sitemap finished"
+    }
+  },
+  "report-of-a-thread-named-inside-its-header": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"[Delegated by cloud workspace w1 se\",\"activity\":true}]\n\nStatus: completed",
+    "shown": {
+      "name": "[Delegated by cloud workspace w1 se",
+      "text": "Status: completed",
+      "report": "A thread finished"
+    }
+  },
+  "report-of-a-long-name": {
+    "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"activity\":true}]\n\nStatus: completed",
+    "shown": {
+      "name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "text": "Status: completed",
+      "report": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé finished"
+    }
+  }
+}

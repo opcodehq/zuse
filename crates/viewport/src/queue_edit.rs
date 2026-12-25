@@ -1,4 +1,6 @@
 //! A held queue row edits in the composer while the user's draft stays aside.
+//! A cloud conversation takes no lease: its edit is one act, guarded by the
+//! revision the person saw.
 use super::*;
 use crate::localization::message as tr;
 use crate::shell::{control, label, row};
@@ -34,6 +36,10 @@ pub(super) struct QueueEdit {
     finish_failed: bool,
     renew_ticks: u8,
     _timer: Option<Task<()>>,
+    /// A cloud conversation's message: no lease, saved as one act.
+    cloud: bool,
+    /// That act has no answer yet.
+    saving: bool,
 }
 impl WorkspaceView {
     pub(super) fn queue_edit_journal(&self, cx: &App) -> Option<(Draft, Draft)> {
@@ -77,6 +83,42 @@ impl WorkspaceView {
             return;
         };
         let tag = uuid::Uuid::new_v4().to_string();
+        if self.cloud_conversation() {
+            if item["sending"] == true {
+                // No answer yet: editing it is taking it back as a draft.
+                self.cancel_cloud_sending(id, false, cx);
+                return;
+            }
+            let Some((text, files)) = self.cloud_queued_content(id) else {
+                return;
+            };
+            let previous = self.queue_edit_copy(cx);
+            self.queue_edit = Some(QueueEdit {
+                tag,
+                chat,
+                item: id.into(),
+                revision: item["revision"].as_i64(),
+                lease: None,
+                previous: Some(previous),
+                pending: None,
+                uncertain: false,
+                review_only: false,
+                finish_failed: false,
+                renew_ticks: 0,
+                _timer: None,
+                cloud: true,
+                saving: false,
+            });
+            self.attachments = files;
+            self.composer_generation = self.composer_generation.wrapping_add(1);
+            self.input.update(cx, |input, cx| {
+                input.set_value(text, cx);
+                input.focus(cx);
+            });
+            self.sync_previews(true, cx);
+            cx.notify();
+            return;
+        }
         let request = self.call(
             methods::BEGIN_QUEUED_MESSAGE_EDIT,
             chat_request(
@@ -102,6 +144,8 @@ impl WorkspaceView {
             finish_failed: false,
             renew_ticks: 0,
             _timer: None,
+            cloud: false,
+            saving: false,
         });
         let timer = cx.spawn(async move |this, cx| {
             loop {
@@ -118,7 +162,7 @@ impl WorkspaceView {
         cx.notify();
     }
     fn queue_edit_tick(&mut self, tag: &str, cx: &mut Context<Self>) -> bool {
-        let command_online = self.connected || self.cloud_server_commands();
+        let command_online = self.connected;
         let host_matches = self
             .queue_edit
             .as_ref()
@@ -157,10 +201,7 @@ impl WorkspaceView {
         let Some(edit) = self.queue_edit.as_ref() else {
             return;
         };
-        if (!self.connected && !self.cloud_server_commands())
-            || !self.queue_edit_host_matches(edit)
-            || edit.pending.is_some()
-        {
+        if !self.connected || !self.queue_edit_host_matches(edit) || edit.pending.is_some() {
             return;
         }
         let Some(lease) = edit.lease.as_ref() else {
@@ -233,16 +274,23 @@ impl WorkspaceView {
             });
             self.sync_previews(true, cx);
         }
-        self.refresh_queue_snapshot(&edit.chat);
+        self.refresh_queue_snapshot(&edit.chat, cx);
         cx.notify();
     }
     pub(super) fn cancel_queue_edit(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.queue_edit.as_ref() else {
             return;
         };
+        if edit.cloud {
+            // Nothing was taken on the server: leaving is local.
+            if !edit.saving {
+                self.leave_queue_edit(false, cx);
+            }
+            return;
+        }
         if edit.lease.is_none()
             || edit.uncertain
-            || (!self.connected && !self.cloud_server_commands())
+            || !self.connected
             || !self.queue_edit_host_matches(edit)
         {
             self.leave_queue_edit(edit.previous.is_some(), cx);
@@ -275,10 +323,15 @@ impl WorkspaceView {
         if edit.pending.is_some() {
             return;
         }
-        if (!self.connected && !self.cloud_server_commands())
-            || edit.uncertain
-            || !self.queue_edit_host_matches(edit)
-        {
+        if edit.cloud {
+            let (item, revision) = (edit.item.clone(), edit.revision);
+            if !edit.saving && self.cloud_save_queue_edit(&item, revision, cx) {
+                self.queue_edit.as_mut().unwrap().saving = true;
+            }
+            cx.notify();
+            return;
+        }
+        if !self.connected || edit.uncertain || !self.queue_edit_host_matches(edit) {
             self.error = Some(
                 "Check the queue edit with its host before saving. Your text is preserved.".into(),
             );
@@ -412,6 +465,13 @@ impl WorkspaceView {
         cx.notify();
         true
     }
+    /// The act that saves a cloud message's edit was answered. Refused: the
+    /// person's text is kept as a copy beside the queue as it is now.
+    pub(crate) fn cloud_queue_edit_answered(&mut self, saved: bool, cx: &mut Context<Self>) {
+        if self.queue_edit.as_ref().is_some_and(|edit| edit.cloud) {
+            self.leave_queue_edit(!saved, cx);
+        }
+    }
     pub(super) fn reconcile_queue_edit(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.queue_edit.as_ref() else {
             return;
@@ -437,11 +497,18 @@ impl WorkspaceView {
         let Some(edit) = self.queue_edit.as_ref() else {
             return div().into_any_element();
         };
-        let uncertain = edit.uncertain
-            || (!self.connected && !self.cloud_server_commands())
-            || !self.queue_edit_host_matches(edit);
-        let pending = edit.pending.as_ref().map(|pending| pending.op);
-        let can_save = edit.lease.is_some()
+        let online = if edit.cloud {
+            self.cloud_server_commands()
+        } else {
+            self.connected
+        };
+        let uncertain = edit.uncertain || !online || !self.queue_edit_host_matches(edit);
+        let pending = edit
+            .pending
+            .as_ref()
+            .map(|pending| pending.op)
+            .or(edit.saving.then_some(EditOp::Commit));
+        let can_save = (edit.lease.is_some() || edit.cloud)
             && !uncertain
             && pending.is_none()
             && self.uploading == 0

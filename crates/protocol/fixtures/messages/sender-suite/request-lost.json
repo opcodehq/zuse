@@ -1,0 +1,52 @@
+{
+  "name": "request-lost",
+  "about": "The request never arrives, twice. The message is sent until it has a receipt; it is never a draft meanwhile.",
+  "invariants": [
+    "I1",
+    "I2",
+    "I3"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit",
+        "text": "Message a"
+      },
+      "nth": [
+        1,
+        2
+      ],
+      "do": "drop"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "client": {
+      "a": "record"
+    },
+    "requestsAtLeast": {
+      "submit": 3
+    }
+  }
+}

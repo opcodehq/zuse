@@ -1,5 +1,6 @@
 // Connection gate: chooses the transport (owner, paired, account), shows connecting, authentication,
 // pairing and reconnect states, and keeps the workspace visible with a banner once it has loaded.
+import { cloudController } from "./cloud";
 import { hostedBrowser } from "@/core/auth";
 import { retryConnection } from "@/core/connection";
 import { setState, state } from "@/core/store";
@@ -57,12 +58,14 @@ function BannerMessage(props: { children: JSX.Element; title?: string }) {
 function Banners() {
   const status = () => state.connection;
   const message = () => ("message" in status() ? (status() as { message?: string }).message : undefined);
-  const shown = () => status().kind !== "connected" || area.link?.state === "reattaching" || state.uncertainMutation;
+  // A cloud computer that sleeps or starts is no lost connection: the cloud takes messages for it.
+  const waking = () => !!cloudController() && (status().kind === "connecting" || status().kind === "reconnecting");
+  const shown = () => (status().kind !== "connected" && !waking()) || area.link?.state === "reattaching" || state.uncertainMutation;
   return (
     <Show when={shown()}>
       <div class="cx-banners">
         <Switch>
-          <Match when={status().kind === "reconnecting" || status().kind === "connecting"}>
+          <Match when={!waking() && (status().kind === "reconnecting" || status().kind === "connecting")}>
             <div class="cx-banner" role="status">
               <Spinner label="Reconnecting" tone="muted" cell={1.5} />
               <BannerMessage title={message()}>

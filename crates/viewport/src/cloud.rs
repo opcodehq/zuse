@@ -2,10 +2,11 @@
 mod account_events;
 mod agent_caption;
 mod allocation_retry;
-mod commands;
+pub(crate) mod commands;
 mod computer_controls;
 mod computer_menu;
 mod creation;
+pub(crate) mod messages;
 pub(super) mod models;
 pub(crate) mod preparation;
 mod project_start;
@@ -31,12 +32,8 @@ pub(super) struct LocalNavigation {
 pub(super) struct Cloud {
     pub mode: bool,
     command_api_ready: bool,
-    pub(super) command_admissions: Vec<Value>,
-    pub(super) response_wait: Option<Value>,
-    queue_paused: Option<bool>,
-    reviewed_commands: std::collections::HashSet<(String, String)>,
+    messages: messages::State,
     registered_conversations: Vec<Value>,
-    admission_overlay: std::collections::HashSet<String>,
     command_api_version: Option<u64>,
     account_events: account_events::State,
     sync: sync::SyncUi,
@@ -515,7 +512,6 @@ impl WorkspaceView {
                 for key in [
                     "commandDeliveryMode",
                     "commandAdmissionVersion",
-                    "queueRunSelectionVersion",
                     "taskCommandCanEdit",
                 ] {
                     if merged[key].is_null() && !target[key].is_null() {
@@ -527,8 +523,13 @@ impl WorkspaceView {
         }
         self.sync_cloud_navigation_catalog(cx);
     }
+    /// Connect because the person asked for the computer: a sleeping one
+    /// wakes. For somebody the server says may only read it, this attaches
+    /// to a computer that runs and never wakes one.
     fn connect_cloud(&mut self) {
-        self.connect_cloud_with_intent(true);
+        let target = self.cloud.target.as_ref();
+        let read_only = target.is_some_and(|target| target["taskCommandCanEdit"] == false);
+        self.connect_cloud_with_intent(!read_only);
     }
     fn connect_cloud_with_intent(&mut self, interactive_resume: bool) {
         if matches!(
@@ -683,10 +684,6 @@ impl WorkspaceView {
         self.cloud.retained_history_refresh = false;
         self.cloud.target = None;
         self.cloud.command_api_ready = false;
-        self.cloud.command_admissions.clear();
-        self.cloud.response_wait = None;
-        self.cloud.queue_paused = None;
-        self.cloud.reviewed_commands.clear();
         self.cloud.registered_conversations.clear();
         self.cloud.connected_epoch = None;
         self.cloud.reconnect_transport = false;
@@ -742,10 +739,6 @@ impl WorkspaceView {
             target[key] = seed[key].clone();
         }
         self.cloud.target = Some(target);
-        self.cloud.command_admissions = seed["commandAdmissions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         self.cloud.registered_conversations = seed["registeredConversations"]
             .as_array()
             .cloned()
@@ -1021,8 +1014,6 @@ impl WorkspaceView {
                         self.cloud.guest_status["commandApiAuthorized"] = json!(false);
                         self.cloud.guest_status["taskCommandCanEdit"] = json!(false);
                         self.cloud.local_navigation = None;
-                        self.cloud.command_admissions.clear();
-                        self.cloud.response_wait = None;
                         self.cloud.heads.clear();
                         self.messages.clear();
                         self.chats.clear();
@@ -1071,7 +1062,7 @@ impl WorkspaceView {
             let status = self.cloud_guest_status();
             if let Some(child) = &self.cloud.child {
                 child.update(cx, |view, cx| {
-                    view.cloud.guest_status = status;
+                    view.set_cloud_guest_status(status, cx);
                     cx.notify();
                 });
             }
@@ -1084,6 +1075,7 @@ impl WorkspaceView {
         };
         if let Some((child_id, method)) = self.cloud.forwards.get(&id) {
             let direct = method == methods::CLOUD_TASK_COMMAND
+                || messages::is_message_call(method)
                 || project_start::account_control_method(method);
             if let Some(events) = self
                 .cloud
@@ -1101,18 +1093,12 @@ impl WorkspaceView {
                     let _ = events.unbounded_send(json!({"id":child_id,"err":error}));
                 }
             }
-            let admitted = matches!(
-                method.as_str(),
-                methods::QUEUE_COMMAND | methods::CLOUD_TASK_COMMAND
-            )
-            .then(|| {
-                frame
-                    .get("item")
-                    .and_then(|inner| inner.get("ok"))
-                    .or_else(|| frame.get("ok"))
-                    .cloned()
-            })
-            .flatten();
+            // The server took a message: follow its turn, whatever the
+            // computer was doing.
+            let accepted = method == methods::SUBMIT_MESSAGE
+                && frame["ok"]["receipt"]["state"]
+                    .as_str()
+                    .is_some_and(|state| state != "cancelled");
             if frame["done"] == true
                 || frame.get("err").is_some()
                 || (direct && frame.get("ok").is_some())
@@ -1120,8 +1106,8 @@ impl WorkspaceView {
                 self.cloud.forwards.remove(&id);
                 self.pending.remove(&id);
             }
-            if let Some(reply) = admitted {
-                self.attach_admitted_cloud_run(&reply, cx);
+            if accepted {
+                self.attach_accepted_cloud_message();
             }
             return true;
         }
@@ -1441,7 +1427,7 @@ impl WorkspaceView {
                                 value,
                             );
                             status["commandApiAuthorized"] = json!(self.cloud.command_api_ready);
-                            view.cloud.guest_status = status;
+                            view.set_cloud_guest_status(status, cx);
                             cx.notify();
                         });
                     }
@@ -1496,11 +1482,6 @@ impl WorkspaceView {
                     }
                     if frame["cachedHistory"] != true && value["provisional"] != true {
                         if value["historyPage"] != true {
-                            self.cloud.queue_paused = value["queuePaused"].as_bool();
-                            self.cloud.command_admissions = value["commandAdmissions"]
-                                .as_array()
-                                .cloned()
-                                .unwrap_or_default();
                             self.cloud.registered_conversations = value["registeredConversations"]
                                 .as_array()
                                 .cloned()
@@ -1513,7 +1494,6 @@ impl WorkspaceView {
                             for key in [
                                 "commandDeliveryMode",
                                 "commandAdmissionVersion",
-                                "queueRunSelectionVersion",
                                 "taskCommandCanEdit",
                             ] {
                                 target[key] = value[key].clone();
@@ -2080,17 +2060,12 @@ impl WorkspaceView {
                     view.restore_failed_draft(draft, cx);
                 }
             }
-            if let Some(paused) = self.cloud.queue_paused {
-                view.queue_paused = paused;
-            }
-            view.merge_cloud_admissions(&self.cloud.command_admissions);
+            view.show_cloud_records();
             view.providers = self.providers.clone();
             view.preferences = self.preferences.clone();
             view.connected = false;
-            if view.cloud_server_commands() && (new_child || view.queue_watch.is_none()) {
-                if let Some(chat) = view.selected.clone() {
-                    view.refresh_queue_snapshot(&chat);
-                }
+            if view.cloud_conversation() && (new_child || !view.cloud_records_read()) {
+                view.read_cloud_messages(cx);
             }
             if !view.draft_journal_ready && view.device_id.is_some() {
                 let _ = view
@@ -2182,8 +2157,9 @@ impl WorkspaceView {
                         Some("saveDrafts" | "loadDrafts" | "savePreferences") => { let _ = this.requests.unbounded_send(request); }
                         _ => {
                             if request["cancel"]==true{if let Some(child)=request["id"].as_u64(){let forward=this.cloud.forwards.iter().find(|(_, (id,_))|*id==child).map(|(id,_)|*id);if let Some(id)=forward{this.cancel(id);this.cloud.forwards.remove(&id);}}return;}
+                            if this.pass_cloud_message_call(&request) { return; }
                             if let (Some(target),Some(child_id),Some(method))=(&this.cloud.target,request["id"].as_u64(),request["method"].as_str()){
-                                if target["commandDeliveryMode"]=="server-admitted-v2"&&method==methods::CLOUD_TASK_COMMAND&&matches!(request["params"]["request"]["action"]["type"].as_str(),Some("pause-queue"|"review-unknown")){
+                                if target["commandDeliveryMode"]=="server-admitted-v2"&&method==methods::CLOUD_TASK_COMMAND&&matches!(request["params"]["request"]["action"]["type"].as_str(),Some("pause-queue")){
                                     let id=this.call(methods::CLOUD_TASK_COMMAND,json!({"workspaceId":target["workspaceId"],"expectedAccountId":this.cloud.account,"expectedOrganizationId":this.cloud.organization,"request":request["params"]["request"]}));
                                     this.cloud.forwards.insert(id,(child_id,method.to_owned()));return;
                                 }
@@ -2296,6 +2272,33 @@ impl WorkspaceView {
                     ),
             )
             .into_any_element()
+    }
+    /// The guest view's three message calls go to the engine as they are,
+    /// named with this conversation's computer and account, whichever way
+    /// the guest view is connected. `false`: `request` is none of them.
+    fn pass_cloud_message_call(&mut self, request: &Value) -> bool {
+        let (Some(target), Some(child_id), Some(method)) = (
+            &self.cloud.target,
+            request["id"].as_u64(),
+            request["method"].as_str(),
+        ) else {
+            return false;
+        };
+        if !messages::is_message_call(method) {
+            return false;
+        }
+        let mut params = request["params"].as_object().cloned().unwrap_or_default();
+        params.insert("workspaceId".into(), target["workspaceId"].clone());
+        params.insert("expectedAccountId".into(), json!(self.cloud.account));
+        params.insert(
+            "expectedOrganizationId".into(),
+            json!(self.cloud.organization),
+        );
+        let id = self.call(method, Value::Object(params));
+        self.cloud
+            .forwards
+            .insert(id, (child_id, method.to_owned()));
+        true
     }
     fn prepare_cloud_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ready = self.cloud.status["state"] == "ready";
@@ -2430,6 +2433,7 @@ impl WorkspaceView {
                             if let Some(id)=forward {this.cancel(id);this.cloud.forwards.remove(&id);} return;
                         }
                         if this.forward_cloud_account_control(&request) {return;}
+                        if this.pass_cloud_message_call(&request) {return;}
                         let Some(target)=&this.cloud.target else{return;};
                         let method=request["method"].as_str().unwrap_or_default().to_owned();
                         let local_chat=request["params"]["targetDeviceId"].as_str().and_then(|s|s.strip_prefix(crate::terminals::LOCAL_MIRROR_PREFIX));

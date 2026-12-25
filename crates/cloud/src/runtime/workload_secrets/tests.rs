@@ -251,6 +251,234 @@ async fn workload_vault_is_encrypted_scoped_versioned_and_recipient_fenced() {
     admin.close().await;
 }
 // Use the real sealing path, live runtime fence and durable inference ledger.
+/// A computer keeps one connection for hours and renews its credential every
+/// few minutes. What it may do on that connection follows from the computer
+/// as it is now, not from the credential the connection was opened with.
+async fn credits_follow_the_computer_not_the_opening_of_its_connection(
+    state: &crate::routes::AppState,
+    pool: &PgPool,
+    token: &str,
+    now: i64,
+) {
+    use zuse_protocol::cloud_gateway::{InferenceReply, InferenceRequest};
+    let ask_on =
+        async |computer: &str, operation: &str, opened: i64, generation: i64| -> (u16, String) {
+            let channel = crate::gateway::Grant {
+                workspace: computer.into(),
+                generation,
+                epoch: 1,
+                runtime: true,
+                protocol: zuse_protocol::cloud_gateway::RUST_PROTOCOL.into(),
+                actor: "owner".into(),
+                permission: "edit".into(),
+                expires_at: opened + 15 * 60_000,
+            };
+            let request: InferenceRequest = serde_json::from_value(json!({
+                "id":"r1","token":token,"operation":operation,"headers":{},
+                "body":{"model":"fixture/model","stream":true,"input":"x","max_output_tokens":10}
+            }))
+            .unwrap();
+            let replies = Arc::new(std::sync::Mutex::new(Vec::<InferenceReply>::new()));
+            let seen = replies.clone();
+            let control = state.runtime.clone().unwrap();
+            crate::inference::relay::serve(control, channel, request, move |reply| {
+                seen.lock().unwrap().push(reply);
+                async { true }
+            })
+            .await;
+            let replies = replies.lock().unwrap();
+            let body = replies.iter().flat_map(|r| r.data.clone()).collect();
+            let status = replies.iter().find_map(|reply| reply.status);
+            (status.unwrap(), String::from_utf8(body).unwrap())
+        };
+    let ask = async |operation: &str, opened: i64, generation: i64| {
+        ask_on("computer", operation, opened, generation).await
+    };
+    let set = async |sql: &str| {
+        sqlx::query(&format!(
+            "UPDATE api_cloud_workspaces SET {sql} WHERE workspace_id='computer'"
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    const MINUTE: i64 = 60_000;
+    // Opened just now, and long ago with the credential renewed since.
+    for minutes in [0, 14, 16, 600] {
+        let (status, body) = ask("models", now - minutes * MINUTE, 1).await;
+        assert_eq!(status, 200, "{minutes} minutes: {body}");
+    }
+    // One turn asks its model again and again. Its requests all get as far as
+    // billing, which this fixture has off, on both sides of the 15 minutes.
+    for minutes in [13, 14, 15, 16, 17] {
+        let (_, body) = ask("responses", now - minutes * MINUTE, 1).await;
+        assert!(
+            body.contains("cloud_billing_writes_disabled"),
+            "{minutes} minutes: {body}"
+        );
+    }
+    sqlx::query("DELETE FROM zuse_inference_requests")
+        .execute(pool)
+        .await
+        .unwrap();
+    // A connection that a newer start of the computer has replaced.
+    assert_eq!(ask("models", now, 2).await.0, 401);
+    // Another computer's connection, with the same numbers as this one's.
+    sqlx::query("INSERT INTO api_cloud_workspaces SELECT (jsonb_populate_record(w,'{\"workspace_id\":\"neighbour\"}')).* FROM api_cloud_workspaces w WHERE workspace_id='computer'")
+        .execute(pool)
+        .await
+        .unwrap();
+    for operation in ["models", "responses"] {
+        let (status, body) = ask_on("neighbour", operation, now, 1).await;
+        assert_eq!(status, 403, "{operation}: {body}");
+        assert!(
+            body.contains("inference_gateway_computer_mismatch"),
+            "{body}"
+        );
+    }
+    sqlx::query("DELETE FROM api_cloud_workspaces WHERE workspace_id='neighbour'")
+        .execute(pool)
+        .await
+        .unwrap();
+    // The computer as it is now decides, however new the connection is.
+    for (gone, back) in [
+        (
+            "request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}','1')",
+            format!("request_config=jsonb_set(request_config,'{{runtimeCredentialExpiresAtMs}}','{}')", now + 60 * MINUTE),
+        ),
+        (
+            "request_config=request_config||jsonb_build_object('test_hash',runtime_credential_hash),runtime_credential_hash=NULL",
+            "runtime_credential_hash=request_config->>'test_hash',request_config=request_config-'test_hash'".into(),
+        ),
+        ("desired_state='deleted'", "desired_state='ready'".into()),
+        (
+            "request_config=jsonb_set(request_config,'{gatewayEpoch}','2')",
+            "request_config=jsonb_set(request_config,'{gatewayEpoch}','1')".into(),
+        ),
+    ] {
+        set(gone).await;
+        let (status, body) = ask("models", now, 1).await;
+        assert_eq!(status, 401, "{gone}: {body}");
+        set(&back).await;
+        assert_eq!(ask("models", now, 1).await.0, 200, "{back}");
+    }
+}
+
+/// A computer's memory survives a sleep, and the pass in it. Every sleep and
+/// every wake is a new lifecycle operation of the same computer, so neither
+/// ends the pass; a computer that is not awake, not there any more or no
+/// longer this one does.
+async fn a_pass_lasts_through_a_sleep_but_not_past_its_computer(
+    state: &crate::routes::AppState,
+    pool: &PgPool,
+    token: &str,
+) {
+    let runtime = state.runtime.as_ref().unwrap();
+    // Issued before any sleep, as an older server issues it too.
+    let accepted = async || runtime.inference_grant_access(token).await.is_ok();
+    let set = async |status: &str, desired: &str, config: Value| {
+        sqlx::query("UPDATE api_cloud_workspaces SET state=$1,desired_state=$2,request_config=request_config||$3 WHERE workspace_id='computer'")
+            .bind(status)
+            .bind(desired)
+            .bind(config)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    let operation = |id: &str, action: &str, phase: &str| json!({"rustLifecycleOperation":{"id":id,"action":action,"phase":phase}});
+    assert!(accepted().await);
+    set(
+        "pausing",
+        "paused",
+        operation("sleep-1", "pause", "quiescing"),
+    )
+    .await;
+    assert!(!accepted().await, "falling asleep");
+    set("paused", "paused", operation("sleep-1", "pause", "paused")).await;
+    assert!(!accepted().await, "asleep");
+    set("resuming", "ready", operation("wake-1", "resume", "waking")).await;
+    assert!(accepted().await, "waking");
+    set("ready", "ready", operation("wake-1", "resume", "ready")).await;
+    assert!(accepted().await, "awake again");
+    // The computer also reads its model list with the pass, before a turn.
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let models = crate::inference::models_relay(
+        state.store.clone(),
+        state.runtime.as_deref(),
+        headers,
+        Some("computer"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(models.0["data"][0]["id"], "fixture/model");
+
+    let awake: (Value, i64) = sqlx::query_as("SELECT w.request_config,o.generation FROM api_cloud_workspaces w JOIN zuse_rust_control_owners o ON o.resource_id=w.workspace_id WHERE w.workspace_id='computer'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    // The operation stays the wake's: what refuses is the computer itself.
+    for (case, change) in [
+        ("archived", "state='archived',desired_state='archived'"),
+        (
+            "an archive asked for",
+            "request_config=jsonb_set(request_config,'{cloudMailboxLifecyclePending}','{\"action\":\"archive\"}')",
+        ),
+        ("captured for its archive", "runtime_credential_hash=NULL"),
+        ("deleted", "state='deleted',desired_state='deleted'"),
+        ("under repair", "state='pausing',desired_state='paused'"),
+        ("another account's", "account_id='other'"),
+        (
+            "another member's",
+            "request_config=jsonb_set(request_config,'{sharingPolicy}','{\"creatorMembershipId\":\"someone\"}')",
+        ),
+        (
+            "the same number with another key",
+            "request_config=jsonb_set(request_config,'{runtimeCredentialKeyThumbprint}','\"new-key\"')",
+        ),
+    ] {
+        sqlx::query(&format!(
+            "UPDATE api_cloud_workspaces SET {change} WHERE workspace_id='computer'"
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(!accepted().await, "{case}");
+        sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',account_id='owner',runtime_credential_hash=$1,request_config=$2 WHERE workspace_id='computer'")
+            .bind(hash("runtime-token"))
+            .bind(&awake.0)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(accepted().await, "{case}, undone");
+    }
+    // Replaced, or restored from its archive: every new machine is a new
+    // generation, and so is a second one from the same archive.
+    for generation in [awake.1 + 1, awake.1 + 2] {
+        let enrolled = json!({"runtimeGeneration":generation,"gatewayEpoch":generation});
+        let mut receipt = awake.0["runtimeBootstrapReceipt"].clone();
+        receipt["generation"] = json!(generation);
+        receipt["gatewayEpoch"] = json!(generation);
+        set("ready", "ready", enrolled).await;
+        set("ready", "ready", json!({"runtimeBootstrapReceipt":receipt})).await;
+        sqlx::query(
+            "UPDATE zuse_rust_control_owners SET generation=$1 WHERE resource_id='computer'",
+        )
+        .bind(generation)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(!accepted().await, "machine {generation}");
+    }
+    set("ready", "ready", awake.0.clone()).await;
+    sqlx::query("UPDATE zuse_rust_control_owners SET generation=$1 WHERE resource_id='computer'")
+        .bind(awake.1)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(accepted().await);
+}
+
 async fn exercise_inference_grant(
     control: RuntimeControl,
     pool: &PgPool,
@@ -419,6 +647,7 @@ async fn exercise_inference_grant(
     .unwrap()
     .0;
     assert_eq!(data["data"][0]["id"], "fixture/model");
+    credits_follow_the_computer_not_the_opening_of_its_connection(&state, pool, token, now).await;
     headers.insert("x-zuse-request-id", "attributed".parse().unwrap());
     let body =
         json!({"model":"fixture/model","stream":true,"input":"fixture","max_output_tokens":10});
@@ -541,8 +770,8 @@ async fn exercise_inference_grant(
     assert_eq!(send().await.unwrap_err().status, StatusCode::UNAUTHORIZED);
     sqlx::query("UPDATE api_cloud_workspaces SET account_id='owner',state='paused',desired_state='paused' WHERE workspace_id='computer'").execute(pool).await.unwrap();
     assert_eq!(send().await.unwrap_err().status, StatusCode::UNAUTHORIZED);
-    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',request_config=jsonb_set(request_config,'{rustLifecycleOperation}',$1) WHERE workspace_id='computer'").bind(json!({"id":"wake-2"})).execute(pool).await.unwrap();
-    assert_eq!(send().await.unwrap_err().status, StatusCode::UNAUTHORIZED);
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready' WHERE workspace_id='computer'").execute(pool).await.unwrap();
+    a_pass_lasts_through_a_sleep_but_not_past_its_computer(&state, pool, token).await;
     let runtime = state.runtime.as_ref().unwrap();
     let renewed = runtime
         .workload_grant("computer", "runtime-token", request(), now)
@@ -551,6 +780,11 @@ async fn exercise_inference_grant(
     let renewed = open_grant(key, &renewed);
     let fresh = renewed["managedInferenceToken"].as_str().unwrap();
     assert!(runtime.inference_grant_access(fresh).await.is_ok());
+    // An older server compares this field with the computer's operation, so a
+    // pass from this one has to carry it for a rollback.
+    let claims = fresh.split('.').nth_back(1).unwrap();
+    let claims: Value = serde_json::from_slice(&B64.decode(claims).unwrap()).unwrap();
+    assert_eq!(claims["lifecycle_operation"], "wake-1");
     sqlx::query("DELETE FROM api_cloud_workspaces WHERE workspace_id='computer'")
         .execute(pool)
         .await

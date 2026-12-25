@@ -134,12 +134,11 @@ pub fn thread_label(intern: &Intern, chat_id: &str, chat_title: Option<&str>) ->
         };
     }
     let chat_title = chat_title.map(without_delegation_header);
-    if let Some(title) = chat_title.map(single_line).filter(|title| {
-        // A worker's first prompt is the handoff envelope; a chat named
-        // from it says nothing, so fall through to the objective.
-        let title = title.trim();
-        !title.is_empty() && !super::intern_message::is_envelope(title)
-    }) {
+    // One named from inside a header says nothing: the objective does.
+    if let Some(title) = chat_title
+        .map(single_line)
+        .filter(|title| !title.trim().is_empty())
+    {
         return title;
     }
     intern
@@ -163,10 +162,17 @@ pub fn delegated_prompt(workspace: &str, session: &str, task: &str) -> String {
     format!("{DELEGATION_HEADER}{workspace} session {session}]\n{task}")
 }
 
-/// `text` without a leading [`DELEGATION_HEADER`] line: the task as its
-/// author wrote it. A title cut inside the header (it was named from the
-/// prompt's first line) is all header, so nothing is left.
+/// What people read of a delegated thread's prompt or of a title named from
+/// it: the task, without the [`DELEGATION_HEADER`] line and the Intern's
+/// message header that may follow it. A title cut inside a header is all
+/// header, so nothing is left.
 pub fn without_delegation_header(text: &str) -> &str {
+    super::intern_message::without_envelope(delegated_message(text))
+}
+
+/// The message a delegated prompt carries, with its Intern's header if it has
+/// one: `text` without a leading [`DELEGATION_HEADER`] line.
+pub fn delegated_message(text: &str) -> &str {
     let trimmed = text.trim_start();
     if !trimmed.starts_with(DELEGATION_HEADER) {
         return text;
@@ -195,6 +201,34 @@ mod delegation_tests {
             ""
         );
         assert_eq!(without_delegation_header("Fix login"), "Fix login");
+
+        // An Intern's task has the Intern's header under the first one.
+        let sender = crate::presentation::intern_message::InternSender {
+            intern_id: "seo".into(),
+            chat_id: "intern-seo-0".into(),
+            name: "seo ]\n\n agent".into(),
+            avatar: None,
+            activity: false,
+            person: None,
+        };
+        let task = "Audit the sitemap\n\nDetails";
+        let message = crate::presentation::intern_message::from_sender(&sender, task);
+        let both = delegated_prompt("w1", "s1", &message);
+        assert_eq!(delegated_message(&both), message);
+        assert_eq!(without_delegation_header(&both), task);
+        // As a title: one line, then cut at any length.
+        let line = single_line(&both);
+        assert_eq!(
+            without_delegation_header(&line),
+            "Audit the sitemap Details"
+        );
+        for cut in 0..=line.find("Audit").unwrap() {
+            let title = without_delegation_header(&line[..cut]);
+            assert!(
+                !title.contains("Message from") && !title.contains("seo"),
+                "{title}"
+            );
+        }
 
         let intern: Intern = serde_json::from_value(serde_json::json!({
             "id": "seo", "revision": 1,

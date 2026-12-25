@@ -29,6 +29,8 @@ test("server records name a class; unknown keeps the generic wording", () => {
   assert.equal(failureWording(failureClass("runtime_lost"))?.title, "Computer lost this turn");
   // A first message that never started (ROLL-11, ROLL-12) offers Retry.
   assert.equal(failureWording(failureClass("not_started"))?.title, "Agent didn't start");
+  // A person's Stop ended it before the agent read it: nothing failed.
+  assert.deepEqual(failureWording(failureClass("stopped")), { title: "Message stopped", next: "It was stopped before the agent read it. Retry to send it again." });
   assert.equal(failureWording(failureClass("unknown")), null);
   assert.equal(failureClass("toString"), null);
   assert.equal(failureClass(undefined), null);

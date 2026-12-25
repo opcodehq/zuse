@@ -6,6 +6,7 @@
 //! due later. GitHub is only asked about a pull request after a push that can
 //! change whether it merges cleanly, never on a schedule of its own.
 use super::*;
+use crate::runtime::messages::{NewMessage, Origin};
 use std::collections::{BTreeMap, HashMap};
 use zuse_protocol::cloud_task_commands as wire;
 use zuse_protocol::pull_request_links::{WAKE_INSTRUCTION, activity_text};
@@ -313,30 +314,19 @@ impl PullRequestWorker {
                 "github-{}",
                 hash(&format!("{chat_key}\n{}", ids.join("\n")))
             );
-            let request = wire::Request {
-                command_id: command.clone(),
-                session_id: session.to_owned(),
-                action: wire::Action::Queue {
-                    queue_id: command.clone(),
-                    message_id: format!("{command}-message"),
-                    input: wire::Input {
-                        run_selection: None,
-                        text: format!("{}\n\n{WAKE_INSTRUCTION}", activity_text(&events)),
-                        attachments: vec![],
-                        computer_files: vec![],
-                        file_refs: vec![],
-                        skill_refs: vec![],
-                        annotations: vec![],
-                        as_goal: false,
-                        source: None,
-                    },
-                    hold_for_turn_end: false,
-                },
-                wake: wire::WakePolicy::ExplicitResume,
+            let message = NewMessage {
+                session: session.to_owned(),
+                id: format!("{command}-message"),
+                command,
+                input: wire::Input::text(format!(
+                    "{}\n\n{WAKE_INSTRUCTION}",
+                    activity_text(&events)
+                )),
+                origin: Origin::PullRequest,
             };
             let result = match self.access(&account, &actor).await {
                 Ok(access) => runtime
-                    .task_command_submit(&workspace, &access, request, at)
+                    .accept_message(&workspace, &access, message, at)
                     .await
                     .map(|_| ()),
                 Err(error) => Err(error),
