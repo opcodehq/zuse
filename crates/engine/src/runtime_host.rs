@@ -12,6 +12,7 @@ pub const CAPABILITY: &str = "workspace-runtime-host-v1";
 struct Profile {
     runtime: Arc<EngineRuntime>,
     ipc: tokio::task::JoinHandle<()>,
+    #[cfg(test)]
     ipc_port: u16,
     actor_lifetime: CancellationToken,
     actor: Option<String>,
@@ -383,6 +384,7 @@ impl NativeRuntimeHost {
         Ok(Profile {
             runtime,
             ipc,
+            #[cfg(test)]
             ipc_port: port,
             actor_lifetime,
             actor,

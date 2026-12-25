@@ -162,7 +162,7 @@ impl Manager {
         if let Some(budget) = &u.shared_budget {
             ensure!(
                 budget
-                    .fetch_update(
+                    .try_update(
                         std::sync::atomic::Ordering::AcqRel,
                         std::sync::atomic::Ordering::Acquire,
                         |used| used
