@@ -248,7 +248,9 @@ impl AppState {
             s.boot_attempt.saved.cached_read.insert(chat.clone());
         });
         let state = state.downgrade();
+        let switched = crate::computers::switch_settled(cx);
         cx.spawn(async move |cx| {
+            switched.await;
             let result = controller
                 .client()
                 .call_scoped(methods::CLOUD_HISTORY, params)
@@ -379,7 +381,9 @@ impl AppState {
             }
         });
         let state = state.downgrade();
+        let switched = crate::computers::switch_settled(cx);
         cx.spawn(async move |cx| {
+            switched.await;
             let result = controller
                 .client()
                 .call_scoped(methods::CLOUD_HISTORY, params)

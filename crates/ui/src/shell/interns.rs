@@ -4116,7 +4116,11 @@ impl Shell {
             return CloudInternChat::NotCloud;
         };
         let organization = state.cloud_organization_id().map(str::to_owned);
-        let Some(controller) = crate::computers::local_controller(cx) else {
+        // Clicked right after a workspace switch, it opens on its own computer
+        // too, never as an empty chat on this one.
+        let Some(controller) = crate::computers::this_computer_state(cx)
+            .and_then(|this| this.read(cx).controller_through_switch())
+        else {
             return CloudInternChat::NotCloud;
         };
         let threads = state
@@ -4242,6 +4246,8 @@ impl Shell {
     ) -> String {
         let key = crate::computers::cloud_key(&target.workspace);
         // Computers whose Intern went (deleted, or another account's) go too.
+        // Those of the person's other workspaces stay: back there, their
+        // chats are on screen at once.
         let live: std::collections::HashSet<String> = self
             .state
             .read(cx)
@@ -4268,8 +4274,13 @@ impl Shell {
                     }),
             )
             .collect();
-        self.computers
-            .retain_cloud(|known| known == key || live.contains(known));
+        self.computers.retain_cloud(|known, client| {
+            known == key
+                || live.contains(known)
+                || client.read(cx).cloud_target(cx).is_some_and(|on| {
+                    on.subject == target.subject && on.organization != target.organization
+                })
+        });
         if let Some(client) = self.computers.client_of(&key) {
             client.update(cx, |state, cx| {
                 if !state.interns.iter().any(|z| z.id == intern.id) {

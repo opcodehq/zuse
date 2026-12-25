@@ -277,7 +277,7 @@ impl Source {
                 let value = auth.recv().await.ok_or(RpcError::Closed)?;
                 match settled(&value) {
                     Check::Owner { .. } => return Ok(()),
-                    change if change.ends_connection() => {
+                    Check::OtherAccount | Check::OtherScope { named: true } => {
                         return Err(RpcError::Failed(
                             "Select this cloud workspace from its original account and organization."
                                 .into(),
@@ -405,9 +405,8 @@ impl super::remote_connection::Source for Source {
     fn cancellation(&self) -> CancellationToken {
         self.closed.clone()
     }
-    /// Only a real account change (another user, or the owner in another
-    /// named organization) or a controller that is gone ends the
-    /// connection; Retry opens it again through the current controller.
+    /// Only another user or a controller that is gone ends the connection;
+    /// Retry opens it again through the current controller.
     fn closed_message(&self) -> &'static str {
         if self
             .controller_gone

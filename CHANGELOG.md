@@ -20,7 +20,8 @@
 
 ### Fixed
 
-- A message that wakes a sleeping Intern stays on screen the whole time.
+- A message to an Intern shows the moment you send it, and stays on screen while the Intern wakes.
+- Interns no longer load again when you switch workspaces.
 - Work you stopped stays stopped, and a stopped message stays in the chat with Retry.
 - An Intern keeps its working line and Stop while its computer reconnects.
 - The first New thread after a start in a cloud chat opens empty.

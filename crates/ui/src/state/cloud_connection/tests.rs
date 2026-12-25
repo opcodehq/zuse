@@ -828,7 +828,7 @@ async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 /// switched account or workspace. Any account status that was not exactly
 /// the owner in the team (one published while refreshing, with no user, or
 /// with no organization yet) ended the computer's connection for good.
-/// Such statuses now keep it; only a real switch ends it.
+/// Such statuses now keep it; only another user ends it.
 #[tokio::test]
 async fn a_transient_account_status_keeps_the_connection() {
     let controller = Blips::new(owner_in(Some("team")));
@@ -861,15 +861,40 @@ async fn a_transient_account_status_keeps_the_connection() {
     );
 }
 
-/// A real account change ends the connection: another user, or the same
-/// user in another named organization. Retry then opens it again only for
-/// the owner.
+/// 2026-12-25, prod, desktop 0.29.5: a switch from one team to another ended
+/// the connection of every open Intern as if the account had changed, so each
+/// return loaded them again. It rests, as it does for a personal workspace,
+/// and is there on the return.
+#[tokio::test]
+async fn another_workspace_rests_the_connection_until_the_return() {
+    for (home, away) in [
+        (Some("team"), Some("another-team")),
+        (Some("team"), None),
+        (None, Some("team")),
+    ] {
+        let controller = Blips::new(owner_in(home));
+        let mut target = team_target(controller.clone());
+        target.organization = home.map(str::to_owned);
+        let engine = bootstrap(target).await.unwrap();
+        for status in [owner_in(away), owner_in(home)] {
+            controller.account.send_replace(status);
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(!engine.connection_stopped(), "{home:?} to {away:?}");
+        }
+        assert_eq!(
+            *engine.inner.remote_status().unwrap().borrow_and_update(),
+            super::super::remote_connection::Status::Ready
+        );
+    }
+}
+
+/// Another user ends the connection. Retry then opens it again only for the
+/// owner.
 #[tokio::test]
 async fn a_real_account_switch_ends_the_connection() {
     for switched in [
         json!({"user":{"id":"someone-else"},"orgId":"team"}),
         json!({"user":{"id":"someone-else"},"orgId":null}),
-        owner_in(Some("another-team")),
     ] {
         let controller = Blips::new(owner_in(Some("team")));
         let engine = bootstrap(team_target(controller.clone())).await.unwrap();
@@ -890,16 +915,6 @@ async fn a_real_account_switch_ends_the_connection() {
             "a stopped link has no retry of its own"
         );
     }
-    // A personal computer ends when the owner moves into a team.
-    let controller = Blips::new(owner_in(None));
-    let mut target = team_target(controller.clone());
-    target.organization = None;
-    let engine = bootstrap(target).await.unwrap();
-    controller.account.send_replace(owner_in(Some("team")));
-    eventually("a move into a team ends a personal computer", || {
-        engine.connection_stopped()
-    })
-    .await;
 }
 
 /// An account watch that ends (a token refresh or a workspace profile being

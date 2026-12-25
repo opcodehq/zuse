@@ -852,7 +852,10 @@ impl Shell {
 
     /// New Intern's Model field, kept on the computer the form runs on and
     /// showing the model Create uses.
-    fn intern_model_picker(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn intern_model_picker(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::pickers::Pickers>> {
         let form = self.intern_ui.page.as_ref()?;
         let (cloud, home) = (form.cloud, form.home.clone());
         let model = cloud
@@ -884,7 +887,7 @@ impl Shell {
             picker.update(cx, |picker, cx| {
                 picker.set_automation_state(state, choice, device, cx)
             });
-            return Some(picker.into_any_element());
+            return Some(picker);
         }
         let picker =
             cx.new(|cx| crate::pickers::Pickers::new_for_intern(state, choice, device, cloud, cx));
@@ -895,7 +898,7 @@ impl Shell {
             },
         );
         self.intern_ui.page.as_mut()?.model_picker = Some((cloud, picker.clone(), picks));
-        Some(picker.into_any_element())
+        Some(picker)
     }
 
     fn intern_model_picked(

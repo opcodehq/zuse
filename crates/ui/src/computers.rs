@@ -497,9 +497,9 @@ impl Computers {
         self.cloud.iter().map(|cloud| &cloud.client)
     }
 
-    /// Keep the cloud computers `keep` accepts, by key.
-    pub(crate) fn retain_cloud(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.cloud.retain(|cloud| keep(&cloud.key));
+    /// Keep the cloud computers `keep` accepts, by key and state.
+    pub(crate) fn retain_cloud(&mut self, mut keep: impl FnMut(&str, &Entity<AppState>) -> bool) {
+        self.cloud.retain(|cloud| keep(&cloud.key, &cloud.client));
     }
 
     /// The data source of the computer known by `key` (an alias included):
@@ -696,6 +696,21 @@ pub(crate) fn local_engine(cx: &App) -> Option<EngineHandle> {
 /// one call holds, so a workspace switch never leaves it on the old engine.
 pub(crate) fn local_controller(cx: &App) -> Option<crate::state::Controller> {
     this_computer_state(cx)?.read(cx).controller()
+}
+
+/// Ends once a workspace switch under way has attached this computer's
+/// engine (at once without one, or if it fails). Until then its controller
+/// still leads to the engine of the workspace before, which refuses the new
+/// one's requests.
+pub(crate) fn switch_settled(cx: &mut App) -> impl Future<Output = ()> + Send + use<> {
+    let engine = this_computer_state(cx)
+        .filter(|state| state.read(cx).replacing_foreground())
+        .map(|state| state.update(cx, |state, _| state.engine_when_ready()));
+    async move {
+        if let Some(engine) = engine {
+            let _ = engine.await;
+        }
+    }
 }
 
 /// The engine that serves a view's own computer work (imports, sources,

@@ -1102,6 +1102,11 @@ fn a_message_to_a_working_intern_is_a_steer_with_no_queue_row(cx: &mut gpui::Tes
         c.input
             .update(cx, |input, cx| input.set_text("Do this instead", cx));
         c.submit_for_test(cx);
+        // On screen with the key press, before anything was asked.
+        let shown = c.state.read(cx).pending_echoes();
+        assert_eq!(shown.len(), 1);
+        assert!(matches!(&shown[0].parts[0],
+            zuse_model::MessagePart::Text { text, .. } if text == "Do this instead"));
     });
     let request = chat.asked(methods::QUEUE_COMMAND, cx);
     let command = &request["params"]["command"];

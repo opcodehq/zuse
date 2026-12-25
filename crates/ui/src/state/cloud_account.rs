@@ -211,15 +211,15 @@ pub(crate) enum Check {
 
 impl Check {
     /// Whether this status ends a cloud computer's connection for good:
-    /// only a real, well-formed account change, meaning another user, or
-    /// the same user in another named organization. A sign-out, a partial
-    /// or refreshing status and a missing organization keep it: the
-    /// controller refuses the computer's requests while they must be
-    /// refused (with its own typed stop), and the connection resumes when
-    /// the owner's status returns (2026-12-21, a team Intern showed "Cloud
-    /// access ended" mid-session).
+    /// only another user's. A sign-out, a partial or refreshing status and
+    /// another workspace of the same person keep it: the controller refuses
+    /// the computer's requests while they must be refused (with its own
+    /// typed stop), and the connection resumes when the owner's status
+    /// returns (2026-12-21, a team Intern showed "Cloud access ended"
+    /// mid-session; 2026-12-25, a switch between two teams made every open
+    /// Intern load again).
     pub(crate) fn ends_connection(&self) -> bool {
-        matches!(self, Self::OtherAccount | Self::OtherScope { named: true })
+        matches!(self, Self::OtherAccount)
     }
 }
 

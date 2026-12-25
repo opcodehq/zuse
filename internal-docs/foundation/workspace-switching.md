@@ -30,6 +30,13 @@ click / shortcut / palette
 7. **A snapshot belongs to one account and one workspace.** It is saved only
    from rows that account's runtime listed completely, and deleted when the
    account signs out, or loses access to the workspace while it is open.
+8. **An open Intern rests, it never ends.** Another workspace of the same
+   person pauses the connection of a cloud computer; only another user ends
+   it. Its state stays, so its chat is on screen in the first frame after the
+   return.
+9. **What is opened during a switch waits for the engine.** A cloud computer
+   opened before the engine has the workspace asks nothing until then
+   (`computers::switch_settled`), and never opens as a chat on this computer.
 
 Calls made while the foreground attaches wait for it
 (`AppState::engine_when_ready`) instead of failing with "reconnecting".

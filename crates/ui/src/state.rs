@@ -3110,8 +3110,9 @@ impl AppState {
         zuse_protocol::interns::ComputerStatus::of(self.cloud_intern_computers.get(id)?)
     }
 
-    /// The cloud Interns shown belong to the open workspace; those of
-    /// another one go. Everything that lists them goes through here.
+    /// The cloud Interns shown belong to the open workspace: those of
+    /// another one go, and this one's show as they were last listed, never
+    /// an empty list. Everything that lists them goes through here.
     fn align_cloud_intern_scope(&mut self) -> bool {
         let scope = self.workspace_key();
         if self.cloud_intern_scope == scope {
@@ -3120,6 +3121,7 @@ impl AppState {
         self.ended.clear();
         self.clear_cloud_interns();
         self.cloud_intern_scope = scope;
+        self.show_saved_cloud_interns();
         true
     }
 
@@ -3207,8 +3209,13 @@ impl AppState {
                             }
                         }
                         let _ = this.update(cx, |state, cx| {
+                            // During a switch the engine may still answer for
+                            // the workspace before: its list says nothing
+                            // about this one's Interns.
                             if state.workspace_key() != scope
                                 || listed["accountId"].as_str() != state.cloud_user_id()
+                                || listed["organizationId"].as_str()
+                                    != state.cloud_organization_id()
                                 || !state.interns_enabled(cx)
                             {
                                 return;
@@ -5976,7 +5983,13 @@ impl AppState {
             return;
         }
         let started_at = std::time::Instant::now();
+        // A cloud computer is reached through this computer's engine.
+        let switched = matches!(config.target, Some(RemoteTarget::Cloud(_)))
+            .then(|| crate::computers::switch_settled(cx));
         let boot = Tokio::spawn(cx, async move {
+            if let Some(switched) = switched {
+                switched.await;
+            }
             let Some(deadline) = target.deadline() else {
                 return EngineHandle::bootstrap(config).await;
             };
