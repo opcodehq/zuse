@@ -558,6 +558,7 @@ pub(super) async fn start(
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
         let mut steering_open = true;
         let mut ahead: Option<SummaryAhead> = None;
+        let mut chosen = (request.model.clone(), request.reasoning);
         // Mail an earlier process left unread, which this one read with its own
         // message (see `RunIdentity::sent_again` for what it does not read).
         // The host does not know that and may hand it over again.
@@ -651,7 +652,14 @@ pub(super) async fn start(
                         }
                         if let Some(config) = steer.config {
                             if tokio::fs::canonicalize(&config.cwd).await? != PathBuf::from(&request.cwd) || (config.mcp.is_some() && config.mcp != request.mcp) { return Err(failure("The next prompt needs a different native runtime")); }
-                            engine.reconfigure(harness.options(&config, &stop).await?).await.map_err(failure)?;
+                            // A turn at work has all it needs for the model it
+                            // runs on. To ask the server again would hold up
+                            // its words, and end it when there is no answer.
+                            let choice = (config.model.clone(), config.reasoning);
+                            if !working || choice != chosen {
+                                engine.reconfigure(harness.options(&config, &stop).await?).await.map_err(failure)?;
+                                chosen = choice;
+                            }
                             *host::lock(&mode) = host::mode(&config);
                             engine.set_permission_mode(host::permission_mode(&config));
                         }
