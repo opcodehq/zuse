@@ -641,7 +641,10 @@ impl GithubAuth {
         {
             (credential.bot_name.as_str(), bot_email)
         } else {
-            (credential.user_login.as_str(), credential.user_email.as_str())
+            (
+                credential.user_login.as_str(),
+                credential.user_email.as_str(),
+            )
         };
         for args in [
             vec![

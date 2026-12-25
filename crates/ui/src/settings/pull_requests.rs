@@ -131,11 +131,8 @@ fn action_label(action: EventAction) -> &'static str {
     }
 }
 
-const ACTION_CHOICES: [EventAction; 3] = [
-    EventAction::Wake,
-    EventAction::Context,
-    EventAction::Ignore,
-];
+const ACTION_CHOICES: [EventAction; 3] =
+    [EventAction::Wake, EventAction::Context, EventAction::Ignore];
 
 fn open_as_label(open_as: PullRequestOpenAs) -> &'static str {
     match open_as {
@@ -1198,33 +1195,31 @@ impl Render for PullRequestsPage {
             })
             .render(&self.human_feedback_select, cx);
 
-            let org_ci = widgets::select(
-                "pr-org-ci-results",
-                "CI results",
-                &theme,
-                |p: &mut Self| &mut p.ci_results_select,
-            )
-            .options(
-                ACTION_CHOICES.map(|a| widgets::SelectOption::new(action_label(a))),
-                ACTION_CHOICES
-                    .iter()
-                    .position(|a| *a == org_defaults.ci_results)
-                    .unwrap_or(0),
-            )
-            .width(184.)
-            .on_select(move |page, ix, _, cx| {
-                if !can_edit_org {
-                    return;
-                }
-                let mut next = page
-                    .cloud
-                    .as_ref()
-                    .and_then(|c| c.org_defaults.clone())
-                    .unwrap_or_default();
-                next.ci_results = ACTION_CHOICES[ix];
-                page.save_org_cloud(next, cx);
-            })
-            .render(&self.ci_results_select, cx);
+            let org_ci =
+                widgets::select("pr-org-ci-results", "CI results", &theme, |p: &mut Self| {
+                    &mut p.ci_results_select
+                })
+                .options(
+                    ACTION_CHOICES.map(|a| widgets::SelectOption::new(action_label(a))),
+                    ACTION_CHOICES
+                        .iter()
+                        .position(|a| *a == org_defaults.ci_results)
+                        .unwrap_or(0),
+                )
+                .width(184.)
+                .on_select(move |page, ix, _, cx| {
+                    if !can_edit_org {
+                        return;
+                    }
+                    let mut next = page
+                        .cloud
+                        .as_ref()
+                        .and_then(|c| c.org_defaults.clone())
+                        .unwrap_or_default();
+                    next.ci_results = ACTION_CHOICES[ix];
+                    page.save_org_cloud(next, cx);
+                })
+                .render(&self.ci_results_select, cx);
 
             let org_conflict = widgets::select(
                 "pr-org-conflict-response",
@@ -1434,9 +1429,8 @@ impl Render for PullRequestsPage {
                 |p: &mut Self| &mut p.commit_author_select,
             )
             .options(
-                CommitAuthorMode::ALL.map(|mode| {
-                    widgets::SelectOption::new(mode.label()).note(mode.description())
-                }),
+                CommitAuthorMode::ALL
+                    .map(|mode| widgets::SelectOption::new(mode.label()).note(mode.description())),
                 CommitAuthorMode::ALL
                     .iter()
                     .position(|m| *m == s.commit_author)
@@ -1634,8 +1628,7 @@ impl Render for PullRequestsPage {
                             Some(ix == 0)
                         };
                         o.open_in_zuse_button = picked;
-                        s.open_in_zuse_button =
-                            picked.unwrap_or(org_defaults.open_in_zuse_button);
+                        s.open_in_zuse_button = picked.unwrap_or(org_defaults.open_in_zuse_button);
                     },
                     cx,
                 );
@@ -1659,18 +1652,13 @@ impl Render for PullRequestsPage {
                 if in_org {
                     match ovr {
                         None => 0,
-                        Some(a) => {
-                            1 + ACTION_CHOICES.iter().position(|c| *c == a).unwrap_or(0)
-                        }
+                        Some(a) => 1 + ACTION_CHOICES.iter().position(|c| *c == a).unwrap_or(0),
                     }
                 } else {
-                    ACTION_CHOICES
-                        .iter()
-                        .position(|c| *c == local)
-                        .unwrap_or(0)
+                    ACTION_CHOICES.iter().position(|c| *c == local).unwrap_or(0)
                 }
             };
-            let pick_action = |ix: usize| -> Option<EventAction> {
+            let pick_action = move |ix: usize| -> Option<EventAction> {
                 if in_org {
                     if ix == 0 {
                         None
@@ -1705,28 +1693,26 @@ impl Render for PullRequestsPage {
             })
             .render(&self.human_feedback_select, cx);
 
-            let ci_results = widgets::select(
-                "pr-ci-results",
-                "CI results",
-                &theme,
-                |p: &mut Self| &mut p.ci_results_select,
-            )
-            .options(
-                action_opts(org_defaults.ci_results),
-                action_ix(overrides.ci_results, s.ci_results),
-            )
-            .width(196.)
-            .on_select(move |page, ix, _, cx| {
-                let picked = pick_action(ix);
-                page.update_personal_override(
-                    |o, s| {
-                        o.ci_results = picked;
-                        s.ci_results = picked.unwrap_or(org_defaults.ci_results);
-                    },
-                    cx,
-                );
-            })
-            .render(&self.ci_results_select, cx);
+            let ci_results =
+                widgets::select("pr-ci-results", "CI results", &theme, |p: &mut Self| {
+                    &mut p.ci_results_select
+                })
+                .options(
+                    action_opts(org_defaults.ci_results),
+                    action_ix(overrides.ci_results, s.ci_results),
+                )
+                .width(196.)
+                .on_select(move |page, ix, _, cx| {
+                    let picked = pick_action(ix);
+                    page.update_personal_override(
+                        |o, s| {
+                            o.ci_results = picked;
+                            s.ci_results = picked.unwrap_or(org_defaults.ci_results);
+                        },
+                        cx,
+                    );
+                })
+                .render(&self.ci_results_select, cx);
 
             let conflict_response = widgets::select(
                 "pr-conflict-response",
@@ -1841,8 +1827,7 @@ impl Render for PullRequestsPage {
                 page.update_personal_override(
                     |o, s| {
                         o.review_bot_feedback = picked;
-                        s.review_bot_feedback =
-                            picked.unwrap_or(org_defaults.review_bot_feedback);
+                        s.review_bot_feedback = picked.unwrap_or(org_defaults.review_bot_feedback);
                         s.act_on_bot_comments = s.review_bot_feedback != EventAction::Ignore;
                     },
                     cx,
@@ -1861,9 +1846,8 @@ impl Render for PullRequestsPage {
                 false,
             ));
 
-            let personal_bot_list = (!in_org).then(|| {
-                self.render_bot_list(&theme, &s.review_bots, false, true, window, cx)
-            });
+            let personal_bot_list = (!in_org)
+                .then(|| self.render_bot_list(&theme, &s.review_bots, false, true, window, cx));
 
             // Local Auto-fix (shared with Settings → General)
             use zuse_protocol::pr_watch::PrAutoFixScope as Scope;

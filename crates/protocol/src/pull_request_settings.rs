@@ -153,7 +153,12 @@ impl GitIdentitySettings {
             .commit_email
             .as_deref()
             .map(str::trim)
-            .filter(|e| !e.is_empty() && e.len() <= 254 && e.contains('@') && !e.chars().any(char::is_control))
+            .filter(|e| {
+                !e.is_empty()
+                    && e.len() <= 254
+                    && e.contains('@')
+                    && !e.chars().any(char::is_control)
+            })
             .map(str::to_owned);
         Self {
             commit_author: self.commit_author,
@@ -344,9 +349,7 @@ impl PullRequestPolicyOverrides {
             merge_conflict_max_thread_age_days: self
                 .merge_conflict_max_thread_age_days
                 .unwrap_or(base.merge_conflict_max_thread_age_days),
-            review_bot_feedback: self
-                .review_bot_feedback
-                .unwrap_or(base.review_bot_feedback),
+            review_bot_feedback: self.review_bot_feedback.unwrap_or(base.review_bot_feedback),
             review_bots: self.review_bots.clone().unwrap_or(base.review_bots),
         }
     }

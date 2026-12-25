@@ -1750,9 +1750,10 @@ impl CloudApi {
                     map.remove("expectedOrganizationId");
                 }
                 let (path, body) = match method {
-                    zuse_protocol::methods::SET_PERSONAL_GIT_PR_SETTINGS => {
-                        (vec!["v1", "cloud", "github", "settings", "personal"], Some(body))
-                    }
+                    zuse_protocol::methods::SET_PERSONAL_GIT_PR_SETTINGS => (
+                        vec!["v1", "cloud", "github", "settings", "personal"],
+                        Some(body),
+                    ),
                     zuse_protocol::methods::SET_ORG_GIT_PR_SETTINGS => {
                         (vec!["v1", "cloud", "github", "settings", "org"], Some(body))
                     }

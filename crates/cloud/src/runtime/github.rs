@@ -24,7 +24,14 @@ impl RuntimeControl {
         credential: &str,
         request: &GitGrantRequest,
         now: i64,
-    ) -> Result<((String, String, String, String, i64), Option<String>, Option<String>), ApiError> {
+    ) -> Result<
+        (
+            (String, String, String, String, i64),
+            Option<String>,
+            Option<String>,
+        ),
+        ApiError,
+    > {
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locked_workspace(&mut tx, id).await?;
         if blocked(&row)
@@ -113,7 +120,11 @@ impl RuntimeControl {
         let repository = path.strip_suffix(".git").unwrap_or(path).to_owned();
         let intern_name = intern_bot_name(&row["request_config"]);
         tx.commit().await?;
-        Ok(((owner, actor, repository, thumb, github_user_id), sender, intern_name))
+        Ok((
+            (owner, actor, repository, thumb, github_user_id),
+            sender,
+            intern_name,
+        ))
     }
     #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="github_grant", fork=request.fork_repository.is_some()))]
     pub async fn github_grant(
@@ -150,7 +161,8 @@ impl RuntimeControl {
         let (mut before, sender, intern_name) =
             self.github_binding(id, credential, &request, now).await?;
         let connected_actor = sender.as_deref().unwrap_or(&before.1);
-        let want_app = request.identity.as_deref() == Some("app") && request.fork_repository.is_none();
+        let want_app =
+            request.identity.as_deref() == Some("app") && request.fork_repository.is_none();
         // The runtime is authenticated by `before`. Access, identity and the
         // GitHub token are independent; a failed check discards the token
         // before it is sealed, and the `after` fence still runs last. A push to

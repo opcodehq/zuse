@@ -91,10 +91,7 @@ impl NativeGithub {
         )
     }
 
-    async fn load_scope_row(
-        &self,
-        scope_id: &str,
-    ) -> Result<Option<(Value, Value)>, ApiError> {
+    async fn load_scope_row(&self, scope_id: &str) -> Result<Option<(Value, Value)>, ApiError> {
         if !self.pr_settings_schema().await? {
             return Ok(None);
         }
@@ -135,13 +132,11 @@ impl NativeGithub {
             ),
         };
         let org = if owner_id.starts_with("organization:") {
-            self.load_scope_row(owner_id)
-                .await?
-                .map(|(_, policy_val)| {
-                    serde_json::from_value::<PullRequestPolicySettings>(policy_val)
-                        .unwrap_or_default()
-                        .sanitized()
-                })
+            self.load_scope_row(owner_id).await?.map(|(_, policy_val)| {
+                serde_json::from_value::<PullRequestPolicySettings>(policy_val)
+                    .unwrap_or_default()
+                    .sanitized()
+            })
         } else {
             None
         };
