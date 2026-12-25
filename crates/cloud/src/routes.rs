@@ -4753,6 +4753,7 @@ mod http_compression_and_etag_tests {
             .connect_lazy("postgres://127.0.0.1:1/unused")
             .unwrap();
         let store = Store {
+            machines: std::sync::Arc::new(crate::db::held::Held::new(1 << 20)),
             account_computers: Default::default(),
             account_deletions: None,
             staging_candidate: None,

@@ -180,6 +180,7 @@ async fn fixture() -> (
         pool: pool.clone(),
         locks: crate::db::session_lock::SessionLocks::shared(&pool),
         lock_key: Default::default(),
+        swept: Default::default(),
         master: Arc::new(MasterKey::parse(&key).unwrap()),
         config: Arc::new(Config {
             signing_secret: "signing-fixture".into(),
