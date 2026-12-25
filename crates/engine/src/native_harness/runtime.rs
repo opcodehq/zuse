@@ -683,7 +683,7 @@ pub(super) async fn start(
         // so that each can be sent again. A dropped stream must retain
         // retryable mail.
         let _ = engine.interrupt(None).await;
-        if controls.turn.ended_for_good()
+        if controls.turn.stopped_by_person()
             && let Err(error) = engine.call_off().await
         {
             tracing::warn!(%error, "the conversation does not say that its turn was stopped");

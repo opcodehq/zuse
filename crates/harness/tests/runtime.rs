@@ -1212,6 +1212,16 @@ fn outline(messages: &[Message]) -> Vec<String> {
         })
         .collect()
 }
+async fn stopped_note() -> Message {
+    let mut state = asked_for(vec![]).await;
+    state.agent_mut("root").unwrap().history.pop();
+    let f = Fixture::new(vec![]);
+    *lock(&f.store) = Some(state);
+    let e = engine(f).await;
+    e.call_off().await.unwrap();
+    let mut state = e.snapshot().await;
+    state.agent_mut("root").unwrap().history.pop().unwrap()
+}
 async fn stop(engine: &Engine) {
     engine.interrupt(None).await.unwrap();
     engine.call_off().await.unwrap();
@@ -1297,6 +1307,22 @@ async fn nothing_else_is_called_off() {
     e.send("first".into(), vec![]).await.unwrap();
     stop(&e).await;
     assert_eq!(history(&f), ["first", "answered"]);
+
+    // After a summary, a later Stop says nothing about a first task that ended.
+    let finished = [
+        Message::text(Role::User, "first"),
+        output("answered", vec![]).messages.remove(0),
+        Message::text(Role::User, "second"),
+        stopped_note().await,
+    ];
+    let summary = Compaction {
+        covered: finished.len(),
+        summary: "short".into(),
+    };
+    assert_eq!(
+        outline(&prompt::render(&finished, Some(&summary))),
+        ["first", "Durable context summary:\nshort"]
+    );
 
     // The computer goes away in the middle: the turn goes on.
     f.mode.store(3, Ordering::Relaxed);

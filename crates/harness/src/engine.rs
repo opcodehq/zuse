@@ -803,10 +803,10 @@ impl Engine {
         state.tools.extend(settled);
         Ok(any)
     }
-    /// A person stopped the turn, and [`Self::interrupt`] has ended it. What is
-    /// unfinished in the conversation will not be done, by any of its agents,
-    /// and the conversation says so. INVARIANT SILENT-17: every other end (the
-    /// computer sleeps, updates or is lost) leaves the turn to go on.
+    /// A person stopped the turn, and [`Self::interrupt`] has ended it. What it
+    /// left unfinished will not be done, by any of its agents, and the
+    /// conversation says so. INVARIANT SILENT-17: every other end (the computer
+    /// sleeps, updates or is lost, the chat moves) leaves the turn to go on.
     pub async fn call_off(&self) -> Result<(), Error> {
         let mut state = self.0.state.lock().await;
         let mut stopped = vec![];

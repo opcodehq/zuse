@@ -55,7 +55,7 @@ pub struct Message {
 /// Saved where a person stopped a turn. In the user's role, like the lines
 /// about finished children: the system's is one block in front of everything.
 /// Saved conversations hold these words; new ones must still know them.
-const CALLED_OFF: &str = "[This note is not from the person. They pressed Stop here, and that ended the turn. Everything asked above that was not finished is called off, also when it was several messages: do not start it, continue it or answer it unless a later message asks for it again or says to go on. What was already done stays as it is. Only what comes after this note is waiting for you.]";
+const CALLED_OFF: &str = "[This note is not from the person. The turn was stopped here on purpose. What it was asked to do and had not finished is called off, also when that was several messages: do not start, continue or answer it unless a later message asks for it again or says to go on. What was already done stays as it is. Earlier agreements still hold, and work running elsewhere goes on: handle its reports as usual.]";
 impl Message {
     pub(crate) fn called_off() -> Self {
         Self::text(Role::User, CALLED_OFF)
