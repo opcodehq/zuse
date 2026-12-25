@@ -1793,6 +1793,7 @@ impl Pickers {
             sticky: &self.defaults,
             permission: crate::settings::default_permission_mode(cx),
             configurable: self.model_configuration_available(cx),
+            levels: !self.in_dialog(),
         }
     }
 
@@ -5964,15 +5965,7 @@ impl Pickers {
         if self.row_is_selected(&row, cx) {
             return card_order(self.live_groups(cx));
         }
-        let levels = if row.model.reasoning_levels.is_empty() {
-            self.harnesses
-                .ready()
-                .and_then(|list| list.iter().find(|d| d.id == row.harness))
-                .map(|d| d.reasoning_levels.clone())
-                .unwrap_or_default()
-        } else {
-            row.model.reasoning_levels.clone()
-        };
+        let levels = self.row_ladder(&row, cx);
         let reasoning = clamp_reasoning(self.selection(cx).reasoning(), &levels);
         let selections = offered_options(
             &row.model,
@@ -7383,6 +7376,7 @@ fn attach_overlay_end(
     id: &'static str,
     closing: (Option<std::time::Instant>, bool),
     self_frosted: bool,
+    layer: usize,
 ) -> gpui::Stateful<gpui::Div> {
     if overlay.as_ref().is_some_and(|(k, _)| *k == kind)
         && let Some((_, element)) = overlay.take()
@@ -7392,8 +7386,8 @@ fn attach_overlay_end(
         return chip.relative().child(match (closing.1, self_frosted) {
             (true, false) => popover::anchored_menu_below_end(id, element, closing.0),
             (false, false) => popover::anchored_menu_above_end(id, element, closing.0),
-            (true, true) => popover::anchored_menu_below_end_bare(id, element, closing.0),
-            (false, true) => popover::anchored_menu_above_end_bare(id, element, closing.0),
+            (true, true) => popover::anchored_menu_below_end_bare(id, element, closing.0, layer),
+            (false, true) => popover::anchored_menu_above_end_bare(id, element, closing.0, layer),
         });
     }
     chip
@@ -7655,26 +7649,11 @@ impl Render for Pickers {
                     .text_color(theme.text_muted),
             );
         let automation_open = self.is_automation() && self.is_open();
+        let in_dialog = self.in_dialog();
         let model_chip = model_chip
             .w(px(chip_width))
-            // An automation editor field: the form's select trigger, full width.
-            .when(self.is_automation() && !self.is_cloud_choice(), |view| {
-                let fill = crate::settings::widgets::select_fill(&theme, automation_open);
-                let lifted = crate::settings::widgets::select_fill(&theme, true);
-                view.w_full()
-                    .max_w_full()
-                    .h(px(crate::settings::widgets::SELECT_HEIGHT))
-                    .pl(px(10.))
-                    .pr(px(8.))
-                    .rounded(px(7.))
-                    .bg(fill)
-                    .hover(move |view| view.bg(lifted))
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_size(crate::typography::text_xs())
-                    .track_focus(&self.settings_model.trigger)
-                    .role(gpui::Role::Button)
-                    .focus_visible(|view| view.border_1().border_color(theme.border_strong))
-                    .aria_label("Automation model")
+            .when(self.is_automation(), |view| {
+                view.track_focus(&self.settings_model.trigger)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if this.settings_model.trigger.is_focused(window)
                             && matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -7686,9 +7665,53 @@ impl Render for Pickers {
                         }
                     }))
             })
+            // A dialog field, like the ones beside it.
+            .when(in_dialog, |view| {
+                use zuse_viewport::onboarding::look;
+                view.w_full()
+                    .max_w_full()
+                    .h(px(look::CONTROL_HEIGHT))
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .rounded(px(look::RADIUS))
+                    .border_1()
+                    .border_color(if automation_open {
+                        theme.border_strong
+                    } else {
+                        look::hairline()
+                    })
+                    .bg(look::surface())
+                    .hover(|view| view.bg(theme.element_hover.opacity(0.5)))
+                    .focus_visible(|view| view.border_color(theme.accent))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_size(px(14.))
+                    .role(gpui::Role::ComboBox)
+                    .aria_label("Model")
+            })
+            // An automation editor field: the form's select trigger, full width.
+            .when(
+                self.is_automation() && !self.is_cloud_choice() && !in_dialog,
+                |view| {
+                    let fill = crate::settings::widgets::select_fill(&theme, automation_open);
+                    let lifted = crate::settings::widgets::select_fill(&theme, true);
+                    view.w_full()
+                        .max_w_full()
+                        .h(px(crate::settings::widgets::SELECT_HEIGHT))
+                        .pl(px(10.))
+                        .pr(px(8.))
+                        .rounded(px(7.))
+                        .bg(fill)
+                        .hover(move |view| view.bg(lifted))
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .text_size(crate::typography::text_xs())
+                        .role(gpui::Role::Button)
+                        .focus_visible(|view| view.border_1().border_color(theme.border_strong))
+                        .aria_label("Automation model")
+                },
+            )
             // A settings row's select (Slack's agent): the settings select
             // look, filling the row's control column.
-            .when(self.is_cloud_choice(), |view| {
+            .when(self.is_cloud_choice() && !in_dialog, |view| {
                 view.w_full()
                     .max_w_full()
                     .h(px(28.))
@@ -7704,19 +7727,8 @@ impl Render for Pickers {
                     .hover(|view| view.bg(theme.settings_frame_bg()))
                     .font_weight(gpui::FontWeight::NORMAL)
                     .text_size(px(12.))
-                    .track_focus(&self.settings_model.trigger)
                     .role(gpui::Role::ComboBox)
                     .aria_label("Agent for Slack tasks")
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if this.settings_model.trigger.is_focused(window)
-                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            && !event.keystroke.modifiers.modified()
-                        {
-                            window.prevent_default();
-                            this.toggle(PickerKind::HarnessModel, window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
             })
             .when(self.is_settings_model(), |view| {
                 view.w(px(256.))
@@ -7758,6 +7770,8 @@ impl Render for Pickers {
             "model-popover",
             closing,
             self_frosted,
+            // Above the dialog, which is itself on layer 2.
+            if in_dialog { 3 } else { 1 },
         );
         div()
             .flex()

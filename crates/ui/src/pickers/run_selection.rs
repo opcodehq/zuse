@@ -120,6 +120,9 @@ pub(super) struct Sources<'a> {
     /// Whether this run accepts reasoning and model options (a new cloud
     /// chat on a project that does not configure models accepts neither).
     pub configurable: bool,
+    /// Whether what is chosen carries a reasoning level (a new Intern's
+    /// model doesn't).
+    pub levels: bool,
 }
 
 /// What the picker is choosing for. Each mode reads its own sources.
@@ -715,7 +718,7 @@ impl<'a> Selection<'a> {
 
     /// The selected model's effort ladder, else its agent's.
     pub fn ladder(&self) -> Vec<ReasoningLevel> {
-        let Some(model) = self.model else {
+        let Some(model) = self.model.filter(|_| self.sources.levels) else {
             return Vec::new();
         };
         if model.id.starts_with("managed/") || !model.reasoning_levels.is_empty() {
@@ -1115,6 +1118,7 @@ mod tests {
                     sticky: &self.sticky,
                     permission: self.permission,
                     configurable: self.configurable,
+                    levels: true,
                 },
                 Catalog {
                     harnesses: &self.harnesses,

@@ -1,7 +1,7 @@
 //! New Intern page from offline data: several projects on two devices.
 //! Usage: `intern-create-fixture <capture directory>`; writes `create.png`,
-//! and with the searchable picker also `search.png`, `no-match.png` and
-//! `advanced.png`.
+//! `character.png`, `machine.png`, `search.png`, `no-match.png`, `model.png`
+//! and `model-picked.png`. INTERN_FIXTURE_WIDTH sets the window's width.
 use gpui::{AnyWindowHandle, AppContext, AsyncApp, Bounds, WindowBounds, WindowOptions, px, size};
 use std::{path::Path, time::Duration};
 use zuse_ui::*;
@@ -200,7 +200,13 @@ fn main() -> anyhow::Result<()> {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                             gpui::point(px(12.), px(30.)),
-                            size(px(1100.), px(900.)),
+                            size(
+                                px(std::env::var("INTERN_FIXTURE_WIDTH")
+                                    .ok()
+                                    .and_then(|width| width.parse().ok())
+                                    .unwrap_or(1100.)),
+                                px(900.),
+                            ),
                         ))),
                         titlebar: Some(gpui::TitlebarOptions {
                             title: None,
@@ -263,20 +269,24 @@ fn main() -> anyhow::Result<()> {
                     pause(cx).await;
                     capture(handle, cx, &out.join(file)).await.unwrap();
                 }
-                let opened = window
-                    .update(cx, |shell, _, cx| {
-                        shell.fixture_search_repositories("", cx) && shell.fixture_open_advanced(cx)
-                    })
-                    .unwrap();
-                if opened {
-                    pause(cx).await;
+                // The Model field's menu, and the field after a pick from it.
+                for (pick, file) in [(false, "model.png"), (true, "model-picked.png")] {
                     window
-                        .update(cx, |shell, _, cx| shell.fixture_scroll_intern_page(cx))
+                        .update(cx, |shell, window, cx| {
+                            let picker = shell.fixture_intern_model_picker().unwrap();
+                            picker.update(cx, |picker, cx| {
+                                if pick {
+                                    picker.fixture_pick_highlighted(cx);
+                                    picker.fixture_close_model_menu(cx);
+                                } else {
+                                    picker.fixture_compact_catalog(cx);
+                                    picker.open_model_menu(window, cx);
+                                }
+                            });
+                        })
                         .unwrap();
                     pause(cx).await;
-                    capture(handle, cx, &out.join("advanced.png"))
-                        .await
-                        .unwrap();
+                    capture(handle, cx, &out.join(file)).await.unwrap();
                 }
                 window.update(cx, |_, w, _| w.blur()).unwrap();
                 pause(cx).await;
