@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Chat lists and live updates no longer load every cloud computer's full settings from the database again and again, only what changed.
 - Pull requests in a GitHub stack can be merged from Zuse. If others below it are still open, Zuse names them instead of merging them too.
 
 ## 0.29.4 - 2026-12-23
