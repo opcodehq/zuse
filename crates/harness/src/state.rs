@@ -54,16 +54,21 @@ pub struct Message {
 }
 /// Saved where a person stopped a turn. In the user's role, like the lines
 /// about finished children: the system's is one block in front of everything.
-/// Saved conversations hold these words; new ones must still know them.
 const CALLED_OFF: &str = "[This note is not from the person. The turn was stopped here on purpose. What it was asked to do and had not finished is called off, also when that was several messages: do not start, continue or answer it unless a later message asks for it again or says to go on. What was already done stays as it is. Earlier agreements still hold, and work running elsewhere goes on: handle its reports as usual.]";
+/// Marks that note in a saved conversation, whatever its words. No provider is
+/// sent it.
+const STOPPED: &str = "zuseStopped";
 impl Message {
     pub(crate) fn called_off() -> Self {
-        Self::text(Role::User, CALLED_OFF)
+        Self {
+            metadata: BTreeMap::from([(STOPPED.into(), Value::Bool(true))]).into(),
+            ..Self::text(Role::User, CALLED_OFF)
+        }
     }
     /// Whether this is the note that a person stopped the turn, and no message
     /// of theirs.
     pub fn is_called_off(&self) -> bool {
-        self.role == Role::User && self.content == CALLED_OFF
+        self.metadata.contains_key(STOPPED)
     }
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self {

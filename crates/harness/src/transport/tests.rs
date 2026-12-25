@@ -1054,6 +1054,7 @@ fn the_note_of_a_stopped_turn_keeps_its_place_in_every_protocol() {
             roles,
             "{protocol:?}"
         );
+        assert!(!body.to_string().contains("zuseStopped"), "{protocol:?}");
         let wire = body[history].to_string();
         let place = |text: &str| wire.find(text).expect(text);
         assert!(place("the result") < place(&note), "{protocol:?}");

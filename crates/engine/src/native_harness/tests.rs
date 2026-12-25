@@ -1487,7 +1487,8 @@ async fn a_stopped_message_runs_again_only_when_it_is_sent_again() {
     }
 }
 /// The turn ends in the middle, but nobody stopped it: the conversation does not
-/// call it off, and the same message goes on, asked once.
+/// call it off, and the same message is answered when it comes again. (It is in
+/// there twice if the end came before anyone was told that it was read.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_nobody_stopped_is_not_called_off() {
     use crate::execution_progress::State;
@@ -1526,7 +1527,7 @@ async fn a_turn_nobody_stopped_is_not_called_off() {
         lock(&chat.facts).clear();
         chat.send("one", 2).await;
         assert_eq!(chat.ended("one", 1).await, State::Completed, "{why}");
-        assert_eq!(known(&chat), ["one"], "{why}");
+        assert!(known(&chat).iter().all(|said| said == "one"), "{why}");
         chat.core.shutdown().await;
     }
 }
