@@ -254,6 +254,9 @@ impl Publisher {
     /// crashed process left unstarted. It may have ended one while this
     /// computer was away, and offered it to the person again. One it does not
     /// confirm in time is reported lost instead of run.
+    ///
+    /// It also hears first what the crashed process lost, before this one asks
+    /// for more: it sends that again, in its place before what came after.
     pub async fn confirm_carried(
         &self,
         authority: &Authority,
@@ -261,7 +264,7 @@ impl Publisher {
         cancel: &CancellationToken,
     ) -> Result<()> {
         let carried = std::mem::take(&mut *self.unconfirmed.lock().unwrap());
-        if carried.is_empty() {
+        if carried.is_empty() && self.next()?.is_none() {
             return Ok(());
         }
         let mut db = self.connect()?;

@@ -196,6 +196,13 @@ impl RuntimeControl {
                 self.enqueue_task_drain_tx(tx, workspace, session, now)
                     .await?;
                 self.message_changed_tx(tx, workspace, session, now).await?;
+                // What was sent after it and has not left the server waits
+                // behind it (I5): it is not handed out first. A moving
+                // conversation took along what waited.
+                let moves = crate::runtime::handoff::fence_tx(tx, id, session, now).await?;
+                if moves.is_none() {
+                    transitions::taken_back_tx(tx, id, session, now).await?;
+                }
             } else if report(message) && unheard(message, attempt) {
                 let reference = reference(required(message, "message_id")?);
                 tracing::error!(workspace = %id, %reference, "An Intern was not told how its thread ended: the report failed too often");

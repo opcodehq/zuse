@@ -12,7 +12,8 @@ const OPEN: &str = "('queued','starting','running','waiting-input')";
 /// The code of a message a Stop ended before its agent read it
 /// (`FailureClass::Stopped`).
 pub(in crate::runtime) const STOPPED: &str = "stopped";
-/// Why a message waits again that a Stop took back before a computer had it.
+/// Why a message waits again that was taken back before a computer had it: for
+/// a Stop, or behind one that was lost and runs again ([`taken_back_tx`]).
 pub(in crate::runtime) const UNSENT: &str = "stopped-before-sent";
 
 /// `c`, the command of the attempt `e`, sent a message into a running turn.
@@ -617,9 +618,10 @@ pub(in crate::runtime) async fn dropped_tx(
     Ok(dropped)
 }
 
-/// A Stop takes back what was sent into the turn and no computer has yet: it
-/// waits again, before what was sent after it, to join a turn that can still
-/// read it. Its command is cancelled, and never reaches a computer.
+/// What was sent into the turn and no computer has yet is taken back: it waits
+/// again, before what was sent after it, to join a turn that can still read
+/// it. Its command is cancelled, and never reaches a computer. For a Stop, and
+/// when a message sent before it runs again (`retry.rs`, `ended_tx`).
 pub(in crate::runtime) async fn taken_back_tx(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
