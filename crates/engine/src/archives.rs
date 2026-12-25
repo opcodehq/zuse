@@ -129,6 +129,13 @@ async fn git(cwd: &Path, args: &[&OsStr], index: Option<&Path>) -> Result<Vec<u8
     }
     Ok(output.stdout)
 }
+async fn write_tree(cwd: &Path, index: &Path) -> Result<String, EngineError> {
+    let tree = git(cwd, &[OsStr::new("write-tree")], Some(index)).await?;
+    Ok(String::from_utf8(tree)
+        .map_err(|_| error("Invalid checkpoint tree."))?
+        .trim()
+        .into())
+}
 async fn text(cwd: &Path, args: &[&str]) -> Result<String, EngineError> {
     Ok(
         String::from_utf8(git(cwd, &args.iter().map(OsStr::new).collect::<Vec<_>>(), None).await?)
@@ -526,6 +533,13 @@ impl Archives {
         Ok(false)
     }
     async fn snapshot_tree(&self, checkout: &Path) -> Result<String, EngineError> {
+        Ok(self.snapshot_index(checkout).await?.1)
+    }
+    /// The checkout's files as a tree, with the temporary index that lists them.
+    async fn snapshot_index(
+        &self,
+        checkout: &Path,
+    ) -> Result<(tempfile::TempPath, String), EngineError> {
         private_dir(&self.root)?;
         let temporary = tempfile::NamedTempFile::new_in(&self.root)?.into_temp_path();
         std::fs::remove_file(&temporary)?;
@@ -547,11 +561,49 @@ impl Archives {
             index,
         )
         .await?;
-        let tree = git(checkout, &[OsStr::new("write-tree")], index).await?;
-        Ok(String::from_utf8(tree)
-            .map_err(|_| error("Invalid checkpoint tree."))?
-            .trim()
-            .into())
+        let tree = write_tree(checkout, &temporary).await?;
+        Ok((temporary, tree))
+    }
+    /// Bring the saved changes into a checkout that may already hold some of
+    /// them, or files something else wrote since it was recreated (an editor
+    /// or build tool starts as soon as the folder is back). Each path is
+    /// settled on its own: only one changed both here and in the checkpoint,
+    /// differently, stops the restore, before any file is touched.
+    async fn apply_checkpoint(&self, record: &CheckoutArchive) -> Result<(), EngineError> {
+        let checkout = &record.checkout;
+        let (index, working) = self.snapshot_index(checkout).await?;
+        let base = format!("{}^{{tree}}", record.head);
+        let saved = format!("{}^{{tree}}", record.checkpoint);
+        let merge = tempfile::NamedTempFile::new_in(&self.root)?.into_temp_path();
+        std::fs::copy(&index, &merge)?;
+        git(
+            checkout,
+            &["read-tree", "-m", "--aggressive", &base, &working, &saved].map(OsStr::new),
+            Some(&merge),
+        )
+        .await?;
+        let unmerged = git(
+            checkout,
+            &["diff", "--cached", "--name-only", "--diff-filter=U", "-z"].map(OsStr::new),
+            Some(&merge),
+        )
+        .await?;
+        if let Some(path) = paths(&unmerged)?.first() {
+            return Err(error(format!(
+                "{} has newer edits than the archived copy. Move it before retrying; the archive is retained.",
+                path.display()
+            )));
+        }
+        let merged = write_tree(checkout, &merge).await?;
+        if merged != working {
+            git(
+                checkout,
+                &["read-tree", "-m", "-u", &working, &merged].map(OsStr::new),
+                Some(&index),
+            )
+            .await?;
+        }
+        Ok(())
     }
     async fn retained_paths(&self, checkout: &Path) -> Result<Vec<PathBuf>, EngineError> {
         let bytes = git(
@@ -824,29 +876,7 @@ impl Archives {
                 "The restored checkout advanced. The checkpoint is retained; no files were overwritten.",
             ));
         }
-        let working = self.snapshot_tree(&record.checkout).await?;
-        let base = text(
-            &record.repo,
-            &["rev-parse", &format!("{}^{{tree}}", record.head)],
-        )
-        .await?;
-        let saved_tree = text(
-            &record.repo,
-            &["rev-parse", &format!("{}^{{tree}}", record.checkpoint)],
-        )
-        .await?;
-        if working != base && working != saved_tree {
-            return Err(error(
-                "The incomplete restore contains newer edits. Keep them before retrying; the archive is retained.",
-            ));
-        }
-        if working != saved_tree {
-            text(
-                &record.checkout,
-                &["read-tree", "-m", "-u", "HEAD", &record.checkpoint],
-            )
-            .await?;
-        }
+        self.apply_checkpoint(record).await?;
         text(&record.checkout, &["reset", "--mixed", "HEAD"]).await?;
         let source = self.retained_root(record);
         let target = record.checkout.clone();
@@ -1129,6 +1159,78 @@ mod tests {
                 .await
                 .unwrap(),
             record.checkpoint
+        );
+    }
+    /// Recreate the checkout as an interrupted restore leaves it: at HEAD,
+    /// with none of the saved changes applied yet.
+    async fn interrupt_restore(f: &Fixture, record: &mut CheckoutArchive) {
+        record.phase = Phase::Restoring;
+        f.archives.save(record).await.unwrap();
+        text(
+            &f.repo,
+            &[
+                "worktree",
+                "add",
+                "--",
+                f.checkout.to_str().unwrap(),
+                &f.branch,
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    /// A build tool that watches the folder rewrites its files the moment the
+    /// checkout is back, before the saved changes are applied.
+    #[tokio::test]
+    async fn archive_restore_keeps_files_written_while_it_runs() {
+        let f = Fixture::new().await;
+        f.edit();
+        std::fs::create_dir(f.checkout.join(".build")).unwrap();
+        std::fs::write(f.checkout.join(".build/tag"), "cache").unwrap();
+        let mut record = f.remove().await;
+        interrupt_restore(&f, &mut record).await;
+        std::fs::create_dir(f.checkout.join(".build")).unwrap();
+        // One file the checkpoint also has, one it does not.
+        std::fs::write(f.checkout.join(".build/tag"), "cache").unwrap();
+        std::fs::write(f.checkout.join(".build/log"), "new").unwrap();
+        f.archives.restore(&mut record).await.unwrap();
+        assert_eq!(record.phase, Phase::Restored);
+        let read = |path: &str| std::fs::read_to_string(f.checkout.join(path)).unwrap();
+        assert_eq!(read("tracked.txt"), "changed\n");
+        assert_eq!(read(".build/tag"), "cache");
+        assert_eq!(read(".build/log"), "new");
+        assert_eq!(read(".env"), "LOCAL_VALUE=preserved\n");
+        assert!(f.checkout.join("new.bin").exists());
+        assert!(!f.checkout.join("deleted.txt").exists());
+        text(&f.checkout, &["diff", "--cached", "--quiet"])
+            .await
+            .unwrap();
+    }
+    #[tokio::test]
+    async fn archive_restore_stops_at_a_file_changed_differently_since() {
+        let f = Fixture::new().await;
+        f.edit();
+        let mut record = f.remove().await;
+        interrupt_restore(&f, &mut record).await;
+        std::fs::write(f.checkout.join("tracked.txt"), "newer\n").unwrap();
+        let failure = f.archives.restore(&mut record).await.unwrap_err();
+        assert!(failure.to_string().contains("tracked.txt"), "{failure}");
+        assert_eq!(
+            std::fs::read_to_string(f.checkout.join("tracked.txt")).unwrap(),
+            "newer\n"
+        );
+        assert!(
+            f.checkout.join("deleted.txt").exists(),
+            "nothing was applied"
+        );
+        // Out of the way, the same archive restores.
+        text(&f.checkout, &["checkout", "--", "tracked.txt"])
+            .await
+            .unwrap();
+        f.archives.restore(&mut record).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(f.checkout.join("tracked.txt")).unwrap(),
+            "changed\n"
         );
     }
     #[tokio::test]

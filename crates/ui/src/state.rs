@@ -2413,6 +2413,18 @@ impl AppState {
             .settle(&mut self.chats, chat_id, write, succeeded)
     }
 
+    /// Whether `chat_id` shows restored before its computer has finished
+    /// restoring it, which can take a while (its worktree is recreated) and
+    /// refuses messages until then. A thread's chats are restored with it.
+    pub(crate) fn chat_restoring(&self, chat_id: &str) -> bool {
+        self.chat_changes.restoring(chat_id)
+            || self
+                .chats
+                .iter()
+                .find(|chat| chat.id == chat_id)
+                .is_some_and(|chat| self.chat_changes.restoring(chat.thread_id()))
+    }
+
     /// `chat` was created here: list it now and keep it listed until a
     /// registry frame has it.
     pub(crate) fn note_created_chat(&mut self, chat: Chat) {

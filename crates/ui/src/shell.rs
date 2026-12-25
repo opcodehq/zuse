@@ -8831,6 +8831,10 @@ impl Shell {
                     ).await;
                     let next = state.update(cx, |state, cx| {
                         if !state.engine().is_some_and(|current| current.same_connection(&engine)) {
+                            // Nobody is left to answer this write: the lists
+                            // of the new connection say what became of it.
+                            state.clear_chat_archive_intent(&chat_id);
+                            cx.notify();
                             return None;
                         }
                         let next = state.finish_chat_archive(&chat_id, write, result.is_ok());

@@ -36,6 +36,8 @@ pub(crate) enum Target {
         /// The host reads file, command and skill references.
         references: bool,
         connected: bool,
+        /// The chat was unarchived here and its computer is still at it.
+        restoring: bool,
         /// The engine and host queue messages, and queue them with files.
         queues: bool,
         queues_files: bool,
@@ -81,6 +83,8 @@ pub(crate) enum Refusal {
     /// A cloud computer that can't take the message now: why it refused
     /// this window, when it did.
     CloudComputerAway(Option<String>),
+    /// The chat is still being restored from the archive; the message waits.
+    Restoring,
     QueueNeedsUpdate,
     /// Captures can't go to a cloud chat, started or not.
     CaptureToCloud,
@@ -134,6 +138,7 @@ impl Refusal {
             Self::EngineOffline => ENGINE_OFFLINE.into(),
             Self::CloudComputerAway(Some(why)) => format!("{} {PRESERVED}", sentence(why)),
             Self::CloudComputerAway(None) => format!("This computer is starting. Send again once it is up. {PRESERVED}"),
+            Self::Restoring => super::tray::RESTORING_NOTE.into(),
             Self::QueueNeedsUpdate => format!("Update the chat's engine to queue messages during a response. {PRESERVED}"),
             Self::CaptureToCloud => format!("Attach the capture as a file for this cloud conversation. {PRESERVED}"),
             Self::TooManyCloudFiles(limit) => format!(
@@ -196,6 +201,7 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
             access_unconfirmed,
             references,
             connected,
+            restoring,
             queues,
             queues_files,
             cloud,
@@ -211,6 +217,9 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
             }
             if !connected {
                 return Err(Refusal::EngineOffline);
+            }
+            if restoring {
+                return Err(Refusal::Restoring);
             }
             // A new chat has no turn to queue behind.
             let kind = SendKind::of(message.busy && !new, message.steer, has_files && !cloud);
@@ -256,6 +265,16 @@ fn cloud_files(limit: AttachmentLimit, message: &Outgoing) -> Result<(), Refusal
 impl Composer {
     /// Show (and log) why a send didn't go, under the draft it refused.
     pub(crate) fn refuse(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
+        // The computer is still restoring this thread and refuses messages
+        // until it is done: hold this one until then.
+        if refusal == Refusal::Restoring {
+            self.held_send = Some(super::HeldSend {
+                key: self.current_key.clone(),
+                text: self.input.read(cx).text().to_owned(),
+            });
+            cx.notify();
+            return;
+        }
         let state = self.state.read(cx);
         // A cloud computer never holds a message as a draft. Asleep or
         // coming up it takes it like any message ([`Self::send_while_away`],
@@ -335,6 +354,7 @@ mod tests {
             access_unconfirmed: false,
             references: true,
             connected: true,
+            restoring: false,
             queues: true,
             queues_files: true,
             cloud: false,
@@ -816,6 +836,70 @@ mod tests {
             assert_eq!(c.input.read(cx).text(), "", "it was sent");
         });
         assert!(sent(&mut requests), "the message reached the engine");
+    }
+
+    /// Undo on an archive shows the thread at once, while its computer is
+    /// still recreating the worktree and refuses messages. One sent then
+    /// waits for the restore, and stays a draft if the restore fails.
+    #[gpui::test]
+    fn a_message_sent_while_its_thread_is_restored_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        for restored in [true, false] {
+            let (send, mut requests) = tokio::sync::mpsc::channel(64);
+            let (_reply, receive) = tokio::sync::mpsc::channel(1);
+            let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
+                send, receive,
+            ));
+            let (state, write) = {
+                let mut state = crate::state::AppState::new();
+                state.set_test_engine(engine);
+                state.local_device_id = Some("studio".into());
+                state.chats = vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id": "chat-1", "title": "Release", "deviceId": "studio",
+                        "archived": true, "createdAt": chrono::Utc::now(),
+                        "config": {"harness": "claude-code", "model": "claude-haiku-4-5",
+                            "reasoning": null, "modelOptions": {}, "sandbox": "read-only"}
+                    }))
+                    .unwrap(),
+                ];
+                state.selected_chat = Some("chat-1".into());
+                state.confirm_configuration_for_test();
+                let write = state.begin_chat_archive("chat-1", false).unwrap();
+                (cx.new(|_| state), write)
+            };
+            let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+            cx.run_until_parked();
+            let mut sent = || {
+                std::iter::from_fn(|| requests.try_recv().ok())
+                    .any(|request| request.contains("is there a pr"))
+            };
+            composer.update(cx, |c, cx| {
+                c.input
+                    .update(cx, |input, cx| input.set_text("is there a pr", cx));
+                c.submit_with(super::super::SubmitIntent::Enter, cx);
+                assert_eq!(c.visible_failure(), None);
+                assert!(c.pending_held_send(cx).is_some());
+            });
+            state.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert!(!sent(), "nothing goes before the thread is back");
+            state.update(cx, |state, cx| {
+                state.finish_chat_archive("chat-1", write, restored);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(sent(), restored);
+            composer.read_with(cx, |c, cx| {
+                assert!(c.held_send.is_none());
+                let draft = if restored { "" } else { "is there a pr" };
+                assert_eq!(c.input.read(cx).text(), draft);
+            });
+        }
     }
 
     /// A model picked while the chat's computer is away is never refused.

@@ -465,7 +465,8 @@ struct AttachmentRow {
     image: Option<std::sync::Arc<gpui::Image>>,
 }
 
-/// A message Send was pressed on while its computer was offline.
+/// A message Send was pressed on while its computer was offline, or its
+/// thread was still being restored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HeldSend {
     /// The draft key it belongs to.
@@ -10937,9 +10938,25 @@ impl Composer {
         }
         let back = {
             let state = self.state.read(cx);
-            state.engine().is_some() && !state.computer_offline()
+            state.engine().is_some()
+                && !state.computer_offline()
+                && !self
+                    .held_send
+                    .as_ref()
+                    .is_some_and(|held| state.chat_restoring(&held.key))
         };
         if !back {
+            return;
+        }
+        // Its restore failed, and the shell said why: the message stays a
+        // draft for when the thread is back.
+        if self
+            .held_send
+            .as_ref()
+            .is_some_and(|held| self.state.read(cx).chat_is_archived(&held.key))
+        {
+            self.held_send = None;
+            cx.notify();
             return;
         }
         // Back, but its chat's configuration is still being read again:
@@ -11017,6 +11034,7 @@ impl Composer {
             access_unconfirmed: !offline && !cloud && self.permission_blocked(cx),
             references: offline || self.reference_delivery_supported(cx),
             connected: engine.is_some() && !offline,
+            restoring: chat.is_some_and(|chat| state.chat_restoring(chat)),
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
             queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
             cloud,
