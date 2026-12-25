@@ -1041,6 +1041,12 @@ impl CloudConversation {
     /// own history seeds its picker rather than this conversation's.
     pub(super) fn sibling_row(&self, session: &str, cx: &App) -> Value {
         let mut row = self.config.clone();
+        // The computer as it is now, not as it was when this chat opened.
+        if let (Some(row), Some(current)) =
+            (row.as_object_mut(), self.computer.metadata.as_object())
+        {
+            row.extend(current.clone());
+        }
         // The server's record follows every message; the computer's copy
         // is the one the chat was created with.
         let config = self
@@ -3185,6 +3191,44 @@ mod tests {
         cx.simulate_click(confirm.center(), gpui::Modifiers::none());
         view.update(cx, |view, _| {
             assert!(view.operation.is_some(), "a click restarts")
+        });
+    }
+    /// "+" opens the new conversation on what is known of the computer now,
+    /// not on the row this conversation was opened with.
+    #[gpui::test]
+    fn a_new_conversation_starts_from_the_computers_current_state(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(initialize);
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(NoAnswer),
+        ));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller: controller.into(),
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","state":"provisioning","chatId":"thread",
+                    "title":"First","model":"m"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.apply_computer_metadata(
+                &json!({"workspaceId":"task","state":"ready","title":"First","model":"m"}),
+                cx,
+            );
+            let row = view.sibling_row("second", cx);
+            assert_eq!(row["state"], "ready");
+            assert_eq!(row["chatId"], "thread");
+            assert!(row["title"].is_null() && row["model"].is_null());
         });
     }
     struct ProvisionalHistoryController {
