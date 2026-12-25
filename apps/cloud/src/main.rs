@@ -348,6 +348,7 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    zuse_cloud::choose_tls_provider();
     // One JSON object a line: the fields of a line (`message_id`, `ref`,
     // `code`, ...) are found by name, not cut out of a sentence.
     tracing_subscriber::fmt()

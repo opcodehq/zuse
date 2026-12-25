@@ -20,6 +20,14 @@ pub(crate) async fn reset_staging_test_schema(admin: &sqlx::PgPool) {
     .unwrap();
 }
 
+/// Names the TLS library every connection of this process uses. Two are linked
+/// into the server, and rustls panics on the first `wss://` dial that has to
+/// choose between them.
+pub fn choose_tls_provider() {
+    // Err means the process already chose one.
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+}
+
 pub mod access;
 pub mod access_policy;
 pub mod account_deletion;
