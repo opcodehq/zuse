@@ -32,7 +32,7 @@ Object.assign(world, { signedIn: true, org: "org_acme", subscribed: true, github
 const ACCOUNT = "user_ada";
 const row = (change: Row = {}) => ({ workspaceId: "ws1", chatId: "chat_c1", initialSessionId: "chat1", branch: "fix-cart", state: "provisioning", desiredState: "ready", statusCode: "", revision: 1, title: "Fix the cart total", projectId: "p-acme-storefront", createdAt: Date.now(), updatedAt: Date.now(), ...change });
 const sharing = { workspaceId: "ws1", revision: 1, audience: "private", permission: "view", canManage: true, yourPermission: "edit", workspaceName: "Acme", creator: { membershipId: "m1", displayName: "Ada Lovelace", email: "ada@acme.dev" }, grants: [{ membershipId: "m2", displayName: "Grace Hopper", email: "grace@acme.dev", permission: "view" }], candidates: [{ membershipId: "m3", displayName: "Alan Turing", email: "alan@acme.dev" }] };
-const server = { holdUploads: true, holdStop: false, status: row(), revision: 1, messages: [] as Row[], held: null as string | null, kept: null as string | null, refuse: null as Row | null, gone: null as Row | null, hang: false, settings: { sessionId: "chat1", revision: 1, settings: { harness: "codex", model: "gpt-5.5", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false } }, fail: {} as Record<string, string | undefined>, create: null as string | null, sharing, queue: { items: [] as Row[], queuePaused: false, queueError: null as string | null } };
+const server = { commands: { pending: [] as Row[], results: [] as { id: string; computer: string; command: string; state: string; result: Row }[] }, holdUploads: true, holdStop: false, status: row(), revision: 1, messages: [] as Row[], held: null as string | null, kept: null as string | null, refuse: null as Row | null, gone: null as Row | null, hang: false, settings: { sessionId: "chat1", revision: 1, settings: { harness: "codex", model: "gpt-5.5", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false } }, fail: {} as Record<string, string | undefined>, create: null as string | null, sharing, queue: { items: [] as Row[], queuePaused: false, queueError: null as string | null } };
 const bound = (extra: Row) => ({ accountId: ACCOUNT, organizationId: "org_acme", ...extra });
 /** Writes a record the way the server does: every change gets the next revision. */
 const pieces = new Map<string, Row[]>();
@@ -87,7 +87,11 @@ world.extra = {
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     return bound({ data: { asset: { assetId: `asset-${String(inner.uploadId)}`, mimeType: "image/png", originalName: inner.fileName, sizeBytes: bytes.length, sha256: btoa(String.fromCharCode(...hash)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") } } });
   },
-  [M.CLOUD_COMPUTER_CONTROL]: () => [],
+  [M.CLOUD_COMPUTER_CONTROL]: (params: Row) => {
+    if (params.action === "decide") { server.commands.pending = []; server.commands.results = [{ id: "run1", computer: "Ada's Mac", command: "make test", state: "running", result: { status: "Running", output: "ok 1" } }]; }
+    if (params.action === "cancel") server.commands.results = server.commands.results.map(run => ({ ...run, state: "cancelled" }));
+    return params.action === "pending" ? server.commands.pending : params.action === "results" ? server.commands.results : [];
+  },
   [M.CLOUD_CHAT_SHARING]: () => bound({ data: server.sharing }),
   [M.CLOUD_CHAT_SHARING_UPDATE]: (params: Row) => {
     const people = [...server.sharing.grants, ...server.sharing.candidates];
