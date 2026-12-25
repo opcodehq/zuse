@@ -12,7 +12,7 @@ case "$suite" in
     packages=(zuse-analytics zuse-automations zuse-cli zuse-client zuse-commands zuse-control zuse-doc
       zuse-engine zuse-handoff zuse-harness zuse-harness-extensions zuse-i18n zuse-mcp zuse-model
       zuse-model-accounts zuse-orb zuse-plugins zuse-protocol zuse-providers zuse-relay
-      zuse-remote zuse-rpc zuse-serve zuse-sync zuse-update zuse-voice-session)
+      zuse-remote zuse-rpc zuse-serve zuse-sync zuse-tailnet zuse-update zuse-voice-session)
     args=(--features zuse-providers/native-fixture,zuse-sync/mock-server)
     for package in "${packages[@]}"; do args+=(-p "$package"); done
     cargo build "${build[@]}" "${args[@]}" --tests --bin zuse-cli --bin zuse-control --example control_types
