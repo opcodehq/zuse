@@ -4,6 +4,7 @@
 
 ### Changed
 
+- On the web, the Computers button above a cloud chat's message box is gone. A command for your own computer still asks there, and has Stop while it runs.
 - On the web, your chats are there as soon as the page opens, a cloud chat shows its messages without waiting for its computer, and going back to a recent chat is instant.
 - On the web, the sign-in page shows at once instead of a "Connecting to your environment" card, and panels show the shape of what is loading instead of a spinner.
 
@@ -14,6 +15,7 @@
 - On the web, a chat no longer stays stuck when the connection drops while its computer wakes, and a reload no longer sends a finished account back to Connect GitHub.
 - On the web, a cloud chat no longer shows a second, empty tab with the same name.
 - Undo on an archived thread restores it even if a build tool writes to its worktree meanwhile, and a message sent before it is back waits instead of failing.
+- New Intern and Settings stay on screen when the chat you came from is deleted.
 
 ## 0.30.0 - 2026-12-25
 

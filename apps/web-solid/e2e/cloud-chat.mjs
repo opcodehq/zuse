@@ -497,6 +497,19 @@ try {
     await page.waitFor(`!!${button("Retry")}`);
     await shot("16-credits");
   });
+  await step("a command for the person's own computer asks, runs with a Stop, and leaves nothing behind", async () => {
+    const above = text => `[...document.querySelectorAll('.cmp-root button')].find(b => b.textContent.trim() === '${text}')`;
+    assert.equal(await page.eval(`!!${above("Computers")}`), false);
+    await page.eval("chat.server.commands.pending = [{ id: 'run1', computerName: \"Ada's Mac\", osUser: 'ada', shell: 'zsh', cwd: '/work', command: 'make test' }]");
+    await page.waitFor(`!!${above("Allow once")}`, 10_000);
+    await shot("22-computer-asks");
+    await page.eval(`${above("Allow once")}.click()`);
+    await page.waitFor(`!!${above("Stop")} && !${above("Allow once")}`);
+    await shot("23-computer-runs");
+    await page.eval(`${above("Stop")}.click()`);
+    await page.waitFor(`!${above("Stop")} && !document.querySelector('.cmp-root').innerText.includes('make test')`);
+    await shot("24-computer-done");
+  });
   console.log(`Photographs in ${out}`);
 } catch (error) {
   await page?.screenshot(`${out}/failure.png`).catch(() => {});

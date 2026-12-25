@@ -562,19 +562,16 @@ impl NativeGithub {
             }
             if draft.bot && draft.kind.is_feedback() {
                 let actor_id: String = row.try_get("actor_id")?;
-                let effective = self
-                    .effective_pr_settings(&account, &actor_id)
-                    .await
-                    .unwrap_or_default();
+                let effective =
+                    Self::effective_pr_settings_on(&mut **tx, &account, &actor_id).await?;
                 if let Some(bot_author) = draft.author.as_deref() {
                     if !effective.policy.review_bots.is_empty()
                         && !effective.policy.bot_allowed(bot_author)
                     {
                         continue;
                     }
-                    let _ = self
-                        .touch_review_bot_seen(tx, &account, &actor_id, bot_author)
-                        .await;
+                    self.touch_review_bot_seen(tx, &account, &actor_id, bot_author)
+                        .await?;
                 }
             }
             let event_id = format!("{}:{number}:{}", repository_id, draft.event_id);
