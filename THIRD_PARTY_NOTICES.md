@@ -27,6 +27,12 @@ Zuse uses the following editor foundations. The component base is maintained in 
 
 Zuse source code is licensed under the terms in `LICENSE`. Bundled third-party components retain their respective licenses and notices.
 
+## signal-hook-registry
+
+`vendor/signal-hook-registry` is a modified copy of signal-hook-registry 1.4.8
+(https://github.com/vorner/signal-hook), licensed MIT OR Apache-2.0. Its licenses
+are retained in that directory and the change is described in its `README-ZUSE.md`.
+
 ## Symbols
 
 Zuse bundles the SVG icon set and filename/folder associations from
