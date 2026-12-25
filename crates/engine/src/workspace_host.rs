@@ -858,6 +858,14 @@ impl WorkspaceHost {
         Ok(outcome)
     }
 
+    #[cfg(test)]
+    pub(crate) fn attention_policy(
+        &self,
+        target: &zuse_protocol::AttentionTarget,
+    ) -> Option<zuse_protocol::AttentionPolicy> {
+        self.read(|doc| doc.attention_policy(target))
+    }
+
     /// Accepted human input or explicit restore for one stable target.
     pub fn reopen_attention(&self, target: &zuse_protocol::AttentionTarget) -> bool {
         let reopened = self.mutate(|doc| doc.reopen_attention(target, Utc::now()));
@@ -1486,6 +1494,40 @@ impl WorkspaceHost {
     /// and pushes like any other; the caller fixes `room_gen` beforehand.
     pub fn import_chat_row(&self, chat: &Chat) -> Result<(), EngineError> {
         Ok(self.mutate(|doc| doc.upsert_chat(chat))?)
+    }
+
+    /// Whether a chat was deleted, as opposed to never having been here.
+    pub(crate) fn chat_deleted(&self, chat_id: &str) -> bool {
+        self.read(|doc| doc.chat_deleted(chat_id))
+    }
+
+    /// Upsert an imported chat together with its settled or snoozed state, in
+    /// one change, so it never shows up as active first. `resume` is the
+    /// agent's own session: its id, folder and owner.
+    pub(crate) fn import_quiet_chat(
+        &self,
+        chat: &Chat,
+        policy: Option<zuse_protocol::AttentionPolicy>,
+        resume: Option<(&str, &str, zuse_protocol::HarnessId)>,
+    ) -> Result<(), EngineError> {
+        self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
+            doc.upsert_chat(chat)?;
+            if let Some((session, cwd, owner)) = resume {
+                doc.set_chat_owned_harness_session(&chat.id, session, cwd, Some(owner))?;
+            }
+            if let Some(policy) = policy {
+                let change = zuse_protocol::AttentionChange {
+                    target: zuse_protocol::AttentionTarget::thread(&chat.id),
+                    policy,
+                    expected_change_id: None,
+                };
+                // Refused only when the thread already has a newer choice, or
+                // a snooze ran out meanwhile. Both leave the right state.
+                let _ = doc.change_attention(&change, Utc::now());
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// Put a chat in a hosted computer's thread, so the computer archives,

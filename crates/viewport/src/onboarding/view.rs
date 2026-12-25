@@ -30,6 +30,8 @@ pub enum Event {
     SetLocalAgent { harness: HarnessId, enabled: bool },
     /// Pick a folder on this computer and add it as a project.
     AddFolder,
+    /// Bring projects and threads over from T3 Code.
+    ImportT3,
     /// Start connecting the Linear plugin.
     ConnectLinear,
     /// Start connecting the Discord OAuth app.
@@ -173,6 +175,15 @@ fn offer_name(offer: Option<&str>) -> Option<&'static str> {
 /// The Plan step's width: up to three plan cards per row.
 const PLAN_WIDTH: f32 = 1120.;
 
+/// The T3 Code threads on this computer.
+#[derive(Clone, PartialEq)]
+pub struct T3Threads {
+    /// "8 threads in 1 project".
+    pub summary: String,
+    /// Nothing is left to bring over.
+    pub imported: bool,
+}
+
 pub struct Onboarding {
     flow: Flow,
     desktop: bool,
@@ -181,6 +192,7 @@ pub struct Onboarding {
     repositories: Option<Entity<RepositoryPanel>>,
     slack: Option<Entity<SlackPanel>>,
     local_agents: Option<Result<Vec<LocalAgent>, String>>,
+    t3_threads: Option<T3Threads>,
     /// The project added from this computer, by name.
     folder: Option<String>,
     name: Entity<TextInput>,
@@ -225,6 +237,7 @@ impl Onboarding {
             repositories: None,
             slack: None,
             local_agents: None,
+            t3_threads: None,
             folder: None,
             name,
             name_seeded: false,
@@ -358,6 +371,12 @@ impl Onboarding {
     ) {
         if self.local_agents != agents {
             self.local_agents = agents;
+            cx.notify();
+        }
+    }
+    pub fn set_t3_threads(&mut self, threads: Option<T3Threads>, cx: &mut Context<Self>) {
+        if self.t3_threads != threads {
+            self.t3_threads = threads;
             cx.notify();
         }
     }
@@ -977,6 +996,8 @@ impl Onboarding {
 
     fn local_agents_body(&self, cx: &mut Context<Self>) -> Div {
         let mut body = column().w_full().gap(px(12.));
+        let mut list = Vec::new();
+        let mut note = None;
         match &self.local_agents {
             None => {
                 body = body.child(
@@ -994,7 +1015,6 @@ impl Onboarding {
                         "No agent CLIs found yet. Install Claude Code, Codex or another agent, then turn it on in Settings → Agents.",
                     ));
                 } else {
-                    let mut list = Vec::new();
                     for (index, agent) in installed.iter().enumerate() {
                         let harness = agent.harness;
                         let enabled = agent.enabled;
@@ -1038,17 +1058,20 @@ impl Onboarding {
                                 .into_any_element(),
                         );
                     }
-                    body = body.child(look::card(list));
                 }
                 let missing = agents.iter().filter(|a| !a.installed).count();
                 if missing > 0 {
-                    body = body.child(look::note(format!(
+                    note = Some(look::note(format!(
                         "{missing} more can be installed later from Settings → Agents."
                     )));
                 }
             }
         }
-        body
+        list.extend(self.t3_row(list.is_empty(), cx));
+        if !list.is_empty() {
+            body = body.child(look::card(list));
+        }
+        body.children(note)
     }
 
     fn folder_row(&self, first: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1066,6 +1089,29 @@ impl Onboarding {
             Some(trailing),
         )
         .into_any_element()
+    }
+
+    /// The list's last row, only where T3 Code has threads. Importing is done
+    /// once, so it is a button and then a check, not a switch.
+    fn t3_row(&self, first: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t3 = self.t3_threads.clone()?;
+        let trailing = if t3.imported {
+            look::connected("Imported").into_any_element()
+        } else {
+            row_button("onboarding-import-t3", "Import")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ImportT3)))
+                .into_any_element()
+        };
+        Some(
+            look::list_row(
+                first,
+                Some(look::glyph_tile("history").into_any_element()),
+                "T3 Code",
+                t3.summary,
+                Some(trailing),
+            )
+            .into_any_element(),
+        )
     }
 
     fn repositories_body(&self, cx: &mut Context<Self>) -> Div {

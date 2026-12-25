@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Import from T3 Code: bring your projects and threads over from any of your connected computers, WSL included, in Settings → General. Settled, snoozed and archived threads stay that way, and T3 Code itself is not changed.
+
 ### Changed
 
 - On the web, the Computers button above a cloud chat's message box is gone. A command for your own computer still asks there, and has Stop while it runs.

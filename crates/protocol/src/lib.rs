@@ -66,6 +66,7 @@ pub mod rpc_probe;
 pub mod session_commands;
 pub mod sidebar_pins;
 pub mod skew;
+pub mod t3_import;
 pub mod thread_groups;
 pub mod thread_launch;
 pub mod view;

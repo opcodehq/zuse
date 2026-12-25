@@ -147,6 +147,13 @@ pub const ENTRIES: &[SettingEntry] = &[
         description: "Bring over settings and data from an older Zuse installation.",
         keywords: &["migrate", "import", "legacy"],
     },
+    SettingEntry {
+        section: SettingsSection::General,
+        group: "Import",
+        title: "Import from T3 Code",
+        description: "Bring over projects and threads from every connected computer.",
+        keywords: &["migrate", "import", "t3", "threads"],
+    },
     // ---- Appearance ----
     SettingEntry {
         section: SettingsSection::Appearance,
