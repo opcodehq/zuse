@@ -776,6 +776,165 @@ async fn a_stop_ends_a_message_that_waits_for_the_sign_ins() {
     assert_eq!(lock(&fixture.seen).len(), 1, "the message never ran");
 }
 
+/// Whether the agent has the message and has not read it yet.
+fn has_mail(root: &std::path::Path, fixture: &ModelFixture, message: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let agent = lock(&fixture.seen)[0].root.clone();
+    let journal = root.join("profile").join("harness");
+    let journal = journal.join(format!("{:x}", Sha256::digest(agent.as_bytes())));
+    let state = zuse_harness::journal::JournalStore::inspect(&journal);
+    let state = state.unwrap().unwrap();
+    let mut mail = state.agents.iter().flat_map(|agent| &agent.mailbox);
+    mail.any(|mail| mail.id == message)
+}
+/// A model that says `pieces` numbers, each on its own, before it goes on as
+/// the fixture does. `at_once` leaves nobody a moment to read in between.
+struct Talking {
+    model: Arc<Failing>,
+    pieces: usize,
+    at_once: bool,
+}
+#[async_trait]
+impl Models for Talking {
+    async fn inventory(
+        &self,
+        refresh: bool,
+        stop: &CancellationToken,
+    ) -> Result<Vec<HarnessModel>, Error> {
+        self.model.inventory(refresh, stop).await
+    }
+    async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
+        for number in 0..self.pieces {
+            (input.text)(format!("{number} "));
+            if !self.at_once {
+                tokio::task::yield_now().await;
+            }
+        }
+        self.model.request(input).await
+    }
+    fn remove_root(&self, root: &str) {
+        self.model.remove_root(root);
+    }
+}
+fn talking(fixture: &Arc<ModelFixture>, pieces: usize, at_once: bool) -> Arc<Talking> {
+    Arc::new(Talking {
+        model: Arc::new(Failing::new(fixture.clone())),
+        pieces,
+        at_once,
+    })
+}
+fn said(events: &[AgentEvent]) -> String {
+    let text = |event: &AgentEvent| match event {
+        AgentEvent::TextDelta { text } => Some(text.clone()),
+        _ => None,
+    };
+    events.iter().filter_map(text).collect()
+}
+/// The agent writes faster than its words are read: the turn goes on, and
+/// every word arrives.
+#[tokio::test]
+async fn a_slow_reader_ends_no_turn() {
+    const PIECES: usize = 3000;
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![output("and done", vec![])]);
+    let harness = NativeHarness {
+        models: talking(&fixture, PIECES, true),
+        ..harness(root.path(), fixture.clone())
+    };
+    let (controls, _steering, _) = run_controls();
+    let mut stream = harness.run(request(root.path()), controls).await.unwrap();
+    let events = turn(&mut stream).await;
+    let end = events.last().unwrap();
+    assert!(
+        matches!(
+            end,
+            AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    let all: String = (0..PIECES).map(|number| format!("{number} ")).collect();
+    assert_eq!(said(&events), all + "and done");
+}
+/// Nobody reads while the agent is stopped: how the turn ended is still said
+/// once somebody does.
+#[tokio::test]
+async fn a_slow_reader_still_hears_how_the_turn_ended() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![]);
+    fixture.block_root.store(true, Ordering::Release);
+    let harness = NativeHarness {
+        models: talking(&fixture, 400, false),
+        ..harness(root.path(), fixture.clone())
+    };
+    let (controls, _steering, _) = run_controls();
+    let stop = controls.interrupt.clone();
+    let stream = harness.run(request(root.path()), controls).await.unwrap();
+    fixture.blocked.notified().await;
+    for _ in 0..2000 {
+        tokio::task::yield_now().await;
+    }
+    stop.cancel();
+    retired(&fixture).await;
+    let events = tokio::time::timeout(Duration::from_secs(10), stream.collect::<Vec<_>>())
+        .await
+        .expect("the agent ends by itself");
+    let end = events.last().unwrap();
+    assert!(
+        matches!(
+            end,
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Interrupted,
+                ..
+            })
+        ),
+        "{end:?}"
+    );
+}
+/// A message joins a turn while the server does not answer: the turn needs
+/// nothing from it that it does not have, so it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_joining_message_never_holds_up_the_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![
+        output("the first answer", vec![]),
+        output("the second answer", vec![]),
+    ]);
+    fixture.block_root.store(true, Ordering::Release);
+    let models = Arc::new(Failing::new(fixture.clone()));
+    let harness = NativeHarness {
+        models: models.clone(),
+        ..harness(root.path(), fixture.clone())
+    };
+    let (controls, steering, _) = run_controls();
+    let mut stream = harness.run(request(root.path()), controls).await.unwrap();
+    fixture.blocked.notified().await;
+    *lock(&models.list) = Some(Arc::new(Unanswered::default()).models());
+    steering
+        .send(SteerMessage {
+            config: Some(Box::new(request(root.path()))),
+            message_id: Some("joining".into()),
+            ..SteerMessage::text("And this")
+        })
+        .await
+        .unwrap();
+    until("message handed over", || {
+        has_mail(root.path(), &fixture, "joining")
+    })
+    .await;
+    fixture.block_root.store(false, Ordering::Release);
+    fixture.release.notify_one();
+    let events = turn(&mut stream).await;
+    let said = said(&events);
+    assert!(said.contains("the first answer"), "{said}");
+    assert!(said.contains("the second answer"), "{said}");
+    let seen = lock(&fixture.seen);
+    let last = serde_json::to_string(&seen.last().unwrap().messages).unwrap();
+    assert!(last.contains("And this"), "{last}");
+}
+
 async fn doc_queue_stop_case(hard_stop: bool) {
     use sha2::{Digest, Sha256};
     use zuse_doc::SessionCommandPayload;
@@ -1166,14 +1325,7 @@ impl Chat {
     }
     /// Whether `message` waits unread in the agent's saved mailbox.
     fn has_mail(&self, message: &str) -> bool {
-        use sha2::{Digest, Sha256};
-        let root = lock(&self.fixture.seen)[0].root.clone();
-        let journal = self.root.path().join("profile").join("harness");
-        let journal = journal.join(format!("{:x}", Sha256::digest(root.as_bytes())));
-        let state = zuse_harness::journal::JournalStore::inspect(&journal);
-        let state = state.unwrap().unwrap();
-        let mut mail = state.agents.iter().flat_map(|agent| &agent.mailbox);
-        mail.any(|mail| mail.id == message)
+        has_mail(self.root.path(), &self.fixture, message)
     }
     fn asked(&self) -> usize {
         self.failing.asked.load(Ordering::SeqCst)
