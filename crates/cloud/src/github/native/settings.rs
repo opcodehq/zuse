@@ -25,6 +25,8 @@ pub struct ScopedAppGitCredential {
     pub bot: BotIdentity,
 }
 
+const SETTINGS_SCHEMA: &str = "SELECT to_regclass('zuse_rust_github_pr_settings') IS NOT NULL";
+
 fn user_scope(actor_id: &str) -> String {
     format!("user:{actor_id}")
 }
@@ -84,22 +86,23 @@ impl NativeGithub {
     }
 
     pub(crate) async fn pr_settings_schema(&self) -> Result<bool, ApiError> {
-        Ok(
-            sqlx::query_scalar("SELECT to_regclass('zuse_rust_github_pr_settings') IS NOT NULL")
-                .fetch_one(&self.pool)
-                .await?,
-        )
+        Ok(sqlx::query_scalar(SETTINGS_SCHEMA)
+            .fetch_one(&self.pool)
+            .await?)
     }
 
-    async fn load_scope_row(&self, scope_id: &str) -> Result<Option<(Value, Value)>, ApiError> {
-        if !self.pr_settings_schema().await? {
+    async fn load_scope_row(
+        conn: &mut sqlx::PgConnection,
+        scope_id: &str,
+    ) -> Result<Option<(Value, Value)>, ApiError> {
+        if !crate::db::schema::present_in(&mut *conn, SETTINGS_SCHEMA).await? {
             return Ok(None);
         }
         let row = sqlx::query(
             "SELECT git_identity, pr_policy FROM zuse_rust_github_pr_settings WHERE scope_id=$1",
         )
         .bind(scope_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn)
         .await?;
         let Some(row) = row else {
             return Ok(None);
@@ -116,7 +119,18 @@ impl NativeGithub {
         owner_id: &str,
         actor_id: &str,
     ) -> Result<EffectiveGitPrSettings, ApiError> {
-        let personal = self.load_scope_row(&user_scope(actor_id)).await?;
+        let mut conn = self.pool.acquire().await?;
+        Self::effective_pr_settings_on(&mut conn, owner_id, actor_id).await
+    }
+
+    /// The same, read on the connection or transaction the caller holds: one
+    /// that holds a connection never waits for a second (DB-6).
+    pub(crate) async fn effective_pr_settings_on(
+        conn: &mut sqlx::PgConnection,
+        owner_id: &str,
+        actor_id: &str,
+    ) -> Result<EffectiveGitPrSettings, ApiError> {
+        let personal = Self::load_scope_row(&mut *conn, &user_scope(actor_id)).await?;
         let (git, overrides) = match personal {
             Some((git_val, policy_val)) => (
                 serde_json::from_value::<GitIdentitySettings>(git_val)
@@ -132,11 +146,13 @@ impl NativeGithub {
             ),
         };
         let org = if owner_id.starts_with("organization:") {
-            self.load_scope_row(owner_id).await?.map(|(_, policy_val)| {
-                serde_json::from_value::<PullRequestPolicySettings>(policy_val)
-                    .unwrap_or_default()
-                    .sanitized()
-            })
+            Self::load_scope_row(conn, owner_id)
+                .await?
+                .map(|(_, policy_val)| {
+                    serde_json::from_value::<PullRequestPolicySettings>(policy_val)
+                        .unwrap_or_default()
+                        .sanitized()
+                })
         } else {
             None
         };
@@ -149,9 +165,9 @@ impl NativeGithub {
         access: &Access,
     ) -> Result<GitPrSettingsBundle, ApiError> {
         let in_org = access.owner_id.starts_with("organization:");
-        let personal = self
-            .load_scope_row(&user_scope(&access.actor.account_id))
-            .await?;
+        let mut conn = self.pool.acquire().await?;
+        let personal =
+            Self::load_scope_row(&mut conn, &user_scope(&access.actor.account_id)).await?;
         let (personal_git, personal_overrides) = match personal {
             Some((git_val, policy_val)) => (
                 serde_json::from_value::<GitIdentitySettings>(git_val)
@@ -168,7 +184,7 @@ impl NativeGithub {
         };
         let org_defaults = if in_org {
             Some(
-                self.load_scope_row(&access.owner_id)
+                Self::load_scope_row(&mut conn, &access.owner_id)
                     .await?
                     .map(|(_, policy_val)| {
                         serde_json::from_value::<PullRequestPolicySettings>(policy_val)
@@ -180,6 +196,7 @@ impl NativeGithub {
         } else {
             None
         };
+        drop(conn);
         let effective = EffectiveGitPrSettings {
             git: personal_git.clone(),
             policy: personal_overrides.resolve(org_defaults.as_ref()),
@@ -267,7 +284,7 @@ impl NativeGithub {
         actor_id: &str,
         bot_login: &str,
     ) -> Result<(), ApiError> {
-        if !self.pr_settings_schema().await? {
+        if !crate::db::schema::present_in(&mut **tx, SETTINGS_SCHEMA).await? {
             return Ok(());
         }
         let seen_at = now();

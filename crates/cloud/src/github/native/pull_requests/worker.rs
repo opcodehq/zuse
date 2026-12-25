@@ -196,14 +196,10 @@ impl PullRequestWorker {
                         if action == EventAction::Wake {
                             let actor_id: String = row.try_get("actor_id")?;
                             let updated_at: i64 = row.try_get("updated_at")?;
-                            let max_days = self
-                                .github
-                                .effective_pr_settings(account, &actor_id)
-                                .await
-                                .map(|s| s.policy.merge_conflict_max_thread_age_days)
-                                .unwrap_or(
-                                    zuse_protocol::pull_request_settings::DEFAULT_MERGE_CONFLICT_MAX_THREAD_AGE_DAYS,
-                                );
+                            let settings =
+                                NativeGithub::effective_pr_settings_on(&mut tx, account, &actor_id)
+                                    .await?;
+                            let max_days = settings.policy.merge_conflict_max_thread_age_days;
                             if max_days > 0
                                 && now().saturating_sub(updated_at)
                                     > (max_days as i64) * 24 * 60 * 60 * 1000
