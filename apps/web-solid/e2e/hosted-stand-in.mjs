@@ -14,7 +14,9 @@ const text = (id, role, value, at) => ({ id, role, parts: [{ kind: "text", id: "
 
 export async function startHosted(assets, { latency = 230, wake = 3000, chats = 8 } = {}) {
   const now = Date.now();
-  const world = { latency, wake, signedIn: true, requests: [], sockets: 0, environments: 0, awake: new Set() };
+  const model = (id, label) => ({ id, label, reasoningLevels: ["low", "medium", "high"] });
+  const offers = { offers: [{ id: "codex:c1", agent: "codex", name: "Codex", payer: { kind: "connection", connectionId: "c1" }, defaultModel: "gpt-5.5", models: [model("gpt-5.5", "GPT-5.5"), model("gpt-6.1-sol", "GPT-6.1 Sol")] }] };
+  const world = { offers, latency, wake, signedIn: true, requests: [], sockets: 0, environments: 0, awake: new Set() };
   const rows = Array.from({ length: chats }, (_, i) => ({
     workspaceId: `ws${i + 1}`, chatId: `chat_c${i + 1}`, initialSessionId: `s${i + 1}`, title: `Chat number ${i + 1}`, projectId: i % 2 ? "p-api" : "p-storefront", branch: `branch-${i + 1}`,
     state: "paused", desiredState: "ready", statusCode: "", revision: 1, agent: "codex", createdAt: now - DAY, updatedAt: now - i * 60_000,
@@ -58,7 +60,7 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
       case "CloudWorkspaceTeam": return { ok: bound({ data: { role: "owner", members: [{ id: "m1", membershipId: "m1", userId: ACCOUNT, displayName: "Ada Lovelace", email: "ada@acme.dev", role: "owner", status: "active" }], invitations: [], defaults: { newChatSharing: "private", revision: 1 } } }) };
       case "CloudWorkspaces": return { ok: bound({ workspaces: rows }) };
       case "CloudWorkspace": return { ok: bound({ workspace: rows[n - 1] }) };
-      case "CloudContext": return { ok: bound({ projects: [project("p-storefront", "acme/storefront"), project("p-api", "acme/api")], agentCatalog: { providers: [] }, providerOffers: {}, computerCapabilities: { defaultProvider: "boxd", providers: [], computerSizes: [] } }) };
+      case "CloudContext": return { ok: bound({ projects: [project("p-storefront", "acme/storefront"), project("p-api", "acme/api")], agentCatalog: { providers: [] }, providerOffers: {}, computerCapabilities: { defaultProvider: "boxd", providers: [], computerSizes: [] }, ...(params?.workspaceId ? { taskWorkspaceId: params.workspaceId, taskOffers: world.offers } : {}) }) };
       case "CloudHistory": return { ok: bound({ workspace: rows[n - 1], head: { workspaceId: `ws${n}`, sessionId: `s${n}`, chat: chatOf(n), conversations: [chatOf(n)], transcript: { reset: messages(n) }, queue: [], queuePaused: false, runtimeGeneration: 1, cursor: { epoch: "e", version: 1 } } }) };
       case "ReadMessages": return { ok: { records: records.filter(row => row.sessionId === params.sessionId && row.revision > Number(params.since ?? -1)), revision: records.length + 1, more: false, settings: { sessionId: params.sessionId, revision: 1, settings: { ...config, plan: false } } } };
       case "SubmitMessage": {

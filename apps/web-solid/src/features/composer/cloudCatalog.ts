@@ -1,14 +1,15 @@
 // Where the composer's agents and models come from when a chat runs in the cloud: the launch offers for a new chat,
-// the computer's own offers for an open one. An open cloud chat's settings are the server's, so a change is saved
+// the chat's own offers for an open one. An open cloud chat's settings are the server's, so a change is saved
 // there for everyone in it and travels with the next message (crates/ui/src/pickers/cloud.rs).
 import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
+import { cloudController } from "@/features/connection/cloud";
 import { cloudAvailable } from "@/features/connection/cloud-availability";
 import { cloud, loadContext } from "@/features/plugins-cloud/cloud/state";
-import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
+import { createEffect, createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { offersIn, parseOffers, pickerCatalog, selectProvider, type CloudCatalog } from "./cloudLaunch";
 import type { SavedConfig } from "./cloudSend";
 import { cloudParams, openCloud } from "./cloudTarget";
@@ -34,21 +35,23 @@ const launchCatalog = createRoot(() => createMemo(() => pickerCatalog(launchOffe
 
 type Listing = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; value: CloudCatalog };
 const [task, setTask] = createSignal<CloudCatalog | null>(null);
+/** Why the last read gave no models; null while one is on its way or once there are some. */
+const [taskMissing, setTaskMissing] = createSignal<string | null>(null);
 let asked = 0;
-/** The open computer's own models. Without them the computer's agent lists are used, as before. */
+const link = () => cloudController() ?? (state.connection.kind === "connected" ? rpc : null);
+/** The open chat's own models. The server keeps them, so they are read while its computer still sleeps. */
 async function loadTask() {
-  if (!openCloud) return;
+  const cloud = untrack(link);
+  if (!openCloud || !cloud) return;
   const mine = ++asked;
-  try {
-    const reply = await rpc.call<Record<string, unknown>>(M.CLOUD_CONTEXT, cloudParams(openCloud));
-    if (mine !== asked || reply?.accountId !== openCloud.accountId || reply.taskWorkspaceId !== openCloud.workspaceId) return;
-    const offers = parseOffers(reply.taskOffers);
-    const next = pickerCatalog(offers);
-    // The account is fixed once a chat runs, so it isn't offered as a choice.
-    setTask(next.harnesses.length ? { ...next, accounts: [] } : null);
-  } catch {
-    // The computer's own lists still work.
-  }
+  setTaskMissing(null);
+  const reply = await cloud.call<Record<string, unknown>>(M.CLOUD_CONTEXT, cloudParams(openCloud)).catch(() => null);
+  if (mine !== asked) return;
+  const own = reply?.accountId === openCloud.accountId && reply.taskWorkspaceId === openCloud.workspaceId;
+  const next = pickerCatalog(own ? parseOffers(reply.taskOffers) : []);
+  // The account is fixed once a chat runs, so it isn't offered as a choice.
+  if (next.harnesses.length) setTask({ ...next, accounts: [] });
+  else setTaskMissing("Couldn't load models.");
 }
 
 /** The cloud lists for `deviceId`; null when a computer's own catalog applies. */
@@ -61,7 +64,11 @@ export function cloudListing(deviceId: string | null | undefined, force = false)
   if (!openCloud) return null;
   if (force) void loadTask();
   const own = task();
-  return own && { status: "ready", value: own };
+  if (own) return { status: "ready", value: own };
+  // A computer that answers has lists of its own; one that doesn't never leaves the picker waiting for it.
+  if (state.connection.kind === "connected") return null;
+  const missing = taskMissing();
+  return missing ? { status: "error", message: missing } : { status: "loading" };
 }
 
 /**
@@ -78,5 +85,5 @@ export function cloudSettings(chatId: string | undefined): SavedConfig | null {
 export const cloudFixed = (chatId: string | undefined) => (openCloud && chatId ? conversation(chatId).settings?.fixed ?? [] : []);
 
 if (openCloud) createRoot(() => {
-  createEffect(() => state.connection.kind === "connected" && `${state.epoch}`, ready => { if (ready) void loadTask(); });
+  createEffect(link, cloud => { if (cloud) void loadTask(); });
 });
