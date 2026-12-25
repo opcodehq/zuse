@@ -2,6 +2,25 @@
 //! inbox the hosting engine reads when a `pull-request` hint arrives.
 use super::*;
 use zuse_protocol::pull_request_links::{ClaimRequest, EventPolicy};
+use zuse_protocol::pull_request_settings::{
+    GitIdentitySettings, PullRequestPolicyOverrides, PullRequestPolicySettings,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavePersonalSettings {
+    #[serde(default)]
+    personal_git: GitIdentitySettings,
+    #[serde(default)]
+    personal_overrides: PullRequestPolicyOverrides,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveOrgSettings {
+    #[serde(default)]
+    org_defaults: PullRequestPolicySettings,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -38,7 +57,16 @@ pub(super) fn routes() -> Router<AppState> {
             "/v1/cloud/github/pull-requests/mentions/ack",
             post(ack_mentions),
         )
-        .layer(DefaultBodyLimit::max(8192))
+        .route("/v1/cloud/github/settings", get(get_settings))
+        .route(
+            "/v1/cloud/github/settings/personal",
+            post(save_personal_settings).put(save_personal_settings),
+        )
+        .route(
+            "/v1/cloud/github/settings/org",
+            post(save_org_settings).put(save_org_settings),
+        )
+        .layer(DefaultBodyLimit::max(32 * 1024))
 }
 
 async fn read(
@@ -145,4 +173,43 @@ async fn ack_mentions(
         .ack_pull_request_mentions(&access, &request.sequences)
         .await?;
     Ok(Json(json!({ "acked": acked })))
+}
+
+async fn get_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Membership).await?;
+    let bundle = native_github(&state)?.get_git_pr_settings(&access).await?;
+    Ok(Json(serde_json::to_value(bundle).map_err(|_| {
+        ApiError::unavailable("github_pr_settings_unavailable")
+    })?))
+}
+
+async fn save_personal_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SavePersonalSettings>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Membership).await?;
+    let bundle = native_github(&state)?
+        .save_personal_git_pr_settings(&access, request.personal_git, request.personal_overrides)
+        .await?;
+    Ok(Json(serde_json::to_value(bundle).map_err(|_| {
+        ApiError::unavailable("github_pr_settings_unavailable")
+    })?))
+}
+
+async fn save_org_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SaveOrgSettings>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Administration).await?;
+    let bundle = native_github(&state)?
+        .save_org_git_pr_settings(&access, request.org_defaults)
+        .await?;
+    Ok(Json(serde_json::to_value(bundle).map_err(|_| {
+        ApiError::unavailable("github_pr_settings_unavailable")
+    })?))
 }

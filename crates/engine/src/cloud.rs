@@ -1741,6 +1741,29 @@ impl CloudApi {
                 };
                 json!({"accountId":account,"data":value})
             }
+            zuse_protocol::methods::GET_GIT_PR_SETTINGS
+            | zuse_protocol::methods::SET_PERSONAL_GIT_PR_SETTINGS
+            | zuse_protocol::methods::SET_ORG_GIT_PR_SETTINGS => {
+                let mut body = params.clone();
+                if let Some(map) = body.as_object_mut() {
+                    map.remove("expectedAccountId");
+                    map.remove("expectedOrganizationId");
+                }
+                let (path, body) = match method {
+                    zuse_protocol::methods::SET_PERSONAL_GIT_PR_SETTINGS => (
+                        vec!["v1", "cloud", "github", "settings", "personal"],
+                        Some(body),
+                    ),
+                    zuse_protocol::methods::SET_ORG_GIT_PR_SETTINGS => {
+                        (vec!["v1", "cloud", "github", "settings", "org"], Some(body))
+                    }
+                    _ => (vec!["v1", "cloud", "github", "settings"], None),
+                };
+                let value = self
+                    .request_scoped(&token, &path, body, organization.as_deref(), &[])
+                    .await?;
+                json!({"accountId":account,"organizationId":organization,"data":value})
+            }
             zuse_protocol::methods::SLACK_CONNECTIONS
             | zuse_protocol::methods::SLACK_CONNECT
             | zuse_protocol::methods::SLACK_DISCONNECT

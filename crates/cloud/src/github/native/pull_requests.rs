@@ -78,20 +78,23 @@ fn not_found() -> ApiError {
 
 /// Decide what the owning chat does with an event.
 ///
-/// Comments the account's own GitHub user wrote are usually the agent
-/// speaking through its token, so they only become context unless they call
-/// on Zuse by name.
-pub(crate) fn decide(policy: &EventPolicy, draft: &Draft, own_user: Option<i64>) -> EventAction {
-    let action = policy.action(draft.kind, draft.bot);
-    let own = draft.author_id.is_some() && draft.author_id == own_user;
-    if action == EventAction::Wake
-        && own
+/// Comments written by the Zuse GitHub App itself (`zuse[bot]`) are always
+/// ignored so Zuse never loops on its own replies. Comments written by humans
+/// — including the user's own GitHub account — follow the policy directly so
+/// replying "fix this" on GitHub wakes the linked thread.
+pub(crate) fn decide(
+    policy: &EventPolicy,
+    draft: &Draft,
+    own_bot_login: Option<&str>,
+) -> EventAction {
+    if draft.bot
         && draft.kind.is_feedback()
-        && !events::mentions_zuse(&draft.body)
+        && let (Some(author), Some(bot)) = (draft.author.as_deref(), own_bot_login)
+        && author.eq_ignore_ascii_case(bot)
     {
-        return EventAction::Context;
+        return EventAction::Ignore;
     }
-    action
+    policy.action(draft.kind, draft.bot)
 }
 
 impl NativeGithub {
@@ -250,6 +253,12 @@ impl NativeGithub {
             .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let base_ref = pr["base"]["ref"].as_str().filter(|r| r.len() <= 255);
         let at = now();
+        let default_policy = self
+            .effective_pr_settings(&access.owner_id, &access.actor.account_id)
+            .await
+            .map(|s| s.policy.to_event_policy())
+            .unwrap_or_default();
+        let policy_json = serde_json::to_value(&default_policy).unwrap_or_else(|_| json!({}));
         let mut tx = self.pool.begin().await?;
         if let Some(workspace) = &request.workspace_id {
             Self::authorize_chat(
@@ -263,8 +272,8 @@ impl NativeGithub {
         // Ownership moves unless this is a branch claim on someone else's pull
         // request; the copy of the pull request is refreshed either way.
         let row = sqlx::query(&format!(
-            "INSERT INTO zuse_rust_pull_request_owners(account_id,repository_id,number,installation_id,repository,actor_id,chat_key,claimed_by,claimed_at,url,title,state,draft,head_ref,head_sha,updated_at,base_ref,workspace_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$9,$17,$18)
+            "INSERT INTO zuse_rust_pull_request_owners(account_id,repository_id,number,installation_id,repository,actor_id,chat_key,claimed_by,claimed_at,url,title,state,draft,head_ref,head_sha,updated_at,base_ref,workspace_id,policy)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$9,$17,$18,$19)
              ON CONFLICT(account_id,repository_id,number) DO UPDATE SET
               installation_id=EXCLUDED.installation_id,repository=EXCLUDED.repository,url=EXCLUDED.url,title=EXCLUDED.title,
               state=EXCLUDED.state,draft=EXCLUDED.draft,head_ref=EXCLUDED.head_ref,head_sha=EXCLUDED.head_sha,updated_at=EXCLUDED.updated_at,
@@ -294,6 +303,7 @@ impl NativeGithub {
         .bind(request.source.takes_over())
         .bind(base_ref)
         .bind(&request.workspace_id)
+        .bind(&policy_json)
         .fetch_one(&mut *tx)
         .await?;
         let owner = owned(&row)?;
@@ -502,11 +512,11 @@ impl NativeGithub {
             self.claim_for_cloud_chat(tx, installation_id, repository_id, value)
                 .await?;
         }
-        // Owner rows of this pull request in every account, joined with each
-        // owner's GitHub identity for recognising their own comments.
-        let rows = sqlx::query("SELECT o.account_id,o.number,o.policy,o.head_sha,o.checks,o.checks_sha,u.github_user_id FROM zuse_rust_pull_request_owners o LEFT JOIN zuse_rust_github_users u ON u.actor_id=o.actor_id AND u.state='connected' WHERE o.repository_id=$1 AND o.installation_id=$2 AND (o.number=ANY($3) OR ($4::text IS NOT NULL AND o.state='open' AND o.head_sha=$4)) FOR UPDATE OF o")
+        // Owner rows of this pull request in every account.
+        let rows = sqlx::query("SELECT o.account_id,o.actor_id,o.number,o.policy,o.head_sha,o.checks,o.checks_sha FROM zuse_rust_pull_request_owners o WHERE o.repository_id=$1 AND o.installation_id=$2 AND (o.number=ANY($3) OR ($4::text IS NOT NULL AND o.state='open' AND o.head_sha=$4)) FOR UPDATE OF o")
             .bind(repository_id).bind(installation_id).bind(&numbers).bind(head_sha)
             .fetch_all(&mut **tx).await?;
+        let own_bot = self.bot_login();
         let owned_accounts: Vec<String> = rows
             .iter()
             .filter_map(|row| row.try_get("account_id").ok())
@@ -546,9 +556,26 @@ impl NativeGithub {
             }
             let policy: EventPolicy =
                 serde_json::from_value(row.try_get("policy")?).unwrap_or_default();
-            let action = decide(&policy, draft, row.try_get("github_user_id")?);
+            let action = decide(&policy, draft, Some(own_bot.as_str()));
             if action == EventAction::Ignore {
                 continue;
+            }
+            if draft.bot && draft.kind.is_feedback() {
+                let actor_id: String = row.try_get("actor_id")?;
+                let effective = self
+                    .effective_pr_settings(&account, &actor_id)
+                    .await
+                    .unwrap_or_default();
+                if let Some(bot_author) = draft.author.as_deref() {
+                    if !effective.policy.review_bots.is_empty()
+                        && !effective.policy.bot_allowed(bot_author)
+                    {
+                        continue;
+                    }
+                    let _ = self
+                        .touch_review_bot_seen(tx, &account, &actor_id, bot_author)
+                        .await;
+                }
             }
             let event_id = format!("{}:{number}:{}", repository_id, draft.event_id);
             self.record(

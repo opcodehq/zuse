@@ -11,6 +11,7 @@ import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, lazy, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { t } from "./i18n";
 import { General } from "./pages/General";
+import { GitPullRequests } from "./pages/GitPullRequests";
 import { searchSettings, type SettingSearchGroup, type SettingSearchHit } from "./search";
 import { Card, Group, Row, SectionTitle, Segmented, Switch as Toggle } from "./widgets";
 
@@ -26,7 +27,7 @@ const AgentAccounts = lazy(() => import("@/features/plugins-cloud/cloud/AgentAcc
 const Environments = lazy(() => import("@/features/plugins-cloud/cloud/Environments").then((m) => ({ default: m.Environments })));
 const Shortcuts = lazy(() => import("./pages/Shortcuts").then((m) => ({ default: m.Shortcuts })));
 
-export type SectionId = "general" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "shortcuts" | "experimental" | "archived"
+export type SectionId = "general" | "pull-requests" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "shortcuts" | "experimental" | "archived"
   // Workspace and cloud pages of the hosted app, which has no computer of its own to set up.
   | "workspace" | "billing" | "slack" | "machine" | "subscriptions" | "environments";
 
@@ -40,8 +41,10 @@ interface Section {
 
 const SECTIONS: Section[] = [
   { id: "general", icon: "settings", label: () => t("settings-settings_page_general", "General") },
+  { id: "pull-requests", icon: "pull-request", label: () => "Git & pull requests" },
   { id: "providers", icon: "terminal", label: () => t("settings-settings_page_providers", "Providers") },
   { id: "defaults", icon: "tuning", label: () => t("settings-settings_page_default_models", "Default models") },
+  { id: "pull-requests", icon: "pull-request", label: () => "Git & pull requests" },
   { id: "plugins", icon: "settings-plugins", label: () => t("plugins-plugins_title", "Plugins") },
   { id: "devices", icon: "monitor", label: () => t("settings-settings_page_remote_access", "Remote access") },
   { id: "cloud", icon: "cloud", label: () => t("native-cloud_workspaces", "Cloud workspaces") },
@@ -66,6 +69,7 @@ const HOSTED: Section[] = [
   { id: "subscriptions", icon: "bot", label: () => "AI subscriptions" },
   { id: "environments", icon: "key-minimalistic", label: () => "Environments" },
   { id: "defaults", icon: "tuning", label: () => t("settings-settings_page_default_models", "Default models") },
+  { id: "pull-requests", icon: "pull-request", label: () => "Git & pull requests" },
   { id: "devices", icon: "laptop", label: () => "Your computers", group: "More" },
   { id: "archived", icon: "archive-minimalistic", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
   { id: "experimental", icon: "flag", label: () => t("settings-experimental", "Experimental") },
@@ -76,6 +80,9 @@ const sections = () => (hostedBrowser() ? HOSTED : SECTIONS);
 const ALIASES: Record<string, SectionId> = {
   general: "general",
   conversations: "general",
+  "pull-requests": "pull-requests",
+  "git-pull-requests": "pull-requests",
+  git: "pull-requests",
   providers: "providers",
   harnesses: "providers",
   agents: "providers",
@@ -344,6 +351,7 @@ export function Settings() {
         <div ref={panel} class="st-pane" role="tabpanel" id="settings-panel" aria-labelledby={`settings-tab-${section()}`}>
           <Switch>
             <Match when={section() === "general"}><Scroll><General /></Scroll></Match>
+            <Match when={section() === "pull-requests"}><Scroll><GitPullRequests /></Scroll></Match>
             <Match when={section() === "providers"}><Scroll><Providers /></Scroll></Match>
             <Match when={section() === "defaults"}><Scroll><Defaults /></Scroll></Match>
             <Match when={section() === "appearance"}><Scroll><Appearance /></Scroll></Match>

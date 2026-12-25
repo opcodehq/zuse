@@ -565,6 +565,12 @@ pub const CLAIM_PULL_REQUEST: &str = "ClaimPullRequest";
 pub const RELEASE_PULL_REQUEST: &str = "ReleasePullRequest";
 /// Change which pull request events wake an owning chat (`{chatId, url, policy}`).
 pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
+/// Read cloud Git & pull request settings (personal, org defaults, effective, bot identity).
+pub const GET_GIT_PR_SETTINGS: &str = "GetGitPrSettings";
+/// Update personal Git commit identity and pull request policy overrides.
+pub const SET_PERSONAL_GIT_PR_SETTINGS: &str = "SetPersonalGitPrSettings";
+/// Update organization-wide pull request and review bot defaults (owner/admin only).
+pub const SET_ORG_GIT_PR_SETTINGS: &str = "SetOrgGitPrSettings";
 /// Explicit controller admission; never a guest RPC fallback.
 pub const CLOUD_TASK_COMMAND: &str = "CloudTaskCommand";
 /// The server's message routes, passed through and never kept
