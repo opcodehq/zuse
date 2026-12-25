@@ -53,7 +53,7 @@ async fn ends(f: &Fixture, turn: &str, joined: &[&str], now: i64) {
         .await
         .unwrap();
 }
-async fn act(f: &Fixture, message: &str, verb: &str, now: i64) -> S {
+pub(super) async fn act(f: &Fixture, message: &str, verb: &str, now: i64) -> S {
     let act: Act = serde_json::from_value(json!({"verb":verb})).unwrap();
     let done = f
         .control
@@ -63,7 +63,7 @@ async fn act(f: &Fixture, message: &str, verb: &str, now: i64) -> S {
         .state
 }
 /// A message the server sends for someone who is not in an app.
-async fn from(f: &Fixture, origin: Origin, id: &str, now: i64) {
+pub(super) async fn from(f: &Fixture, origin: Origin, id: &str, now: i64) {
     let message = NewMessage {
         session: SESSION.into(),
         command: format!("c:{id}"),
@@ -1372,4 +1372,70 @@ async fn a_report_a_stop_dropped_unread_is_heard_after_what_is_typed_next() {
         assert_eq!(record(&f, "report").await.state, S::Finished, "{given}");
         f.close().await;
     }
+}
+
+/// A worker thread at work; its Intern's `first` and `second` wait behind the
+/// turn, with the owner's `typed` between them.
+async fn a_thread_with_messages_waiting() -> Fixture {
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, "work", "run", fixed(), now).await;
+    runs(&f, "send:work", now).await;
+    from(&f, Origin::OwnThread, "first", now + 1).await;
+    submit(&f, "typed", AFTER, fixed(), now + 2).await;
+    from(&f, Origin::OwnThread, "second", now + 3).await;
+    drained(&f, now + 3).await;
+    assert_eq!(waiting(&f).await, ["first", "typed", "second"]);
+    f
+}
+
+/// An Intern stops its own thread: what it had sent there itself and the
+/// thread had not begun ends with the Stop, or it would run after the
+/// thread's next message. The owner's message stays. The same Stop again,
+/// after a lost answer, ends nothing that was sent since.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_interns_stop_ends_its_own_waiting_messages_and_no_others() {
+    let f = a_thread_with_messages_waiting().await;
+    let now = f.now + 4;
+    let stops = |origin: Origin, at: i64| {
+        let stop = json!({"commandId": "stop", "sessionId": SESSION, "wake": "preserve-sleep",
+            "action": {"type": "submit", "messageId": "stop:message", "payload": {"kind": "interrupt"}}});
+        let stop = serde_json::from_value(stop).unwrap();
+        let control = &f.control;
+        async move {
+            let access = access();
+            let said = control.task_command_submit_with(WS, &access, stop, origin, at);
+            said.await.unwrap();
+        }
+    };
+    stops(Origin::OwnThread, now).await;
+    assert_eq!(waiting(&f).await, ["typed"]);
+    assert_eq!(record(&f, "second").await.state, S::Cancelled);
+    stopped(&f, Some("send:work"), now + 1).await;
+    from(&f, Origin::OwnThread, "later", now + 2).await;
+    stops(Origin::OwnThread, now + 3).await;
+    let mut ran = runs_dry(&f, now + 3).await;
+    ran.sort();
+    assert_eq!(ran, ["later", "typed"]);
+    f.close().await;
+}
+
+/// The owner stops the thread: the Intern's messages wait in the paused queue
+/// like the owner's own, can be removed there, and follow what the owner
+/// types next.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_persons_stop_leaves_the_interns_messages_in_the_paused_queue() {
+    let f = a_thread_with_messages_waiting().await;
+    let now = f.now + 4;
+    stop(&f, "stop", "work", now).await;
+    stopped(&f, Some("send:work"), now + 1).await;
+    drained(&f, now + 1).await;
+    assert_eq!(waiting(&f).await, ["first", "typed", "second"]);
+    assert_eq!(shown(&f, "first").await.0, S::Held);
+    assert_eq!(act(&f, "second", "cancel", now + 2).await, S::Cancelled);
+    submit(&f, "next", "run", fixed(), now + 3).await;
+    assert_eq!(runs_dry(&f, now + 3).await, ["next", "first", "typed"]);
+    f.close().await;
 }
