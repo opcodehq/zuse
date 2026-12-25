@@ -2078,6 +2078,34 @@ impl Interns {
             .query_map([intern], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
+    /// Whether `chat` has what was sent to it before and nothing is on its
+    /// way there: what goes out now arrives after it.
+    fn takes_follow_ups(&self, chat: &str) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Intern storage unavailable"))?
+            .query_row(
+                "SELECT COALESCE(MAX(phase='sent') AND NOT MAX(phase='sending'),0) FROM intern_outbox WHERE chat=?1",
+                [chat],
+                |r| r.get(0),
+            )?)
+    }
+    /// The thread on its own computer was stopped or archived by delivery
+    /// `id`. What was sent there before is over: a message that the thread had
+    /// not begun ends with it on the server and never reports.
+    fn settle_before(&self, id: &str) -> Result<()> {
+        self.inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Intern storage unavailable"))?
+            .execute(
+                "UPDATE intern_outbox SET phase='settled' WHERE phase='sent' AND chat=(SELECT chat FROM intern_outbox WHERE id=?1) AND rowid<(SELECT rowid FROM intern_outbox WHERE id=?1)",
+                [id],
+            )?;
+        Ok(())
+    }
     /// Note that a delegate waits for a free slot. Returns whether it is
     /// newly queued, so watchers learn about it once.
     pub fn mark_queued(&self, outbox_id: &str) -> Result<bool> {
