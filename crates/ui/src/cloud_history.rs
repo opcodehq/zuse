@@ -104,14 +104,16 @@ impl CloudHistory {
                 });
             }
         });
-        let history_events = cx.subscribe(&view, |this: &mut Self, _, event, cx| {
-            if matches!(
-                event,
-                crate::transcript::TranscriptEvent::LoadEarlierHistory
-            ) {
-                this.load_older(cx);
-            }
-        });
+        let history_events =
+            cx.subscribe(
+                &view,
+                |this: &mut Self, transcript, event, cx| match event {
+                    crate::transcript::TranscriptEvent::LoadEarlierHistory => this.load_older(cx),
+                    event => this.composer.update(cx, |composer, cx| {
+                        composer.on_transcript_event(&transcript, event, cx)
+                    }),
+                },
+            );
         Self {
             root,
             owner,
@@ -295,6 +297,10 @@ impl CloudHistory {
         });
         rows.extend(echoes);
         rows
+    }
+    #[cfg(test)]
+    pub(crate) fn transcript_for_test(&self) -> Entity<Transcript> {
+        self.view.clone()
     }
     fn project_rows(&self, cx: &mut Context<Self>) {
         let rows = Self::record_rows(&self.page_head, &self.records, self.page_rows.clone());

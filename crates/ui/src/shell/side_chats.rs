@@ -33,27 +33,9 @@ impl ChatSurface {
         )
     }
 
-    pub(super) fn focus_transcript_composer(
-        &mut self,
-        transcript: &Entity<Transcript>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(side) = self
-            .chat
-            .side_chats
-            .values()
-            .find(|side| side.transcript == *transcript)
-        {
-            side.composer.update(cx, |composer, cx| {
-                composer.focus_pending = true;
-                cx.notify();
-            });
-        } else {
-            self.focus_composer(cx);
-        }
-    }
-
-    /// The composer of `transcript`'s chat answers `event`.
+    /// The composer of `transcript`'s chat answers `event`. A subagent's tab
+    /// has none of its own (and its forms take no input): the conversation in
+    /// front answers for it.
     pub(super) fn composer_answers(
         &mut self,
         transcript: &Entity<Transcript>,
@@ -66,29 +48,10 @@ impl ChatSurface {
             .values()
             .find(|side| side.transcript == *transcript)
             .map(|side| side.composer.clone())
-            .unwrap_or_else(|| self.chat.composer().clone());
-        composer.update(cx, |composer, cx| composer.on_transcript_event(event, cx));
-    }
-
-    /// Send `text` through the composer that belongs to `transcript`, leaving
-    /// its draft alone. False when that composer can't send it.
-    pub(super) fn send_transcript_reply(
-        &mut self,
-        transcript: &Entity<Transcript>,
-        text: String,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let composer = match self
-            .chat
-            .side_chats
-            .values()
-            .find(|side| side.transcript == *transcript)
-        {
-            Some(side) => side.composer.clone(),
-            None if transcript == self.chat.transcript() => self.chat.composer().clone(),
-            None => return false,
-        };
-        composer.update(cx, |composer, cx| composer.send_reply(text, cx))
+            .unwrap_or_else(|| self.conversation_composer(cx));
+        composer.update(cx, |composer, cx| {
+            composer.on_transcript_event(transcript, event, cx)
+        });
     }
 
     pub(super) fn close_empty_right_pane(&mut self, key: &str, cx: &mut Context<Self>) {

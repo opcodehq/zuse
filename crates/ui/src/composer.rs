@@ -11433,7 +11433,11 @@ impl Composer {
     /// behind or into a running turn, like a normal busy send. Returns false
     /// when nothing was sent.
     pub(crate) fn send_reply(&mut self, text: String, cx: &mut Context<Self>) -> bool {
-        if text.trim().is_empty() || self.send_blocked(cx) {
+        if text.trim().is_empty() {
+            return false;
+        }
+        if self.send_blocked(cx) {
+            self.report_send_block(cx);
             return false;
         }
         let queue = self.button_mode(cx) != SendButtonMode::Send;
@@ -11471,14 +11475,20 @@ impl Composer {
             self.refuse(send_plan::Refusal::FileMissing(why), cx);
             return false;
         }
-        let cloud_handled = if keep_draft {
+        let cloud_chat = if keep_draft {
             self.send_cloud_reply(text.clone(), queue, steer, cx)
-                || self.keeping_draft(cx, |this, cx| this.send_cloud(text.clone(), cx))
         } else {
             self.send_cloud_task_as(text.clone(), queue, steer, cx)
-                || self.send_cloud(text.clone(), cx)
         };
-        if cloud_handled {
+        if let Some(sent) = cloud_chat {
+            return sent;
+        }
+        let launched = if keep_draft {
+            self.keeping_draft(cx, |this, cx| this.send_cloud(text.clone(), cx))
+        } else {
+            self.send_cloud(text.clone(), cx)
+        };
+        if launched {
             return true;
         }
         let engine = self.state.read(cx).engine().cloned();
@@ -11496,14 +11506,14 @@ impl Composer {
             // A cloud computer coming up takes it as a local chat would: the
             // message shows in the chat now, with the working line, and the
             // server wakes the computer for it. Nothing says it is away.
-            Err(Refusal::EngineOffline)
-                if self.send_while_away(text.clone(), steer, keep_draft, cx) =>
-            {
-                return true;
-            }
             Err(refusal) => {
-                self.refuse(refusal, cx);
-                return false;
+                let away = (refusal == Refusal::EngineOffline)
+                    .then(|| self.send_while_away(text.clone(), steer, keep_draft, cx))
+                    .flatten();
+                if away.is_none() {
+                    self.refuse(refusal, cx);
+                }
+                return away.unwrap_or(false);
             }
         };
         // The plan refuses a send without an engine.

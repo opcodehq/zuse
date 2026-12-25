@@ -249,6 +249,7 @@ impl UiBlockView {
         } else {
             div()
                 .id(eid(path, "submit"))
+                .debug_selector(|| "ui-block-submit".into())
                 .flex()
                 .flex_none()
                 .items_center()

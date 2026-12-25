@@ -878,7 +878,10 @@ fn plain_cloud_followup_steers_without_catalog_or_picker_override(cx: &mut gpui:
     chat.composer.update(cx, |c, cx| {
         let choice = c.pickers.read(cx).cloud_task_choice().unwrap();
         assert_eq!(choice.model.as_deref(), Some("gpt-6.1-sol"));
-        assert!(c.send_cloud_task_as("keep going".into(), true, true, cx));
+        assert_eq!(
+            c.send_cloud_task_as("keep going".into(), true, true, cx),
+            Some(true)
+        );
     });
     assert_eq!(chat.handed_over(cx).1.submit.intent, Intent::JoinTurn);
 }
@@ -1797,4 +1800,49 @@ fn copy_diagnostics_on_a_failed_message_copies_nothing_private(cx: &mut gpui::Te
     let copied = crate::diagnostics::click::copied("copy-cloud-message-diagnostics", cx);
     assert!(copied.contains("workspace: task"), "{copied}");
     assert!(copied.contains("message: m1"), "{copied}");
+}
+
+/// An answer to a form the agent showed is a message like any other in every
+/// chat: a cloud chat, an Intern on a cloud computer, a chat or an Intern on
+/// this computer. The draft stays, and one press is one message.
+#[gpui::test]
+fn a_forms_answer_goes_out_in_every_kind_of_chat(cx: &mut gpui::TestAppContext) {
+    use crate::transcript::{Transcript, shown_form};
+    for (kind, open) in [
+        (
+            "cloud chat",
+            Chat::new as fn(&mut gpui::TestAppContext) -> Chat,
+        ),
+        ("on a cloud computer", Chat::connected),
+        ("on this computer", Chat::local),
+    ] {
+        let mut chat = open(cx);
+        let rows = serde_json::from_value(shown_form::rows()).unwrap();
+        chat.state
+            .update(cx, |state, _| state.apply_transcript(rows));
+        chat.composer.update(cx, |c, cx| {
+            c.input
+                .update(cx, |input, cx| input.set_text("half a thought", cx))
+        });
+        let transcript = cx.new(|cx| Transcript::new(chat.state.clone(), cx));
+        let composer = chat.composer.clone();
+        let _events = cx.update(|cx| {
+            cx.subscribe(&transcript, move |transcript, event, cx| {
+                composer.update(cx, |c, cx| c.on_transcript_event(&transcript, event, cx))
+            })
+        });
+        let window = shown_form::window(&transcript, cx);
+        assert!(shown_form::submit(window), "{kind}");
+        shown_form::submit(window);
+        let mut sent = 0;
+        while let Some(request) = chat.next(cx) {
+            let words = "Which month do you like? June";
+            sent += usize::from(request.to_string().contains(words));
+            if request["method"] == methods::OUTBOX_SEND {
+                chat.answer(&request, taken(&request["params"]), cx);
+            }
+        }
+        assert_eq!(sent, 1, "{kind}");
+        assert_eq!(chat.draft(cx), "half a thought", "{kind}");
+    }
 }
