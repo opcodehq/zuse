@@ -247,6 +247,7 @@ Status: **W** worked · **P** partial (the class came back another way) · **R**
 | I21 | An unsent draft (text, files, a new chat's picks) survives a quit, a crash and a workspace switch, comes back only in its own chat and workspace, and names a file that is gone instead of dropping it | `crates/ui/src/composer/draft_disk/tests.rs` (**new**); rules in `../foundation/one-workspace-binding-and-uploads.md` |
 | I22 | Only `uploads` picks a file's route, and none passes through the API server; a device that lost a queued file's chunks gets them again | `crates/ui/src/composer/cloud/send_upload.rs` tests (storage refuses a chunk without `directOnly`); `crates/engine/src/doc_host.rs` `a_host_that_lost_the_chunks_gets_them_again` (**new**) |
 | I23 | On the web, a connection lost while a computer wakes ends that attempt and the chat tries again by itself; it never waits for an answer that cannot come | `apps/web-solid/e2e/hosted-chats.mjs` steps "a dropped connection comes back by itself", "a connection dropped while a computer wakes comes back by itself" (**new**) |
+| I24 | The server names its TLS library before anything dials. With two linked and none named, the first `wss://` dial panics, the task following that computer dies with it, and the page waits for good (prod 2026-12-25, web chats; loopback stacks dial `ws://` and never saw it) | `crates/cloud/tests/tls_provider.rs` (**new**) |
 
 **Invariants with no automated test yet:**
 
