@@ -156,12 +156,16 @@ export function actionRows(): ActionRow[] {
   const rows: ActionRow[] = (["open", "clone", "create"] as const)
     .filter((kind) => matchesWords(query, `${ACTIONS[kind].title} ${ACTIONS[kind].hint}`))
     .map((kind) => ({ kind }));
+  rows.push(
+    ...placementComputers(setup.deviceId)
+      .filter((device) => matchesWords(query, device.id === state.localDeviceId ? "This computer" : device.name))
+      .map((device) => ({ kind: "computer" as const, device })),
+  );
   const spaces = Object.values(state.spaces)
     .filter((s) => s.deviceId === setup.deviceId && matchesWords(query, `${spaceName(s)} ${s.path}`))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 12);
   rows.push(...spaces.map((space) => ({ kind: "project" as const, space })));
-  if (!query.trim()) rows.push(...placementComputers(setup.deviceId).map((device) => ({ kind: "computer" as const, device })));
   return rows;
 }
 
