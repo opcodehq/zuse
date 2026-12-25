@@ -1,7 +1,8 @@
 // Capture the 24-bit Xvfb root into a private shared-memory image. Convert
-// straight into x264's input planes and emit each complete access unit as it
-// becomes ready.
+// damaged areas into exact patches or video and emit each packet as it becomes
+// ready.
 #include "raster.h"
+#include "video.h"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XShm.h>
@@ -9,7 +10,6 @@
 #include <X11/extensions/Xfixes.h>
 #include <endian.h>
 #include <errno.h>
-#include <libyuv/convert.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -19,7 +19,6 @@
 #include <sys/shm.h>
 #include <time.h>
 #include <unistd.h>
-#include <x264.h>
 
 extern size_t zuse_patch(const uint32_t *, const uint32_t *, size_t, size_t,
                          size_t, int16_t *, uint8_t *, size_t, bool,
@@ -73,6 +72,25 @@ static void include_rows(struct rows *r, int top, int bottom) {
     r->bottom = bottom;
 }
 
+static bool emit_raster_picture(struct raster_encoder *raster,
+                                struct video_encoder *video,
+                                const XImage *image, uint64_t timestamp) {
+  const uint8_t *payload;
+  size_t bytes = raster_recovery(raster, image, &payload);
+  if (!bytes || !emit(UINT32_C(0xc0000000), timestamp, payload, bytes))
+    return false;
+  video_settled(video);
+  return true;
+}
+
+static bool emit_video(struct video_encoder *video, const XImage *image,
+                       enum video_kind kind, uint64_t now, uint64_t timestamp) {
+  struct video_packet packet;
+  return video_encode(video, image, kind, now, &packet) &&
+         emit(packet.keyframe ? UINT32_C(0x80000000) : 0, timestamp,
+              packet.data, (size_t)packet.bytes);
+}
+
 int main(void) {
   Display *display = XOpenDisplay(NULL);
   if (!display)
@@ -94,26 +112,8 @@ int main(void) {
   }
   int index = 0;
 
-  x264_param_t config;
-  if (x264_param_default_preset(&config, "ultrafast", "zerolatency") < 0)
-    return 1;
-  config.i_width = width;
-  config.i_height = height;
-  config.i_csp = X264_CSP_I420;
-  config.i_fps_num = 60;
-  config.i_fps_den = 1;
-  config.i_threads = 2;
-  config.i_keyint_max = 30;
-  config.b_repeat_headers = 1;
-  config.b_annexb = 1;
-  config.i_log_level = X264_LOG_ERROR;
-  config.rc.i_rc_method = X264_RC_ABR;
-  config.rc.i_bitrate = 4000;
-  if (x264_param_apply_profile(&config, "baseline") < 0)
-    return 1;
-  x264_t *encoder = x264_encoder_open(&config);
-  x264_picture_t input, output;
-  if (!encoder || x264_picture_alloc(&input, X264_CSP_I420, width, height) < 0)
+  struct video_encoder *video = video_create(width, height);
+  if (!video)
     return 1;
 
   uint8_t *patch = malloc(PATCH_LIMIT);
@@ -123,6 +123,10 @@ int main(void) {
   if (!patch || !raster)
     return 1;
   int sent_patch = 0;
+  // Regional viewers keep their H.264 decoder across patches and lossless
+  // recovery images. Video only needs a keyframe if a viewer joined or lagged
+  // since the previous one.
+  bool video_ready = false;
   int damage_event, damage_error;
   if (!XDamageQueryExtension(display, &damage_event, &damage_error))
     return 1;
@@ -133,8 +137,8 @@ int main(void) {
   struct pollfd inputs[] = {{ConnectionNumber(display), POLLIN, 0},
                             {STDIN_FILENO, POLLIN, 0}};
   uint64_t start = monotonic_ns(), last_key = 0, last_capture = 0,
-           last_emit = 0, video_until = 0;
-  const uint64_t interval = UINT64_C(1000000000) / config.i_fps_num;
+           last_emit = 0, video_until = 0, next_probe = 0, last_change = 0;
+  const uint64_t interval = UINT64_C(1000000000) / 60;
   int last_x = -1, last_y = -1;
   for (;;) {
     // Wake on a painted frame; the short timeout also tracks cursor-only
@@ -169,11 +173,29 @@ int main(void) {
     int key_due = requested || !last_key ||
                   (!regional && now - last_key >= UINT64_C(1000000000));
     int heartbeat = now - last_emit >= UINT64_C(5000000000);
-    if (!key_due && !heartbeat && !dirty && x == last_x && y == last_y)
+    int moved = x != last_x || y != last_y;
+    if (dirty || moved)
+      last_change = now;
+    // Motion leaves compression loss behind. Sharpen the last captured picture
+    // once the desktop pauses, as fast as the video budget allows.
+    else if (regional && video_ready && !key_due &&
+             now - last_change >= UINT64_C(150000000) &&
+             video_can_refine(video, now)) {
+      const XImage *shown = buffers[index ^ 1];
+      uint64_t timestamp = htole64((now - start) / 1000);
+      if (!emit_raster_picture(raster, video, shown, timestamp) &&
+          !emit_video(video, shown, VIDEO_REFINE, now, timestamp))
+        return 1;
+      last_emit = now;
+      continue;
+    }
+    if (!key_due && !heartbeat && !dirty && !moved)
       continue;
     // Coalesce very rapid updates without repeatedly encoding a partial
     // repaint.
     uint64_t deadline = last_capture + interval;
+    if (now < video_until && video_overloaded(video, now))
+      deadline += interval;
     if (now < deadline) {
       struct timespec t = {deadline / 1000000000, deadline % 1000000000};
       clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL);
@@ -188,17 +210,26 @@ int main(void) {
       XRectangle *rects =
           XFixesFetchRegionAndBounds(display, parts, &count, &bounds);
       if (rects && count > 0 && bounds.height && bounds.y >= 0 &&
-          bounds.y + bounds.height <= height)
+          bounds.y + bounds.height <= height) {
         include_rows(&changed, bounds.y, bounds.y + bounds.height);
-      else
+        for (int i = 0; i < count; i++)
+          video_damage(video, rects[i].x, rects[i].y, rects[i].width,
+                       rects[i].height);
+      } else {
         include_rows(&changed, 0, height);
+        video_damage(video, 0, 0, width, height);
+      }
       XFree(rects);
+    }
+    if (moved) {
+      // The cursor is painted locally and doesn't generate XDamage.
+      video_damage(video, last_x, last_y, 8, 16);
+      video_damage(video, x, y, 8, 16);
     }
     if (key_due || heartbeat || !pointer || y < 0 || y >= height ||
         last_y < 0 || last_y >= height)
       include_rows(&changed, 0, height);
-    else if (x != last_x || y != last_y) {
-      // The cursor is painted locally and doesn't generate XDamage.
+    else if (moved) {
       include_rows(&changed, last_y, last_y + 16);
       include_rows(&changed, y, y + 16);
       if (changed.bottom > height)
@@ -230,18 +261,24 @@ int main(void) {
       }
     }
     uint64_t timestamp = htole64((monotonic_ns() - start) / 1000);
+    // Searching a video-like change for scrolling costs more than it saves.
+    // Look for the end of it a few times per hold period.
+    bool probe = !regional || last_capture >= video_until ||
+                 last_capture >= next_probe;
     size_t patch_size =
-        !key_due ? zuse_patch((const uint32_t *)image->data,
-                              (const uint32_t *)previous, image->bytes_per_line,
-                              width, height, &last_shift, patch, PATCH_LIMIT,
-                              regional, refresh.top, refresh.bottom)
-                 : 0;
-    // Keep temporal video references warm across mixed scrolling and repaint
-    // bursts. Switching to a patch after every video picture forces the next
-    // video picture to be an IDR, flooding the link during ordinary motion.
+        !key_due && probe
+            ? zuse_patch((const uint32_t *)image->data,
+                         (const uint32_t *)previous, image->bytes_per_line,
+                         width, height, &last_shift, patch, PATCH_LIMIT,
+                         regional, refresh.top, refresh.bottom)
+            : 0;
+    // Stay on video across mixed scrolling and repaint bursts. Each switch to
+    // patches makes viewers read their canvas back from the decoder.
     if (regional && !key_due) {
-      if (!patch_size)
+      if (probe && !patch_size) {
         video_until = last_capture + UINT64_C(500000000);
+        next_probe = last_capture + UINT64_C(100000000);
+      }
       if (last_capture < video_until)
         patch_size = 0;
     }
@@ -256,46 +293,22 @@ int main(void) {
         sent_patch = 1;
       }
     } else {
-      const uint8_t *payload;
-      size_t packed = regional && (key_due || sent_patch) &&
-                              last_capture >= video_until
-                          ? raster_recovery(raster, image, &payload)
-                          : 0;
-      if (packed) {
-        if (!emit(UINT32_C(0xc0000000), timestamp, payload, packed))
-          return 1;
-        last_emit = last_key = last_capture;
+      bool keyframe = key_due || (regional ? !video_ready : sent_patch);
+      if (regional && key_due &&
+          emit_raster_picture(raster, video, image, timestamp)) {
+        video_ready = false;
         sent_patch = 1;
-        index ^= 1;
-        input.i_pts++;
-        continue;
-      }
-      input.i_type = sent_patch || key_due ? X264_TYPE_IDR : X264_TYPE_AUTO;
-      // ABR budgets bytes per encoded picture. With seconds of scroll patches
-      // between pictures it can collapse a recovery image to flat gray.
-      input.i_qpplus1 = input.i_type == X264_TYPE_IDR ? 25 : X264_QP_AUTO;
-      if (key_due || sent_patch)
-        last_key = last_capture;
-      sent_patch = 0;
-      x264_image_t *planes = &input.img;
-      if (ARGBToI420((uint8_t *)image->data, image->bytes_per_line,
-                     planes->plane[0], planes->i_stride[0], planes->plane[1],
-                     planes->i_stride[1], planes->plane[2], planes->i_stride[2],
-                     width, height))
-        return 1;
-      x264_nal_t *nals;
-      int count;
-      int size = x264_encoder_encode(encoder, &nals, &count, &input, &output);
-      if (size < 0)
-        return 1;
-      if (size > 0) {
-        last_emit = last_capture;
-        if (!emit(output.b_keyframe ? UINT32_C(0x80000000) : 0, timestamp,
-                  nals[0].p_payload, (size_t)size))
+      } else {
+        if (!emit_video(video, image, keyframe ? VIDEO_KEYFRAME : VIDEO_MOTION,
+                        last_capture, timestamp))
           return 1;
+        video_ready = true;
+        sent_patch = 0;
       }
+      last_emit = last_capture;
+      if (keyframe)
+        last_key = last_capture;
     }
     index ^= 1;
-    input.i_pts++;
   }
 }
