@@ -646,7 +646,7 @@ impl Onboarding {
                 if self.folder.is_some() {
                     ("Continue".into(), true, None)
                 } else {
-                    ("Add a folder to continue".into(), false, None)
+                    ("Add a project to continue".into(), false, None)
                 }
             }
             Step::Repositories => {
@@ -1059,22 +1059,6 @@ impl Onboarding {
                 }
             }
         }
-        if let Some(threads) = &self.t3_threads {
-            body = body.child(look::card(vec![
-                look::list_row(
-                    true,
-                    None,
-                    "Import from T3 Code",
-                    threads.clone(),
-                    Some(
-                        look::small_button("onboarding-import-t3", "Import")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ImportT3)))
-                            .into_any_element(),
-                    ),
-                )
-                .into_any_element(),
-            ]));
-        }
         body
     }
 
@@ -1095,6 +1079,23 @@ impl Onboarding {
         .into_any_element()
     }
 
+    /// Offered only where T3 Code has something to bring over.
+    fn t3_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let threads = self.t3_threads.clone()?;
+        let button = row_button("onboarding-import-t3", "Import")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ImportT3)));
+        Some(
+            look::list_row(
+                false,
+                Some(look::glyph_tile("chat-round-line").into_any_element()),
+                "Projects from T3 Code",
+                threads,
+                Some(button.into_any_element()),
+            )
+            .into_any_element(),
+        )
+    }
+
     fn repositories_body(&self, cx: &mut Context<Self>) -> Div {
         let mut body = column().w_full().gap(px(12.));
         if self.flow.path() != Path::Local
@@ -1103,7 +1104,9 @@ impl Onboarding {
             body = body.child(panel.clone());
         }
         if self.desktop && !self.github_card_leads(cx) {
-            body = body.child(look::card(vec![self.folder_row(true, cx)]));
+            let mut rows = vec![self.folder_row(true, cx)];
+            rows.extend(self.t3_row(cx));
+            body = body.child(look::card(rows));
         }
         body
     }
@@ -1724,7 +1727,11 @@ impl Onboarding {
             ),
             Step::Repositories if self.flow.path() == Path::Local => (
                 "Add a project".into(),
-                "Pick a folder on this computer for agents to work in.",
+                if self.t3_threads.is_some() {
+                    "Pick a folder on this computer, or bring your projects over."
+                } else {
+                    "Pick a folder on this computer for agents to work in."
+                },
             ),
             Step::Repositories if github != GithubStep::Connected => (
                 "Connect GitHub".into(),
