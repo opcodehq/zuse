@@ -23,7 +23,10 @@ impl FilesSurface {
         // An editor opened by absolute path beyond the workspace has nothing
         // the workspace watcher can report; outside files never register one.
         let outside_editor = self.presentation.is_editor()
-            && self.editor_path.as_deref().is_some_and(super::path_is_outside);
+            && self
+                .editor_path
+                .as_deref()
+                .is_some_and(super::path_is_outside);
         !outside_editor && (!projectless_explorer || self.tree_has_content())
     }
 
