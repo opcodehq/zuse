@@ -182,7 +182,13 @@ fn each_message_transition_has_exactly_one_writer() {
         (
             "queue",
             "deleted",
-            &["carried_away_tx", "deleted_tx", "remove_tx", "tombstone_tx"],
+            &[
+                "carried_away_tx",
+                "deleted_tx",
+                "remove_tx",
+                "tombstone_tx",
+                "withdraw_tx",
+            ],
         ),
         ("execution", "queued", &["attempt_tx"]),
         (
@@ -248,11 +254,13 @@ fn the_check_sees_writes_and_ignores_reads() {
 
 /// Whoever ends an attempt also says what comes of it: the message runs again
 /// or its Intern hears of it (`retry.rs`, `ended_tx`), or, where nothing can
-/// run again, only the second (`queue_intern_reports_tx`). One that does not
-/// leaves an Intern waiting for good for a thread that is over.
+/// run again, only the second (`queue_intern_reports_tx`). Whoever ends a
+/// message that waits says that (`never_begun_tx`). One that does not leaves
+/// an Intern waiting for good for a thread that is over.
 #[test]
 fn whoever_ends_an_attempt_tells_its_intern() {
-    const ENDS: [&str; 8] = [
+    const ENDS: [&str; 9] = [
+        "remove_tx(",
         "dropped_tx(",
         "stopped_unsent_tx(",
         "lost_tx(",
@@ -262,7 +270,11 @@ fn whoever_ends_an_attempt_tells_its_intern() {
         "delivered_tx(",
         "report_tx(",
     ];
-    const TELLS: [&str; 2] = [".ended_tx(", ".queue_intern_reports_tx("];
+    const TELLS: [&str; 3] = [
+        ".ended_tx(",
+        ".queue_intern_reports_tx(",
+        "::never_begun_tx(",
+    ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut paths = Vec::new();
     sources(&root, &mut paths);

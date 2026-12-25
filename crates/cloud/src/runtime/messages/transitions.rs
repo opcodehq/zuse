@@ -274,6 +274,25 @@ pub(in crate::runtime) async fn remove_tx(
     Ok(removed.rows_affected() == 1)
 }
 
+/// What a thread's Intern sent there and the thread has not begun ends, in
+/// `session` or in all: the Intern stopped the thread, or the thread is
+/// archived, and the thread's next message would run it after all. What anyone
+/// else sent goes on waiting. Returns the rows' queue ids.
+pub(in crate::runtime) async fn withdraw_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: Option<&str>,
+    now: i64,
+) -> Result<Vec<String>, ApiError> {
+    let withdrawn: Vec<(String, String)> = sqlx::query_as("UPDATE zuse_rust_task_command_queue SET state='deleted',cancelled_at=$4,held_reason=NULL,revision=revision+1,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=$4 WHERE workspace_id=$1 AND ($2::text IS NULL OR session_id=$2) AND origin=$3 AND state='queued' RETURNING session_id,queue_id")
+        .bind(workspace).bind(session).bind(super::Origin::OwnThread.as_str()).bind(now).fetch_all(&mut *conn).await?;
+    for (session, queue) in &withdrawn {
+        let of = trace::Of::Queued { session, queue };
+        trace::note_tx(conn, workspace, of, Event::Cancelled, None, now).await;
+    }
+    Ok(withdrawn.into_iter().map(|(_, queue)| queue).collect())
+}
+
 /// A cancel for an id this conversation has never seen: the id is remembered
 /// as cancelled, so the message can never run when it arrives after all. It
 /// says nothing (an empty sealed input) and no read shows it unless asked for
@@ -547,16 +566,17 @@ pub(in crate::runtime) async fn lost_tx(
 }
 
 /// Why the messages of a deleted computer ended.
-const DELETED: &str = "computer-deleted";
+pub(in crate::runtime) const DELETED: &str = "computer-deleted";
 /// The computer is being deleted with its conversations: every message that
 /// is not over ends with it, waiting or running. The rows go when the deletion
 /// is done; each message's timeline stays, and this is its end. One moving to
-/// another computer goes on there.
+/// another computer goes on there. Returns the commands of those that were
+/// sent, and the queue ids of those that waited.
 pub(in crate::runtime) async fn deleted_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
     now: i64,
-) -> Result<Vec<String>, ApiError> {
+) -> Result<(Vec<String>, Vec<String>), ApiError> {
     let commands: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET state='cancelled',error_code=$3,finished_at=$2,updated_at=$2 WHERE workspace_id=$1 AND state IN {OPEN} RETURNING command_id"))
         .bind(workspace).bind(now).bind(DELETED).fetch_all(&mut *conn).await?;
     let waiting: Vec<(String, String)> = sqlx::query_as("UPDATE zuse_rust_task_command_queue SET state='deleted',cancelled_at=$2,held_reason=NULL,revision=revision+1,updated_at=$2 WHERE workspace_id=$1 AND state='queued' RETURNING session_id,queue_id")
@@ -570,7 +590,8 @@ pub(in crate::runtime) async fn deleted_tx(
     for of in ended {
         trace::note_tx(conn, workspace, of, Event::Cancelled, Some(DELETED), now).await;
     }
-    Ok(commands)
+    let waiting = waiting.into_iter().map(|(_, queue)| queue).collect();
+    Ok((commands, waiting))
 }
 
 /// A Stop ends the attempt `command`, which no computer ever had: it never

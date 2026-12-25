@@ -21,13 +21,27 @@ use zuse_protocol::presentation::intern_message::{InternSender, from_sender};
 const THREADS_SCHEMA: &str = "SELECT to_regclass('zuse_rust_zapper_thread_reports') IS NOT NULL";
 /// Retries of a report that could not be posted yet, before it is dropped.
 const MAX_ATTEMPTS: i32 = 20;
-/// Whether execution row `e` ran a turn of its own. Only commands on the
-/// conversation's execution lane do (a run, a queued message once sent, the
-/// launch prompt). Answers to a question, steers and stops ride the control
-/// lane: they complete when delivered while the turn goes on, so they never
-/// report a finished turn. A message that was stopped while it waited has no
-/// command (`$4`), and its turn is over like any other's.
-const TURN_COMMAND: &str = "(e.fingerprint=$4 OR EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.lane='task-execution:'||e.session_id))";
+/// Execution row `e` is a message its thread's Intern sent and a person sent
+/// on into the running turn. It ends with that turn.
+const JOINED: &str = "(e.message_id IS NOT NULL AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q JOIN zuse_rust_mailbox_commands c ON c.workspace_id=q.workspace_id AND c.command_id=q.claimed_command_id WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND q.claimed_command_id=e.command_id AND q.origin='own-thread' AND c.lane='task-control:'||e.session_id))";
+/// Whether the Intern hears of execution row `e`. Of each that ran a turn of
+/// its own: those are on the conversation's execution lane (a run, a queued
+/// message once sent, the launch prompt). A message that was stopped while it
+/// waited has no command (`$4`), and its turn is over like any other's.
+/// Answers to a question, steers and stops ride the control lane: they
+/// complete when delivered while the turn goes on, so they never report a
+/// finished turn. The Intern's own message is the exception once it is over
+/// ([`JOINED`]): the Intern counts on hearing of each it sent.
+static TURN_COMMAND: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "(e.fingerprint=$4 OR EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.lane='task-execution:'||e.session_id) OR (e.state<>'waiting-input' AND {JOINED}))"
+    )
+});
+/// Why a message of an Intern ended that its thread never began: a person
+/// removed it, or the thread was archived. (Or its computer was deleted,
+/// `transitions::DELETED`.)
+pub(in crate::runtime) const REMOVED: &str = "removed-before-sent";
+const ARCHIVED: &str = "archived-before-sent";
 
 /// A report that waits for another message's turn is looked at when that turn
 /// ends or waits for a person (`queue_intern_reports_tx`), which may be weeks
@@ -45,7 +59,7 @@ struct Turn {
 /// Whether the turn of execution row `e` started, or may have: of one that
 /// its computer took and lost or went silent on, a runtime up to 0.29.4 can't
 /// say that it did not (`acted` NULL).
-const BEGAN: &str = "(e.started_at IS NOT NULL OR (e.acted IS NULL AND e.runtime_generation IS NOT NULL AND (e.state='outcome-unknown' OR e.error_code='stalled')))";
+const BEGAN: &str = "(e.started_at IS NOT NULL OR (e.acted IS NULL AND e.runtime_generation IS NOT NULL AND (e.state='outcome-unknown' OR e.error_code IS NOT DISTINCT FROM 'stalled')))";
 
 /// Queues the report of each of thread `$1`'s attempts `$3` (NULL: of all)
 /// whose turn is over or waits for input, as the attempt reads now. One that
@@ -54,8 +68,58 @@ const BEGAN: &str = "(e.started_at IS NOT NULL OR (e.acted IS NULL AND e.runtime
 /// (`transitions::retry_tx`) and reports nothing: its next one does.
 fn queue_reports() -> String {
     format!(
-        "INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT e.workspace_id,e.command_id||':'||e.state,e.state,e.error_code,e.updated_at,$2 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND ($3::text[] IS NULL OR e.command_id=ANY($3)) AND EXISTS(SELECT 1 FROM zuse_rust_zapper_threads WHERE child_workspace=$1) AND e.state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') AND (e.message_id IS NOT NULL OR e.state NOT IN ('failed','outcome-unknown')) AND {TURN_COMMAND} ON CONFLICT DO NOTHING"
+        "INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT e.workspace_id,e.command_id||':'||e.state,e.state,e.error_code,e.updated_at,$2 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND ($3::text[] IS NULL OR e.command_id=ANY($3)) AND EXISTS(SELECT 1 FROM zuse_rust_zapper_threads WHERE child_workspace=$1) AND e.state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') AND (e.message_id IS NOT NULL OR e.state NOT IN ('failed','outcome-unknown')) AND {} ON CONFLICT DO NOTHING",
+        *TURN_COMMAND
     )
+}
+
+/// These messages of thread `child` (by queue id) ended while they waited:
+/// queues the report of each that its Intern sent. They have no attempt, so
+/// nothing else tells of them, and the Intern would count on them for good.
+/// Runs in the transaction that ended them.
+pub(in crate::runtime) async fn never_begun_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    child: &str,
+    queued: &[String],
+    code: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    if queued.is_empty() || !crate::db::schema::present_in(&mut **tx, THREADS_SCHEMA).await? {
+        return Ok(());
+    }
+    sqlx::query("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT DISTINCT q.workspace_id,q.queue_id||':cancelled','cancelled',$3,$4::bigint,$4::bigint FROM zuse_rust_task_command_queue q JOIN zuse_rust_zapper_threads t ON t.child_workspace=q.workspace_id WHERE q.workspace_id=$1 AND q.queue_id=ANY($2) AND q.state='deleted' AND q.origin=$5 ON CONFLICT DO NOTHING")
+        .bind(child)
+        .bind(queued)
+        .bind(code)
+        .bind(now)
+        .bind(super::messages::Origin::OwnThread.as_str())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// The computer `child` is archived. When it runs an Intern's thread, what the
+/// Intern sent and the thread has not begun ends here: the Intern hears that
+/// it was not done, and may give the work to another thread.
+pub(in crate::runtime) async fn archived_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    child: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    if !crate::db::schema::present_in(&mut **tx, THREADS_SCHEMA).await? {
+        return Ok(());
+    }
+    let thread: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM zuse_rust_zapper_threads WHERE child_workspace=$1)",
+    )
+    .bind(child)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !thread {
+        return Ok(());
+    }
+    let waited = super::messages::transitions::withdraw_tx(&mut **tx, child, None, now).await?;
+    never_begun_tx(tx, child, &waited, ARCHIVED, now).await
 }
 
 /// An Intern's worker thread: its own computer (`child`) and the coordinator
@@ -81,6 +145,12 @@ fn what_happened(state: &str, error: Option<&str>, began: bool, archived: bool) 
         "completed" => "The thread finished a turn on its own computer.",
         "cancelled" if error == Some("computer-deleted") => {
             "The thread was deleted with its computer. There is no result."
+        }
+        "cancelled" if error == Some(REMOVED) => {
+            "A person removed this message before the thread began it, so nothing was done with it."
+        }
+        "cancelled" if error == Some(ARCHIVED) => {
+            "The thread was archived before it began this message, so nothing was done with it."
         }
         "cancelled" if error != Some("command-expired") => {
             "The thread's turn was stopped. It does not go on by itself."
@@ -402,12 +472,17 @@ impl RuntimeControl {
         let turn = turn.as_str();
         // The execution turn id is the assistant message id, not the command
         // id. Keep it in the report so delayed delivery cannot read a later turn.
-        let ran: Option<(Option<String>, String, Option<String>, bool, bool)> = sqlx::query_as(&format!("SELECT e.turn_id,e.session_id,e.storage_incarnation_id,{BEGAN},w.desired_state='archived' FROM zuse_rust_task_command_execution e JOIN api_cloud_workspaces w USING(workspace_id) WHERE e.workspace_id=$1 AND e.command_id=$2"))
+        // A message the agent took just as the turn ended names no reply: its
+        // is that turn's.
+        let ran: Option<(Option<String>, String, Option<String>, bool, bool)> = sqlx::query_as(&format!("SELECT COALESCE(e.turn_id,CASE WHEN {JOINED} THEN (SELECT o.turn_id FROM zuse_rust_task_command_execution o WHERE o.workspace_id=e.workspace_id AND o.session_id=e.session_id AND o.turn_id IS NOT NULL AND o.started_at<=e.finished_at ORDER BY o.started_at DESC LIMIT 1) END),e.session_id,e.storage_incarnation_id,{BEGAN},w.desired_state='archived' FROM zuse_rust_task_command_execution e JOIN api_cloud_workspaces w USING(workspace_id) WHERE e.workspace_id=$1 AND e.command_id=$2"))
             .bind(&child).bind(turn).fetch_optional(&self.pool).await?;
         let (began, archived) = ran
             .as_ref()
             .map_or((true, false), |(.., began, archived)| (*began, *archived));
-        let reply = ran.and_then(|(reply, session, disk, ..)| Some((reply?, session, disk)));
+        // A deleted computer's conversation can't be read.
+        let reply = ran
+            .filter(|_| error.as_deref() != Some(super::messages::transitions::DELETED))
+            .and_then(|(reply, session, disk, ..)| Some((reply?, session, disk)));
         // The worker says that its turn ended before it stores what the turn
         // wrote. Posted in between, the report starts a coordinator turn that
         // finds no reply. So it waits, however slow the worker is, until the
@@ -457,7 +532,7 @@ impl RuntimeControl {
             state
         };
         let reply = reply.map(|(reply, ..)| reply);
-        let delivery: Option<String> = sqlx::query_scalar("SELECT a.command_id FROM zuse_rust_task_command_actions a JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=a.acceptance->>'id' WHERE q.workspace_id=$1 AND q.claimed_command_id=$2 ORDER BY a.created_at LIMIT 1")
+        let delivery: Option<String> = sqlx::query_scalar("SELECT a.command_id FROM zuse_rust_task_command_actions a JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=a.acceptance->>'id' WHERE q.workspace_id=$1 AND (q.claimed_command_id=$2 OR q.queue_id=$2 AND q.state='deleted') ORDER BY a.created_at LIMIT 1")
             .bind(&child).bind(sent).fetch_optional(&self.pool).await?;
         let delivery = delivery
             .as_deref()

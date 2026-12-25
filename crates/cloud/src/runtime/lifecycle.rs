@@ -556,6 +556,9 @@ impl RuntimeControl {
         if action == Action::Resume {
             require_resume_capacity(self.staging_candidate.as_deref(), &mut tx, &row, now).await?;
         }
+        if action == Action::Archive {
+            super::intern_threads::archived_tx(&mut tx, id, now).await?;
+        }
         if action == Action::Archive && row["state"] == "setup" {
             let ended = settle_setup_for_archive(&mut tx, &row, now).await?;
             self.queue_intern_reports_tx(&mut tx, id, &ended, now)
