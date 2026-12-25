@@ -6242,9 +6242,9 @@ async fn drive_run(
     // stream (its token was cancelled); past it, a terminal Done is synthesized.
     let mut interrupt_deadline: Option<tokio::time::Instant> = None;
     let mut interrupted = false;
-    // What the agent's stream said before this loop heard of the Stop that
-    // came first (see where it is read).
-    let mut early = None;
+    // What was read from the agent's stream and waits: for the Stop that came
+    // first, or for the card that comes before the end (see where it is read).
+    let mut early = std::collections::VecDeque::new();
     // A question card that waits for what the agent said before it asked.
     let mut card = None;
     let mut saw_session_started = false;
@@ -6594,7 +6594,7 @@ async fn drive_run(
                     event
                 }
                 next = async {
-                    if let Some(next) = early.take() {
+                    if let Some(next) = early.pop_front() {
                         return next;
                     }
                     if card.is_none() {
@@ -6603,13 +6603,23 @@ async fn drive_run(
                     // Unconstrained: "nothing there" must not mean that this
                     // task has had its share.
                     let there = tokio::task::unconstrained(stream.next()).now_or_never();
-                    there.unwrap_or_else(|| card.take().map(Ok))
+                    match there {
+                        Some(Some(Ok(event))) if !matches!(event, AgentEvent::Done { .. }) => {
+                            Some(Ok(event))
+                        }
+                        // Nothing more, or the end: a card after the end of
+                        // its turn would be dropped.
+                        end => {
+                            early.extend(end);
+                            card.take().map(Ok)
+                        }
+                    }
                 } => match next {
                     // The Stop came after this pass looked for one, and the
                     // agent answered at once. That is no crash, which would
                     // run the message again: hear of the Stop first.
                     next if !interrupted && *cancel_rx.borrow() => {
-                        early = Some(next);
+                        early.push_front(next);
                         continue;
                     }
                     Some(Ok(event)) => {
