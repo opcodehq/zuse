@@ -2,18 +2,29 @@
 
 ## Unreleased
 
+## 0.30.0 - 2026-12-25
+
 ### Added
 
+- Pick the model when you create an Intern.
 - Zuse for Windows can run in WSL. Turn it on in Settings → Remote access, and agents, terminals and git for your WSL projects run inside Linux. If you only work there, turn on WSL only and nothing but the window runs on Windows.
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
 
 ### Changed
 
+- A message sent while an Intern is working reaches it at once instead of waiting for the end.
+- The New Intern dialog is wider: who it is on the left, where and how it runs on the right.
+- An Intern picks the model of each thread it starts, and exactly that model runs.
 - The model picker lists the current Claude and GPT models. Older ones are off, and you can turn them on in Settings → Providers → Models. Chats already on one keep working.
 - OpenCode hides Claude, GPT and other paid models unless you have an OpenCode subscription. You can turn them on in the same place.
 
 ### Fixed
 
+- A message that wakes a sleeping Intern stays on screen the whole time.
+- Work you stopped stays stopped, and a stopped message stays in the chat with Retry.
+- An Intern keeps its working line and Stop while its computer reconnects.
+- The first New thread after a start in a cloud chat opens empty.
+- Questions and cards stay in the order the agent wrote them.
 - Pull requests in a GitHub stack can be merged from Zuse. If others below it are still open, Zuse names them instead of merging them too.
 
 ## 0.29.4 - 2026-12-23
