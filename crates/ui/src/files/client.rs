@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+#[cfg(test)]
 use tokio::sync::mpsc;
 use zuse_protocol::{
     ListWorkspaceDirectoryRequest, ReadWorkspaceFileRequest, SearchWorkspaceContentRequest,
@@ -102,6 +103,22 @@ pub struct WorkspaceFilesClient {
     turn: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
 }
 
+pub enum WorkspaceWatchStream {
+    Rpc(zuse_rpc::RpcSubscription),
+    #[cfg(test)]
+    Channel(mpsc::Receiver<Value>),
+}
+
+impl WorkspaceWatchStream {
+    pub async fn recv(&mut self) -> Option<Value> {
+        match self {
+            Self::Rpc(subscription) => subscription.recv().await,
+            #[cfg(test)]
+            Self::Channel(receiver) => receiver.recv().await,
+        }
+    }
+}
+
 #[async_trait]
 pub(super) trait WorkspaceFilesTransport: Send + Sync {
     async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError>;
@@ -109,7 +126,7 @@ pub(super) trait WorkspaceFilesTransport: Send + Sync {
         &self,
         method: &str,
         params: Value,
-    ) -> Result<mpsc::Receiver<Value>, RpcError>;
+    ) -> Result<WorkspaceWatchStream, RpcError>;
 }
 
 struct EngineFilesTransport(EngineHandle, Option<String>);
@@ -127,11 +144,15 @@ impl WorkspaceFilesTransport for EngineFilesTransport {
         &self,
         method: &str,
         params: Value,
-    ) -> Result<mpsc::Receiver<Value>, RpcError> {
+    ) -> Result<WorkspaceWatchStream, RpcError> {
         if self.0.profile_id() != self.1.as_deref() {
             return Err(RpcError::Closed);
         }
-        self.0.client().subscribe(method, params).await
+        self.0
+            .client()
+            .subscribe_checked(method, params)
+            .await
+            .map(WorkspaceWatchStream::Rpc)
     }
 }
 
@@ -625,7 +646,7 @@ impl WorkspaceFilesClient {
         self.call(methods::DELETE_WORKSPACE_ENTRY, &request).await
     }
 
-    pub async fn watch(&self) -> Result<mpsc::Receiver<serde_json::Value>, FilesClientError> {
+    pub async fn watch(&self) -> Result<WorkspaceWatchStream, FilesClientError> {
         let request = WatchWorkspaceFilesRequest {
             target: self.context.target.clone(),
         };
@@ -716,13 +737,13 @@ mod tests {
             &self,
             method: &str,
             params: Value,
-        ) -> Result<mpsc::Receiver<Value>, RpcError> {
+        ) -> Result<WorkspaceWatchStream, RpcError> {
             self.calls.lock().unwrap().push((method.into(), params));
             let (sender, receiver) = mpsc::channel(self.watch_values.len().max(1));
             for value in &self.watch_values {
                 sender.try_send(value.clone()).unwrap();
             }
-            Ok(receiver)
+            Ok(WorkspaceWatchStream::Channel(receiver))
         }
     }
 
@@ -961,7 +982,7 @@ mod tests {
                 .pop_front()
                 .expect("unexpected extra request")
         }
-        async fn subscribe(&self, _: &str, _: Value) -> Result<mpsc::Receiver<Value>, RpcError> {
+        async fn subscribe(&self, _: &str, _: Value) -> Result<WorkspaceWatchStream, RpcError> {
             unreachable!()
         }
     }

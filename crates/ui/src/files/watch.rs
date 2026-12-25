@@ -3,22 +3,85 @@ use std::{collections::HashSet, time::Duration};
 use gpui::Context;
 use zuse_protocol::{WorkspaceFileChangeKind, WorkspaceFileChanges};
 
-use super::{FilesEvent, FilesSurface, client::WorkspaceFilesClient, model::parent_path};
+use super::{
+    FilesEvent, FilesSurface,
+    client::{FilesClientError, WorkspaceFilesClient},
+    model::parent_path,
+};
 
 impl FilesSurface {
+    pub(super) fn should_watch(&self, cx: &gpui::App) -> bool {
+        // A projectless explorer may not have a resolvable home on its host.
+        // Start its watcher only after the root listing succeeds.
+        let projectless_explorer = !self.presentation.is_editor()
+            && self
+                .state
+                .read(cx)
+                .chats
+                .iter()
+                .any(|chat| chat.id == self.chat_id && chat.space_id.is_none());
+        // An editor opened by absolute path beyond the workspace has nothing
+        // the workspace watcher can report; outside files never register one.
+        let outside_editor = self.presentation.is_editor()
+            && self.editor_path.as_deref().is_some_and(super::path_is_outside);
+        !outside_editor && (!projectless_explorer || self.tree_has_content())
+    }
+
+    pub(super) fn watch_connection_changed(&self, cx: &gpui::App) -> bool {
+        let current = self.state.read(cx).engine();
+        match (&self.watch_engine, current) {
+            (Some(previous), Some(current)) => !previous.same_connection(current),
+            (None, Some(_)) => self.request_context.is_some() && self.should_watch(cx),
+            (Some(_), None) => true,
+            (None, None) => false,
+        }
+    }
+
+    pub(super) fn stop_watch(&mut self) {
+        self.watch_task = None;
+        self.watch_engine = None;
+        self.watch_sequence = None;
+    }
+
+    pub(super) fn restart_watch(&mut self, cx: &mut Context<Self>) {
+        self.stop_watch();
+        self.ensure_watch(cx);
+    }
+
     pub(super) fn ensure_watch(&mut self, cx: &mut Context<Self>) {
-        if !self.active || self.watch_task.is_some() {
+        if !self.active || !self.should_watch(cx) {
             return;
         }
-        let Some(context) = self.request_context.clone() else {
+        if self.request_context.is_none() {
             return;
-        };
+        }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
+            self.stop_watch();
             return;
         };
-        let client = WorkspaceFilesClient::new(engine, context);
+        if self.watch_task.is_some()
+            && self
+                .watch_engine
+                .as_ref()
+                .is_some_and(|current| current.same_connection(&engine))
+        {
+            return;
+        }
+        self.watch_sequence = None;
+        self.watch_engine = Some(engine);
         self.watch_task = Some(cx.spawn(async move |this, cx| {
             loop {
+                let client = this
+                    .read_with(cx, |surface, cx| {
+                        let context = surface.request_context.clone()?;
+                        let engine = surface.state.read(cx).engine().cloned()?;
+                        Some(WorkspaceFilesClient::new(engine, context))
+                    })
+                    .ok()
+                    .flatten();
+                let Some(client) = client else {
+                    return;
+                };
                 match client.watch().await {
                     Ok(mut receiver) => {
                         let _ = this.update(cx, |surface, cx| {
@@ -56,6 +119,7 @@ impl FilesSurface {
                         }
                     }
                     Err(error) => {
+                        let unsupported = matches!(error, FilesClientError::Unsupported(_));
                         if this
                             .update(cx, |surface, cx| {
                                 surface.watch_error = Some(error.to_string().into());
@@ -63,6 +127,9 @@ impl FilesSurface {
                             })
                             .is_err()
                         {
+                            return;
+                        }
+                        if unsupported {
                             return;
                         }
                     }

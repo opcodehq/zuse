@@ -343,6 +343,7 @@ pub struct FilesSurface {
     git_status: Option<Entity<git_status::GitStatusSource>>,
     git_status_subscription: Option<Subscription>,
     watch_task: Option<Task<()>>,
+    watch_engine: Option<crate::state::EngineHandle>,
     /// Shell-driven visibility gate: detaches workspace file & git status
     /// watches while hidden, keeping the loaded tree and open editors intact.
     active: bool,
@@ -557,6 +558,7 @@ impl FilesSurface {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.refresh(cx);
                                     this.reconcile_open_documents(cx);
+                                    this.restart_watch(cx);
                                 })),
                         ),
                 )
@@ -738,6 +740,7 @@ impl FilesSurface {
             git_status: None,
             git_status_subscription: None,
             watch_task: None,
+            watch_engine: None,
             active: true,
             needs_refresh_on_show: false,
             watch_sequence: None,
@@ -919,6 +922,7 @@ impl FilesSurface {
     pub(crate) fn suspend_foreign_profile(&mut self, cx: &mut Context<Self>) {
         if !self.profile_matches(cx) {
             self.preview.cancel_autosaves();
+            self.stop_watch();
             self.release_git_status();
             self.suspend_images(cx);
         }
@@ -938,22 +942,7 @@ impl FilesSurface {
         if self.request_context.is_none() {
             return;
         }
-        // A projectless explorer may not have a resolvable home on its host.
-        // Start its watcher only after the root listing succeeds.
-        let projectless_explorer = !self.presentation.is_editor()
-            && self
-                .state
-                .read(cx)
-                .chats
-                .iter()
-                .any(|chat| chat.id == self.chat_id && chat.space_id.is_none());
-        // An editor opened by absolute path beyond the workspace has nothing
-        // the workspace watcher can report; outside files never register one.
-        let outside_editor = self.presentation.is_editor()
-            && self.editor_path.as_deref().is_some_and(path_is_outside);
-        if !projectless_explorer && !outside_editor {
-            self.ensure_watch(cx);
-        }
+        self.ensure_watch(cx);
         if self.presentation.is_editor()
             && !self.preview.has_active()
             && let Some(path) = self.editor_path.clone()
@@ -1253,7 +1242,7 @@ impl FilesSurface {
         }
         self.active = active;
         if !active {
-            self.watch_task = None;
+            self.stop_watch();
             self.release_git_status();
             self.needs_refresh_on_show = true;
             return;
@@ -1277,6 +1266,7 @@ impl FilesSurface {
         // A workspace switch retires this surface's files and git watches.
         if !self.profile_matches(cx) {
             self.preview.cancel_autosaves();
+            self.stop_watch();
             self.release_git_status();
             return;
         }
@@ -1286,6 +1276,19 @@ impl FilesSurface {
         }
         if self.sync_target(cx) {
             self.ensure_loaded(cx);
+        } else if self.watch_connection_changed(cx) {
+            self.ensure_watch(cx);
+            self.ensure_git_status(cx);
+            if self.state.read(cx).engine().is_some()
+                && !self.presentation.is_editor()
+                && self.request_context.is_some()
+            {
+                if self.started {
+                    self.refresh(cx);
+                } else {
+                    self.ensure_tree_loaded(cx);
+                }
+            }
         }
         self.observe_computer_wake(cx);
         self.sync_active_markdown_comments(cx);
@@ -1301,8 +1304,18 @@ impl FilesSurface {
         self.state = state.clone();
         self._observe = cx.observe(&state, |this: &mut Self, _, cx| this.state_changed(cx));
         self.computer_wake = Default::default();
+        self.stop_watch();
+        self.watch_error = None;
+        self.release_git_status();
         if self.active {
             self.ensure_loaded(cx);
+            if self.started
+                && !self.presentation.is_editor()
+                && self.request_context.is_some()
+                && self.state.read(cx).engine().is_some()
+            {
+                self.refresh(cx);
+            }
         } else {
             self.needs_refresh_on_show = true;
         }
@@ -1373,8 +1386,7 @@ impl FilesSurface {
         self.cancel_review_comment_flush(cx);
         self.loads.clear();
         self.superseded_loads.clear();
-        self.watch_task = None;
-        self.watch_sequence = None;
+        self.stop_watch();
         self.watch_error = None;
         self.tree_context_menu = crate::popover::Popup::default();
         self.editor_context_menu = crate::popover::Popup::default();
