@@ -30,12 +30,14 @@ Credit models have no automatic default and require no vendor connection.
 
 The sealed workload grant endpoint issues a five-minute inference credential
 to the enrolled runtime's recipient key. The grant is scoped to the computer,
-billing owner, runtime generation, gateway epoch, and lifecycle operation. It
-is kept in the runtime broker's memory and refreshed on demand before expiry.
-The guest clears its cached grant when leaving the active cycle, including
-memory sleep. The API checks the current computer and subscription before
-issuing a grant and before admitting or dispatching inference. A stopped,
-sleeping, deleted, re-enrolled, or transferred computer cannot use its prior
+billing owner, creator, runtime generation, gateway epoch, and recipient key.
+It is kept in the runtime broker's memory and refreshed on demand before
+expiry. A computer's memory survives a sleep, so the grant can too: the same
+computer goes on using it after a wake until it expires (INF-16 in
+`reliability/inference-relay.md`). The API checks the current computer and
+subscription before issuing a grant and before admitting or dispatching
+inference. A stopped, sleeping, archived, deleted, re-enrolled, replaced, or
+transferred computer cannot use its prior
 grant. A grant has a dedicated signature audience and is accepted only by the
 inference API.
 
