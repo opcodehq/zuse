@@ -66,6 +66,7 @@ Didn't work, or not proven:
 | START-8 | The setup checklist keeps its drawn tasks while signals reload after launch. | `crates/ui/src/shell/setup_checklist.rs`, `a_refresh_keeps_drawn_tasks_while_their_signals_reload` | TESTED |
 | START-9 | Cloud Send to agent accepting its first prompt has p95 under 5 s (fresh) and under 2 s (resume). | Missing. Last measured as failing (`cloud-prepared-startup-verification.md`, 2026-11-02). Spec: a staging job that sends 10 fresh and 10 resume messages through the real desktop (desktop release gate, flow 2) and records Send to first token. Fail on p95 over budget. Needs the ongoing investigation to set current numbers first. | MISSING |
 | START-10 | The hosted web app draws its chat list and the open chat from what it already has: a reload does not wait for the cloud, a sleeping computer's chat shows its messages and takes one, and a recent chat returns at once. Signing out leaves none of it in the browser. | `apps/web-solid/e2e/hosted-chats.mjs` (web workflow), `apps/web-solid/src/core/saved-start.test.ts` | ADDED |
+| START-11 | On the web, an open cloud chat lists its models from the server, never from its computer: they are there while it sleeps, a pick goes with the next message, and a list that did not come says so with Retry. | `apps/web-solid/e2e/hosted-chats.mjs` step "a sleeping computer's chat lists its models, and the next message runs with the one picked" (web workflow). |
 
 ## Before you touch startup, engine assembly, or the cloud send path, read this
 

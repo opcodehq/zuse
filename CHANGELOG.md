@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- On the web, a cloud chat's model list no longer waits for its computer, and says so with Retry if it can't load.
 - On the web, a chat no longer stays stuck when the connection drops while its computer wakes, and a reload no longer sends a finished account back to Connect GitHub.
 - On the web, a cloud chat no longer shows a second, empty tab with the same name.
 - Undo on an archived thread restores it even if a build tool writes to its worktree meanwhile, and a message sent before it is back waits instead of failing.

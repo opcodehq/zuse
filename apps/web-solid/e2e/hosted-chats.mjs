@@ -60,6 +60,28 @@ try {
     await quiet();
     await shot("01-asleep");
   });
+  await step("a sleeping computer's chat lists its models, and the next message runs with the one picked", async () => {
+    const click = selector => page.eval(`${frame}.contentDocument.querySelector(${JSON.stringify(selector)}).click()`);
+    hosted.world.offers = { offers: [] };
+    await open(3);
+    await within(2000, reads("Reply 11 of chat 3"), "the chat");
+    await click(".cmp-model");
+    await within(1500, reads("Couldn't load models."), "a list that did not come");
+    const offers = [["gpt-5.5", "GPT-5.5"], ["gpt-6.1-sol", "GPT-6.1 Sol"]].map(([id, label]) => ({ id, label, reasoningLevels: ["low", "medium", "high"] }));
+    hosted.world.offers = { offers: [{ id: "codex:c1", agent: "codex", name: "Codex", payer: { kind: "connection", connectionId: "c1" }, defaultModel: "gpt-5.5", models: offers }] };
+    await page.eval(`[...${frame}.contentDocument.querySelectorAll('button')].find(item => item.innerText.trim() === 'Retry').click()`);
+    await within(1500, inFrame("[...view.querySelectorAll('#cmp-model-list [role=option]')].some(row => row.innerText.includes('GPT-6.1 Sol'))"), "the models");
+    assert.ok(!hosted.world.awake.has(3), "the computer was still asleep");
+    await shot("01-models-asleep");
+    await page.eval(`[...${frame}.contentDocument.querySelectorAll('#cmp-model-list [role=option]')].find(row => row.innerText.includes('GPT-6.1 Sol')).click()`);
+    await page.waitFor(inFrame("view.querySelector('.cmp-model').innerText.includes('GPT-6.1 Sol')"));
+    await page.eval(`(() => { const view = ${frame}.contentWindow; view.focus(); view.document.querySelector('.cmp-input').focus(); })()`);
+    await page.type("Use the new one");
+    await page.key("Enter");
+    const sent = () => hosted.world.requests.find(row => row.method === "SubmitMessage" && row.params.submit.content.text === "Use the new one");
+    for (const until = Date.now() + 5000; Date.now() < until && !sent();) await new Promise(done => setTimeout(done, 50));
+    assert.equal(sent()?.params.submit.settings?.model, "gpt-6.1-sol");
+  });
   await step("going between chats is instant and keeps a draft", async () => {
     await open(2);
     await within(2000, reads("Reply 11 of chat 2"), "the second chat");
