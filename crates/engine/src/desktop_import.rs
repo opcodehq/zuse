@@ -784,7 +784,7 @@ fn sandbox(mode: Option<&str>) -> SandboxLevel {
         _ => SandboxLevel::WorkspaceWrite,
     }
 }
-fn private_json(path: &Path, value: &Value) -> Result<()> {
+pub(crate) fn private_json(path: &Path, value: &Value) -> Result<()> {
     use std::io::Write;
     let pending = path.with_extension(format!("{}.pending", uuid::Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();

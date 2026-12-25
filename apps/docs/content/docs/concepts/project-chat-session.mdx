@@ -45,6 +45,15 @@ Use the fork button on an agent reply to branch the conversation from that point
 
 On a new thread, **Import chat** lists recent conversations from supported agent apps on the computer. Importing one continues it as a Zuse chat with the same agent. First-run setup offers the same import.
 
+## Import from T3 Code
+
+**Settings → General → Import from T3 Code** brings over your projects and threads. It lists this computer and every other one that is connected, including WSL, because each computer reads its own T3 Code data. First-run setup offers it too when this computer has any.
+
+- Titles, messages, tool calls, attachments, dates, branches and worktrees come over. Conversations that T3 Code still keeps in its older format come over without their tool calls.
+- Settled, snoozed and archived threads stay that way. The Activity sidebar shows settled and snoozed ones: open **View options** above the thread list and choose **Activity**.
+- You can continue any thread. Claude Code and Codex resume their own session when it is still on that computer. Otherwise the agent gets the imported conversation as context.
+- T3 Code's data is only read. Import again later to add new threads; ones you already imported are left as they are, including any you deleted in Zuse.
+
 ## Archive and delete
 
 Archive a finished thread to remove it from the sidebar while keeping its record. Archiving stops its agents, subagents, and background commands, and includes all of its conversations. If the agents cannot shut down safely, Zuse keeps the worktree.

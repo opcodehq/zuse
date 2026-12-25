@@ -103,6 +103,7 @@ pub(crate) mod status_bar;
 pub(crate) mod submit;
 pub(crate) mod surface_chrome;
 pub mod syntax_cache;
+mod t3_import;
 pub mod terminal;
 pub mod theme;
 pub mod theme_library;

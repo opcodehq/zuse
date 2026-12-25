@@ -8,7 +8,7 @@
 use super::*;
 use crate::{
     automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
-    external_chat, handoff, interns, machine_setup, permission, project_creation, usage,
+    external_chat, handoff, interns, machine_setup, permission, project_creation, t3_import, usage,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -1158,6 +1158,10 @@ pub const METHODS: &[Method] = &[
         .feature("creation source selected"),
     m(external_chat::LIST).device(),
     m(external_chat::IMPORT)
+        .device()
+        .feature("conversation imported"),
+    m(t3_import::STATUS).device(),
+    m(t3_import::START)
         .device()
         .feature("conversation imported"),
 ];

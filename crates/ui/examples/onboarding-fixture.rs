@@ -247,6 +247,7 @@ fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtur
             onboarding.update(cx, |view, cx| {
                 view.set_account(&signed_in, cx);
                 view.set_repositories(Some(panel.clone()), cx);
+                view.set_t3_threads(Some("8 threads in 1 project".into()), cx);
                 view.set_local_agents(
                     Some(Ok(vec![
                         LocalAgent {

@@ -138,6 +138,7 @@ pub mod source_control;
 mod source_control_refresh;
 pub mod spaces;
 mod submit;
+pub mod t3_import;
 pub mod terminals;
 pub mod titles;
 mod transcript_history;

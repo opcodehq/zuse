@@ -2614,6 +2614,7 @@ pub struct Shell {
     intern_ui: interns::InternUi,
     state: Entity<AppState>,
     desktop_import: Entity<crate::desktop_import::Onboarding>,
+    t3_import: Entity<crate::t3_import::T3Import>,
     onboarding: Entity<crate::onboarding::FirstRun>,
     active_workspace: Option<String>,
     /// Switching lands on a blank canvas, even after the replacement runtime syncs.
@@ -3364,6 +3365,15 @@ impl Shell {
 
         let onboarding = cx
             .new(|cx| crate::onboarding::FirstRun::new(state.clone(), desktop_import.clone(), cx));
+        let t3_import = cx.new(crate::t3_import::T3Import::new);
+        cx.subscribe(
+            &t3_import,
+            |this: &mut Self, _, _: &crate::t3_import::Closed, cx| {
+                this.onboarding
+                    .update(cx, |onboarding, cx| onboarding.look_for_t3(cx));
+            },
+        )
+        .detach();
         cx.subscribe(
             &onboarding,
             |this: &mut Self, _, request: &crate::onboarding::Request, cx| {
@@ -3557,6 +3567,7 @@ impl Shell {
         Self {
             state: state.clone(),
             desktop_import,
+            t3_import,
             active_workspace: state.read(cx).workspace_identity(),
             workspace_switch_landing: false,
             onboarding,
@@ -17908,6 +17919,11 @@ impl Render for Shell {
                         .update(cx, |import, cx| import.open(window, cx));
                 },
             ))
+            .on_action(
+                cx.listener(|this, _: &crate::t3_import::OpenT3Import, _, cx| {
+                    this.open_t3_import(cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
                 if matches!(this.route, Route::Chat) {
                     this.toggle_terminal(window, cx)
@@ -18574,6 +18590,8 @@ impl Render for Shell {
         } else {
             root
         };
+        // Opened from Settings and from onboarding, which covers the app.
+        let root = root.child(self.t3_import.clone());
 
         // Caption controls are shell-level chrome, not Ready-page content:
         // keep them above the splash and every auth/org/error gate as well as

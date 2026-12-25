@@ -30,6 +30,8 @@ pub enum Event {
     SetLocalAgent { harness: HarnessId, enabled: bool },
     /// Pick a folder on this computer and add it as a project.
     AddFolder,
+    /// Bring projects and threads over from T3 Code.
+    ImportT3,
     /// Start connecting the Linear plugin.
     ConnectLinear,
     /// Start connecting the Discord OAuth app.
@@ -181,6 +183,8 @@ pub struct Onboarding {
     repositories: Option<Entity<RepositoryPanel>>,
     slack: Option<Entity<SlackPanel>>,
     local_agents: Option<Result<Vec<LocalAgent>, String>>,
+    /// What T3 Code on this computer has to import ("8 threads in 1 project").
+    t3_threads: Option<String>,
     /// The project added from this computer, by name.
     folder: Option<String>,
     name: Entity<TextInput>,
@@ -225,6 +229,7 @@ impl Onboarding {
             repositories: None,
             slack: None,
             local_agents: None,
+            t3_threads: None,
             folder: None,
             name,
             name_seeded: false,
@@ -358,6 +363,12 @@ impl Onboarding {
     ) {
         if self.local_agents != agents {
             self.local_agents = agents;
+            cx.notify();
+        }
+    }
+    pub fn set_t3_threads(&mut self, threads: Option<String>, cx: &mut Context<Self>) {
+        if self.t3_threads != threads {
+            self.t3_threads = threads;
             cx.notify();
         }
     }
@@ -1047,6 +1058,22 @@ impl Onboarding {
                     )));
                 }
             }
+        }
+        if let Some(threads) = &self.t3_threads {
+            body = body.child(look::card(vec![
+                look::list_row(
+                    true,
+                    None,
+                    "Import from T3 Code",
+                    threads.clone(),
+                    Some(
+                        look::small_button("onboarding-import-t3", "Import")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ImportT3)))
+                            .into_any_element(),
+                    ),
+                )
+                .into_any_element(),
+            ]));
         }
         body
     }

@@ -24,6 +24,8 @@ use zuse_viewport::{
 pub enum Request {
     /// Pick a folder on this computer and add it as a project.
     AddFolder,
+    /// Pick the computers to import T3 Code threads from.
+    ImportT3,
     ConnectLinear,
     ConnectDiscord,
     StartChat(StartChat),
@@ -51,6 +53,9 @@ pub struct FirstRun {
     /// The agent list is being read.
     harnesses_loading: bool,
     sign_in_task: Option<Task<()>>,
+    /// What T3 Code on this computer has to import.
+    t3_threads: Option<String>,
+    t3_task: Option<Task<()>>,
 }
 
 impl EventEmitter<Request> for FirstRun {}
@@ -96,6 +101,8 @@ impl FirstRun {
             harness_task: None,
             harnesses_loading: false,
             sign_in_task: None,
+            t3_threads: None,
+            t3_task: None,
         };
         this.decide(cx);
         this
@@ -261,6 +268,7 @@ impl FirstRun {
             view.set_account(&status, cx);
             view.set_local_agents(agents, cx);
             view.set_folder(folder, cx);
+            view.set_t3_threads(self.t3_threads.clone(), cx);
             // A build without cloud features has no account to sign in to.
             if !zuse_viewport::cloud_gate::enabled() && view.step() == Step::SignIn {
                 view.start_locally(cx);
@@ -274,6 +282,7 @@ impl FirstRun {
             Event::SignOut => self.sign_out(cx),
             Event::SetLocalAgent { harness, enabled } => self.set_harness(*harness, *enabled, cx),
             Event::AddFolder => cx.emit(Request::AddFolder),
+            Event::ImportT3 => cx.emit(Request::ImportT3),
             Event::ConnectLinear => cx.emit(Request::ConnectLinear),
             Event::ConnectDiscord => cx.emit(Request::ConnectDiscord),
             Event::Finished { pair_phone } => self.complete(*pair_phone, cx),
@@ -395,6 +404,7 @@ impl FirstRun {
             return;
         };
         self.harnesses_loading = true;
+        self.look_for_t3(cx);
         let job = gpui_tokio::Tokio::spawn(cx, async move {
             call_in_open_workspace(&engine, methods::LIST_HARNESSES, json!({})).await
         });
@@ -405,6 +415,29 @@ impl FirstRun {
                 this.harnesses = Some(result.and_then(|v| {
                     serde_json::from_value::<Vec<HarnessDescriptor>>(v).map_err(|e| e.to_string())
                 }));
+                this.sync_view(cx);
+            });
+        }));
+    }
+
+    /// The import is offered only where there is something to bring over.
+    pub(crate) fn look_for_t3(&mut self, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        let Some(device) = self.state.read(cx).local_device_id.clone() else {
+            return;
+        };
+        let computer = crate::t3_import::Computer {
+            device,
+            name: String::new(),
+            state: self.state.clone(),
+        };
+        let status = crate::t3_import::ask(&computer, zuse_protocol::t3_import::STATUS, cx);
+        self.t3_task = Some(cx.spawn(async move |this, cx| {
+            let status = status.await.ok().filter(|status| status.remaining > 0);
+            let _ = this.update(cx, |this, cx| {
+                this.t3_threads = status.map(|status| crate::t3_import::found(&status));
                 this.sync_view(cx);
             });
         }));

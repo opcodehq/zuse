@@ -1094,6 +1094,23 @@ impl Render for ShortcutsPage {
                                                                         window.dispatch_action(Box::new(crate::desktop_import::OpenDesktopImport), cx)
                                                                     }),
                                                             ),
+                                                    )
+                                                    .child(
+                                                        widgets::card_row(&theme, false)
+                                                            .child(widgets::row_copy(
+                                                                &theme,
+                                                                "Import from T3 Code",
+                                                                "Projects and threads from every connected computer",
+                                                            ))
+                                                            .child(
+                                                                widgets::text_action(&theme, widgets::ActionTone::Outlined, "Import…")
+                                                                    .id("settings-t3-import")
+                                                                    .role(gpui::Role::Button)
+                                                                    .tab_index(0)
+                                                                    .on_click(|_, window, cx| {
+                                                                        window.dispatch_action(Box::new(crate::t3_import::OpenT3Import), cx)
+                                                                    }),
+                                                            ),
                                                     ),
                                                 ),
                                             )

@@ -68,6 +68,7 @@ mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
 mod simulators;
+mod t3_import;
 #[cfg(unix)]
 pub mod to_cloud;
 mod transcript_window;
@@ -3878,6 +3879,9 @@ impl EngineRpc {
 
             zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT => {
                 self.external_chats(method, params).await
+            }
+            zuse_protocol::t3_import::STATUS | zuse_protocol::t3_import::START => {
+                self.t3_import(method).await
             }
             crate::desktop_import::onboarding::DISCOVER
             | crate::desktop_import::onboarding::IMPORT => {

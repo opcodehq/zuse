@@ -148,6 +148,23 @@ pub(crate) fn discover() -> Vec<Conversation> {
     });
     found
 }
+/// Ids of the agent CLI sessions saved on this computer that a chat can
+/// resume, by file name alone: nothing is read.
+pub(crate) fn session_files() -> Vec<(HarnessId, String)> {
+    let mut found = Vec::new();
+    for (provider, root) in roots() {
+        let mut paths = Vec::new();
+        files(&root, 6, &mut paths);
+        found.extend(paths.iter().filter_map(|path| {
+            let stem = path.file_stem()?.to_str()?;
+            // Codex puts the start time before the id: rollout-<time>-<uuid>.
+            let id = stem.get(stem.len().checked_sub(36)?..)?;
+            uuid::Uuid::parse_str(id).ok()?;
+            Some((provider, id.to_owned()))
+        }));
+    }
+    found
+}
 /// Full transcript for a discovered conversation.
 pub(crate) fn history(found: &Conversation) -> Result<Conversation, String> {
     match found.row.provider {

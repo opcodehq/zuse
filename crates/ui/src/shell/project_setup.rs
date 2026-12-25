@@ -364,6 +364,45 @@ impl Shell {
             .map_or_else(|| self.state.clone(), |(client, _)| client)
     }
 
+    /// This computer, the ones its account reaches and the ones connected
+    /// directly (WSL, paired), each once.
+    pub(super) fn open_t3_import(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let now = Utc::now();
+        let local = state.local_device_id.as_deref();
+        let mut computers: Vec<_> = state
+            .devices
+            .iter()
+            .filter(|d| Some(d.id.as_str()) == local || state.device_online(&d.id, now))
+            .map(|d| (self.state.clone(), d.clone()))
+            .collect();
+        computers.sort_by_key(|(_, d)| Some(d.id.as_str()) != local);
+        for (client, device) in self.project_other_computers(cx) {
+            match computers.iter_mut().find(|(_, d)| d.id == device.id) {
+                // Its own connection does not depend on the account.
+                Some(known) if known.0 == self.state && Some(device.id.as_str()) != local => {
+                    *known = (client, device)
+                }
+                Some(_) => {}
+                None => computers.push((client, device)),
+            }
+        }
+        let computers = computers
+            .into_iter()
+            .map(|(state, device)| crate::t3_import::Computer {
+                name: if device.name.is_empty() {
+                    "This computer".into()
+                } else {
+                    device.name
+                },
+                device: device.id,
+                state,
+            })
+            .collect();
+        self.t3_import
+            .update(cx, |import, cx| import.open(computers, cx));
+    }
+
     /// Computers with an engine of their own (WSL, paired) that are connected
     /// now, each with its own device. Empty for a window that is itself
     /// another computer's.
