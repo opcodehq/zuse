@@ -3577,10 +3577,14 @@ for line in sys.stdin:
                 .unwrap()
                 .unwrap();
             self.pool.close().await;
-            sqlx::raw_sql(&format!("DROP SCHEMA {} CASCADE", self.schema))
-                .execute(&self.admin)
-                .await
-                .unwrap();
+            // A statement cut off by the stop above can still be finishing in
+            // the database and lock the same tables in another order. It is
+            // over once the database has named the deadlock.
+            let drop = format!("DROP SCHEMA {} CASCADE", self.schema);
+            while let Err(error) = sqlx::raw_sql(&drop).execute(&self.admin).await {
+                let code = error.as_database_error().and_then(|error| error.code());
+                assert_eq!(code.as_deref(), Some("40P01"), "{error}");
+            }
             self.admin.close().await;
         }
         async fn client(&self) -> zuse_rpc::cloud::Connection {
