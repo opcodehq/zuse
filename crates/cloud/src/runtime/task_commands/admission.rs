@@ -565,19 +565,28 @@ impl RuntimeControl {
                 if super::super::repair::leases_blocked(row) {
                     return Err(error("runtime_repair_attention_required"));
                 }
-                self.task_seal_submit_tx(
-                    tx,
-                    row,
-                    access,
-                    &request.command_id,
-                    &request.session_id,
-                    message_id,
-                    payload,
-                    attachments,
-                    based_on.clone(),
-                    now,
-                )
-                .await?
+                let accepted = self
+                    .task_seal_submit_tx(
+                        tx,
+                        row,
+                        access,
+                        &request.command_id,
+                        &request.session_id,
+                        message_id,
+                        payload,
+                        attachments,
+                        based_on.clone(),
+                        now,
+                    )
+                    .await?;
+                if origin == Origin::OwnThread
+                    && matches!(payload, SessionCommandPayload::Interrupt {})
+                {
+                    // The Intern ended these itself: no report tells it.
+                    let session = Some(request.session_id.as_str());
+                    transitions::withdraw_tx(&mut **tx, id, session, now).await?;
+                }
+                accepted
             }
             wire::Action::ReviewUnknown {
                 interrupted_command_id,

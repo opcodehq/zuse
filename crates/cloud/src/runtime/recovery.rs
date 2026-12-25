@@ -1213,6 +1213,8 @@ impl RuntimeControl {
             // Revoke the verifier's delivery token. Cleanup is a fresh, durable delivery of the same operation.
             sqlx::query("UPDATE zuse_rust_jobs SET state='pending',lease_token=NULL,lease_expires_at=NULL,attempts=0,due_at=$3,updated_at=$3 WHERE kind=$1 AND resource_id=$2 AND payload->>'operationId'=$4").bind(JOB_KIND).bind(required(row,"workspace_id")?).bind(now).bind(&a.id).execute(&mut **tx).await?;
         } else if action == Action::Archive {
+            let id = required(row, "workspace_id")?;
+            super::intern_threads::archived_tx(tx, id, now).await?;
             a.archived_at_ms = now;
             a.expires_at_ms = now + TTL;
             config["recoveryArchive"] = serde_json::to_value(&a).map_err(|_| fenced())?;

@@ -236,6 +236,7 @@ impl RuntimeControl {
         if archive {
             config["rustDeleteOperation"] =
                 json!({"id":operation,"phase":"providers","archive":true});
+            super::intern_threads::archived_tx(&mut tx, id, now).await?;
             // Nothing will run its turns again: settle them for review,
             // as archiving a failed setup does.
             if crate::db::schema::present_in(
@@ -266,10 +267,11 @@ impl RuntimeControl {
             )
             .await?
             {
-                let ended =
-                    crate::runtime::messages::transitions::deleted_tx(&mut tx, id, now).await?;
+                use crate::runtime::messages::transitions::{DELETED, deleted_tx};
+                let (ended, waiting) = deleted_tx(&mut tx, id, now).await?;
                 self.queue_intern_reports_tx(&mut tx, id, &ended, now)
                     .await?;
+                super::intern_threads::never_begun_tx(&mut tx, id, &waiting, DELETED, now).await?;
             }
             sqlx::query("UPDATE api_cloud_workspaces SET state='deleting',desired_state='deleted',runtime_state='offline',runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,request_config=$2,status_code='delete-pending',revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
         }

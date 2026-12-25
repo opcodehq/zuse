@@ -236,7 +236,13 @@ impl QueueStore for PgQueue<'_, '_> {
 
     async fn remove(&mut self, id: &str) -> Result<bool, ApiError> {
         let workspace = self.id()?;
-        transitions::remove_tx(&mut **self.tx, workspace, self.session, id, self.now).await
+        let removed =
+            transitions::remove_tx(&mut **self.tx, workspace, self.session, id, self.now).await?;
+        if removed {
+            let (removed, code) = ([id.to_owned()], intern_threads::REMOVED);
+            intern_threads::never_begun_tx(self.tx, workspace, &removed, code, self.now).await?;
+        }
+        Ok(removed)
     }
 
     async fn move_to(&mut self, id: &str, index: usize) -> Result<bool, ApiError> {

@@ -789,6 +789,251 @@ async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends
     }
 }
 
+const INTERN: &str = "intern-computer";
+/// The thread's Intern has a computer of its own, which the thread's end does
+/// not touch.
+async fn its_intern_elsewhere(f: &Fixture) {
+    for (table, own) in [
+        (
+            "api_cloud_workspaces",
+            json!({"workspace_id":INTERN,"chat_id":"chat-intern","idempotency_key":"key:intern","branch":"task/intern","provider_sandbox_id":"intern-machine"}),
+        ),
+        (
+            "zuse_rust_task_command_policies",
+            json!({"workspace_id":INTERN}),
+        ),
+        (
+            "zuse_rust_task_command_sessions",
+            json!({"workspace_id":INTERN}),
+        ),
+    ] {
+        sqlx::query(&format!("INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},to_jsonb(t)||$2)).* FROM {table} t WHERE t.workspace_id=$1"))
+            .bind(WS).bind(own).execute(&f.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO zuse_rust_control_owners SELECT (jsonb_populate_record(NULL::zuse_rust_control_owners,to_jsonb(o)||jsonb_build_object('resource_id',$2::text))).* FROM zuse_rust_control_owners o WHERE resource_kind='workspace' AND resource_id=$1")
+        .bind(WS).bind(INTERN).execute(&f.pool).await.unwrap();
+    // What is sealed names its computer.
+    for (table, column, session, kind, key) in [
+        (
+            "zuse_rust_task_command_policies",
+            "ciphertext",
+            "",
+            "policy",
+            "1",
+        ),
+        (
+            "zuse_rust_task_command_sessions",
+            "metadata_ciphertext",
+            SESSION,
+            "session",
+            "metadata",
+        ),
+    ] {
+        let context =
+            |id| crate::runtime::task_commands::context(&access().owner_id, id, session, kind, key);
+        let sealed: String = sqlx::query_scalar(&format!(
+            "SELECT {column} FROM {table} WHERE workspace_id=$1"
+        ))
+        .bind(INTERN)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        let master = &f.control.master;
+        let open = master.open_api(&context(WS), &sealed).unwrap();
+        let sealed = master
+            .seal_api(&context(INTERN), std::str::from_utf8(&open).unwrap())
+            .unwrap();
+        sqlx::query(&format!(
+            "UPDATE {table} SET {column}=$2 WHERE workspace_id=$1"
+        ))
+        .bind(INTERN)
+        .bind(sealed)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE zuse_rust_zapper_threads SET parent_workspace=$1")
+        .bind(INTERN)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+/// An Intern hears of every message it sent its thread once that is over,
+/// whatever became of it, and by the message's own name: it counts on that,
+/// and the thread keeps one of its places until then. A person removed the
+/// message before the thread began it, sent it on into the running turn, or
+/// archived or deleted the thread; `work` runs meanwhile. What the Intern's
+/// own Stop ended is not told (`message_order.rs`).
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_intern_hears_once_of_each_message_it_sent_whatever_became_of_it() {
+    use super::message_order::{act, from};
+    use super::message_record::{awake, drain, in_turn, progress, sleep, stored};
+    use crate::runtime::messages::Origin;
+    use zuse_protocol::cloud_lifecycle::Action;
+    const REPLY: &str = "turn-of-work:1";
+    let mut wrong = vec![];
+    for (case, expected) in [
+        (
+            "removed",
+            vec![("c:next", "cancelled (removed-before-sent)")],
+        ),
+        (
+            "sent now",
+            vec![("c:next", "completed"), ("c:work", "completed")],
+        ),
+        (
+            "sent now, taken at the end",
+            vec![("c:next", "completed"), ("c:work", "completed")],
+        ),
+        (
+            "sent now, refused",
+            vec![("c:next", "failed (command-admission-rejected)")],
+        ),
+        (
+            "deleted",
+            vec![
+                ("c:next", "cancelled (computer-deleted)"),
+                ("c:work", "cancelled (computer-deleted)"),
+            ],
+        ),
+        (
+            "archived",
+            vec![("c:next", "cancelled (archived-before-sent)")],
+        ),
+        (
+            "archived asleep",
+            vec![("c:next", "cancelled (archived-before-sent)")],
+        ),
+        // Its computer stored nothing yet: it is deleted, the chat stays.
+        (
+            "archived, retired",
+            vec![
+                ("c:next", "cancelled (archived-before-sent)"),
+                ("c:work", "outcome-unknown (runtime-process-lost)"),
+            ],
+        ),
+    ] {
+        let f = a_thread().await;
+        its_intern_elsewhere(&f).await;
+        let mut now = f.now + 10;
+        from(&f, Origin::OwnThread, "work", now).await;
+        drain(&f, now).await;
+        runs(&f, "work:1", now).await;
+        now += 1;
+        from(&f, Origin::OwnThread, "next", now).await;
+        // Whatever ends it, only the Intern's own is told.
+        submit(
+            &f,
+            "typed",
+            "queue",
+            Some(settings("codex", "fixture")),
+            now,
+        )
+        .await;
+        drain(&f, now).await;
+        for message in ["next", "typed"] {
+            assert_eq!(stored(&f, message).await["state"], "queued", "{case}");
+        }
+        now += 1;
+        match case {
+            "removed" => {
+                for _ in 0..2 {
+                    act(&f, "next", "cancel", now).await;
+                }
+                act(&f, "typed", "cancel", now).await;
+            }
+            "deleted" => {
+                f.control
+                    .delete_workspace(WS, &access(), Some("delete"), now)
+                    .await
+                    .unwrap();
+            }
+            "archived" | "archived asleep" | "archived, retired" => {
+                match case {
+                    "archived, retired" => {
+                        sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-'rustStorageEnrollment'-'sessionHeadVersion' WHERE workspace_id=$1")
+                            .bind(WS).execute(&f.pool).await.unwrap();
+                    }
+                    _ => sleep(&f, "slept", "paused").await,
+                }
+                if case == "archived" {
+                    awake(&f).await;
+                }
+                f.control
+                    .lifecycle_action(WS, &access(), Action::Archive, Some("archive"), now)
+                    .await
+                    .unwrap();
+                assert_eq!(stored(&f, "typed").await["state"], "queued", "{case}");
+            }
+            _ => {
+                act(&f, "next", "send-now", now).await;
+                let joins = stored(&f, "next").await["claimed_command_id"].clone();
+                let joins = joins.as_str().expect("it joins the turn");
+                if case == "sent now, refused" {
+                    refuse(&f, joins, now).await;
+                } else {
+                    super::asset_release::execute(&f.control, joins, &[E::Starting], now).await;
+                    if case == "sent now" {
+                        // The turn asks something: one question, told once.
+                        in_turn(&f, joins, 2, E::Running, REPLY, now).await;
+                        in_turn(&f, "work:1", 4, E::WaitingInput, REPLY, now).await;
+                        in_turn(&f, joins, 3, E::WaitingInput, REPLY, now).await;
+                        let asks = vec![("work:1:waiting-input".to_owned(), None)];
+                        assert_eq!(reports(&f).await, asks);
+                        sqlx::query("DELETE FROM zuse_rust_zapper_thread_reports")
+                            .execute(&f.pool)
+                            .await
+                            .unwrap();
+                        now += 1;
+                        in_turn(&f, "work:1", 5, E::Completed, REPLY, now).await;
+                        in_turn(&f, joins, 4, E::Completed, REPLY, now).await;
+                    } else {
+                        in_turn(&f, "work:1", 4, E::Completed, REPLY, now).await;
+                        progress(&f, joins, 2, E::Completed, None, now + 1)
+                            .await
+                            .unwrap();
+                    }
+                    stores_reply_of(&f, WS, REPLY, "complete").await;
+                }
+            }
+        }
+        for later in [10, 60_000, 3_600_000] {
+            sweep(&f, now + later).await;
+        }
+        let told = told_on(&f, INTERN).await;
+        let line = |report: &str, name: &str| {
+            let line = report.lines().find_map(|line| line.strip_prefix(name));
+            line.unwrap_or_default().to_owned()
+        };
+        let mut heard: Vec<_> = told
+            .iter()
+            .map(|report| (line(report, "Delivery: "), line(report, "Status: ")))
+            .collect();
+        heard.sort();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(delivery, status)| (delivery.to_string(), status.to_string()))
+            .collect();
+        // A finished turn names its reply, a deleted thread never one: it
+        // can't be read any more.
+        let replies = told.iter().all(|report| {
+            let reply = line(report, "Reply: ");
+            match line(report, "Status: ").as_str() {
+                "completed" => reply == REPLY,
+                "cancelled (computer-deleted)" => reply.is_empty(),
+                _ => true,
+            }
+        });
+        if heard != expected || !replies || reports(&f).await != [] {
+            wrong.push((case, told));
+        }
+        f.close().await;
+    }
+    assert!(wrong.is_empty(), "what the Intern was told: {wrong:#?}");
+}
+
 /// The report that waits always ends, once: when the message that might join
 /// ends without starting, whichever way; at the last of several that joined;
 /// and when the thread is archived meanwhile. While it waits, other reports
@@ -797,7 +1042,6 @@ async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
     use super::message_record::{in_turn, progress, restarted, stored};
-    const INTERN: &str = "intern-computer";
     let gone = Some("runtime-process-lost");
     let cut = "Status: cancelled (turn-interrupted)";
     for (case, expected) in [
@@ -813,72 +1057,7 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
     ] {
         let f = a_thread().await;
         restarted(&f, 2, false).await;
-        // The Intern's own computer, which the thread's end does not touch.
-        for (table, own) in [
-            (
-                "api_cloud_workspaces",
-                json!({"workspace_id":INTERN,"chat_id":"chat-intern","idempotency_key":"key:intern","branch":"task/intern","provider_sandbox_id":"intern-machine"}),
-            ),
-            (
-                "zuse_rust_task_command_policies",
-                json!({"workspace_id":INTERN}),
-            ),
-            (
-                "zuse_rust_task_command_sessions",
-                json!({"workspace_id":INTERN}),
-            ),
-        ] {
-            sqlx::query(&format!("INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},to_jsonb(t)||$2)).* FROM {table} t WHERE t.workspace_id=$1"))
-                .bind(WS).bind(own).execute(&f.pool).await.unwrap();
-        }
-        sqlx::query("INSERT INTO zuse_rust_control_owners SELECT (jsonb_populate_record(NULL::zuse_rust_control_owners,to_jsonb(o)||jsonb_build_object('resource_id',$2::text))).* FROM zuse_rust_control_owners o WHERE resource_kind='workspace' AND resource_id=$1")
-            .bind(WS).bind(INTERN).execute(&f.pool).await.unwrap();
-        // What is sealed names its computer.
-        for (table, column, session, kind, key) in [
-            (
-                "zuse_rust_task_command_policies",
-                "ciphertext",
-                "",
-                "policy",
-                "1",
-            ),
-            (
-                "zuse_rust_task_command_sessions",
-                "metadata_ciphertext",
-                SESSION,
-                "session",
-                "metadata",
-            ),
-        ] {
-            let context = |id| {
-                crate::runtime::task_commands::context(&access().owner_id, id, session, kind, key)
-            };
-            let sealed: String = sqlx::query_scalar(&format!(
-                "SELECT {column} FROM {table} WHERE workspace_id=$1"
-            ))
-            .bind(INTERN)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-            let master = &f.control.master;
-            let open = master.open_api(&context(WS), &sealed).unwrap();
-            let sealed = master
-                .seal_api(&context(INTERN), std::str::from_utf8(&open).unwrap())
-                .unwrap();
-            sqlx::query(&format!(
-                "UPDATE {table} SET {column}=$2 WHERE workspace_id=$1"
-            ))
-            .bind(INTERN)
-            .bind(sealed)
-            .execute(&f.pool)
-            .await
-            .unwrap();
-        }
-        sqlx::query("UPDATE zuse_rust_zapper_threads SET parent_workspace=$1")
-            .bind(INTERN)
-            .execute(&f.pool)
-            .await
-            .unwrap();
+        its_intern_elsewhere(&f).await;
         let mut now = f.now + 10;
         let work = Some(settings("codex", "fixture"));
         submit(&f, "work", "run", work, now).await;
@@ -949,9 +1128,10 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
                 }
                 assert!(looks < 650, "{looks} looks in three weeks");
                 let mut tx = f.pool.begin().await.unwrap();
-                let ended = crate::runtime::messages::transitions::deleted_tx(&mut tx, WS, now)
-                    .await
-                    .unwrap();
+                let (ended, _) =
+                    crate::runtime::messages::transitions::deleted_tx(&mut tx, WS, now)
+                        .await
+                        .unwrap();
                 f.control
                     .queue_intern_reports_tx(&mut tx, WS, &ended, now)
                     .await
