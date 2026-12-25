@@ -9,10 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock},
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -360,9 +357,10 @@ fn reports_a_thread(message: &str) -> bool {
 
 pub(super) struct Application {
     pub models: Arc<dyn Models>,
-    pub events: mpsc::Sender<Event>,
+    /// Never full: it holds what the turn produced, which the conversation
+    /// keeps anyway, until it is read. A slow reader is no reason to stop.
+    pub events: mpsc::UnboundedSender<Event>,
     pub stop: CancellationToken,
-    pub overflow: AtomicBool,
     pub callbacks: Arc<Callbacks>,
     pub mode: Arc<Mutex<RuntimeMode>>,
     pub tools: Option<Arc<zuse_mcp::Tools>>,
@@ -557,10 +555,7 @@ impl Host for Application {
         }
     }
     fn notify(&self, event: Event) {
-        if let Err(error) = self.events.try_send(event) {
-            if matches!(error, mpsc::error::TrySendError::Full(_)) {
-                self.overflow.store(true, Ordering::Release);
-            }
+        if self.events.send(event).is_err() {
             self.stop.cancel();
         }
     }

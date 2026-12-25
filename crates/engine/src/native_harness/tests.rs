@@ -624,12 +624,11 @@ async fn application_tools_retain_host_identity_and_read_only_policy() {
     });
     assert!(host::tools(&request, "other-device").is_err());
     let (mut controls, _, questions) = run_controls();
-    let (tx, _) = mpsc::channel(10);
+    let (tx, _) = mpsc::unbounded_channel();
     let app = host::Application {
         models: ModelFixture::new(vec![]),
         events: tx,
         stop: CancellationToken::new(),
-        overflow: AtomicBool::new(false),
         callbacks: host::callbacks(&mut controls),
         mode: Arc::new(Mutex::new(
             zuse_harness::native_tools::permission::RuntimeMode::FullAccess,
