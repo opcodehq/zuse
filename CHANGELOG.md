@@ -14,6 +14,7 @@
 - On the web, a chat no longer stays stuck when the connection drops while its computer wakes, and a reload no longer sends a finished account back to Connect GitHub.
 - On the web, a cloud chat no longer shows a second, empty tab with the same name.
 - Undo on an archived thread restores it even if a build tool writes to its worktree meanwhile, and a message sent before it is back waits instead of failing.
+- New Intern and Settings stay on screen when the chat you came from is deleted.
 
 ## 0.30.0 - 2026-12-25
 

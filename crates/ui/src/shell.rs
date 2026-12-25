@@ -7292,6 +7292,16 @@ impl Shell {
         if route == Route::Usage && self.route != Route::Usage {
             self.usage_pending = true;
         }
+        // A chat that ended behind the page closes now, once whatever opens
+        // instead is in front (`close_ended_conversations`).
+        if route == Route::Chat && self.route != route {
+            let shell = cx.weak_entity();
+            cx.defer(move |cx| {
+                shell
+                    .update(cx, |shell, cx| shell.close_ended_conversations(cx))
+                    .ok();
+            });
+        }
         self.route = route;
         if !was_pull_requests && will_show_pull_requests {
             if let Some(page) = self.pull_requests_page.as_ref().cloned() {

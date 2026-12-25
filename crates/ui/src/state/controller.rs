@@ -117,6 +117,7 @@ mod tests {
         // Views that compare theirs with the state's and take the new one.
         ("desktop_import.rs", "Onboarding"),
         ("files/git_status.rs", "GitStatusSource"),
+        ("files/mod.rs", "FilesSurface"),
         ("git_controls.rs", "GitPanel"),
         ("pr_watch.rs", "PrWatchControl"),
         ("pull_request_link.rs", "PullRequestLinkControl"),
