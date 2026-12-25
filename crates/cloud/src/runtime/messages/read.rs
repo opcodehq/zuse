@@ -1,7 +1,9 @@
 //! A conversation's messages as every app shows them: the records read of
 //! the message routes, and the receipt a request answers.
 use super::*;
+use crate::store::computers::Told;
 use state::{Attempt, Facts, state_of};
+use std::{collections::HashMap, sync::Arc};
 use zuse_protocol::cloud_task_commands::{Input, MessageRecord, MessageState};
 use zuse_protocol::failure_class::FailureClass;
 use zuse_protocol::messages::{
@@ -27,13 +29,22 @@ pub(in crate::runtime) const TURNS: &str = "SELECT w.at,
          FROM unnest($1::text[]) WITH ORDINALITY w(id,at)
          LEFT JOIN LATERAL (SELECT e.finished_at,e.state,e.error_code FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.finished_at IS NOT NULL ORDER BY e.finished_at DESC LIMIT 1) last ON true";
 
+/// What [`TURNS`] says of one computer: `turn`, `last`, `state`, `code`.
+pub(crate) type Said = (Option<String>, Option<i64>, Option<String>, Option<String>);
+
 /// Write what the messages of each computer say into its row of a chat list:
 /// `turn`, while one of its conversations has a turn that runs (`running`) or
 /// waits for a person (`waiting-input`), `lastMessageAt`, when a message was
 /// last accepted or ended, and `lastTurn`, how the last one that ended did:
 /// the `state` and `outcomeCode` its record has. One that runs again by itself
-/// has not ended. One query for the whole list.
-pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Result<(), ApiError> {
+/// has not ended. One query for the whole list, which sends only the answers
+/// that differ from those held for `owner` (EGRESS-1).
+pub(crate) async fn tell_turns(
+    pool: &sqlx::PgPool,
+    held: &crate::db::held::Held<Arc<HashMap<String, Told<Said>>>>,
+    owner: &str,
+    list: &mut [Value],
+) -> Result<(), ApiError> {
     if list.is_empty()
         || !crate::db::schema::present(
             pool,
@@ -43,20 +54,47 @@ pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Resul
     {
         return Ok(());
     }
-    let ids: Vec<&str> = list
+    let ids: Vec<String> = list
         .iter()
-        .map(|row| row["workspaceId"].as_str().unwrap_or_default())
+        .map(|row| row["workspaceId"].as_str().unwrap_or_default().to_owned())
         .collect();
-    type Told = (
+    let mut told = held.get(owner).unwrap_or_default();
+    let seen: Vec<Option<&str>> = ids
+        .iter()
+        .map(|id| told.get(id).map(|told| told.seen.as_str()))
+        .collect();
+    type Changed = (
         i64,
         Option<String>,
         Option<i64>,
         Option<String>,
         Option<String>,
+        String,
     );
-    let told: Vec<Told> = sqlx::query_as(TURNS).bind(&ids).fetch_all(pool).await?;
-    for (at, turn, last, state, code) in told {
-        let row = &mut list[at as usize - 1];
+    let changed: Vec<Changed> = sqlx::query_as(&format!(
+        "SELECT n.* FROM (SELECT t.*,md5(ROW(t.turn,t.last,t.state,t.code)::text) AS seen FROM ({TURNS}) t(at,turn,last,state,code)) n JOIN unnest($2::text[]) WITH ORDINALITY h(seen,at) ON h.at=n.at WHERE h.seen IS DISTINCT FROM n.seen"
+    ))
+    .bind(&ids)
+    .bind(&seen)
+    .fetch_all(pool)
+    .await?;
+    if !changed.is_empty() {
+        let now = Arc::make_mut(&mut told);
+        for (at, turn, last, state, code, seen) in changed {
+            let said = (turn, last, state, code);
+            now.insert(ids[at as usize - 1].clone(), Told { seen, said });
+        }
+        let bytes = told.len() * 256;
+        held.put(owner, told.clone(), bytes);
+    }
+    for (row, id) in list.iter_mut().zip(&ids) {
+        let Some(Told {
+            said: (turn, last, state, code),
+            ..
+        }) = told.get(id)
+        else {
+            continue;
+        };
         if let Some(turn) = turn {
             row["turn"] = json!(turn);
         }
@@ -66,7 +104,7 @@ pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Resul
         if let Some(state) = state {
             let shown = state_of(&Facts {
                 attempt: Some(Attempt {
-                    state: &state,
+                    state,
                     delivered: true,
                     code: code.as_deref(),
                 }),

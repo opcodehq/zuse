@@ -1,0 +1,25 @@
+# Database traffic that grows with time instead of with changes
+
+PlanetScale bills every byte the database sends the server. It must follow what
+changed, never how long apps stay open or how many computers an account has.
+
+## Occurrences
+
+| Date | What happened | Cause | Fix |
+|---|---|---|---|
+| 2026-12-25 | 1.21 TB sent in December ($75), almost all for one person. One minute with two open apps: 100 MB. The database also neared its CPU limit: these reads were half its work. | Every open app's event connection asked every 10 s which computers its person may see, and read the whole `request_config` of all 230 of them (5.2 MB) for a check that needs three small settings. The chat list read the same rows whole on each change hint. | Both read `store::computers::AccountComputers`: rows held in memory, and the database sends only those that changed. Personal accounts skip the 10 s check: only an event can change its answer. |
+| 2026-12-25 | Staging's billing worker read 9 GB a day. | Each settlement pass read the whole settings of every provider machine, to compare them later. | It reads the owner, the provider connection and a fingerprint. |
+
+## Invariants
+
+| ID | Invariant | Guard | Status |
+|---|---|---|---|
+| EGRESS-1 | Reading an account's computers again sends only those that changed since: none for an unchanged account, whatever its size, and any update counts, also one that forgets the row's revision. Memory held is capped. | `store::computers::tests::only_computers_that_changed_are_sent_again` (Postgres, ignored by default), `db::held::tests::the_account_read_longest_ago_makes_room` | ADDED |
+| EGRESS-2 | A settlement pass never reads a machine's whole settings. | `billing::settlement::tests` settle through the fingerprint; no byte budget is asserted | ADDED |
+| EGRESS-3 | An idle open app costs the database almost nothing. Spec: hold two event connections open for a minute on an account with 200 computers and assert the bytes the server's connections received stay under 100 KB. | none | MISSING |
+
+## Before you write a query, read this
+
+1. Never select `to_jsonb(w)` or `request_config` for more than one computer. Lists and checks over an account's computers use `AccountComputers::rows`; permission checks in SQL use `access::PERMISSION_CONFIG`.
+2. Anything on a timer or per open connection: ask what it costs per app per day. 5 MB every 10 s is 45 GB a day.
+3. Measure on the server, not by guessing: `ss -ti` inside the API container shows `bytes_received` per database connection; two samples a minute apart name the busy one.
