@@ -15,7 +15,7 @@ use zuse_engine::registry::{HarnessDescriptor, descriptor_enabled};
 use zuse_protocol::{HarnessId, methods};
 use zuse_viewport::{
     cloud_repositories::{RepositoryPanel, StartChat, StartSetupChat},
-    onboarding::{Event, LocalAgent, Onboarding, Step},
+    onboarding::{Event, LocalAgent, Onboarding, Step, T3Threads},
     slack_settings::SlackPanel,
     workspace_team::TeamCard,
 };
@@ -54,7 +54,7 @@ pub struct FirstRun {
     harnesses_loading: bool,
     sign_in_task: Option<Task<()>>,
     /// What T3 Code on this computer has to import.
-    t3_threads: Option<String>,
+    t3_threads: Option<T3Threads>,
     t3_task: Option<Task<()>>,
 }
 
@@ -435,9 +435,12 @@ impl FirstRun {
         };
         let status = crate::t3_import::ask(&computer, zuse_protocol::t3_import::STATUS, cx);
         self.t3_task = Some(cx.spawn(async move |this, cx| {
-            let status = status.await.ok().filter(|status| status.remaining > 0);
+            let status = status.await.ok().filter(|status| status.threads > 0);
             let _ = this.update(cx, |this, cx| {
-                this.t3_threads = status.map(|status| crate::t3_import::found(&status));
+                this.t3_threads = status.map(|status| T3Threads {
+                    summary: crate::t3_import::found(&status),
+                    imported: status.remaining == 0,
+                });
                 this.sync_view(cx);
             });
         }));
@@ -628,19 +631,22 @@ async fn call_in_open_workspace(
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
+    ask_in_open_workspace(engine, method, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+pub(crate) async fn ask_in_open_workspace(
+    engine: &EngineHandle,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, zuse_rpc::RpcError> {
     let client = engine.client();
     match client.call_scoped(method, params.clone()).await {
         Err(error) if is_workspace_changed(&error.to_string()) => {
-            client
-                .refresh_workspace_profile()
-                .await
-                .map_err(|e| e.to_string())?;
-            client
-                .call_scoped(method, params)
-                .await
-                .map_err(|e| e.to_string())
+            client.refresh_workspace_profile().await?;
+            client.call_scoped(method, params).await
         }
-        result => result.map_err(|e| e.to_string()),
+        result => result,
     }
 }
 

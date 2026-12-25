@@ -8905,6 +8905,7 @@ impl Shell {
     pub(super) fn overlay_owns_keyboard(&self, cx: &App) -> bool {
         self.creating_intern()
             || self.command_palette.is_some()
+            || self.t3_import.read(cx).is_open()
             || self.shortcuts_panel_open
             || self.voice.read(cx).stage_open
             || self.section_dialog.is_some()

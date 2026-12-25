@@ -89,19 +89,18 @@ impl Fixture {
     fn import(&self) -> Report {
         import(&self.destination(), &self.source()).unwrap().0
     }
+    fn row(&self, thread: &str) -> String {
+        row_id(&self.destination(), "thread", thread)
+    }
     fn chat(&self, thread: &str) -> Chat {
         self.find(thread)
             .unwrap_or_else(|| panic!("{thread} is missing"))
     }
     fn find(&self, thread: &str) -> Option<Chat> {
-        self.core.workspace.chat(&id("thread", thread)).unwrap()
+        self.core.workspace.chat(&self.row(thread)).unwrap()
     }
     fn entries(&self, thread: &str) -> Vec<SessionMessageEntry> {
-        let handle = self
-            .core
-            .doc_host
-            .open_local(&id("thread", thread))
-            .unwrap();
+        let handle = self.core.doc_host.open_local(&self.row(thread)).unwrap();
         handle.doc().read_entries().unwrap()
     }
     fn texts(&self, thread: &str) -> Vec<String> {
@@ -117,7 +116,7 @@ impl Fixture {
     fn policy(&self, thread: &str) -> Option<AttentionPolicy> {
         self.core
             .workspace
-            .attention_policy(&AttentionTarget::thread(id("thread", thread)))
+            .attention_policy(&AttentionTarget::thread(self.row(thread)))
     }
 }
 fn user(text: &str) -> Value {
@@ -195,19 +194,19 @@ async fn threads_keep_their_place_and_a_second_import_adds_only_new_ones() {
     let settled = f.chat("settled");
     assert_eq!(settled.last_seen_at, settled.last_message_at, "not unread");
     assert!(f.chat("archived").archived && !f.chat("active").archived);
-    assert_eq!(f.chat("side").thread_id, Some(id("thread", "active")));
+    assert_eq!(f.chat("side").thread_id, Some(f.row("active")));
     assert!(f.find("deleted").is_none() && f.find("worker").is_none());
     assert_eq!(f.core.workspace.read_spaces().unwrap().len(), 1);
 
     // Changed or deleted in Zuse, then imported again with one new thread.
     f.core
         .workspace
-        .rename_chat(&id("thread", "active"), "Mine now")
+        .rename_chat(&f.row("active"), "Mine now")
         .unwrap();
-    f.core.workspace.delete_chat(&id("thread", "kept")).unwrap();
+    f.core.workspace.delete_chat(&f.row("kept")).unwrap();
     f.core
         .workspace
-        .reopen_attention(&AttentionTarget::thread(id("thread", "settled")));
+        .reopen_attention(&AttentionTarget::thread(f.row("settled")));
     assert_eq!(
         std::fs::read(f.source().join("statev2.sqlite")).unwrap(),
         before,
@@ -351,6 +350,53 @@ async fn a_fork_starts_with_the_conversation_it_was_cut_from() {
     f.import();
     assert_eq!(f.texts("fork"), ["one", "two", "instead"]);
     assert_eq!(f.texts("parent"), ["one", "two", "three"]);
+    f.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_thread_deleted_before_its_receipt_was_saved_stays_deleted() {
+    let f = Fixture::new("statev2.sqlite", &format!("{V1}{V2}"));
+    f.thread("main", Utc::now(), json!({}));
+    f.import();
+    f.core.workspace.delete_chat(&f.row("main")).unwrap();
+    std::fs::remove_file(f.destination().profile_root.join("t3-import/imported.json")).unwrap();
+    // Its new side chat has no thread to be a tab of.
+    f.thread(
+        "side",
+        Utc::now(),
+        json!({"lineage":{"sideChat":true,"parentThreadId":"main"}}),
+    );
+    assert_eq!(f.import().threads, 1);
+    assert!(f.find("main").is_none());
+    assert_eq!(f.chat("side").thread_id, None);
+    assert_eq!(
+        count(&f.destination(), &f.source(), Run::Idle)
+            .unwrap()
+            .remaining,
+        0
+    );
+    f.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_agents_own_session_goes_on_when_it_is_still_here() {
+    let f = Fixture::new("statev2.sqlite", &format!("{V1}{V2}"));
+    for id in ["here", "gone"] {
+        f.thread(id, Utc::now(), json!({}));
+        f.sql(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES(?,NULL,NULL,'2026-01-02T00:00:00Z',?)",
+            &[id, &json!({"nativeThreadRef":{"driver":"codex","nativeId":format!("session-{id}")}}).to_string()],
+        );
+    }
+    let sessions = [(HarnessId::Codex, "session-here".to_owned())].into();
+    import_with(&f.destination(), &f.source(), &sessions).unwrap();
+    let owner = |thread: &str, session: &str| {
+        f.core
+            .workspace
+            .chat_harness_session_owner(&f.row(thread), session)
+    };
+    assert_eq!(owner("here", "session-here"), Some(HarnessId::Codex));
+    assert_eq!(f.chat("gone").harness_session_id, None);
     f.core.shutdown().await;
 }
 

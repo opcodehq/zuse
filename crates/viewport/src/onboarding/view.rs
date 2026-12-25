@@ -175,6 +175,15 @@ fn offer_name(offer: Option<&str>) -> Option<&'static str> {
 /// The Plan step's width: up to three plan cards per row.
 const PLAN_WIDTH: f32 = 1120.;
 
+/// The T3 Code threads on this computer.
+#[derive(Clone, PartialEq)]
+pub struct T3Threads {
+    /// "8 threads in 1 project".
+    pub summary: String,
+    /// Nothing is left to bring over.
+    pub imported: bool,
+}
+
 pub struct Onboarding {
     flow: Flow,
     desktop: bool,
@@ -183,8 +192,7 @@ pub struct Onboarding {
     repositories: Option<Entity<RepositoryPanel>>,
     slack: Option<Entity<SlackPanel>>,
     local_agents: Option<Result<Vec<LocalAgent>, String>>,
-    /// What T3 Code on this computer has to import ("8 threads in 1 project").
-    t3_threads: Option<String>,
+    t3_threads: Option<T3Threads>,
     /// The project added from this computer, by name.
     folder: Option<String>,
     name: Entity<TextInput>,
@@ -366,7 +374,7 @@ impl Onboarding {
             cx.notify();
         }
     }
-    pub fn set_t3_threads(&mut self, threads: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_t3_threads(&mut self, threads: Option<T3Threads>, cx: &mut Context<Self>) {
         if self.t3_threads != threads {
             self.t3_threads = threads;
             cx.notify();
@@ -646,7 +654,7 @@ impl Onboarding {
                 if self.folder.is_some() {
                     ("Continue".into(), true, None)
                 } else {
-                    ("Add a project to continue".into(), false, None)
+                    ("Add a folder to continue".into(), false, None)
                 }
             }
             Step::Repositories => {
@@ -988,6 +996,8 @@ impl Onboarding {
 
     fn local_agents_body(&self, cx: &mut Context<Self>) -> Div {
         let mut body = column().w_full().gap(px(12.));
+        let mut list = Vec::new();
+        let mut note = None;
         match &self.local_agents {
             None => {
                 body = body.child(
@@ -1005,7 +1015,6 @@ impl Onboarding {
                         "No agent CLIs found yet. Install Claude Code, Codex or another agent, then turn it on in Settings → Agents.",
                     ));
                 } else {
-                    let mut list = Vec::new();
                     for (index, agent) in installed.iter().enumerate() {
                         let harness = agent.harness;
                         let enabled = agent.enabled;
@@ -1049,17 +1058,20 @@ impl Onboarding {
                                 .into_any_element(),
                         );
                     }
-                    body = body.child(look::card(list));
                 }
                 let missing = agents.iter().filter(|a| !a.installed).count();
                 if missing > 0 {
-                    body = body.child(look::note(format!(
+                    note = Some(look::note(format!(
                         "{missing} more can be installed later from Settings → Agents."
                     )));
                 }
             }
         }
-        body
+        list.extend(self.t3_row(list.is_empty(), cx));
+        if !list.is_empty() {
+            body = body.child(look::card(list));
+        }
+        body.children(note)
     }
 
     fn folder_row(&self, first: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1079,18 +1091,24 @@ impl Onboarding {
         .into_any_element()
     }
 
-    /// Offered only where T3 Code has something to bring over.
-    fn t3_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let threads = self.t3_threads.clone()?;
-        let button = row_button("onboarding-import-t3", "Import")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ImportT3)));
+    /// The list's last row, only where T3 Code has threads. Importing is done
+    /// once, so it is a button and then a check, not a switch.
+    fn t3_row(&self, first: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t3 = self.t3_threads.clone()?;
+        let trailing = if t3.imported {
+            look::connected("Imported").into_any_element()
+        } else {
+            row_button("onboarding-import-t3", "Import")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ImportT3)))
+                .into_any_element()
+        };
         Some(
             look::list_row(
-                false,
-                Some(look::glyph_tile("chat-round-line").into_any_element()),
-                "Projects from T3 Code",
-                threads,
-                Some(button.into_any_element()),
+                first,
+                Some(look::glyph_tile("history").into_any_element()),
+                "T3 Code",
+                t3.summary,
+                Some(trailing),
             )
             .into_any_element(),
         )
@@ -1104,9 +1122,7 @@ impl Onboarding {
             body = body.child(panel.clone());
         }
         if self.desktop && !self.github_card_leads(cx) {
-            let mut rows = vec![self.folder_row(true, cx)];
-            rows.extend(self.t3_row(cx));
-            body = body.child(look::card(rows));
+            body = body.child(look::card(vec![self.folder_row(true, cx)]));
         }
         body
     }
@@ -1727,11 +1743,7 @@ impl Onboarding {
             ),
             Step::Repositories if self.flow.path() == Path::Local => (
                 "Add a project".into(),
-                if self.t3_threads.is_some() {
-                    "Pick a folder on this computer, or bring your projects over."
-                } else {
-                    "Pick a folder on this computer for agents to work in."
-                },
+                "Pick a folder on this computer for agents to work in.",
             ),
             Step::Repositories if github != GithubStep::Connected => (
                 "Connect GitHub".into(),

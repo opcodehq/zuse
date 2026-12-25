@@ -19,7 +19,7 @@ use zuse_protocol::{HarnessId, cloud_computers::AgentId, methods};
 use zuse_ui::icons;
 use zuse_viewport::{
     cloud_repositories::{self, PlanCheckout, RepositoryPanel},
-    onboarding::{LocalAgent, Onboarding},
+    onboarding::{LocalAgent, Onboarding, T3Threads},
     workspace_team::{self, TeamCard},
 };
 
@@ -247,7 +247,11 @@ fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtur
             onboarding.update(cx, |view, cx| {
                 view.set_account(&signed_in, cx);
                 view.set_repositories(Some(panel.clone()), cx);
-                view.set_t3_threads(Some("8 threads in 1 project".into()), cx);
+                let t3 = T3Threads {
+                    summary: "8 threads in 1 project".into(),
+                    imported: false,
+                };
+                view.set_t3_threads(Some(t3), cx);
                 view.set_local_agents(
                     Some(Ok(vec![
                         LocalAgent {

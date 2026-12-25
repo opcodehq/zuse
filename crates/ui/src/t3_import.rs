@@ -48,7 +48,7 @@ fn count(n: usize, one: &str) -> String {
 }
 /// "8 threads in 2 projects", or how many are new since the last import.
 pub(crate) fn found(status: &Status) -> String {
-    if status.remaining < status.threads {
+    if (1..status.threads).contains(&status.remaining) {
         return count(status.remaining, "new thread");
     }
     format!(
@@ -111,7 +111,7 @@ pub(crate) fn ask(
     };
     let params = json!({ "targetDeviceId": computer.device });
     let job = gpui_tokio::Tokio::spawn(cx, async move {
-        engine.client().call_scoped(method, params).await
+        crate::onboarding::ask_in_open_workspace(&engine, method, params).await
     });
     cx.background_spawn(async move {
         match job.await {
@@ -137,6 +137,9 @@ impl T3Import {
             focus_pending: false,
             rows: Vec::new(),
         }
+    }
+    pub(crate) fn is_open(&self) -> bool {
+        self.visible
     }
     pub(crate) fn open(&mut self, computers: Vec<Computer>, cx: &mut Context<Self>) {
         self.visible = true;
@@ -171,6 +174,12 @@ impl T3Import {
             };
         }
         self.follow(index, wire::START, cx);
+        cx.notify();
+    }
+    /// Look again at a computer that did not answer. It may still be importing.
+    fn ask_again(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.rows[index].status = None;
+        self.follow(index, wire::STATUS, cx);
         cx.notify();
     }
     fn start_all(&mut self, cx: &mut Context<Self>) {
@@ -218,8 +227,9 @@ impl Render for T3Import {
         let importable = self.rows.iter().filter(|row| row.importable()).count();
         let mut list = widgets::section_card(&theme).mt_4();
         for (index, row) in self.rows.iter().enumerate() {
-            let retry =
-                matches!(&row.status, Some(Ok(status)) if matches!(status.run, Run::Failed { .. }));
+            let silent = matches!(&row.status, Some(Err(_)));
+            let retry = silent
+                || matches!(&row.status, Some(Ok(status)) if matches!(status.run, Run::Failed { .. }));
             list = list.child(
                 widgets::card_row(&theme, index == 0)
                     .child(widgets::row_copy(
@@ -227,7 +237,7 @@ impl Render for T3Import {
                         &row.computer.name,
                         &line(&row.status),
                     ))
-                    .when(row.importable(), |v| {
+                    .when(silent || row.importable(), |v| {
                         let label = if retry { "Try again" } else { "Import" };
                         v.child(
                             widgets::text_action(&theme, widgets::ActionTone::Outlined, label)
@@ -236,7 +246,11 @@ impl Render for T3Import {
                                 .aria_label(format!("{label}: {}", row.computer.name))
                                 .tab_index(0)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.start(index, cx);
+                                    if silent {
+                                        this.ask_again(index, cx);
+                                    } else {
+                                        this.start(index, cx);
+                                    }
                                 })),
                         )
                     }),

@@ -4,7 +4,7 @@
 
 ### Added
 
-- Import from T3 Code: bring your projects and threads over from any connected computer, WSL included, in Settings → General. Settled, snoozed and archived threads stay that way, and T3 Code itself is not changed.
+- Import from T3 Code: bring your projects and threads over from any of your connected computers, WSL included, in Settings → General. Settled, snoozed and archived threads stay that way, and T3 Code itself is not changed.
 
 ### Changed
 

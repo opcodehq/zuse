@@ -37,6 +37,11 @@ const SETTLE_AFTER_DAYS: i64 = 7;
 fn id(kind: &str, original: &str) -> String {
     format!("t3_{kind}_{:x}", Sha256::digest(original.as_bytes()))
 }
+/// The id of a project or thread row. Computers share a workspace and may hold
+/// copies of the same T3 Code data, so each computer's rows are its own.
+fn row_id(destination: &Destination, kind: &str, original: &str) -> String {
+    id(kind, &format!("{}:{original}", destination.device_id))
+}
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key].as_str().filter(|s| !s.trim().is_empty())
 }
@@ -192,8 +197,16 @@ impl Drop for Copy {
     }
 }
 
-/// Imports what is new. Returns the report and the repositories it added.
+/// Imports what is new. Returns the report and the repositories its projects use.
 pub(crate) fn import(destination: &Destination, source: &Path) -> Result<(Report, Vec<String>)> {
+    let sessions = crate::external_chats::session_files().into_iter().collect();
+    import_with(destination, source, &sessions)
+}
+fn import_with(
+    destination: &Destination,
+    source: &Path,
+    sessions: &HashSet<(HarnessId, String)>,
+) -> Result<(Report, Vec<String>)> {
     let folder = destination.profile_root.join("t3-import");
     let copy = Copy::take(&database(source).context("T3 Code data is gone")?, &folder)?;
     let reader = Reader::open(source, &copy.0)?;
@@ -207,8 +220,6 @@ pub(crate) fn import(destination: &Destination, source: &Path) -> Result<(Report
         .collect();
     let (spaces, repositories) = projects(destination, &reader, &threads, &mut receipts)?;
     let attachments = Attachments::new(source, &destination.profile_root)?;
-    let sessions: HashSet<(HarnessId, String)> =
-        crate::external_chats::session_files().into_iter().collect();
 
     for (index, thread) in threads.iter().enumerate() {
         set_run(
@@ -218,13 +229,21 @@ pub(crate) fn import(destination: &Destination, source: &Path) -> Result<(Report
                 total: threads.len(),
             },
         );
+        // Deleted after an import that stopped before saving its receipts.
+        if destination
+            .workspace
+            .chat_deleted(&row_id(destination, "thread", &thread.id))
+        {
+            receipts.ids.insert(thread.id.clone());
+            continue;
+        }
         match import_thread(
             destination,
             &reader,
             thread,
             &spaces,
             &attachments,
-            &sessions,
+            sessions,
         ) {
             Ok(imported) => {
                 report.threads += 1;
@@ -273,17 +292,18 @@ fn projects(
         });
         let space_id = known
             .map(|space| space.id.clone())
-            .unwrap_or_else(|| id("project", &project.id));
+            .unwrap_or_else(|| row_id(destination, "project", &project.id));
+        // Known ones too: an earlier import may have stopped before this.
+        let git = Path::new(&project.path).join(".git").exists();
+        if git {
+            repositories.push(project.path.clone());
+        }
         if known.is_none() {
-            let git = Path::new(&project.path).join(".git").exists();
             let space: Space = serde_json::from_value(json!({
                 "id": space_id, "deviceId": destination.device_id, "path": project.path,
                 "name": project.name, "gitDetected": git, "createdAt": project.created,
             }))?;
             destination.workspace.import_space_row(&space)?;
-            if git {
-                repositories.push(project.path.clone());
-            }
         }
         receipts.ids.insert(receipt);
         spaces.insert(project.id.clone(), space_id);
@@ -305,7 +325,7 @@ fn import_thread(
     attachments: &Attachments,
     sessions: &HashSet<(HarnessId, String)>,
 ) -> Result<Option<Quiet>> {
-    let chat_id = id("thread", &thread.id);
+    let chat_id = row_id(destination, "thread", &thread.id);
     let items = reader.transcript(&thread.id)?;
     let mut transcript = Transcript::default();
     for item in &items {
@@ -383,10 +403,18 @@ fn import_thread(
                 && sessions.contains(&(n.harness, n.session.clone()))
         })
         .filter(|_| Path::new(cwd).is_dir())
-        .map(|n| n.session.as_str());
+        .map(|n| (n.session.as_str(), cwd, n.harness));
     let at = last
         .and_then(DateTime::from_timestamp_millis)
         .unwrap_or(thread.created);
+    // A side chat whose thread was deleted in Zuse is a thread itself.
+    let main = match &thread.side_of {
+        Some(parent) => destination
+            .workspace
+            .chat(&row_id(destination, "thread", parent))?
+            .map(|chat| chat.id),
+        None => None,
+    };
     let preview = entries
         .iter()
         .rev()
@@ -411,9 +439,9 @@ fn import_thread(
         "lastMessagePreview": preview, "lastMessageAt": at, "createdAt": thread.created,
         // What someone put away is not news.
         "lastSeenAt": thread.seen.filter(|_| quiet.is_none() && !thread.archived).unwrap_or(at),
-        "harnessSessionId": resume, "harnessSessionCwd": resume.map(|_| cwd), "roomGen": 2,
+        "roomGen": 2,
         "parentChatId": Value::Null,
-        "threadId": thread.side_of.as_deref().map(|parent| id("thread", parent)),
+        "threadId": main,
     }))?;
     let change_id = format!("t3-import-{:x}", Sha256::digest(thread.id.as_bytes()));
     let policy = quiet.map(|quiet| match (quiet, thread.snoozed_until) {
@@ -424,7 +452,9 @@ fn import_thread(
         },
         _ => AttentionPolicy::Settled { change_id },
     });
-    destination.workspace.import_quiet_chat(&chat, policy)?;
+    destination
+        .workspace
+        .import_quiet_chat(&chat, policy, resume)?;
     Ok(quiet)
 }
 
@@ -612,7 +642,10 @@ impl Reader {
         for thread in &mut threads {
             thread.side_of = thread.side_of.take().filter(|p| main.contains(p));
         }
-        threads.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        threads.sort_by(|a, b| {
+            // A side chat joins its thread, so that one goes first.
+            (a.side_of.is_some(), a.created, &a.id).cmp(&(b.side_of.is_some(), b.created, &b.id))
+        });
         Ok(threads)
     }
     /// `row` has the columns both formats share, `more` the rest.

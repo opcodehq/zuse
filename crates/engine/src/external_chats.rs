@@ -96,9 +96,7 @@ fn files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 pub(crate) fn roots() -> Vec<(HarnessId, PathBuf)> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = crate::repos::home_dir();
     let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".claude"));
