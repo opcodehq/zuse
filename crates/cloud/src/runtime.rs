@@ -202,6 +202,8 @@ pub struct RuntimeControl {
     bridge_changes: tokio::sync::broadcast::Sender<()>,
     /// Set once database NOTIFY forwards bridge changes from other processes.
     bridge_push: std::sync::atomic::AtomicBool,
+    /// What connectors with nothing to do are answered from.
+    bridge_quiet: crate::routes::Quiet,
     runtime_releases: runtime_updates::RuntimeReleaseConfig,
     harness_bundles: harness_updates::HarnessBundleConfig,
     /// Whether this worker runs the provider reconciliation pass (its due time
@@ -428,6 +430,7 @@ impl RuntimeControl {
             mailbox_push: std::sync::atomic::AtomicBool::new(false),
             bridge_changes: tokio::sync::broadcast::channel(128).0,
             bridge_push: std::sync::atomic::AtomicBool::new(false),
+            bridge_quiet: Default::default(),
             runtime_releases: runtime_updates::RuntimeReleaseConfig::default(),
             harness_bundles: harness_updates::HarnessBundleConfig::default(),
             provider_reconciliation: std::sync::atomic::AtomicBool::new(false),
@@ -667,11 +670,11 @@ impl RuntimeControl {
                         let _ = control.mailbox_changes.send(Arc::from(""));
                     }
                     Ok(Work::Bridge) => {
-                        let _ = control.bridge_changes.send(());
+                        control.bridge_changed();
                     }
                     Ok(Work::All) | Err(RecvError::Lagged(_)) => {
                         let _ = control.mailbox_changes.send(Arc::from(""));
-                        let _ = control.bridge_changes.send(());
+                        control.bridge_changed();
                     }
                     Ok(_) => {}
                     Err(RecvError::Closed) => {
@@ -687,7 +690,15 @@ impl RuntimeControl {
     /// Wake this process's bridge long-polls after a committed change. Other
     /// processes hear it through the tables' NOTIFY triggers.
     pub(crate) fn bridge_changed(&self) {
+        self.bridge_quiet.changed();
         let _ = self.bridge_changes.send(());
+    }
+    pub(crate) fn bridge_quiet(&self) -> &crate::routes::Quiet {
+        &self.bridge_quiet
+    }
+    /// Whether changes made by other processes are heard here.
+    pub(crate) fn bridge_pushed(&self) -> bool {
+        self.bridge_push.load(std::sync::atomic::Ordering::Acquire)
     }
     pub(crate) fn bridge_changes(&self) -> tokio::sync::broadcast::Receiver<()> {
         self.bridge_changes.subscribe()
@@ -696,7 +707,7 @@ impl RuntimeControl {
     /// its deadline with pushed changes, otherwise at the connector's old
     /// polling cadence.
     pub(crate) fn bridge_recheck(&self) -> Duration {
-        if self.bridge_push.load(std::sync::atomic::Ordering::Acquire) {
+        if self.bridge_pushed() {
             Duration::from_millis(u64::from(zuse_protocol::computer_tasks::MAX_WAIT_MS) + 1000)
         } else {
             Duration::from_secs(zuse_protocol::computer_tasks::HEARTBEAT_SECS)

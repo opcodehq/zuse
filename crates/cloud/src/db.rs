@@ -449,6 +449,21 @@ async fn end_unknown_transaction(connection: &mut sqlx::PgConnection) -> Result<
     }
 }
 
+/// Something a loop does once in a while, not every time it looks for work.
+#[derive(Clone, Default)]
+pub struct Every(std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>);
+impl Every {
+    /// Whether `period` passed since this last said so.
+    pub fn due(&self, period: Duration) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let due = last.is_none_or(|at| at.elapsed() >= period);
+        if due {
+            *last = Some(std::time::Instant::now());
+        }
+        due
+    }
+}
+
 /// Backoff for a loop whose last database round failed (for example an
 /// exhausted pool): doubles from `base` up to `cap`, never a tight retry.
 pub fn failure_backoff(consecutive_failures: u32, base: Duration, cap: Duration) -> Duration {

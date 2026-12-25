@@ -48,6 +48,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+pub(crate) use bridge_tasks::quiet::Quiet;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;

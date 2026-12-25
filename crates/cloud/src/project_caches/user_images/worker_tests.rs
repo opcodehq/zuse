@@ -532,3 +532,37 @@ async fn workspace_recipe_editors_versions_rollback_and_personal_delivery() {
     drop(connection);
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_unchanged_base_computer_is_answered_from_memory() {
+    let db = Db::new().await;
+    let access = workspace_access("developer", "dana");
+    let owner = access.owner_id.clone();
+    let store = crate::store::Store::from_pool(db.pool.clone());
+    let held = || store.machines.get(&owner);
+    save(&db.pool, &owner, 0, "echo one", 10).await;
+    assert_eq!(store.machine_for(&access).await.unwrap().revision, 1);
+    let first = held().expect("held after the first read");
+    store.machine_for(&access).await.unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &held().unwrap()));
+    // Whoever reads it sees which versions are theirs.
+    let saver = workspace_access("developer", &owner);
+    assert!(store.machine_for(&saver).await.unwrap().history[0].by_you);
+    assert!(!store.machine_for(&access).await.unwrap().history[0].by_you);
+    // A new version, and a build that moved without one.
+    save(&db.pool, &owner, 1, "echo two", 20).await;
+    let second = store.machine_for(&access).await.unwrap();
+    assert_eq!((second.revision, second.history.len()), (2, 2));
+    let images = sqlx::query("UPDATE cloud_machine_images SET state='failed',error_code='broken' WHERE owner_id=$1 AND state='queued'")
+        .bind(&owner)
+        .execute(&db.pool)
+        .await
+        .unwrap()
+        .rows_affected();
+    let third = store.machine_for(&access).await.unwrap();
+    if images > 0 {
+        assert_eq!(third.image_error.as_deref(), Some("broken"));
+    }
+    db.drop().await;
+}

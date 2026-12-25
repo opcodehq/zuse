@@ -9,6 +9,9 @@ changed, never how long apps stay open or how many computers an account has.
 |---|---|---|---|
 | 2026-12-25 | 1.21 TB sent in December ($75), almost all for one person. One minute with two open apps: 100 MB. The database also neared its CPU limit: these reads were half its work. | Every open app's event connection asked every 10 s which computers its person may see, and read the whole `request_config` of all 230 of them (5.2 MB) for a check that needs three small settings. The chat list read the same rows whole on each change hint. | Both read `store::computers::AccountComputers`: rows held in memory, and the database sends only those that changed. Personal accounts skip the 10 s check: only an event can change its answer. |
 | 2026-12-25 | Staging's billing worker read 9 GB a day. | Each settlement pass read the whole settings of every provider machine, to compare them later. | It reads the owner, the provider connection and a fingerprint. |
+| 2026-12-25 | A Mac that was only switched on cost about 60 statements a minute per offered task, day and night. | Its connector offers, claims and waits every 8 s, and each request used up a proof, looked up the enrollment and asked for work in the database. | `routes::bridge_tasks::quiet::Quiet`: until a computer request changes, the answer comes from memory; an offer is written once in 40 s. |
+| 2026-12-25 | An app with an unfinished setup checklist read the base computer every 10 s: every saved version with its whole recipe, and two whole image rows. | The view was built from full rows on each read. | The view is held per account and read again when a version, an image or a repository changed; only the fields shown leave the database. |
+| 2026-12-25 | The Slack and Discord workers ran eight clean-up deletes every 2 s with nothing to clean. | The clean-up was part of each look for work. | It runs once a minute. |
 
 ## Invariants
 
@@ -16,6 +19,9 @@ changed, never how long apps stay open or how many computers an account has.
 |---|---|---|---|
 | EGRESS-1 | Reading an account's computers again sends only those that changed since: none for an unchanged account, whatever its size, and any update counts, also one that forgets the row's revision. Memory held is capped. | `store::computers::tests::only_computers_that_changed_are_sent_again` (Postgres, ignored by default), `db::held::tests::the_account_read_longest_ago_makes_room` | ADDED |
 | EGRESS-2 | A settlement pass never reads a machine's whole settings. | `billing::settlement::tests` settle through the fingerprint; no byte budget is asserted | ADDED |
+| EGRESS-4 | An open web page with nothing new asks the server for nothing, and one change elsewhere causes one read. | `apps/web-solid/e2e/hosted-chats.mjs`, step "an open page asks for nothing until something changed" | ADDED with the web change |
+| EGRESS-5 | A connector with nothing to do is answered from memory until a request, grant or enrollment changes; a proof accepted there is used up for every path. Limit: the memory is one process's, so for two minutes after a restart a captured proof with its access token could be sent once more. | `routes::bridge_tasks::quiet::tests` | ADDED |
+| EGRESS-6 | An unchanged base computer is not read again. | `project_caches::user_images::worker_tests::an_unchanged_base_computer_is_answered_from_memory` (Postgres, ignored by default) | ADDED |
 | EGRESS-3 | An idle open app costs the database almost nothing. Spec: hold two event connections open for a minute on an account with 200 computers and assert the bytes the server's connections received stay under 100 KB. | none | MISSING |
 
 ## Before you write a query, read this

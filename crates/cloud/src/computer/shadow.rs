@@ -71,7 +71,13 @@ impl Controller {
             if let Err(error) = round.await {
                 tracing::warn!(code = error.code, "Computer controller comparison deferred");
             }
-            tokio::time::sleep(LOOK).await;
+            // Switched off, only the switch itself is looked at.
+            tokio::time::sleep(if switch == Some(Switch::Off) {
+                LOOK * 30
+            } else {
+                LOOK
+            })
+            .await;
         }
     }
     /// Whether migration 0115 is there: a worker may be newer than its

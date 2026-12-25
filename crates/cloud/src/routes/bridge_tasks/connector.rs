@@ -1,6 +1,7 @@
 use super::*;
+use crate::routes::bridge_proof::{Proof, consume, host_proof};
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::routes) enum Action {
     Offer {
@@ -47,12 +48,46 @@ pub(in crate::routes) async fn host(
     let owner = person(&state, &headers).await?.actor.account_id;
     let control = runtime(&state)?;
     let pool = control.shared_pool();
-    let key = host_key(&pool, &headers, "/v1/cloud/bridge/host-task").await?;
+    let proof = host_proof(&headers, "/v1/cloud/bridge/host-task")?;
+    let quiet = control.bridge_quiet();
+    // Without pushed changes, memory would not hear of them.
+    let pushed = control.bridge_pushed();
+    if let Action::Wait { wait_ms, .. } = &action
+        && *wait_ms > protocol::MAX_WAIT_MS
+    {
+        return Err(ApiError::bad_request("invalid_claim_wait"));
+    }
+    let asked = tokio::time::Instant::now();
+    // Subscribed before memory is asked, so no change after it is missed.
+    let mut heard = control.subscribe();
+    if pushed {
+        match (quiet.answer(&owner, &proof, &action)?, &action) {
+            (Some(_), Action::Wait { wait_ms, .. }) => {
+                let wait = std::time::Duration::from_millis(u64::from(*wait_ms));
+                if tokio::time::timeout(wait, heard.recv()).await.is_err() {
+                    return Ok(Json(json!(false)));
+                }
+                // Something changed; whether for this computer, the database knows.
+            }
+            (Some(quiet::Idle::Renew { device }), _) => {
+                if renew(&pool, &owner, &device, action.task()).await? {
+                    quiet.offered(&owner, &proof.thumbprint, &device, &action);
+                    return Ok(Json(Value::Null));
+                }
+            }
+            (Some(_), _) => return Ok(Json(Value::Null)),
+            (None, _) => consume_unseen(&pool, quiet, &proof).await?,
+        }
+    } else {
+        consume_unseen(&pool, quiet, &proof).await?;
+    }
+    let key = proof.thumbprint;
+    let count = quiet.count();
     let device: String = sqlx::query_scalar(
         "SELECT enrollment_id FROM api_bridge_computers WHERE owner_id=$1 AND key_thumbprint=$2",
     )
     .bind(&owner)
-    .bind(key)
+    .bind(&key)
     .fetch_optional(&pool)
     .await?
     .ok_or_else(|| ApiError::forbidden("computer_not_enrolled"))?;
@@ -61,26 +96,62 @@ pub(in crate::routes) async fn host(
             Action::Finish { request, .. } => Some(*request),
             _ => None,
         };
-        let claim = matches!(action, Action::Claim { .. });
+        let claim = match action {
+            Action::Claim { task } => Some(task),
+            _ => None,
+        };
+        let offered = matches!(action, Action::Offer { .. }).then(|| action.clone());
         let out = host_action(&pool, &owner, &device, action).await?;
-        let claimed = claim
-            .then(|| {
-                out["id"]
-                    .as_str()
-                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
-            })
-            .flatten();
+        if let Some(offer) = offered {
+            quiet.offered(&owner, &key, &device, &offer);
+        }
+        let claimed = claim.and_then(|task| {
+            let request = out["id"]
+                .as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok());
+            if request.is_none() {
+                quiet.empty(&owner, &key, &device, task, count);
+            }
+            request
+        });
         if let Some(request) = finished.or(claimed) {
             changed(&control, request).await;
         }
         return Ok(Json(out));
     };
-    if wait_ms > protocol::MAX_WAIT_MS {
-        return Err(ApiError::bad_request("invalid_claim_wait"));
-    }
-    let wait = std::time::Duration::from_millis(u64::from(wait_ms));
+    let wait = std::time::Duration::from_millis(u64::from(wait_ms)).saturating_sub(asked.elapsed());
     let ready = wait_claimable(&pool, &owner, &device, task, wait, &*control).await?;
     Ok(Json(json!(ready)))
+}
+
+/// Keep an offer the database already has. `false` when it does not.
+async fn renew(
+    pool: &sqlx::PgPool,
+    owner: &str,
+    device: &str,
+    task: uuid::Uuid,
+) -> Result<bool, ApiError> {
+    let renewed = sqlx::query(
+        "UPDATE api_bridge_tasks SET expires_at=now()+make_interval(secs=>$4)
+         WHERE task_id=$1 AND owner_id=$2 AND enrollment_id=$3",
+    )
+    .bind(task.to_string())
+    .bind(owner)
+    .bind(device)
+    .bind(f64::from(quiet::OFFER_SECS))
+    .execute(pool)
+    .await?;
+    Ok(renewed.rows_affected() == 1)
+}
+
+/// Use up a proof in the database, unless memory already took it.
+async fn consume_unseen(
+    pool: &sqlx::PgPool,
+    quiet: &quiet::Quiet,
+    proof: &Proof,
+) -> Result<(), ApiError> {
+    quiet.unused(proof)?;
+    consume(pool, proof).await
 }
 
 /// Whether approved work is waiting for `task`, answered as soon as some
@@ -156,7 +227,7 @@ pub(in crate::routes) async fn host_action(
             }
             let changed = sqlx::query(
                 "INSERT INTO api_bridge_tasks(task_id,owner_id,enrollment_id,command,cwd,os_user,dynamic,expires_at)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '20 seconds')
+                 VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(secs=>$8))
                  ON CONFLICT(task_id) DO UPDATE SET expires_at=excluded.expires_at
                  WHERE (api_bridge_tasks.owner_id,api_bridge_tasks.enrollment_id,api_bridge_tasks.dynamic,
                         api_bridge_tasks.command,api_bridge_tasks.cwd,api_bridge_tasks.os_user)
@@ -169,6 +240,7 @@ pub(in crate::routes) async fn host_action(
             .bind(cwd)
             .bind(user)
             .bind(dynamic)
+            .bind(f64::from(quiet::OFFER_SECS))
             .execute(pool)
             .await?;
             if changed.rows_affected() != 1 {
@@ -233,7 +305,7 @@ pub(in crate::routes) async fn host_action(
             .await?;
             if allowed {
                 sqlx::query(
-                    "UPDATE api_bridge_tasks SET expires_at=now()+interval '20 seconds'
+                    "UPDATE api_bridge_tasks SET expires_at=greatest(expires_at,now()+interval '20 seconds')
                      WHERE task_id=$1 AND owner_id=$2 AND enrollment_id=$3",
                 )
                 .bind(task.to_string())

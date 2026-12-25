@@ -7,6 +7,9 @@ pub(crate) mod computers;
 #[derive(Clone)]
 pub struct Store {
     pub(crate) account_computers: std::sync::Arc<computers::AccountComputers>,
+    pub(crate) machines: std::sync::Arc<
+        crate::db::held::Held<std::sync::Arc<crate::computers::machine::SharedMachine>>,
+    >,
     pub(crate) inference_writer: Option<PgPool>,
     pub(crate) inference: Option<std::sync::Arc<crate::inference::Inference>>,
     pub(crate) boundless: Option<std::sync::Arc<crate::boundless::BoundlessControl>>,
@@ -347,6 +350,7 @@ impl Store {
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
             account_computers: Default::default(),
+            machines: std::sync::Arc::new(crate::db::held::Held::new(8 << 20)),
             account_deletions: None,
             workspace_writer: Some(pool.clone()),
             workspace_directory: None,
