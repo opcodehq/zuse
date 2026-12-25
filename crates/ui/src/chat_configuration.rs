@@ -246,6 +246,15 @@ impl AppState {
         let (Some(target), Some(engine)) = (target, self.engine().cloned()) else {
             return;
         };
+        // A new cloud conversation is on its computer only from its first
+        // message, and carries the cloud's name for it until then: nothing is
+        // saved there to read. Its row then names the computer itself, which
+        // opens the watch; picks made meanwhile wait as for one that is away.
+        if target.device_id.starts_with(crate::computers::CLOUD_PREFIX)
+            && self.local_device_id.as_ref() != Some(&target.device_id)
+        {
+            return;
+        }
         self.chat_configuration.watch = Some(cx.spawn(async move |this, cx| {
             loop {
                 let mut watch = engine
@@ -790,6 +799,74 @@ mod tests {
             })
         });
         assert_eq!(host.writes.load(Ordering::SeqCst), 1);
+    }
+    /// A new conversation on a cloud computer ("+") is there only from its
+    /// first message. Until then nobody asks for its saved choices, so nothing
+    /// can fail: the tab's own choices stand, a pick is kept and shown, and it
+    /// is saved once the computer lists the conversation.
+    #[gpui::test]
+    fn native_config_of_a_chat_not_on_its_computer_yet_is_not_asked_for(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Computer(Arc<Host>, AtomicUsize);
+        #[async_trait::async_trait]
+        impl RpcService for Computer {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                if params["targetDeviceId"] == "cloud:task" {
+                    self.1.fetch_add(1, Ordering::SeqCst);
+                    return Err(RpcError::Failed("cannot reach device cloud:task".into()));
+                }
+                self.0.handle(method, params).await
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
+        let host = Arc::new(Host::new(false));
+        host.gate.notify_one();
+        let computer = Arc::new(Computer(host.clone(), 0.into()));
+        let mut new = row(&config("original", SandboxLevel::WorkspaceWrite));
+        new.device_id = "cloud:task".into();
+        let state = cx.new(|_| AppState::new());
+        state.update(cx, |state, cx| {
+            state.local_device_id = Some("host".into());
+            state.chats = vec![new];
+            state.selected_chat = Some("chat".into());
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                zuse_rpc::memory_client(computer.clone()),
+            ));
+            state.reconcile_configuration_watch(cx);
+        });
+        for _ in 0..20 {
+            cx.run_until_parked();
+            runtime.block_on(tokio::task::yield_now());
+        }
+        let picked = config("picked", SandboxLevel::WorkspaceWrite);
+        state.update(cx, |state, cx| {
+            assert_eq!(state.configuration_notice(), None, "nothing is red");
+            assert!(state.stage_chat_configuration(
+                ChatConfigPatch::model(picked.clone()),
+                picked.clone(),
+                cx
+            ));
+            assert_eq!(
+                state.selected_chat_row().unwrap().config.as_ref(),
+                Some(&picked)
+            );
+        });
+        assert_eq!(computer.1.load(Ordering::SeqCst), 0, "nobody asks");
+        // The first message put the conversation on the computer.
+        state.update(cx, |state, cx| {
+            state.chats = vec![row(&host.config.lock().unwrap())];
+            state.reconcile_configuration_watch(cx);
+        });
+        settle(cx, &runtime, || {
+            cx.read(|cx| !state.read(cx).configuration_blocked())
+        });
+        assert_eq!(*host.config.lock().unwrap(), picked);
+        cx.read(|cx| assert_eq!(state.read(cx).configuration_notice(), None));
     }
     /// A pick while the chat's computer is away (asleep, waking, reconnecting
     /// or not yet confirmed) is never refused: it is the chat's choice at
