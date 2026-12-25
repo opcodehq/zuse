@@ -1,8 +1,11 @@
 /* A cloud chat in the hosted shell: its workspace's regular chat view fills the pane. */
 .ct { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.ct-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); }
-/* Until its styles arrive, a frame paints white whatever the theme. */
-.ct-frame:not([data-loaded]) { visibility: hidden; }
+.ct[data-away] { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.ct-frames { position: relative; flex: 1; min-height: 0; }
+/* Hidden but still laid out: a frame without a box loses its reading position. */
+.ct-frames[data-under] { position: absolute; inset: 0; visibility: hidden; }
+.ct-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); visibility: hidden; }
+.ct:not([data-away]) .ct-frames:not([data-under]) .ct-frame[data-shown][data-loaded] { visibility: visible; }
 .ct-ended { margin: auto; max-width: 360px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px; text-align: center; color: var(--text-muted); font-size: 13px; }
 .ct-ended p { margin: 0; line-height: 19px; }
 .ct-link { padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; cursor: pointer; }

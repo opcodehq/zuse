@@ -1,15 +1,19 @@
 // A cloud chat opened from the hosted sidebar: the regular chat view of its workspace, in a frame that runs the
 // same app against that workspace (#cloud=) with its own sidebar hidden.
 import { hostedBrowser } from "@/core/auth";
+import { rpc } from "@/core/connection";
+import { M } from "@/core/methods";
 import { navigate, view } from "@/core/view";
 import { TrayPill } from "@/features/composer/Tray";
 import { removeFailedUpload } from "@/features/composer/cloud";
 import { preparationIssue, preparationProgress, RECOVERY, rejectedStart } from "@/features/composer/cloudPreparation";
 import { launchUpload, retryUpload } from "@/features/composer/launchUploads";
 import { FRAME_PARAM } from "@/features/connection/multi/model";
+import { closeFrame, openFrame, showFrame } from "@/features/connection/page-link";
+import { savedChatParams } from "@/features/connection/saved-chat";
 import { GlyphSpinner } from "@/ui/loaders";
-import { createMemo, For, onSettled, Show } from "solid-js";
-import { owner } from "../account";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { owner, ownerKey } from "../account";
 import { frameChat } from "./task-frame";
 import { History } from "./History";
 import { followFrameRequests } from "./pages";
@@ -19,11 +23,12 @@ import { cloud, openHistory } from "./state";
 import { NOT_STARTED, recheck, retryStart, task } from "./taskStatus";
 import "./cloud-task.css";
 
+const frameName = (workspaceId: string) => `task-${workspaceId}`;
 /** The frame restores its selected chat from tab storage, so it opens on this workspace's conversation. */
 export function frameUrl(workspaceId: string, chatId: string | null) {
   const account = owner();
   if (!account) return null;
-  const frame = `task-${workspaceId}`;
+  const frame = frameName(workspaceId);
   if (chatId) {
     try { sessionStorage.setItem(`zuse.web.tab.v1:computer:${frame}`, JSON.stringify({ selectedChatId: chatId, draftProjectPath: null, rightPanel: null })); } catch { /* The frame opens on its landing instead. */ }
   }
@@ -35,10 +40,9 @@ export function frameUrl(workspaceId: string, chatId: string | null) {
   return url.toString();
 }
 
-/** What the computer is doing while it starts, and the first message's files on their way to it. */
+/** The first message's files on their way to the computer, and a computer that never came up. One that starts or wakes says nothing. */
 function Starting(props: { workspaceId: string }) {
   const upload = () => launchUpload(props.workspaceId);
-  const progress = () => (task.workspaceId === props.workspaceId && task.status ? preparationProgress(task.status) : null);
   return <>
     <Show when={upload()}>{item => (
       <TrayPill
@@ -51,9 +55,7 @@ function Starting(props: { workspaceId: string }) {
         </Show>
       </TrayPill>
     )}</Show>
-    <Show when={task.late && task.workspaceId === props.workspaceId} fallback={
-      <Show when={progress()?.busy ? progress() : null}>{item => <TrayPill iconElement={<GlyphSpinner box={14} cell={1.5} decorative />} title={item().title} subtitle={item().next} />}</Show>
-    }>
+    <Show when={task.late && task.workspaceId === props.workspaceId}>
       <TrayPill role="alert" tone="warning" icon="alert-circle" title={NOT_STARTED}><button type="button" class="cmp-text-action" onClick={recheck}>Retry</button></TrayPill>
     </Show>
   </>;
@@ -83,16 +85,57 @@ function Stopped(props: { workspaceId: string; state?: string; statusCode?: stri
   );
 }
 
-export function CloudTask() {
-  let frame: HTMLIFrameElement | undefined;
-  onSettled(() => followFrameRequests(() => frame));
-  const workspaceId = () => (view.route.kind === "cloudTask" ? view.route.workspaceId : "");
-  const row = createMemo(() => cloud.workspaces.rows.find(item => item.workspaceId === workspaceId()) ?? null);
-  const ended = () => !!row() && ["failed", "blocked", "deleting", "deleted"].includes(row()!.state);
-  const src = createMemo(() => frameUrl(workspaceId(), frameChat(row())));
+/** One chat's own page. It lives as long as it is kept, so its place, its draft and its messages are there on return. */
+function ChatFrame(props: { workspaceId: string; shown: boolean; onFrame: (frame: HTMLIFrameElement) => void }) {
+  const row = createMemo(() => cloud.workspaces.rows.find(item => item.workspaceId === props.workspaceId) ?? null);
+  const chat = createMemo(() => frameChat(row()));
+  // The list may still be on its way; its answer names the chat, and a frame opened without the name would open twice.
+  const known = createMemo<boolean>(before => !!before || !!chat() || (cloud.workspaces.loaded && !cloud.workspaces.loading));
+  const src = createMemo(() => (known() ? frameUrl(props.workspaceId, chat()) : null));
+  // eslint-disable-next-line solid/reactivity -- a frame's workspace never changes
+  const name = frameName(props.workspaceId);
+  createEffect(src, url => {
+    const who = owner();
+    const id = untrack(chat);
+    if (url && who && id) openFrame(name, () => rpc.call(M.CLOUD_HISTORY, savedChatParams({ workspaceId: props.workspaceId, ...who }, id)));
+  });
+  onCleanup(() => closeFrame(name));
   return (
-    <div class="ct">
-      <Show when={cloud.history.workspaceId !== workspaceId() && !ended()}>
+    <Show when={src()}>
+      {url => <iframe ref={props.onFrame} class="ct-frame" title="Cloud chat" src={url()} data-shown={props.shown ? "" : undefined} aria-hidden={props.shown ? undefined : "true"} onLoad={event => { event.currentTarget.dataset.loaded = ""; }} />}
+    </Show>
+  );
+}
+
+/** How many chats stay open; the one left longest ago closes first. */
+const KEPT = 4;
+export function CloudTask() {
+  const frames = new Map<string, HTMLIFrameElement>();
+  const shown = createMemo(() => (view.route.kind === "cloudTask" ? view.route.workspaceId : null));
+  onSettled(() => followFrameRequests(() => frames.get(untrack(shown) ?? "")));
+  // The chat on screen, and under another page the one that was: nothing below it changes on the way out.
+  const workspaceId = createMemo<string>(before => shown() ?? before ?? "");
+  const row = createMemo(() => cloud.workspaces.rows.find(item => item.workspaceId === workspaceId()) ?? null);
+  const ended = createMemo(() => !!row() && ["failed", "blocked", "deleting", "deleted"].includes(row()!.state));
+  const history = () => cloud.history.workspaceId === workspaceId();
+  // In the order they opened: moving a frame in the page would load it again.
+  const [kept, setKept] = createSignal<string[]>([]);
+  let recent: string[] = [];
+  createEffect(() => [shown(), ended(), ownerKey(owner())] as const, ([id, over, who], before) => {
+    // Another workspace's chats are not reachable from this one.
+    if (before && before[2] !== who) recent = [];
+    if (id) recent = [...(over ? [] : [id]), ...recent.filter(item => item !== id)].slice(0, KEPT);
+    showFrame(id && !over ? frameName(id) : null);
+    setKept(list => {
+      const next = [...list.filter(item => recent.includes(item)), ...recent.filter(item => !list.includes(item))];
+      for (const item of list) if (!next.includes(item)) frames.delete(item);
+      return next;
+    });
+  });
+  onCleanup(() => showFrame(null));
+  return (
+    <div class="ct" data-away={shown() ? undefined : ""} aria-hidden={shown() ? undefined : "true"}>
+      <Show when={!history() && !ended()}>
         <div class="ct-strip">
           <div class="ct-strip-notes">
             <Show when={viewOnlyNote(row()?.sharing)}>{note => <TrayPill icon="eye" title={note()} />}</Show>
@@ -101,16 +144,11 @@ export function CloudTask() {
           <Show when={owner()?.organizationId && row()?.chatId}><ChatShare workspaceId={workspaceId()} chatId={row()!.chatId} /></Show>
         </div>
       </Show>
-      <Show when={cloud.history.workspaceId !== workspaceId()} fallback={<History />}>
-        <Show
-          when={!ended() && src()}
-          fallback={
-            <Stopped workspaceId={workspaceId()} state={row()?.state} statusCode={row()?.statusCode} sessionId={row()?.initialSessionId || null} />
-          }
-        >
-          {url => <iframe ref={frame} class="ct-frame" title="Cloud chat" src={url()} onLoad={event => { event.currentTarget.dataset.loaded = ""; }} />}
-        </Show>
-      </Show>
+      <Show when={history()}><History /></Show>
+      <Show when={!history() && ended()}><Stopped workspaceId={workspaceId()} state={row()?.state} statusCode={row()?.statusCode} sessionId={row()?.initialSessionId || null} /></Show>
+      <div class="ct-frames" data-under={history() || ended() ? "" : undefined}>
+        <For each={kept()}>{id => <ChatFrame workspaceId={id} shown={id === shown()} onFrame={frame => { frames.set(id, frame); }} />}</For>
+      </div>
     </div>
   );
 }

@@ -2,7 +2,8 @@
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { Icon } from "@/ui/Icon";
-import { IconButton, Spinner } from "@/ui/primitives";
+import { IconButton } from "@/ui/primitives";
+import { Loading } from "./parts";
 import { Popover } from "@kobalte/core/popover";
 import { createSignal, For, Show } from "solid-js";
 import { diffStatFor, errorText, readErrorText, refreshBranch, type Target } from "./store";
@@ -120,7 +121,7 @@ export function BranchPicker(props: { target: Target; branch: string }) {
             <Show when={!branches().length}>
               <div class="ws-menu-note ws-muted">
                 <Show when={loading()} fallback="No local branches">
-                  <Spinner label="Loading branches" /> Loading branches…
+                  <Loading label="Loading branches" rows={3} />
                 </Show>
               </div>
             </Show>

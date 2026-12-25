@@ -3,9 +3,9 @@
 import { setView, view, type RightPanel as Panel } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Popover } from "@kobalte/core/popover";
-import { PrStateIcon } from "./parts";
+import { Loading as Placeholder, PrStateIcon } from "./parts";
 import { rovingKeys } from "./util";
-import { IconButton, Spinner } from "@/ui/primitives";
+import { IconButton } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { closePanelTab, linkedPullRequests, openPanel, openPullRequest, selectedTarget, targetMemoOptions, workspace, type Target } from "./store";
 // Surfaces load when first opened; the chat screen does not need them.
@@ -158,7 +158,7 @@ export function RightPanel() {
                   aria-labelledby={`ws-tab-${surface}`}
                   hidden={current() !== surface}
                 >
-                  <Loading fallback={<div class="ws-empty"><Spinner label="Loading" /></div>}>
+                  <Loading fallback={<Placeholder label="Loading" />}>
                     <Switch>
                       <Match when={surface === "agents"}><Agents chatId={chatId} active={view.rightPanel === "agents"} /></Match>
                       <Match when={surface === "files"}><Files target={target()!} /></Match>

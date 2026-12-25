@@ -3,6 +3,7 @@ import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
+import { forgetStart } from "@/core/saved-start";
 import { state } from "@/core/store";
 import { createStore } from "solid-js";
 import { clearOutboxes } from "@/features/composer/messages/outbox";
@@ -97,6 +98,7 @@ export async function signOut() {
   try {
     await rpc.call(M.CLOUD_ACCOUNT_SIGN_OUT, {});
     clearOutboxes();
+    forgetStart();
   } catch (error) {
     setSession(draft => { draft["error"] = errorText(error, "Could not sign out. Try again."); });
   } finally {

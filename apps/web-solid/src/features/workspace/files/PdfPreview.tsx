@@ -1,8 +1,8 @@
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
-import { Button, Spinner } from "@/ui/primitives";
+import { Button } from "@/ui/primitives";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import { Empty } from "../parts";
+import { Empty, Loading } from "../parts";
 import { readErrorText, type Target } from "../store";
 import type { WorkspaceFileText } from "../types";
 import { type FileChunk, readPdf } from "./pdf";
@@ -91,7 +91,7 @@ export function PdfPreview(props: { target: Target; file: WorkspaceFileText }) {
       <Button size="sm" variant="ghost" disabled={page() >= pages() || busy()} onClick={() => setPage(page() + 1)}>Next</Button>
     </div>
     <Show when={error()}>{(message) => <Empty icon="document" title="Couldn't preview PDF" detail={message()}><Button size="sm" onClick={() => retry(attempt() + 1)}>Retry</Button></Empty>}</Show>
-    <Show when={busy() && !error()}><Spinner label="Loading PDF" /></Show>
+    <Show when={busy() && !error()}><Loading label="Loading PDF" shape="page" /></Show>
     <div class="ws-pdf-page" hidden={!!error()}><canvas role="img" ref={el => { setCanvas(el); }} /></div>
   </div>;
 }

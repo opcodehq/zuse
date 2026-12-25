@@ -1,5 +1,6 @@
 import { MultiComputerShell } from "@/features/connection/multi/MultiComputerShell";
 import { installComputerBridge } from "@/features/connection/multi/bridge";
+import { servePageLink } from "@/features/connection/page-link";
 import { hostedBrowser, takeHostedCallback, takePluginReturn } from "@/core/auth";
 import { onConnected, rpc, start } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -44,6 +45,7 @@ if (pluginReturn) createRoot(dispose => {
 (window as unknown as { __zuse: unknown }).__zuse = { state, view };
 
 installComputerBridge();
+servePageLink();
 render(() => <MultiComputerShell><App /></MultiComputerShell>, document.getElementById("root")!);
 startAnalytics();
 void start();

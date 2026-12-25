@@ -58,7 +58,6 @@
 .t-column { width: 100%; max-width: var(--t-column, 736px); min-width: 0; }
 .t-empty { position: absolute; inset: 16px 48px auto; display: flex; justify-content: center; }
 .t-empty > * { width: 100%; max-width: var(--t-column, 736px); }
-.t-loading { position: absolute; inset: 0; display: grid; place-items: center; }
 .t-notice-bar {
   position: absolute; top: 8px; left: 50%; transform: translateX(-50%); padding: 4px 10px; border-radius: var(--radius-sm);
   background: var(--raised); border: 1px solid var(--border); color: var(--text-muted); font-size: var(--text-xs); z-index: 3;

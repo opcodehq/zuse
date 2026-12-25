@@ -5,6 +5,7 @@ import { ConnectionBlocked } from "@/core/connection";
 import { M } from "@/core/methods";
 import { isRead, RpcClient, type Subscription } from "@/core/rpc";
 import { OwnerTransport, type Transport } from "@/core/transport";
+import { pageLink, PageTransport } from "./page-link";
 import { createSignal, untrack } from "solid-js";
 
 export interface CloudTarget { workspaceId: string; accountId: string; organizationId: string | null }
@@ -27,21 +28,28 @@ export function openCloudWorkspace(target: CloudTarget) {
  */
 const [controller, setController] = createSignal<RpcClient | null>(null);
 export const cloudController = controller;
+const [opened, setOpened] = createSignal(false);
+/** Whether this page has reached its cloud: from then on the chat shows, whatever its computer is doing. */
+export const cloudOpened = opened;
 /** Not named `Cloud…`, and still the controller's own: it hands a message, an act or a read to the server as it is. */
 export const MESSAGES = { submit: "SubmitMessage", act: "ActOnMessage", read: "ReadMessages" } as const;
 
 export class CloudTransport implements Transport {
   onMessage: ((text: string) => void) | null = null;
   onClose: ((reason: string) => void) | null = null;
-  private socket = new OwnerTransport();
+  private page = pageLink();
+  private socket: Transport = this.page ? new PageTransport(this.page) : new OwnerTransport();
   private controller = new RpcClient();
   private subscriptions = new Map<number, Subscription>();
   private environment: Subscription | undefined;
   private account: Subscription | undefined;
   private closed = false;
+  /** Ends an `open` that still waits for the account or the computer when the connection under it goes. */
+  private opening: ((error: Error) => void) | null = null;
   private lose(reason: string) {
     if (this.closed) return;
     this.close();
+    this.opening?.(new Error(reason));
     this.onClose?.(reason);
   }
   constructor(private target: CloudTarget) {}
@@ -50,10 +58,13 @@ export class CloudTransport implements Transport {
     await this.socket.open();
     this.socket.onClose = reason => { this.lose(reason); };
     this.controller.attach(this.socket);
+    const lost = new Promise<never>((_, reject) => (this.opening = reject));
+    lost.catch(() => {});
     try {
-      await this.controller.bindWorkspaceProfile();
+      // The page around a frame is bound and signed in already, and every request names the account it is for.
+      if (!this.page) await this.controller.bindWorkspaceProfile();
       let accountReady = false;
-      await new Promise<void>((resolve, reject) => {
+      const account = new Promise<void>((resolve, reject) => {
         this.account = this.controller.subscribe<{ user?: { id: string }; orgId?: string | null }>(M.CLOUD_ACCOUNT_STATUS, {}, value => {
           if (value.user?.id !== this.target.accountId || (value.orgId ?? null) !== this.target.organizationId) {
             const error = new ConnectionBlocked({ kind: "accountRequired", message: "Sign in on the controller and open this workspace again." });
@@ -65,15 +76,19 @@ export class CloudTransport implements Transport {
           else reject(error ?? new Error("Account connection ended"));
         });
       });
+      if (this.page) account.catch(() => {});
+      else await Promise.race([lost, account]);
       setController(() => this.controller);
-      await new Promise<void>((resolve, reject) => {
+      setOpened(true);
+      await Promise.race([lost, new Promise<void>((resolve, reject) => {
         let ready = false;
         this.environment = this.controller.subscribe<{ state: string; message: string }>(M.CLOUD_ENVIRONMENT, { ...this.bound(), interactiveResume: true }, value => {
           if (value.state === "ready") { ready = true; resolve(); }
           else if (ready) this.lose(value.message || "Cloud workspace disconnected");
           else if (["failed", "blocked", "paused"].includes(value.state)) reject(new Error(value.message));
         }, error => { if (ready) this.lose(error?.message ?? "Cloud environment ended"); else reject(error ?? new Error("Cloud environment ended")); });
-      });
+      })]);
+      this.opening = null;
     } catch (error) { this.close(); throw error; }
   }
   send(text: string) {

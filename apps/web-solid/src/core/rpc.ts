@@ -36,7 +36,10 @@ export interface CallOptions {
 
 type Pending =
   | { kind: "call"; method: string; params: unknown; resolve: (value: unknown) => void; reject: (error: RpcError) => void; timer?: ReturnType<typeof setTimeout> }
-  | { kind: "stream"; method: string; params: unknown; onItem: (value: unknown) => void; onEnd: (error?: RpcError) => void };
+  | { kind: "stream"; method: string; params: unknown; onItem: (value: unknown) => void; onEnd: (error?: RpcError) => void }
+  | { kind: "relay"; onAnswer: Answer };
+/** One answer to another page's request, and whether it was the last. */
+type Answer = (answer: Partial<ServerFrame>, ended: boolean) => void;
 
 export interface Subscription {
   cancel(): void;
@@ -47,10 +50,21 @@ export class RpcClient {
   private readonly pending = new Map<number, Pending>();
   private transport: Transport | null = null;
   private profileBinding: string | undefined;
+  private held: (() => void)[] | null = null;
   private readonly defaultTimeoutMs: number | undefined;
 
   constructor(options?: { timeoutMs?: number }) {
     this.defaultTimeoutMs = options?.timeoutMs;
+  }
+
+  /** A page that shows its saved lists first is used before it connects: until `release`, requests wait for that. */
+  hold() {
+    this.held ??= [];
+  }
+  release() {
+    const held = this.held ?? [];
+    this.held = null;
+    for (const send of held) send();
   }
 
   /** Attach a freshly opened transport. Earlier work is failed, never replayed. */
@@ -81,6 +95,8 @@ export class RpcClient {
     this.pending.clear();
     let uncertainCount = 0;
     for (const entry of pending) {
+      // The page that asked says itself what became of its request.
+      if (entry.kind === "relay") continue;
       if (entry.kind === "call" && entry.timer !== undefined) clearTimeout(entry.timer);
       const uncertain = !isRead(entry.method, entry.params);
       if (uncertain) uncertainCount++;
@@ -99,6 +115,7 @@ export class RpcClient {
   }
 
   call<T = unknown>(method: string, params: unknown = {}, options?: CallOptions): Promise<T> {
+    if (this.held && !this.transport) return new Promise<T>((resolve, reject) => this.held!.push(() => this.call<T>(method, params, options).then(resolve, reject)));
     return new Promise<T>((resolve, reject) => {
       const id = this.send(method, params, reject);
       if (id === null) return;
@@ -132,9 +149,27 @@ export class RpcClient {
     onItem: (value: T) => void,
     onEnd: (error?: RpcError) => void = () => {},
   ): Subscription {
+    if (this.held && !this.transport) {
+      let cancelled = false;
+      let started: Subscription | undefined;
+      this.held.push(() => { if (!cancelled) started = this.subscribe(method, params, onItem, onEnd); });
+      return { cancel() { cancelled = true; started?.cancel(); } };
+    }
     const id = this.send(method, params, onEnd);
     if (id === null) return { cancel() {} };
     this.pending.set(id, { kind: "stream", method, params, onItem: onItem as (value: unknown) => void, onEnd });
+    return this.cancellation(id);
+  }
+
+  /** Carries another page's request over this connection, as that page wrote it. */
+  relay(method: string, params: unknown, onAnswer: Answer): Subscription {
+    const id = this.send(method, params, error => onAnswer({ err: error.message }, true), true);
+    if (id === null) return { cancel() {} };
+    this.pending.set(id, { kind: "relay", onAnswer });
+    return this.cancellation(id);
+  }
+
+  private cancellation(id: number): Subscription {
     return {
       cancel: () => {
         if (!this.pending.delete(id)) return;
@@ -147,7 +182,7 @@ export class RpcClient {
     };
   }
 
-  private send(method: string, params: unknown, fail: (error: RpcError) => void): number | null {
+  private send(method: string, params: unknown, fail: (error: RpcError) => void, written = false): number | null {
     if (!this.transport) {
       fail(new RpcError("The engine is not connected. This request was not sent."));
       return null;
@@ -155,7 +190,7 @@ export class RpcClient {
     const id = this.nextId++;
     try {
       // Renamed Intern methods go out under their old names, which every engine accepts.
-      const wire = wireRequest(method, params);
+      const wire = written ? { method, params } : wireRequest(method, params);
       const bound = this.profileBinding && wire.params && typeof wire.params === "object" && !Array.isArray(wire.params)
         ? { ...wire.params, _zuseProfile: this.profileBinding }
         : wire.params;
@@ -178,6 +213,12 @@ export class RpcClient {
       }
       const entry = this.pending.get(frame.id);
       if (!entry) continue;
+      if (entry.kind === "relay") {
+        const ended = frame.err !== undefined || !!frame.done || "ok" in frame;
+        if (ended) this.pending.delete(frame.id);
+        entry.onAnswer(frame, ended);
+        continue;
+      }
       if (entry.kind === "call") {
         if (frame.err !== undefined) {
           this.pending.delete(frame.id);

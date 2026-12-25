@@ -103,6 +103,8 @@ function Frame() {
   let snap = false;
   const direct = () => snap || dragging();
 
+  const cloudChats = createMemo<boolean>(before => !!before || (!location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"));
+
   // Memos, so the effects below run when the answer changes. The computers list is rewritten on every snapshot
   // (typing in the composer marks the snapshot dirty), and a plain function would re-run them each time.
   const sidebarShown = createMemo(() => !inComputerFrame() && !multiMode() && sidebarVisible() && !narrowLayout());
@@ -235,8 +237,9 @@ function Frame() {
       <div class="app-main">
         <main class="app-pane">
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
+            {/* Opened chats stay in place behind the other pages, so going back to one shows it as it was. */}
+            <Show when={cloudChats()}><CloudTask /></Show>
             <Switch>
-              <Match when={!location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"}><CloudTask /></Match>
               <Match when={view.route.kind === "interns" && internsEnabled()}><Interns /></Match>
               <Match when={view.route.kind === "newIntern" && internsEnabled()}><InternConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>

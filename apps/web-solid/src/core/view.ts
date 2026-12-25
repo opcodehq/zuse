@@ -69,7 +69,7 @@ export interface ViewState {
 
 // What this tab had open survives a reload, as desktop reopens the last chat. Per tab, so two tabs can differ.
 const TAB = "zuse.web.tab.v1" + (frameId() ? `:computer:${frameId()}` : "");
-type TabState = Pick<ViewState, "selectedChatId" | "draftProjectPath" | "rightPanel">;
+type TabState = Pick<ViewState, "selectedChatId" | "draftProjectPath" | "rightPanel"> & { cloudTask?: string };
 function loadTab(): TabState {
   const empty: TabState = { selectedChatId: null, draftProjectPath: null, rightPanel: null };
   try {
@@ -80,17 +80,18 @@ function loadTab(): TabState {
       selectedChatId: typeof value.selectedChatId === "string" ? value.selectedChatId : null,
       draftProjectPath: typeof value.draftProjectPath === "string" ? value.draftProjectPath : null,
       rightPanel: typeof value.rightPanel === "string" ? value.rightPanel : null,
+      cloudTask: typeof value.cloudTask === "string" ? value.cloudTask : undefined,
     };
   } catch {
     return empty;
   }
 }
-const tab = loadTab();
+const { cloudTask, ...tab } = loadTab();
 /** The chat restored from the last session of this tab, until the first chat list confirms it still exists. */
 export const restoredChatId = tab.selectedChatId;
 
 export const [view, setView] = createStore<ViewState>({
-  route: { kind: "chat" },
+  route: cloudTask && !location.hash.startsWith("#cloud=") ? { kind: "cloudTask", workspaceId: cloudTask } : { kind: "chat" },
   ...tab,
   preferences: load(),
   drawerOpen: false,
@@ -137,7 +138,7 @@ createRoot(() => {
       // Storage can be unavailable in private windows; preferences then last for the tab.
     }
   });
-  createEffect(() => JSON.stringify({ selectedChatId: view.selectedChatId, draftProjectPath: view.draftProjectPath, rightPanel: view.rightPanel }), (text) => {
+  createEffect(() => JSON.stringify({ selectedChatId: view.selectedChatId, draftProjectPath: view.draftProjectPath, rightPanel: view.rightPanel, ...(view.route.kind === "cloudTask" ? { cloudTask: view.route.workspaceId } : {}) }), (text) => {
     try {
       sessionStorage.setItem(TAB, text);
     } catch {

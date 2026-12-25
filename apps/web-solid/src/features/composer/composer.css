@@ -591,3 +591,4 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-account-editor > div { display:flex; gap:6px; }
 .cmp-account-editor button { height:27px; border:0; border-radius:5px; padding:0 7px; background:var(--raised); color:var(--text); cursor:pointer; }
 .cmp-account-editor p { margin:0; color:var(--danger); font-size:11px; }
+.cmp-model-coming { width: 64px; height: 8px; border-radius: 4px; background: var(--hover); }

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { rpc } from "@/core/connection";
 import { state } from "@/core/store";
 import { cloudParams } from "./cloudCatalog";
@@ -42,14 +42,14 @@ export function ComputerRequests(props: { chatId: string }) {
   // Requests are watched whether or not the panel is open, so a new one
   // shows its approval at once.
   createEffect(
-    () => [props.chatId, state.epoch] as const,
-    () => {
+    () => [props.chatId, state.epoch, state.connection.kind === "connected"] as const,
+    ([, , connected]) => {
       // Another chat (or session): never show the previous one's requests.
       setComputers([]);
       setPending([]);
       setRuns([]);
       setError("");
-      if (!target) return;
+      if (!target || !connected) return;
       const chat = props.chatId,
         epoch = state.epoch;
       let active = true;
@@ -72,10 +72,10 @@ export function ComputerRequests(props: { chatId: string }) {
       }
       void load();
       const timer = setInterval(() => void load(), 5000);
-      onCleanup(() => {
+      return () => {
         active = false;
         clearInterval(timer);
-      });
+      };
     },
   );
   async function act(action: string, extra: Record<string, unknown>) {

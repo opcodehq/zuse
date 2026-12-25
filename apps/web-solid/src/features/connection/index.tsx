@@ -1,11 +1,13 @@
 // Connection gate: chooses the transport (owner, paired, account), shows connecting, authentication,
 // pairing and reconnect states, and keeps the workspace visible with a banner once it has loaded.
-import { cloudController } from "./cloud";
+import { cloudController, cloudOpened } from "./cloud";
+import { Entrance, Step } from "@/features/plugins-cloud/cloud/OnboardingParts";
+import { entryFirst, startedFromSaved } from "./hosted-start";
+import { StartScreen } from "./StartScreen";
 import { hostedBrowser } from "@/core/auth";
 import { retryConnection } from "@/core/connection";
 import { setState, state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
-import { Spinner } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createSignal, For, lazy, Match, Show, Switch } from "solid-js";
 import { returnToController } from "./account";
@@ -15,6 +17,7 @@ import "./connection.css";
 import { retryPaired } from "./paired";
 import { area } from "./status";
 import "./target";
+import "./saved-chat";
 import { Btn } from "./ui";
 
 // Only Settings → Remote access shows it, so it loads with that page.
@@ -26,13 +29,14 @@ const reconnectingText = () =>
   hostedBrowser() ? "Connecting to your cloud workspace…" : area.mode === "paired" ? "Reconnecting to paired computer…" : area.mode === "account" ? "Reconnecting to account computer…" : "Reconnecting to your engine…";
 
 export function ConnectionGate(props: { children: JSX.Element }) {
-  const ready = () => state.connection.kind === "connected" || state.workspaceSynced;
+  const trying = () => state.connection.kind === "connecting" || state.connection.kind === "reconnecting";
+  const ready = () => state.connection.kind === "connected" || state.workspaceSynced || (trying() && (cloudOpened() || startedFromSaved() || entryFirst()));
   return (
     <div class="cx cx-gate">
       <Show when={ready()}>
-        <Banners />
+        <Show when={!entryFirst()}><Banners /></Show>
       </Show>
-      <Show when={ready()} fallback={<Screen />}>
+      <Show when={ready()} fallback={<Show when={trying()} fallback={<Screen />}><StartScreen /></Show>}>
         <div class="cx-gate-frame">{props.children}</div>
       </Show>
     </div>
@@ -59,7 +63,7 @@ function Banners() {
   const status = () => state.connection;
   const message = () => ("message" in status() ? (status() as { message?: string }).message : undefined);
   // A cloud computer that sleeps or starts is no lost connection: the cloud takes messages for it.
-  const waking = () => !!cloudController() && (status().kind === "connecting" || status().kind === "reconnecting");
+  const waking = () => (!!cloudController() && (status().kind === "connecting" || status().kind === "reconnecting")) || status().kind === "connecting";
   const shown = () => (status().kind !== "connected" && !waking()) || area.link?.state === "reattaching" || state.uncertainMutation;
   return (
     <Show when={shown()}>
@@ -67,7 +71,7 @@ function Banners() {
         <Switch>
           <Match when={!waking() && (status().kind === "reconnecting" || status().kind === "connecting")}>
             <div class="cx-banner" role="status">
-              <Spinner label="Reconnecting" tone="muted" cell={1.5} />
+              <Icon name="refresh" size={14} />
               <BannerMessage title={message()}>
                 {reconnectingText()} {hostedBrowser() ? "Tasks keep running in the cloud." : "Local edits are preserved; actions are not resent."}
               </BannerMessage>
@@ -83,7 +87,7 @@ function Banners() {
           </Match>
           <Match when={area.link?.state === "reattaching"}>
             <div class="cx-banner" role="status">
-              <Spinner label="Reconnecting" tone="muted" cell={1.5} />
+              <Icon name="refresh" size={14} />
               <BannerMessage>Reconnecting to paired computer… Requests continue where they stopped.</BannerMessage>
               <Btn size="sm" tone="quiet" onClick={() => retryPaired()}>Try again</Btn>
             </div>
@@ -119,7 +123,7 @@ function blockedText() {
     case "accountRequired":
       return "Return to the controller and select this computer again.";
     default:
-      return "Open the access link printed by zuse serve.";
+      return "Run zuse serve on your computer and paste the link it prints.";
   }
 }
 
@@ -137,62 +141,31 @@ function BlockedActions() {
   );
 }
 
-// Full-window gate with the same inset frame and bordered card as Settings.
+// What stands between this browser and a computer, on the sign-in page.
 function Screen() {
-  const message = () => (state.connection as { message?: string }).message;
+  const message = () => (state.connection as { message?: string }).message ?? blockedText();
   return (
-    <main class="cx-screen">
-      <div class="cx-frame cx-screen-frame">
-        <div class="cx-screen-body" role="group" aria-labelledby="cx-screen-title">
-          <span class="cx-screen-mark"><Icon name="zuse-logo" size={36} /></span>
-          <Switch>
-            <Match when={state.connection.kind === "connecting" || state.connection.kind === "connected"}>
-              <h1 class="cx-screen-title" id="cx-screen-title">Connecting to your environment…</h1>
-              <p class="cx-screen-text">Authentication and connection recovery happen automatically.</p>
-              <div class="cx-screen-actions"><Spinner label="Connecting" /></div>
-            </Match>
-            <Match when={state.connection.kind === "reconnecting"}>
-              <h1 class="cx-screen-title" id="cx-screen-title">{reconnectingText()}</h1>
-              <p class="cx-screen-text">{hostedBrowser() ? "Your work stays in the cloud. Zuse will reconnect automatically." : "Zuse keeps trying. Check that the computer is on and reachable."}</p>
-              <Show when={message()}>{(text) => <p class="cx-screen-detail">{text()}</p>}</Show>
-              <div class="cx-screen-actions" data-row="true">
+    <Entrance label="Connect to Zuse">
+      <Switch>
+        <Match when={state.connection.kind === "accountRequired"}>
+          <Step title="Open this computer again" sub={message()}>
+            <button type="button" class="ob-primary" onClick={() => returnToController()}>Go back</button>
+          </Step>
+        </Match>
+        <Match when={state.connection.kind === "pairingRequired" || state.connection.kind === "authRequired"}>
+          <Step title="Connect your computer" sub={message()}>
+            <SavedList />
+            <AddComputer />
+            <Show when={state.connection.kind === "pairingRequired" && selectedLink()}>
+              <div class="cx-screen-row">
                 <Btn size="lg" onClick={() => retryConnection()}>Try again</Btn>
-                <Spinner label="Reconnecting" />
+                <Btn size="lg" tone="quiet" onClick={() => forgetCurrent()}>Forget pairing</Btn>
               </div>
-            </Match>
-            <Match when={state.connection.kind === "accountRequired"}>
-              <h1 class="cx-screen-title" id="cx-screen-title">Account access required</h1>
-              <p class="cx-screen-text">{message() ?? blockedText()}</p>
-              <div class="cx-screen-actions" data-row="true">
-                <Btn size="lg" tone="solid" onClick={() => returnToController()}>Return to controller</Btn>
-              </div>
-            </Match>
-            <Match when={state.connection.kind === "pairingRequired"}>
-              <h1 class="cx-screen-title" id="cx-screen-title">Connect your computer</h1>
-              <p class="cx-screen-text">{message() ?? blockedText()}</p>
-              <div class="cx-screen-actions">
-                <SavedList />
-                <AddComputer />
-                <Show when={selectedLink()}>
-                  <div class="cx-screen-row">
-                    <Btn size="lg" onClick={() => retryConnection()}>Try again</Btn>
-                    <Btn size="lg" tone="quiet" onClick={() => forgetCurrent()}>Forget pairing</Btn>
-                  </div>
-                </Show>
-              </div>
-            </Match>
-            <Match when={state.connection.kind === "authRequired"}>
-              <h1 class="cx-screen-title" id="cx-screen-title">Authentication required</h1>
-              <p class="cx-screen-text">{message() ?? blockedText()}</p>
-              <div class="cx-screen-actions">
-                <SavedList />
-                <AddComputer />
-              </div>
-            </Match>
-          </Switch>
-        </div>
-      </div>
-    </main>
+            </Show>
+          </Step>
+        </Match>
+      </Switch>
+    </Entrance>
   );
 }
 
