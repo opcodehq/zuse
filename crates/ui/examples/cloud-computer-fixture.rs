@@ -246,6 +246,13 @@ impl RpcService for Controller {
                         .chain(stream::pending()),
                 )))
             }
+            // This computer's engine saved the message and is sending it.
+            methods::OUTBOX_SEND => {
+                let mut row = _params.clone();
+                row["createdAt"] = json!(1793361700000_i64);
+                row["state"] = json!("sending");
+                RpcReply::value(&row)
+            }
             methods::CLOUD_RPC => Ok(RpcReply::Stream(Box::pin(
                 stream::once(async move {
                     json!({"id":_params["requestId"],"item":{"items":[],"paused":false}})
@@ -339,6 +346,7 @@ fn main() -> anyhow::Result<()> {
             gpui_base::init(cx);
             let mut settings = settings::UiSettings::default();
             if mixed {settings.sidebar_organization=settings::SidebarOrganization::ByProject;}
+            if form() {settings.onboarding_completed=true;settings.tour_completed=true;}
             settings::init(settings.clone(), temp.path(), cx);
             let fonts = typography::register_fonts(cx);
             typography::init(
@@ -584,6 +592,11 @@ fn computer_seed() -> Value {
         workspace["computerRecreationCanEdit"] = json!(true);
         workspace["computerRecreationAvailable"] = json!(true);
     }
+    if form() {
+        workspace["agent"] = json!("codex");
+        workspace["model"] = json!("gpt-5.5");
+        workspace["runtimeMode"] = json!("full-access");
+    }
     let chat = json!({"id":"fixture-session","threadId":"fixture-thread","deviceId":"cloud:fixture-computer","title":"Improve cloud startup","archived":false,"cwd":".","branch":"cloud/startup","createdAt":"2026-10-30T12:00:00Z","config":{"harness":"codex","model":"gpt-5.5","sandbox":"workspace-write"}});
     let messages = json!([
         {"id":"fixture-user","role":"user","parts":[{"id":"fixture-text","kind":"text","text":"Inspect the startup path and reduce redundant repository fetches."}],"createdAt":1793361600000_i64,"deviceId":"cloud:fixture-computer"},
@@ -595,6 +608,15 @@ fn computer_seed() -> Value {
         messages.push(json!({"id":"fixture-follow-up","role":"user","parts":[{"id":"fixture-follow-up-text","kind":"text","text":"Now make the warm start skip the install entirely."}],"createdAt":1793361650000_i64,"deviceId":"cloud:fixture-computer"}));
         messages.push(json!({"id":"fixture-working","role":"assistant","parts":[{"id":"fixture-working-text","kind":"text","text":"Checking which install steps the lockfile cache already covers."}],"createdAt":1793361651000_i64,"deviceId":"cloud:fixture-computer","status":"streaming"}));
         json!(messages)
+    } else {
+        messages
+    };
+    // `FIXTURE_FORM=1`: the agent just showed a form.
+    let messages = if form() {
+        json!([
+            {"id":"fixture-ask","role":"user","parts":[{"id":"fixture-ask-text","kind":"text","text":"Ask me with a question card which month I like: May, June or July."}],"createdAt":1793361650000_i64,"deviceId":"cloud:fixture-computer"},
+            {"id":"fixture-form","role":"assistant","parts":[{"id":"fixture-form-spec","kind":"uiBlock","spec":"root = Form([month], \"Submit\", \"Favourite month\")\nmonth = RadioGroup(\"month\", \"Which month do you like?\", [\"May\", \"June\", \"July\"], \"June\")"}],"createdAt":1793361651000_i64,"deviceId":"cloud:fixture-computer","status":"complete"}
+        ])
     } else {
         messages
     };
@@ -628,6 +650,9 @@ fn waiting_records() -> Value {
             "attempt":1,"revision":1,"position":ix+1,"acceptedAt":1793361700000_i64 + ix as i64,
             "input":{"text":text}}))
         .collect::<Vec<_>>())
+}
+fn form() -> bool {
+    std::env::var("FIXTURE_FORM").is_ok()
 }
 fn queued() -> bool {
     std::env::var("FIXTURE_QUEUE").is_ok()
