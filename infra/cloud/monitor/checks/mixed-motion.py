@@ -9,6 +9,7 @@ from collections import Counter
 import os
 from pathlib import Path
 import select
+import signal
 import struct
 import subprocess
 import tempfile
@@ -49,7 +50,24 @@ def validate_sample(counts, total, seconds):
     print(f"1080p mixed motion: {fps:.1f} packets/s, {mbps:.2f} Mbps, {dict(counts)}")
     assert fps >= 45, "Capture did not sustain motion"
     assert (counts["idr"] + counts["recovery"]) / seconds < 5, "Repeated recovery flooded the stream"
+    assert not counts["idr"], "Motion restarted the video stream"
     assert mbps < 5, "Mixed motion exceeded the 5 Mbps test link"
+
+
+def validate_refinement(source, pipe):
+    """A paused desktop must sharpen within the video budget, then go quiet."""
+    source.send_signal(signal.SIGSTOP)
+    paused = time.monotonic()
+    refined = 0
+    last = paused
+    while time.monotonic() - paused < 3:
+        if select.select([pipe], [], [], 0.05)[0]:
+            packet(pipe)
+            last = time.monotonic()
+            refined += last - paused > 0.15
+    print(f"Paused: {refined} refinements, quiet after {last - paused:.2f} s")
+    assert refined, "Paused desktop kept its motion blur"
+    assert last - paused < 2.5, "Paused desktop kept streaming"
 
 
 def check(capture_path):
@@ -74,7 +92,8 @@ def check(capture_path):
             number.seek(0)
             env = dict(os.environ, DISPLAY=":" + number.read().decode().strip(),
                        POOF_REGION_PATCHES="1")
-            processes.append(subprocess.Popen([str(source)], env=env))
+            motion = subprocess.Popen([str(source)], env=env)
+            processes.append(motion)
             capture = subprocess.Popen([str(capture_path)], env=env,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             processes.append(capture)
@@ -92,9 +111,11 @@ def check(capture_path):
                 total += length
             seconds = time.monotonic() - start
             validate_sample(counts, total, seconds)
+            validate_refinement(motion, capture.stdout)
     finally:
         for process in reversed(processes):
             process.terminate()
+            process.send_signal(signal.SIGCONT)
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
