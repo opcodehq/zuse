@@ -322,6 +322,7 @@ fn an_opened_intern_is_there_after_a_switch_and_back(cx: &mut TestAppContext) {
     let runtime = runtime();
     let _entered = runtime.enter();
     let mut app = App::open(&runtime, cx);
+    app.watch_interns(cx);
     app.switch(cx, "team");
     app.list(cx, "team");
     app.open_intern(cx, "team");
@@ -358,6 +359,7 @@ fn an_intern_clicked_during_a_switch_opens_on_its_computer(cx: &mut TestAppConte
     let runtime = runtime();
     let _entered = runtime.enter();
     let mut app = App::open(&runtime, cx);
+    app.watch_interns(cx);
     app.switch(cx, "team");
     app.list(cx, "team");
     app.switch(cx, "personal");
