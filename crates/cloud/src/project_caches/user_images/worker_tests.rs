@@ -536,7 +536,7 @@ async fn workspace_recipe_editors_versions_rollback_and_personal_delivery() {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn an_unchanged_base_computer_is_answered_from_memory() {
-    let db = Db::new().await;
+    let db = Database::new("uimg_held").await;
     let access = workspace_access("developer", "dana");
     let owner = access.owner_id.clone();
     let store = crate::store::Store::from_pool(db.pool.clone());
