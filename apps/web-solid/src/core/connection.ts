@@ -4,6 +4,7 @@ import { flush } from "solid-js";
 // Connection lifecycle: authenticate, open a transport, start the standing watches, reconnect.
 import { checkSession, hostedBrowser, unlockFromLink } from "./auth";
 import { M } from "./methods";
+import { savedAccount } from "./saved-start";
 import { RpcClient, type Subscription } from "./rpc";
 import { applyListUpdate, isResetListFrame, ListDesync, setState, state, type ConnectionStatus, type ListDomain } from "./store";
 import { OwnerTransport, type Transport } from "./transport";
@@ -14,6 +15,9 @@ export const rpc = new RpcClient();
 
 /** Opens a transport for the current target. Replaced by the paired transport when a pairing is selected. */
 export type TransportFactory = () => Transport | Promise<Transport>;
+/** Settles the account a hosted connection starts on, so nothing shows the wrong workspace first. */
+let settleAccount: (() => Promise<Record<string, unknown> | null>) | null = null;
+export function setAccountStart(settle: () => Promise<Record<string, unknown> | null>) { settleAccount = settle; }
 let factory: TransportFactory = () => new OwnerTransport();
 /** Paired and account transports authenticate themselves; only the owner socket needs the session cookie. */
 let ownerSession = true;
@@ -72,8 +76,10 @@ export async function start() {
 }
 
 async function loop() {
+  // Lists from the last visit are already on screen: their session most likely still stands, so the socket goes first.
+  let trusted = savedAccount() !== null && hostedBrowser();
   for (let attempt = 0; ; attempt++) {
-    if (ownerSession) {
+    if (ownerSession && !trusted) {
       const session = await checkSession();
       if (session === "hostedUnavailable") {
         setState(draft => { draft.connection = { kind: "reconnecting", attempt, message: "The cloud workspace service is unavailable. Please try again shortly." }; });
@@ -81,6 +87,7 @@ async function loop() {
         continue;
       }
       if (session === "signedOut" || session === "noOwnerSessions") {
+        rpc.release();
         setState(draft => {
           draft.connection = session === "signedOut"
             ? { kind: "authRequired", message: "Open the access link printed by zuse serve." }
@@ -90,6 +97,8 @@ async function loop() {
         continue;
       }
     }
+    trusted = false;
+    let account: Record<string, unknown> | null = null;
     try {
       const transport = await factory();
       await transport.open();
@@ -97,7 +106,7 @@ async function loop() {
       rpc.attach(transport);
       try {
         await Promise.race([
-          rpc.bindWorkspaceProfile(),
+          Promise.all([rpc.bindWorkspaceProfile(), ownerSession && hostedBrowser() ? settleAccount?.().then(value => { account = value; }) : null]),
           lost.then(reason => { throw new Error(reason); }),
         ]);
       } catch (error) {
@@ -107,13 +116,17 @@ async function loop() {
       }
       attempt = 0;
       (() => {
-        setState(draft => { draft["epoch"] = ((epoch) => epoch + 1)(draft["epoch"]); });
+        setState(draft => {
+          draft.epoch += 1;
+          if (account) { draft.account = account; draft.accountEpoch = draft.epoch; }
+        });
         setState(draft => { draft["connection"] = { kind: "connected" }; });
       })();
       // Watches receive the committed connection epoch and may read connection state.
       flush();
       active = [];
       for (const watch of [...watches]) run(watch, state.epoch);
+      rpc.release();
       const reason = await lost;
       for (const sub of active) sub.cancel();
       active = [];
@@ -124,6 +137,7 @@ async function loop() {
       })();
     } catch (error) {
       if (error instanceof ConnectionBlocked) {
+        rpc.release();
         setState(draft => { draft["connection"] = error.status; });
         await new Promise<void>((resolve) => (unblock = resolve));
         unblock = null;

@@ -62,10 +62,11 @@ try {
     await page.waitFor(`!${has("Uploading cart.png")}`);
     assert.deepEqual((await asked("CloudTaskAsset")).map(call => call.method).sort(), ["UploadChunk", "UploadChunk", "UploadCommit"]);
   });
-  await step("the computer's stages and failures show", async () => {
-    await page.waitFor(has("Starting computer"));
+  await step("a computer that starts says nothing about it", async () => {
+    const reads = (await asked("CloudWorkspace")).length;
     await page.eval("Object.assign(chat.server.status, { startupPhase: 'syncing-repository' })");
-    await page.waitFor(has("Syncing repository"));
+    await page.waitFor(`chat.asked("CloudWorkspace").length > ${reads + 1}`);
+    assert.doesNotMatch(await page.eval("document.body.innerText"), /Starting computer|Syncing repository/);
     await shot("05-starting");
   });
   await step("sharing a team chat", async () => {

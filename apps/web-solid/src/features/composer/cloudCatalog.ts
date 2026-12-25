@@ -56,7 +56,7 @@ export function cloudListing(deviceId: string | null | undefined, force = false)
   if (deviceId === CLOUD_DEVICE) {
     if (force && !cloud.context.loading) void loadContext();
     if (cloud.context.error && !launchCatalog().harnesses.length) return { status: "error", message: cloud.context.error };
-    return cloud.context.loaded && cloud.context.launch ? { status: "ready", value: launchCatalog() } : { status: "loading" };
+    return cloud.context.launch ? { status: "ready", value: launchCatalog() } : { status: "loading" };
   }
   if (!openCloud) return null;
   if (force) void loadTask();

@@ -1,0 +1,4 @@
+.message-shapes { position: absolute; inset: 0; box-sizing: border-box; width: min(var(--t-column, 736px), 100%); margin: 0 auto; padding: 48px 16px; display: flex; flex-direction: column; justify-content: flex-end; gap: 18px; animation: message-shapes-in 160ms ease-out both; }
+.message-shapes > span { height: 12px; border-radius: 6px; background: var(--hover); }
+.message-shapes > [data-from="user"] { align-self: flex-end; height: 32px; border-radius: 10px; }
+@keyframes message-shapes-in { from { opacity: 0; } }

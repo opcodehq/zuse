@@ -1,9 +1,10 @@
 // Hosted entry: sign-in and first-run setup take the whole window until the account is ready.
 import { hostedBrowser } from "@/core/auth";
-import { signedIn } from "@/features/plugins-cloud/account";
+import { accountLoaded, signedIn } from "@/features/plugins-cloud/account";
 import { FirstTask, Onboarding } from "@/features/plugins-cloud/cloud/Onboarding";
-import { firstTaskOpen, manualOnboarding, onboardingOpen } from "@/features/plugins-cloud/cloud/onboarding";
+import { firstTaskOpen, manualOnboarding, onboardingOpen, onboardingReady } from "@/features/plugins-cloud/cloud/onboarding";
 import { Tour } from "@/features/tour/Tour";
+import { StartScreen } from "./StartScreen";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 
@@ -14,7 +15,8 @@ export function WebOnboarding(props: { children: JSX.Element }) {
   return (
     <>
       <Show when={visible()} fallback={<>{props.children}<Show when={hosted() && firstTaskOpen()}><FirstTask /></Show></>}>
-        <Onboarding />
+        {/* Until the account answers, nobody knows whether this is a sign-in, a first run or the app. */}
+        <Show when={manualOnboarding() || (accountLoaded() && onboardingReady())} fallback={<StartScreen />}><Onboarding /></Show>
       </Show>
       {/* Mounted beside onboarding: it starts when it sees onboarding finish. */}
       <Show when={hosted()}><Tour /></Show>

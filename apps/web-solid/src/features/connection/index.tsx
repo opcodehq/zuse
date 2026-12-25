@@ -1,6 +1,8 @@
 // Connection gate: chooses the transport (owner, paired, account), shows connecting, authentication,
 // pairing and reconnect states, and keeps the workspace visible with a banner once it has loaded.
-import { cloudController } from "./cloud";
+import { cloudController, cloudOpened } from "./cloud";
+import { startedFromSaved } from "./hosted-start";
+import { StartScreen } from "./StartScreen";
 import { hostedBrowser } from "@/core/auth";
 import { retryConnection } from "@/core/connection";
 import { setState, state } from "@/core/store";
@@ -15,6 +17,7 @@ import "./connection.css";
 import { retryPaired } from "./paired";
 import { area } from "./status";
 import "./target";
+import "./saved-chat";
 import { Btn } from "./ui";
 
 // Only Settings → Remote access shows it, so it loads with that page.
@@ -26,13 +29,14 @@ const reconnectingText = () =>
   hostedBrowser() ? "Connecting to your cloud workspace…" : area.mode === "paired" ? "Reconnecting to paired computer…" : area.mode === "account" ? "Reconnecting to account computer…" : "Reconnecting to your engine…";
 
 export function ConnectionGate(props: { children: JSX.Element }) {
-  const ready = () => state.connection.kind === "connected" || state.workspaceSynced;
+  const trying = () => state.connection.kind === "connecting" || state.connection.kind === "reconnecting";
+  const ready = () => state.connection.kind === "connected" || state.workspaceSynced || (trying() && (cloudOpened() || startedFromSaved()));
   return (
     <div class="cx cx-gate">
       <Show when={ready()}>
         <Banners />
       </Show>
-      <Show when={ready()} fallback={<Screen />}>
+      <Show when={ready()} fallback={<Show when={state.connection.kind === "connecting"} fallback={<Screen />}><StartScreen /></Show>}>
         <div class="cx-gate-frame">{props.children}</div>
       </Show>
     </div>
@@ -59,7 +63,7 @@ function Banners() {
   const status = () => state.connection;
   const message = () => ("message" in status() ? (status() as { message?: string }).message : undefined);
   // A cloud computer that sleeps or starts is no lost connection: the cloud takes messages for it.
-  const waking = () => !!cloudController() && (status().kind === "connecting" || status().kind === "reconnecting");
+  const waking = () => (!!cloudController() && (status().kind === "connecting" || status().kind === "reconnecting")) || status().kind === "connecting";
   const shown = () => (status().kind !== "connected" && !waking()) || area.link?.state === "reattaching" || state.uncertainMutation;
   return (
     <Show when={shown()}>
@@ -146,11 +150,6 @@ function Screen() {
         <div class="cx-screen-body" role="group" aria-labelledby="cx-screen-title">
           <span class="cx-screen-mark"><Icon name="zuse-logo" size={36} /></span>
           <Switch>
-            <Match when={state.connection.kind === "connecting" || state.connection.kind === "connected"}>
-              <h1 class="cx-screen-title" id="cx-screen-title">Connecting to your environment…</h1>
-              <p class="cx-screen-text">Authentication and connection recovery happen automatically.</p>
-              <div class="cx-screen-actions"><Spinner label="Connecting" /></div>
-            </Match>
             <Match when={state.connection.kind === "reconnecting"}>
               <h1 class="cx-screen-title" id="cx-screen-title">{reconnectingText()}</h1>
               <p class="cx-screen-text">{hostedBrowser() ? "Your work stays in the cloud. Zuse will reconnect automatically." : "Zuse keeps trying. Check that the computer is on and reachable."}</p>

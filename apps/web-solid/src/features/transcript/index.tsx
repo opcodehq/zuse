@@ -6,7 +6,7 @@ import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
-import { DitherRing } from "@/ui/loaders";
+import { MessageShapes } from "@/ui/MessageShapes";
 import { createVirtualizer, defaultRangeExtractor } from "@/ui/virtualizer";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, snapshot as snapshotStore, untrack } from "solid-js";
 import { conversationTabs } from "./actions";
@@ -431,7 +431,7 @@ function ChatTranscript(props: { chatId: string }) {
             </div>
           </Show>
           <Show when={!state.transcript?.ready && messages().length === 0 && !pending().length}>
-            <div class="t-loading"><DitherRing size={12} tone="faint" label="Loading conversation" /></div>
+            <MessageShapes />
           </Show>
         </div>
         <TurnStatus chatId={props.chatId} />

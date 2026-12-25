@@ -57,7 +57,8 @@ export function newCloudChat(projectId: string) {
   setView(draft => { Object.assign(draft, { selectedChatId: null, route: { kind: "chat" } }); });
   focusComposer();
 }
-const loading = () => !cloud.context.loaded || cloud.context.loading;
+/** Nothing to choose from yet. A refresh behind known choices is not loading. */
+const loading = () => !cloud.context.launch && (!cloud.context.loaded || cloud.context.loading);
 export const cloudProject = createRoot(() => createMemo(() => {
   const projects = cloud.context.projects;
   return projects.find(p => p.projectId === pick.projectId) ?? projects[0] ?? null;

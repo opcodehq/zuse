@@ -23,13 +23,13 @@ Status counts come from each file's Invariants table:
 |---|---|---|---|---|---|
 | Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 77 | 13 | 60 | 4 (ZAP-16, 17, 19, 49); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 4 | 3 (SKEW-10, 13, 14) |
-| Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 25 | 10 | 12 | 3 (COST-06, 15, 16) |
+| Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 26 | 10 | 13 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 30 | 11 | 18 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 16 | 6 | 7 | 3 (ROLL-2, 3, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 30 rows (SLACK-19 used three times) | 18 | 11 | 1 (SLACK-17); SLACK-25 Intern files; SLACK-26 anyone in the Slack workspace may message a team Intern |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 13 | 10 | 1 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
-| Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
+| Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 10 | 5 | 1 | 4 (START-4, 5, 6, 9) |
 | Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 9 | 3 | 2 | 4 (VER-5, 6, 7, 8) |
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 7 | 5 | 2 | 0 |
 | Publications: a published link answers "Not found", who may make one public | [publications.md](publications.md) | 9 | 0 | 8 | 1 (PUB-6) |
@@ -44,7 +44,7 @@ Status counts come from each file's Invariants table:
 | Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 54 | 0 | 54 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 10 | 0 | 8 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **379** | **92** | **244** | **43** |
+| **Total (excluding reconnect)** | | **381** | **92** | **246** | **43** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

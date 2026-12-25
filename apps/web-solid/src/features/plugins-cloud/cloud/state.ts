@@ -5,6 +5,7 @@ import { createStore, reconcile } from "solid-js";
 import { hostedBrowser } from "@/core/auth";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { keepLists, savedLists } from "@/core/saved-start";
 import { bound, boundReply, errorText, newId, openExternal, owner, ownerKey, type Owner } from "../account";
 import { verifying } from "./agent-model";
 import { capDollars, capMicros, cloudSubscribed } from "./money";
@@ -187,7 +188,14 @@ function reset() {
   capEdited = false;
   for (const timer of timers) clearTimeout(timer);
   timers.clear();
-  setCloud(draft => { reconcile(initial())(draft); });
+  const next = initial();
+  const who = hostedBrowser() ? owner() : null;
+  if (who) {
+    const lists = savedLists(who.accountId, who.organizationId);
+    next.workspaces.rows = structuredClone(lists.chats) as Workspace[];
+    if (lists.context) Object.assign(next.context, readContext(lists.context as ContextReply));
+  }
+  setCloud(draft => { reconcile(next)(draft); });
 }
 
 createRoot(() => {
@@ -546,6 +554,7 @@ export async function loadWorkspaces() {
       (() => { draft["launches"] = ((list) => list.filter((item) => !(item.state === "accepted" && item.workspaceId && started.has(item.workspaceId))))(draft["launches"]); })();
     }
   });
+  if (hostedBrowser()) keepLists(who.accountId, who.organizationId, { chats: structuredClone(snapshot(rows)) });
   if (cloud.history.workspaceId && !rows.some((row) => row.workspaceId === cloud.history.workspaceId)) closeHistory();
   if (needsPoll(rows)) {
     const mine = generation;
@@ -749,14 +758,19 @@ export async function loadContext() {
   if (!result) return;
   setCloud(draft => { draft["context"]["loading"] = false; });
   if ("error" in result) return setCloud(draft => { draft["context"]["error"] = result.error; });
-  const value = result.value as { accountId?: string; projects?: CloudContextProject[]; agentCatalog?: { providers?: CloudAgent[] }; computerCapabilities?: CloudCapabilities | null };
+  const value = result.value as ContextReply;
   if (value.accountId !== who.accountId) return setCloud(draft => { draft["context"]["error"] = "Your account changed. Reopen this view."; });
-  setCloud(draft => { Object.assign(draft["context"], {
+  if (hostedBrowser()) keepLists(who.accountId, who.organizationId, { context: structuredClone(value) });
+  setCloud(draft => { Object.assign(draft["context"], readContext(value)); });
+}
+interface ContextReply { accountId?: string; projects?: CloudContextProject[]; agentCatalog?: { providers?: CloudAgent[] }; computerCapabilities?: CloudCapabilities | null }
+function readContext(value: ContextReply) {
+  return {
     projects: Array.isArray(value.projects) ? value.projects : [],
     agents: Array.isArray(value.agentCatalog?.providers) ? value.agentCatalog!.providers! : [],
     capabilities: value.computerCapabilities && typeof value.computerCapabilities === "object" ? value.computerCapabilities : null,
     launch: structuredClone(value) as LaunchContext,
-  }); });
+  };
 }
 
 export interface LaunchDraft {

@@ -91,6 +91,10 @@ jobs:
         run: ZUSE_CHROME="$(command -v google-chrome)" node e2e/question.mjs
         env:
           ZUSE_PREVIEW_OUT: ${{ runner.temp }}/question
+      - name: Open, switch and reload hosted chats over a slow line in a browser
+        run: ZUSE_CHROME="$(command -v google-chrome)" node e2e/hosted-chats.mjs
+        env:
+          ZUSE_PREVIEW_OUT: ${{ runner.temp }}/hosted-chats
       - run: bun run test:edge
       - run: bun run build:cloudflare
       - name: Require the paired transport in the bundle
