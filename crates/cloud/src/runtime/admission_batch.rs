@@ -2,8 +2,8 @@
 //!
 //! The caller
 //! must first retain the same transaction's authoritative scope/idempotency,
-//! project, connection, billing, snapshot and0023 base locks; validate the read
-//! snapshot with the existing creation rules; and encrypt the first message.
+//! project, connection, billing, snapshot and0023 base locks; and validate the
+//! read snapshot with the existing creation rules.
 //! Existing/retained workspace admission must keep its normal reconciler.
 use super::*;
 use serde::Serialize;
@@ -121,7 +121,9 @@ SELECT to_jsonb(w) FROM workspace w JOIN job ON job.resource_id=w.workspace_id
 "#;
 
 // Separate statement: an ordinary 0025 deployment never parses references to
-// the optional 0026 tables. New v2 admission retains one atomic write execution.
+// the optional 0026 tables. It writes the conversation a first message needs;
+// the message itself is accepted after it, in the same transaction
+// (`task_commands/initial.rs`).
 static WRITE_V2: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     let prefix = WRITE
         .strip_suffix(
@@ -144,31 +146,10 @@ task_session AS (
 ),
 task_mailbox AS (
  INSERT INTO zuse_rust_mailboxes(workspace_id,sequence,revision)
- SELECT s.workspace_id,CASE WHEN jsonb_typeof(p->'command')='object' THEN 1 ELSE 0 END,
- CASE WHEN jsonb_typeof(p->'command')='object' THEN 1 ELSE 0 END
- FROM task_session s CROSS JOIN task_input RETURNING workspace_id
-),
-task_envelope AS (
- INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at)
- SELECT w.workspace_id,j->>'commandId',1,1,'task-execution:'||w.initial_session_id,
- p#>>'{command,envelope,fingerprint}',p#>'{command,envelope}',(p#>>'{command,envelopeBytes}')::bigint,
- 'waiting-for-runtime',(j->>'now')::bigint,(j->>'now')::bigint
- FROM workspace w JOIN task_mailbox USING(workspace_id) CROSS JOIN task_input
- WHERE jsonb_typeof(p->'command')='object' RETURNING workspace_id,command_id
-),
-task_action AS (
- INSERT INTO zuse_rust_task_command_actions(workspace_id,command_id,session_id,actor_id,request_digest,action_kind,acceptance,created_at)
- SELECT w.workspace_id,e.command_id,w.initial_session_id,p->>'actorId',p#>>'{command,requestDigest}','submit',p#>'{command,acceptance}',(j->>'now')::bigint
- FROM workspace w JOIN task_envelope e USING(workspace_id) CROSS JOIN task_input RETURNING workspace_id,command_id
-),
-task_execution AS (
- INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at)
- SELECT w.workspace_id,a.command_id,w.initial_session_id,j->>'turnId',p#>>'{command,envelope,fingerprint}','queued',p#>>'{command,presentationCiphertext}',(j->>'now')::bigint,(j->>'now')::bigint
- FROM workspace w JOIN task_action a USING(workspace_id) CROSS JOIN task_input RETURNING workspace_id
+ SELECT s.workspace_id,0,0 FROM task_session s RETURNING workspace_id
 )
 SELECT to_jsonb(w) FROM workspace w JOIN job ON job.resource_id=w.workspace_id
- JOIN task_session s USING(workspace_id) CROSS JOIN task_input
- WHERE p->'command'='null'::jsonb OR EXISTS(SELECT 1 FROM task_execution e WHERE e.workspace_id=w.workspace_id)
+ JOIN task_mailbox USING(workspace_id)
 "#
     )
 });

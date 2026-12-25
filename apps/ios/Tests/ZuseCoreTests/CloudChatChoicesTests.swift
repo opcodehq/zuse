@@ -35,6 +35,26 @@ private func config(_ sandbox: String, model: String = "sonnet") -> JSONValue {
   #expect(choices.value(.sandbox, chat: "c", saved: AccessLevel.ask) == AccessLevel.ask)
 }
 
+@Test func aPickMadeBeforeTheChatsSettingsAreKnownStandsOverWhatTheyTurnOutToBe() {
+  let saved = config(AccessLevel.ask).setting("reasoning", to: .string("low"))
+  var choices = CloudChatChoices()
+  choices.pick(.harness, "claude-code", chat: "c", saved: nil)
+  choices.pick(.model, "opus", chat: "c", saved: nil)
+  choices.pick(reasoning: "high", chat: "c", config: nil)
+  #expect(choices.applied(to: saved, chat: "c")["model"].string == "opus")
+  choices.settle(chat: "c", config: saved)
+  #expect(choices.applied(to: saved, chat: "c")["model"].string == "opus")
+  #expect(choices.applied(to: saved, chat: "c")["reasoning"].string == "high")
+  // From then on they end like any other: when the chat's own model changes.
+  let moved = config(AccessLevel.ask, model: "haiku")
+  #expect(choices.applied(to: moved, chat: "c") == moved)
+  // What the chat had already is no pick.
+  var same = CloudChatChoices()
+  same.pick(.model, "sonnet", chat: "c", saved: nil)
+  same.settle(chat: "c", config: saved)
+  #expect(same.picked(chat: "c") == nil)
+}
+
 @Test func anAddedCloudSessionStartsWithItsChatsPicks() {
   var choices = CloudChatChoices()
   choices.pick(.model, "opus", chat: "c", saved: "sonnet")

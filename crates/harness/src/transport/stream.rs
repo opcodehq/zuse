@@ -628,7 +628,10 @@ impl Assembly {
                 self.emit(input, &final_text)?;
             }
         }
-        if content.is_empty() || (self.text.is_empty() && calls.is_empty()) {
+        // Finished with nothing to say. The engine decides what that means.
+        // Reasoning on its own is no message a provider takes back later.
+        let silent = self.text.trim().is_empty() && calls.is_empty();
+        if silent && matches!(self.stop.as_deref(), Some("tool_use" | "tool_calls")) {
             return Err(failed("empty_model_response"));
         }
         let mut message = Message {
@@ -660,9 +663,9 @@ impl Assembly {
         usage.prefix_fingerprint = Some(super::request::fingerprint(input, credential));
         usage.first_token_ms = self.first_token_ms;
         Ok(ModelOutput {
-            messages: vec![message],
+            messages: if silent { vec![] } else { vec![message] },
             calls,
-            text: self.text,
+            text: if silent { String::new() } else { self.text },
             usage,
         })
     }

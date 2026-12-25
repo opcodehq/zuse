@@ -557,10 +557,6 @@
   font-size: 12px;
   cursor: pointer;
 }
-.zp-message-sender span {
-  color: var(--text-muted);
-  font-size: 10px;
-}
 .zp-avatar {
   flex-shrink: 0;
 }

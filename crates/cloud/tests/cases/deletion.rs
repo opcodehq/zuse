@@ -218,8 +218,8 @@ async fn permanent_delete_purges_archives_and_ciphertext_then_keeps_a_content_fr
         "deleted"
     );
     // A delayed create retry with the original idempotency key cannot recreate deleted content.
-    let (status,_)=runtime_post_for_url(&format!("{}/v1/cloud/workspaces",f.api.origin),"bob",&json!({"idempotencyKey":"ws-bob","projectId":"create-project","providerId":"boxd","agent":"claude","model":"fixture","baseRef":"main","branch":"late-create","firstMessage":"Do not resurrect"})).await;
-    assert_eq!(status, 409);
+    let (status,refused)=runtime_post_for_url(&format!("{}/v1/cloud/workspaces",f.api.origin),"bob",&json!({"idempotencyKey":"ws-bob","projectId":"create-project","providerId":"boxd","agent":"claude","agentConnectionId":"connection-bob","model":"fixture","baseRef":"main","branch":"late-create","firstMessage":"Do not resurrect"})).await;
+    assert_eq!((status, refused["error"].as_str()), (409, Some("cloud_workspace_deleted")));
 
     sqlx::query("UPDATE api_cloud_workspaces SET deletion_tombstone_expires_at=0 WHERE workspace_id='ws-bob'").execute(&f.api.pool).await.unwrap();
     assert_eq!(

@@ -412,10 +412,38 @@ private fun Monospace(text: String) {
     }
 }
 
+/** Above the bubble of a message an Intern, its thread or another chat sent: who that was. */
+@Composable
+fun SenderName(name: String) {
+    Text(
+        name,
+        Modifier.padding(end = 4.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** An activity notice: one quiet line instead of a message. */
+@Composable
+fun ReportLine(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** What you sent: your words in a bubble, its files above it. Long pastes fold. */
 @Composable
 private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
     val user = remember(message) { TranscriptTimeline.userText(message) }
+    user.report?.let {
+        ReportLine(it)
+        return
+    }
     val folds = user.text.length > 900 || user.text.count { it == '\n' } > 14
     var showsAll by rememberSaveable(message.id) { mutableStateOf(false) }
     Column(
@@ -423,6 +451,7 @@ private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        user.sender?.let { SenderName(it) }
         if (user.attachments.isNotEmpty())
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
@@ -480,6 +509,18 @@ private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
     }
 }
 
+/** One quiet line under a message you sent. */
+@Composable
+fun MessageNote(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(start = 48.dp, end = 4.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+    )
+}
+
 /** How many of a count, with thousands separated. */
 private fun count(value: Long?) = java.text.NumberFormat.getIntegerInstance().format(value ?: 0)
 
@@ -491,6 +532,8 @@ fun MessageRow(
     onRespond: (suspend (String) -> Unit)? = null,
     uiDraft: Map<String, JsonElement> = emptyMap(),
     onUiDraftChange: ((String, JsonElement) -> Unit)? = null,
+    /** What goes under a message you sent. */
+    below: (@Composable () -> Unit)? = null,
 ) {
     val content = message.content
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -504,7 +547,10 @@ fun MessageRow(
                     savedDraft = uiDraft,
                     onDraftChange = onUiDraftChange,
                 )
-            TranscriptTimeline.startsTurn(message) -> UserMessage(message, onAttachment)
+            TranscriptTimeline.startsTurn(message) -> {
+                UserMessage(message, onAttachment)
+                below?.invoke()
+            }
             message.kind == "error" ->
                 ErrorNotice(content.text("message") ?: content.text("text") ?: "The agent ran into an error.")
             message.kind == "interrupted" -> QuietLabel(ZuseIcons.Stop, "Stopped")
@@ -765,16 +811,19 @@ fun InteractionBar(workspace: WorkspaceViewModel) {
                                 id,
                                 JsonArray(
                                     questions.indices.map { index ->
+                                        // What was typed is the answer, whatever was tapped; a
+                                        // choose-all question has both.
+                                        val typed = other[index]?.trim().orEmpty()
+                                        val both = typed.isEmpty() || questions[index].flag("multiSelect")
                                         obj(
                                             "questionIndex" to index.json(),
                                             "selected" to
                                                 JsonArray(
-                                                    selected[index].orEmpty().sorted().map {
+                                                    selected[index].orEmpty().sorted().filter { both }.map {
                                                         it.json()
                                                     }
                                                 ),
-                                            "other" to
-                                                other[index]?.takeIf { it.isNotBlank() }?.json(),
+                                            "other" to typed.takeIf { it.isNotEmpty() }?.json(),
                                         )
                                     }
                                 ),

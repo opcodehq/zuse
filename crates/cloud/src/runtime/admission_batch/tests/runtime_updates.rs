@@ -301,7 +301,7 @@ pub(super) async fn exercise(
     // 0. A computer whose runtime has not started yet (no bootstrap receipt)
     // is judged by the runtime its base boots: on a base booting `new`, a
     // message with files and another access mode is admitted at once; on a
-    // base booting `old`, it is refused as before (staging 2026-12-16: a new
+    // base booting `old`, it waits for an update (staging 2026-12-16: a new
     // cloud Intern's first call, made seconds before the first bootstrap).
     for (base, runtime) in [
         ("zuse-base-not-started-current", &new),
@@ -322,19 +322,16 @@ pub(super) async fn exercise(
             .execute(owner)
             .await
             .unwrap();
-        let sent = control
-            .task_command_submit(
-                id,
-                access,
-                run(id, &format!("{id}-files-and-mode"), &[FILE], true),
-                now,
-            )
-            .await;
+        let request = run(id, &format!("{id}-files-and-mode"), &[FILE], true);
         if runtime == &new {
-            sent.unwrap();
+            control
+                .task_command_submit(id, access, request, now)
+                .await
+                .unwrap();
             assert!(admitted(pool, id, &format!("{id}-files-and-mode")).await);
         } else {
-            assert_eq!(sent.unwrap_err().code, u::RUNTIME_UPDATE_UNAVAILABLE);
+            let code = u::RUNTIME_UPDATE_UNAVAILABLE;
+            super::runtime_outdated::waits(control, pool, access, id, request, code, now).await;
         }
     }
 
@@ -357,13 +354,16 @@ pub(super) async fn exercise(
     );
     let before = enqueued(pool, id).await;
     let files = format!("{id}-files");
-    let refused = control
-        .task_command_submit(id, access, run(id, &files, &[FILE], false), now)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, u::RUNTIME_UPDATING);
-    assert_eq!(refused.status, axum::http::StatusCode::CONFLICT);
-    assert!(!admitted(pool, id, &files).await);
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, &files, &[FILE], false),
+        u::RUNTIME_UPDATING,
+        now,
+    )
+    .await;
     assert_eq!(enqueued(pool, id).await, before);
     let urgency: (String, String) =
         sqlx::query_as("SELECT urgency,state FROM zuse_rust_runtime_updates WHERE workspace_id=$1")
@@ -565,16 +565,16 @@ pub(super) async fn exercise(
     )
     .await;
     attach_runtime(owner, id, &new, now).await;
-    let refused = control
-        .task_command_submit(
-            id,
-            access,
-            run(id, &format!("{id}-files"), &[FILE], false),
-            now,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, u::RUNTIME_UPDATE_UNAVAILABLE);
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, &format!("{id}-files"), &[FILE], false),
+        u::RUNTIME_UPDATE_UNAVAILABLE,
+        now,
+    )
+    .await;
     assert_eq!(
         status(control, pool, id).await.state,
         u::UpdateState::Current
@@ -586,11 +586,16 @@ pub(super) async fn exercise(
     without.retain(|c| c != u::CAPABILITY);
     computer(control, pool, access, master, plan(id), Some(without), now).await;
     attach_runtime(owner, id, &old, now).await;
-    let refused = control
-        .task_command_submit(id, access, run(id, &format!("{id}-mode"), &[], true), now)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, u::RUNTIME_UPDATE_UNAVAILABLE);
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, &format!("{id}-mode"), &[], true),
+        u::RUNTIME_UPDATE_UNAVAILABLE,
+        now,
+    )
+    .await;
     assert!(
         sqlx::query_scalar::<_, Option<String>>(
             "SELECT urgency FROM zuse_rust_runtime_updates WHERE workspace_id=$1"
@@ -657,16 +662,16 @@ pub(super) async fn exercise(
         exhausted.error_code.as_deref(),
         Some("runtime_update_rolled_back")
     );
-    let refused = control
-        .task_command_submit(
-            id,
-            access,
-            run(id, &format!("{id}-files"), &[FILE], false),
-            now,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, u::RUNTIME_UPDATE_UNAVAILABLE);
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, &format!("{id}-files"), &[FILE], false),
+        u::RUNTIME_UPDATE_UNAVAILABLE,
+        now,
+    )
+    .await;
 
     strict_base(
         control, owner, pool, access, master, &plan, &old, &new, &old_caps, now,
@@ -950,12 +955,25 @@ async fn a_lost_launcher_is_repaired_then_updated(
     let waiting = status(control, pool, id).await;
     assert_eq!(waiting.state, u::UpdateState::Pending);
     assert_eq!(waiting.error_code, None);
-    let submit = |key: &'static str, files: &'static [&'static str]| {
-        control.task_command_submit(id, access, run(id, key, files, false), now + 2)
-    };
-    let refused = submit("lost-launcher-files", &[FILE]).await.unwrap_err();
-    assert_eq!(refused.code, u::RUNTIME_UPDATING);
-    submit("lost-launcher-plain", &[]).await.unwrap();
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, "lost-launcher-files", &[FILE], false),
+        u::RUNTIME_UPDATING,
+        now + 2,
+    )
+    .await;
+    control
+        .task_command_submit(
+            id,
+            access,
+            run(id, "lost-launcher-plain", &[], false),
+            now + 2,
+        )
+        .await
+        .unwrap();
     assert!(admitted(pool, id, "lost-launcher-plain").await);
 
     // The next attempt succeeds, and the next check brings the update.

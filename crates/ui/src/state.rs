@@ -1181,6 +1181,35 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
 // AppState entity
 // ---------------------------------------------------------------------------
 
+/// A chat named from a delegated thread's prompt (before engines and servers
+/// named it for its task) shows the task in every list, tab and notification.
+pub(crate) fn readable_title(chat: &mut Chat) {
+    if let Some(title) = &chat.title {
+        let read = zuse_protocol::presentation::intern_threads::without_delegation_header(title);
+        if read != title {
+            chat.title = (!read.trim().is_empty()).then(|| read.to_owned());
+        }
+    }
+}
+
+/// What the transcript says under one sent message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MessageNote {
+    /// It ran on the chat's own settings, not the ones it named.
+    pub settings_kept: bool,
+    /// It ended badly: without running, or a newer message came after it.
+    /// The newest one that ran is the notice over the composer instead.
+    pub failed: Option<FailedNote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedNote {
+    pub said: String,
+    pub can_retry: bool,
+    /// Not dismissed yet: it can be.
+    pub open: bool,
+}
+
 /// A composer send whose doc command is queued but not yet executed by the
 /// chat's host device — cleared when the host writes the user message back
 /// into the transcript (same client-minted id as the [`AppState::echoes`]
@@ -1320,31 +1349,18 @@ pub(crate) struct CanvasTarget {
 
 /// How long a row removed here stays hidden from older queue frames.
 const REMOVED_QUEUED_GRACE_MS: i64 = 10_000;
-/// How long a sent queued row stays hidden when no newer queue read
-/// confirms it is gone (a chat whose queue isn't being read).
-const DISPATCHED_QUEUED_GRACE_MS: i64 = 10 * 60_000;
 /// How long an echo a transcript frame confirmed comes back if a newer
 /// transcript copy lacks its message.
 const CONFIRMED_ECHO_GRACE_MS: i64 = 30_000;
 
 /// A message the user queued in a cloud chat, shown in the queue the moment
-/// it is sent and replaced by the server's row (same queue id) once listed.
+/// it is sent, until the server's records know it: its record then says
+/// whether it still waits.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OptimisticQueued {
     pub item: zuse_doc::QueuedMessage,
     /// The transcript id the message takes when it is sent.
     pub message_id: String,
-    pub state: OptimisticState,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum OptimisticState {
-    /// On its way to the server.
-    Sending,
-    /// Saved by the server at this time (epoch ms).
-    Saved(i64),
-    /// Not sent; the row offers Retry and Remove.
-    Failed(String),
 }
 
 /// Registry frames arrive in order and never lag for good: a change holds
@@ -1381,7 +1397,7 @@ pub struct AppState {
     /// are never chats: the cloud sidebar never lists them.
     pub(crate) cloud_intern_computers: HashMap<String, serde_json::Value>,
     cloud_intern_watch: Option<Task<()>>,
-    cloud_intern_scope: Option<(String, Option<String>)>,
+    cloud_intern_scope: Option<foreground::WorkspaceKey>,
     /// The account's cloud Intern computers have been listed for the current
     /// scope at least once; until then the account may have cloud Interns
     /// this app has not seen yet.
@@ -1548,35 +1564,28 @@ pub struct AppState {
     /// agent was busy, in the order it will be sent. Device-agnostic: the
     /// chat's doc holds them (every device sees the same queue).
     pub queue: Vec<zuse_doc::QueuedMessage>,
-    pub(crate) cloud_queue_revisions: HashMap<(String, String), i64>,
-    /// Why a cloud chat's queue isn't sending (its first row waits), as the
-    /// server reports it: `(chat id, code)`. A runtime update or Update
-    /// computer shows as a status above the composer.
-    pub(crate) cloud_queue_error: Option<(String, String)>,
-    /// A durable first turn can wait for its CLI without an ordinary queue row.
-    pub(crate) cloud_initial_turn_error: Option<(String, String)>,
-    /// The queue the chat's host last reported; [`Self::queue`] adds the
-    /// messages this app sent that it doesn't list yet.
+    /// The queue the chat's host last reported (a cloud chat's: the server's
+    /// records of its waiting messages); [`Self::queue`] adds the messages
+    /// this app sent that it doesn't list yet.
     host_queue: Vec<zuse_doc::QueuedMessage>,
-    /// When the read behind [`Self::host_queue`] was sent (epoch millis),
-    /// for the chat it belongs to; `None` when its read time is unknown.
-    host_queue_at: Option<i64>,
+    /// Those of its rows nobody wrote: delivered like the others, never
+    /// listed as this person's.
+    internal_queued: HashSet<String>,
     /// Cloud messages queued from this app, per chat, until the server's
-    /// queue lists them (see [`OptimisticQueued`]).
+    /// records know them (see [`OptimisticQueued`]).
     optimistic_queue: HashMap<String, Vec<OptimisticQueued>>,
     /// Rows this app just removed, by id and removal time: a queue frame
     /// read before the removal can't bring them back.
     removed_queued: HashMap<String, i64>,
     /// The transcript message id of each row the cloud queue lists, by queue
-    /// id. A cloud row's queue id differs from the message it sends.
+    /// id. A cloud row's queue id can differ from the message it sends.
     queued_message_ids: HashMap<String, String>,
-    /// Queued rows whose message reached the transcript (sent), by id and
-    /// when: they leave the queue at once and a queue read sent before that
-    /// can't list them again.
-    dispatched_queued: HashMap<String, i64>,
     /// Whether Stop holds the chat's queue, as its host reports it:
     /// `(chat id, paused)`. Hosts that don't report it leave this unset.
     queue_paused: Option<(String, bool)>,
+    /// What the chat in front says under a sent message, by message id. The
+    /// server's records say so.
+    pub(crate) message_notes: HashMap<String, MessageNote>,
     pub context_usage: Option<zuse_protocol::ContextUsage>,
     pub(crate) thread_goal: Option<zuse_protocol::ThreadGoal>,
     /// The selected chat has a transcript from a `WatchDocMessages` reset
@@ -1597,6 +1606,9 @@ pub struct AppState {
     /// Changes whenever an input of [`Self::file_link_roots`] does — chat
     /// rows, projects, this device's id — so views can memoize the roots.
     pub(crate) link_roots_revision: u64,
+    /// Messages of the chat in front that ended without running: only the
+    /// server's records have them ([`Self::unrun`]).
+    unrun: Vec<SessionMessageEntry>,
     /// Optimistic user echoes per chat id, shown until the doc frame carrying
     /// the same message id arrives (client-minted ids make dedup exact).
     echoes: HashMap<String, Vec<SessionMessageEntry>>,
@@ -1816,15 +1828,12 @@ impl AppState {
             chat_moves: HashMap::new(),
             transcript: Vec::new(),
             queue: Vec::new(),
-            cloud_queue_revisions: HashMap::new(),
-            cloud_queue_error: None,
-            cloud_initial_turn_error: None,
             host_queue: Vec::new(),
-            host_queue_at: None,
+            internal_queued: HashSet::new(),
             optimistic_queue: HashMap::new(),
+            message_notes: HashMap::new(),
             removed_queued: HashMap::new(),
             queued_message_ids: HashMap::new(),
-            dispatched_queued: HashMap::new(),
             queue_paused: None,
             context_usage: None,
             thread_goal: None,
@@ -1836,6 +1845,7 @@ impl AppState {
             transcript_revision: 0,
             answer_in_flight: None,
             link_roots_revision: 0,
+            unrun: Vec::new(),
             echoes: HashMap::new(),
             confirmed_echoes: HashMap::new(),
             pending_sends: HashMap::new(),
@@ -2124,18 +2134,6 @@ impl AppState {
             if list.is_empty() {
                 self.context_items.remove(key);
             }
-        }
-    }
-
-    /// Unstage the item `source` staged on `key`'s draft.
-    pub(crate) fn remove_context_source(&mut self, key: &str, source: &str) {
-        let staged = self.context_items(key);
-        if let Some(id) = staged
-            .iter()
-            .find(|item| item.source_key == source)
-            .map(|item| item.id.clone())
-        {
-            self.remove_context_item(key, &id);
         }
     }
 
@@ -2460,6 +2458,7 @@ impl AppState {
         }
         let mut changed = self.chat_changes.merge(&mut chats, true);
         self.overlay_chat_configuration(&mut chats);
+        chats.iter_mut().for_each(readable_title);
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
@@ -2485,8 +2484,10 @@ impl AppState {
             self.transcript_cache
                 .retain(|cached| self.chats.iter().any(|c| c.id == cached.chat_id));
         }
+        // The chat a computer opens on is listed once the computer made it.
         if let Some(selected) = &self.selected_chat
             && !self.chats.iter().any(|c| &c.id == selected)
+            && self.initial_cloud_chat.as_ref() != Some(selected)
         {
             changed = true;
             // Selected chat vanished (deleted elsewhere): drop selection + transcript.
@@ -2503,7 +2504,6 @@ impl AppState {
             self.transcript_task = None;
             self.queue.clear();
             self.host_queue.clear();
-            self.host_queue_at = None;
             self.queue_task = None;
         }
         changed
@@ -2648,6 +2648,15 @@ impl AppState {
             .map(|id| format!("device:{id}"))
     }
 
+    /// Whether this computer's engine said who uses it and which account is
+    /// signed in (or that none is).
+    pub(crate) fn sign_in_known(&self) -> bool {
+        self.auth.is_some()
+            && self
+                .cloud_account()
+                .is_some_and(|status| status.get("user").is_some())
+    }
+
     pub fn interns_enabled(&self, cx: &gpui::App) -> bool {
         // A cloud conversation's state has no account of its own (and may
         // know its computer's device): the experiment is the signed-in
@@ -2748,6 +2757,41 @@ impl AppState {
         true
     }
 
+    /// The Interns whose home is `device`, as its engine lists them now.
+    fn apply_device_interns(
+        &mut self,
+        device: &str,
+        listed: Vec<zuse_protocol::interns::Intern>,
+    ) -> bool {
+        let mut next = self.interns.clone();
+        // One opened while its computer started is known from its launch,
+        // which names no home.
+        next.retain(|z| {
+            z.config.home_device_id != device && !listed.iter().any(|one| one.id == z.id)
+        });
+        next.extend(listed);
+        self.order_interns(&mut next);
+        self.apply_interns(next)
+    }
+
+    /// The order the Interns are listed in, whoever changed the list: those
+    /// on this account's own devices by name, then the cloud ones by the age
+    /// of their computers.
+    fn order_interns(&self, interns: &mut [zuse_protocol::interns::Intern]) {
+        let since: HashMap<&str, i64> = self
+            .cloud_intern_computers
+            .values()
+            .filter_map(|row| Some((row["workspaceId"].as_str()?, row["createdAt"].as_i64()?)))
+            .collect();
+        interns.sort_by_cached_key(|z| {
+            let cloud = self.cloud_intern_workspaces.get(&z.id).map(|workspace| {
+                let since = since.get(workspace.as_str()).copied();
+                (since.unwrap_or(i64::MAX), workspace.clone())
+            });
+            (cloud, z.config.name.clone(), z.id.clone())
+        });
+    }
+
     /// The account's Intern computers, read with what each one published
     /// (`snapshots`, by workspace; a computer that could not be read keeps
     /// what was shown). An Intern whose computer is gone is gone; one whose
@@ -2834,6 +2878,9 @@ impl AppState {
                 self.interns.push(placeholder);
             }
         }
+        let mut interns = std::mem::take(&mut self.interns);
+        self.order_interns(&mut interns);
+        self.interns = interns;
     }
 
     /// The one answer to "is this conversation an Intern's thread, and whose":
@@ -3063,18 +3110,18 @@ impl AppState {
         zuse_protocol::interns::ComputerStatus::of(self.cloud_intern_computers.get(id)?)
     }
 
-    /// The cloud Interns shown belong to the open workspace; those of
-    /// another one go. Everything that lists them goes through here.
+    /// The cloud Interns shown belong to the open workspace: those of
+    /// another one go, and this one's show as they were last listed, never
+    /// an empty list. Everything that lists them goes through here.
     fn align_cloud_intern_scope(&mut self) -> bool {
-        let scope = self
-            .experiment_scope()
-            .map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
+        let scope = self.workspace_key();
         if self.cloud_intern_scope == scope {
             return false;
         }
         self.ended.clear();
         self.clear_cloud_interns();
         self.cloud_intern_scope = scope;
+        self.show_saved_cloud_interns();
         true
     }
 
@@ -3111,10 +3158,7 @@ impl AppState {
             self.cloud_intern_watch = Some(cx.spawn(async move |this, cx| {
                 loop {
                     let Ok((scope, enabled)) = this.update(cx, |state, cx| {
-                        let scope = (
-                            state.experiment_scope(),
-                            state.cloud_organization_id().map(str::to_owned),
-                        );
+                        let scope = state.workspace_key();
                         if state.align_cloud_intern_scope() {
                             cx.notify();
                         }
@@ -3165,11 +3209,13 @@ impl AppState {
                             }
                         }
                         let _ = this.update(cx, |state, cx| {
-                            if (
-                                state.experiment_scope(),
-                                state.cloud_organization_id().map(str::to_owned),
-                            ) != scope
+                            // During a switch the engine may still answer for
+                            // the workspace before: its list says nothing
+                            // about this one's Interns.
+                            if state.workspace_key() != scope
                                 || listed["accountId"].as_str() != state.cloud_user_id()
+                                || listed["organizationId"].as_str()
+                                    != state.cloud_organization_id()
                                 || !state.interns_enabled(cx)
                             {
                                 return;
@@ -3222,16 +3268,8 @@ impl AppState {
                         };
                         if this
                             .update(cx, |state, cx| {
-                                let mut next = state.interns.clone();
-                                next.retain(|z| z.config.home_device_id != target);
-                                next.extend(interns);
-                                next.sort_by(|a, b| a.config.name.cmp(&b.config.name));
                                 let loaded_changed = state.interns_loaded.insert(target.clone());
-                                let list_changed = state.interns != next;
-                                if list_changed {
-                                    zuse_viewport::intern_avatar::remember_interns(&next);
-                                    state.interns = next;
-                                }
+                                let list_changed = state.apply_device_interns(&target, interns);
                                 if list_changed || loaded_changed {
                                     cx.notify();
                                 }
@@ -3401,11 +3439,15 @@ impl AppState {
     }
 
     /// The computer hosting `chat_id` is unreachable: the attached remote
-    /// workspace is reconnecting, or the chat's device stopped checking in.
+    /// workspace has been reconnecting for longer than the chat's session
+    /// counts ([`SESSION_STALE_MS`]), or its device stopped checking in.
     /// Its transcript is a cached copy until the device returns.
     pub fn chat_device_offline(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         if self.remote_reconnecting {
-            return true;
+            return self.session_for(chat_id).is_none_or(|session| {
+                let age = now.signed_duration_since(session.updated_at);
+                age.num_milliseconds() > SESSION_STALE_MS
+            });
         }
         self.chats
             .iter()
@@ -3695,7 +3737,7 @@ impl AppState {
     }
 
     /// A queued cloud message that already reached the transcript leaves
-    /// the queue, whether this app or the server listed it.
+    /// the queue, whether this app or the server's records listed it.
     fn prune_optimistic_queue(&mut self) {
         if !self.queued_message_ids.is_empty()
             || self
@@ -3942,6 +3984,43 @@ impl AppState {
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
     }
 
+    /// The messages of the chat in front that ended without running. Each
+    /// leaves the echoes; one that is no longer listed because it runs again
+    /// (`again`) goes back to them until the transcript has it.
+    pub(crate) fn set_unrun(
+        &mut self,
+        chat: &str,
+        now: Vec<SessionMessageEntry>,
+        again: impl Fn(&str) -> bool,
+    ) -> bool {
+        for entry in &now {
+            self.remove_echo(chat, &entry.id);
+        }
+        if self.unrun == now {
+            return false;
+        }
+        for entry in std::mem::replace(&mut self.unrun, now) {
+            let listed = self.unrun.iter().any(|it| it.id == entry.id);
+            if !listed && again(&entry.id) && !self.transcript.iter().any(|it| it.id == entry.id) {
+                self.push_echo(chat, entry);
+            }
+        }
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
+        true
+    }
+
+    /// The messages that ended without running and that the transcript has no
+    /// row for, in the order they were sent. With `earlier` history not
+    /// loaded yet, those sent before the first row are part of it.
+    pub(crate) fn unrun(&self, earlier: bool) -> Vec<&SessionMessageEntry> {
+        let first = self.transcript.first().filter(|_| earlier);
+        self.unrun
+            .iter()
+            .filter(|it| first.is_none_or(|first| it.created_at >= first.created_at))
+            .filter(|it| !self.transcript.iter().any(|row| row.id == it.id))
+            .collect()
+    }
+
     /// Drop an echo (send failed — the prompt returns to the draft).
     pub fn remove_echo(&mut self, chat_id: &str, message_id: &str) {
         if let Some(confirmed) = self.confirmed_echoes.get_mut(chat_id) {
@@ -3976,23 +4055,6 @@ impl AppState {
         true
     }
 
-    /// Drop a cloud message that only the server's admission record shows
-    /// (it never reached the transcript) — it was discarded or retried.
-    pub(crate) fn remove_admission_message(&mut self, chat_id: &str, message_id: &str) {
-        self.remove_echo(chat_id, message_id);
-        let previous_len = self.transcript.len();
-        self.transcript.retain(|entry| {
-            entry.id != message_id
-                || !entry.parts.iter().any(|part| {
-                    matches!(part, zuse_model::MessagePart::Text { id, .. } if id.starts_with("admission:"))
-                })
-        });
-        if self.transcript.len() != previous_len {
-            self.prepared_transcripts.remove(chat_id);
-            self.transcript_revision = self.transcript_revision.wrapping_add(1);
-        }
-    }
-
     /// Composer send fired: overlay the chat as Working until the host writes
     /// the user message back into the transcript (or the TTL lapses). A remote
     /// send has no live session row until the host drains the queued command —
@@ -4012,33 +4074,6 @@ impl AppState {
                 away_since,
             },
         );
-    }
-
-    /// Hand a waiting message's overlay to its real send. The overlay is
-    /// the message's own, not a turn running: left in place it made the
-    /// chat read busy, so the message went to the queue, held for a turn
-    /// that never came (prod 2026-12-21). `None` when another send owns it.
-    pub(crate) fn take_pending_send(
-        &mut self,
-        chat_id: &str,
-        message_id: &str,
-    ) -> Option<PendingSend> {
-        if self
-            .pending_sends
-            .get(chat_id)
-            .is_none_or(|p| p.message_id != message_id)
-        {
-            return None;
-        }
-        self.pending_sends.remove(chat_id)
-    }
-
-    /// Put back an overlay [`Self::take_pending_send`] took, when its send
-    /// did not go after all. Never over a newer send's.
-    pub(crate) fn restore_pending_send(&mut self, chat_id: &str, pending: PendingSend) {
-        self.pending_sends
-            .entry(chat_id.to_owned())
-            .or_insert(pending);
     }
 
     /// Stop every waiting send's delivery clock while its computer is coming
@@ -4174,15 +4209,17 @@ impl AppState {
     /// Send failed — drop the overlay so the dot tells the truth again. Only
     /// removes the overlay this message started: a quick resend must not lose
     /// its own overlay to the first send's failure cleanup.
-    pub fn end_pending_send(&mut self, chat_id: &str, message_id: &str) {
-        if self
+    /// Says whether it was there.
+    pub fn end_pending_send(&mut self, chat_id: &str, message_id: &str) -> bool {
+        let ours = self
             .pending_sends
             .get(chat_id)
-            .is_some_and(|p| p.message_id == message_id)
-        {
+            .is_some_and(|p| p.message_id == message_id);
+        if ours {
             self.pending_sends.remove(chat_id);
             self.pending_send_tasks.remove(chat_id);
         }
+        ours
     }
 
     /// Attachment upload starting: expose its progress to the working label.
@@ -4265,15 +4302,25 @@ impl AppState {
             .is_some_and(|p| p.rejected.is_some() || self.delivery_overdue(p, now))
     }
 
-    /// Host-provided reason when the pending send's queued command was
-    /// rejected before writing a user message.
-    pub fn send_rejection_reason(&self, chat_id: &str) -> Option<&str> {
-        self.pending_sends
-            .get(chat_id)?
-            .rejected
-            .as_ref()?
-            .reason
-            .as_deref()
+    /// Why the pending send reads as not delivered, when that is known: the
+    /// host's reason for rejecting it, or its cloud computer that could not
+    /// be woken or never came up, with that reason's code and the message's
+    /// reference. Never silent: the line it shows on has Retry.
+    pub(crate) fn send_failure_reason(&self, chat_id: &str, now: DateTime<Utc>) -> Option<String> {
+        let pending = self.pending_sends.get(chat_id)?;
+        if let Some(rejected) = &pending.rejected {
+            return rejected.reason.clone();
+        }
+        let code = zuse_protocol::messages::held::COMPUTER_NEEDS_ATTENTION;
+        if let Some(error) = self
+            .computer_wake_error()
+            .filter(|_| self.cloud_wake_failed())
+        {
+            let tail = zuse_message_trace::reference::suffix(code, &pending.message_id);
+            return Some(format!("{error}{tail}"));
+        }
+        (self.cloud_computer_coming_up() && self.delivery_overdue(pending, now))
+            .then(|| zuse_message_trace::code::user_text(code, &pending.message_id))
     }
 
     /// The one delivery clock. A send is overdue when its computer's wake
@@ -4343,32 +4390,66 @@ impl AppState {
     /// A send the host held for the next turn shows as its queue row, not
     /// as an echo: drop echoes (and the pending-send overlay) for queued ids.
     pub fn apply_queue(&mut self, items: Vec<zuse_doc::QueuedMessage>) {
-        self.apply_queue_read(items, None);
+        // A device's queue has no origins: the id and the header tell.
+        let internal = items.iter().filter(|row| is_internal_queued(row));
+        let internal = internal.map(|row| row.id.clone()).collect();
+        self.host_queue_read(items, HashMap::new(), internal);
     }
 
-    /// [`Self::apply_queue`] for a read sent at `read_at` (epoch millis). A
-    /// message saved here leaves the queue by omission only when a read sent
-    /// after its save no longer lists it; an older read, or one whose time is
-    /// unknown, never drops it.
-    pub fn apply_queue_read(&mut self, items: Vec<zuse_doc::QueuedMessage>, read_at: Option<i64>) {
-        self.apply_cloud_queue_read(items, HashMap::new(), read_at);
+    /// [`Self::apply_queue`] for cloud chat `chat`, whose waiting messages
+    /// are the server's records, in the order they will be sent.
+    /// `message_ids` names the transcript message each row sends, by queue
+    /// id: a row whose message is already in the transcript was sent and
+    /// isn't shown, whichever of the two arrives first. `internal` are the
+    /// rows whose record says nobody wrote them. `recorded` says
+    /// whether the records know a message: one queued from this app then
+    /// shows from its record alone. Nothing happens while another chat is
+    /// selected.
+    pub(crate) fn apply_cloud_queue(
+        &mut self,
+        chat: &str,
+        items: Vec<zuse_doc::QueuedMessage>,
+        message_ids: HashMap<String, String>,
+        internal: HashSet<String>,
+        recorded: impl Fn(&str) -> bool,
+    ) {
+        if self.selected_chat.as_deref() != Some(chat) {
+            return;
+        }
+        if let Some(rows) = self.optimistic_queue.get_mut(chat) {
+            rows.retain(|row| !recorded(&row.message_id));
+        }
+        self.host_queue_read(items, message_ids, internal);
     }
 
-    /// [`Self::apply_queue_read`] for a cloud queue, whose rows name the
-    /// transcript message each one sends (`message_ids`, by queue id): a row
-    /// whose message is already in the transcript was sent and isn't shown,
-    /// however late the read that still lists it.
-    pub(crate) fn apply_cloud_queue_read(
+    /// The messages of `released` that the queue of `chat` shows leave it for
+    /// the chat, in the queue's order, where each stands until the transcript
+    /// has it.
+    pub(crate) fn leave_queue_for_chat(&mut self, chat: &str, released: HashMap<String, String>) {
+        if self.selected_chat.as_deref() != Some(chat) {
+            return;
+        }
+        let rows = self.queue.iter().map(|row| row.id.clone());
+        let leaving: Vec<_> = rows
+            .filter(|id| !self.transcript.iter().any(|entry| entry.id == *id))
+            .filter_map(|id| Some((released.get(&id)?.clone(), id)))
+            .collect();
+        // Echoes that come back are sorted by their time, so each gets its own.
+        let now = chrono::Utc::now().timestamp_millis();
+        for (at, (text, id)) in (now..).zip(leaving) {
+            let echo = self.user_echo(&id, format!("text:{id}"), text, at);
+            self.push_echo(chat, echo);
+        }
+    }
+
+    fn host_queue_read(
         &mut self,
         items: Vec<zuse_doc::QueuedMessage>,
         message_ids: HashMap<String, String>,
-        read_at: Option<i64>,
+        internal: HashSet<String>,
     ) {
-        // A read that doesn't name a listed row's message (a saved snapshot)
-        // keeps what an earlier read said.
-        self.queued_message_ids.extend(message_ids);
-        self.queued_message_ids
-            .retain(|id, _| items.iter().any(|row| &row.id == id));
+        self.queued_message_ids = message_ids;
+        self.internal_queued = internal;
         if let Some(chat_id) = self.selected_chat.as_deref() {
             if let Some(echoes) = self.echoes.get_mut(chat_id) {
                 let before = echoes.len();
@@ -4387,33 +4468,16 @@ impl AppState {
             }
         }
         self.host_queue = items;
-        self.host_queue_at = read_at;
         self.rebuild_queue();
     }
 
-    /// The revision the server gave a row this app just queued in `chat`,
-    /// before any queue read lists it. One place for a cloud chat's and a
-    /// cloud computer's (an Intern's) sends.
-    pub(crate) fn remember_queued_revision(&mut self, chat: &str, id: &str, revision: i64) {
-        if revision > 0 {
-            self.cloud_queue_revisions
-                .entry((chat.to_owned(), id.to_owned()))
-                .or_insert(revision);
-        }
-    }
-
     /// [`Self::queue`]: the host's rows, minus rows just removed here, then
-    /// this app's queued cloud messages the host doesn't list yet, in the
-    /// order they were sent. A message leaves the optimistic list once the
-    /// host lists it, or, after the server saved it, once a queue read sent
-    /// after the save no longer has it (claimed or sent). Without such a
-    /// read it stays: no timer drops a queued message.
+    /// this app's queued cloud messages the server's records don't know yet,
+    /// in the order they were sent. No timer drops a queued message.
     ///
-    /// A queued row whose message is in the transcript was sent: it leaves
-    /// the queue at once, listed by the host or not, and stays out until a
-    /// queue read sent after that agrees. A cloud queue may only be re-read
-    /// on an interval, so its last read can still list a message its
-    /// computer is already answering.
+    /// A queued row whose message is in the transcript was sent: it is not
+    /// listed, whether the host still lists it or not. A cloud chat's
+    /// transcript can be ahead of its records.
     fn rebuild_queue(&mut self) {
         let now = chrono::Utc::now().timestamp_millis();
         self.removed_queued
@@ -4421,60 +4485,29 @@ impl AppState {
         let transcript = &self.transcript;
         // Newest first: a message just sent is at the end.
         let sent = |message: &str| transcript.iter().rev().any(|entry| entry.id == message);
-        for row in &self.host_queue {
-            if self
-                .queued_message_ids
-                .get(&row.id)
-                .is_some_and(|message| sent(message))
-            {
-                self.dispatched_queued.entry(row.id.clone()).or_insert(now);
-            }
-        }
-        if let Some(chat) = self.selected_chat.as_deref()
-            && let Some(rows) = self.optimistic_queue.get(chat)
-        {
-            for row in rows.iter().filter(|row| sent(&row.message_id)) {
-                self.dispatched_queued
-                    .entry(row.item.id.clone())
-                    .or_insert(now);
-            }
-        }
-        let host = &self.host_queue;
-        let host_at = self.host_queue_at;
-        // A sent row is forgotten once a read sent after it no longer lists it.
-        self.dispatched_queued.retain(|id, at| {
-            host.iter().any(|row| &row.id == id)
-                || (host_at.is_none_or(|read| read <= *at)
-                    && now - *at < DISPATCHED_QUEUED_GRACE_MS)
-        });
+        let message_ids = &self.queued_message_ids;
         let removed = &self.removed_queued;
-        let dispatched = &self.dispatched_queued;
-        let hidden = |id: &str| removed.contains_key(id) || dispatched.contains_key(id);
+        let hidden = |id: &str| {
+            removed.contains_key(id) || message_ids.get(id).is_some_and(|message| sent(message))
+        };
+        let host = &self.host_queue;
         // An Intern's own deliveries (worker reports, wakes, schedules) wait
         // in the same queue behind the running turn, but nobody typed them:
         // they are delivered as usual and never listed as the user's.
         let mut queue: Vec<_> = host
             .iter()
-            .filter(|row| !hidden(&row.id) && !is_internal_queued(row))
+            .filter(|row| !hidden(&row.id) && !self.internal_queued.contains(&row.id))
             .cloned()
             .collect();
         if let Some(chat) = self.selected_chat.as_deref()
             && let Some(rows) = self.optimistic_queue.get_mut(chat)
         {
             rows.retain(|row| {
-                if dispatched.contains_key(&row.item.id)
-                    || host.iter().any(|item| item.id == row.item.id)
-                {
-                    return false;
-                }
-                match row.state {
-                    OptimisticState::Saved(at) => host_at.is_none_or(|read| read < at),
-                    _ => true,
-                }
+                !sent(&row.message_id) && !host.iter().any(|item| item.id == row.item.id)
             });
             queue.extend(
                 rows.iter()
-                    .filter(|row| !hidden(&row.item.id))
+                    .filter(|row| !removed.contains_key(&row.item.id))
                     .map(|row| row.item.clone()),
             );
         }
@@ -4497,27 +4530,8 @@ impl AppState {
     /// Show a message the user just queued in a cloud chat at once.
     pub(crate) fn push_optimistic_queued(&mut self, chat_id: &str, row: OptimisticQueued) {
         let rows = self.optimistic_queue.entry(chat_id.to_owned()).or_default();
-        if let Some(existing) = rows.iter_mut().find(|r| r.item.id == row.item.id) {
-            existing.state = row.state;
-        } else {
+        if !rows.iter().any(|r| r.item.id == row.item.id) {
             rows.push(row);
-        }
-        self.rebuild_queue();
-    }
-
-    /// The server's answer for an optimistic row: saved, or not sent.
-    pub(crate) fn set_optimistic_queued(
-        &mut self,
-        chat_id: &str,
-        id: &str,
-        state: OptimisticState,
-    ) {
-        if let Some(row) = self
-            .optimistic_queue
-            .get_mut(chat_id)
-            .and_then(|rows| rows.iter_mut().find(|row| row.item.id == id))
-        {
-            row.state = state;
         }
         self.rebuild_queue();
     }
@@ -4556,18 +4570,6 @@ impl AppState {
     /// Record the host's pause state for `chat_id`.
     pub(crate) fn set_queue_paused(&mut self, chat_id: &str, paused: bool) {
         self.queue_paused = Some((chat_id.to_owned(), paused));
-    }
-
-    /// A deferred initial turn remains visible even without ordinary queue rows.
-    pub(crate) fn selected_cloud_queue_error(&self) -> Option<&str> {
-        if let Some((chat, code)) = &self.cloud_initial_turn_error {
-            if self.selected_chat.as_deref() == Some(chat.as_str()) {
-                return Some(code);
-            }
-        }
-        let (chat, code) = self.cloud_queue_error.as_ref()?;
-        (self.selected_chat.as_deref() == Some(chat.as_str()) && !self.queue.is_empty())
-            .then_some(code.as_str())
     }
 
     /// Unconfirmed echoes for the selected chat, in send order.
@@ -4791,7 +4793,12 @@ impl AppState {
         {
             return live;
         }
-        match display_status(chat, self.session_for(&chat.id), now) {
+        // The session counts here as far as it does above: a turn that is not
+        // live there is not live in a row either.
+        let session = self
+            .session_for(&chat.id)
+            .filter(|_| self.session_indicator(&chat.id, now) != Indicator::None);
+        match display_status(chat, session, now) {
             ChatIndicator::Idle if self.background_settled.contains(&chat.id) => {
                 ChatIndicator::Completed
             }
@@ -4994,10 +5001,13 @@ impl AppState {
 
     /// The turn in `chat` completed (`last_completed_turn_at`, set only for
     /// a turn that finished, never for Stop or a failure) under
-    /// [`REPLY_LANDING_MS`] ago, and the chat in front shows no reply to its
-    /// newest message yet. Its working line stays until the reply is drawn
+    /// [`REPLY_LANDING_MS`] ago, and the chat in front does not have all of
+    /// its reply (`last_completed_turn` is the reply's id) nor any answer to
+    /// the newest message. Its working line stays until the reply is drawn
     /// (ZAP-48): a relayed computer's session row settles before its
     /// transcript frame lands, and the line used to vanish for seconds.
+    /// A turn whose reply is here says nothing about a message sent after
+    /// it: one that was stopped or cut off is not on its way.
     pub(crate) fn reply_landing(&self, chat: &str, now: DateTime<Utc>) -> bool {
         if self.selected_chat.as_deref() != Some(chat) {
             return false;
@@ -5011,17 +5021,23 @@ impl AppState {
         let Some(completed) = session.last_completed_turn_at else {
             return false;
         };
+        let here = self.transcript.iter().rev().any(|entry| {
+            session.last_completed_turn.as_deref() == Some(entry.id.as_str())
+                && entry.status != Some(zuse_model::MessageStatus::Streaming)
+        });
         // A host clock ahead of this one counts as just now.
         let age = now
             .signed_duration_since(completed)
             .num_milliseconds()
             .max(0);
-        age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
+        age < REPLY_LANDING_MS && !here && !reply_drawn(&self.transcript)
     }
 
     /// The newest message in `chat` (the chat in front) was sent under
     /// [`REPLY_AWAIT_MS`] ago and its host has not reported anything since:
-    /// no turn yet, none completed, no Stop, no failure. A turn is about to
+    /// no turn yet, none completed, no Stop, no failure, and no message of
+    /// the agent that ended (an error is no reply, but it is the end). A
+    /// turn is about to
     /// run for it, so the working line and Stop show from the moment it is
     /// sent until the session takes over, never an empty pane (ZAP-48,
     /// 2026-12-21: a team cloud Intern showed only the bubble for seconds).
@@ -5029,9 +5045,13 @@ impl AppState {
         if self.selected_chat.as_deref() != Some(chat) {
             return false;
         }
-        let Some(asked) = self.newest_unanswered_at() else {
+        let Some(newest) = self.newest_unanswered() else {
             return false;
         };
+        if crate::turn_activity::cloud::turn_ended(&self.transcript, &newest.id, None) {
+            return false;
+        }
+        let asked = newest.created_at;
         let age = now.timestamp_millis() - asked;
         if !(0..REPLY_AWAIT_MS).contains(&age.max(0)) || asked <= 0 {
             return false;
@@ -5045,16 +5065,15 @@ impl AppState {
         })
     }
 
-    /// When the chat in front's newest message with no reply drawn was sent:
+    /// The chat in front's newest message with no reply drawn:
     /// a message shown before its host confirmed it (an echo), else the
     /// transcript's newest user message when nothing answers it yet.
-    fn newest_unanswered_at(&self) -> Option<i64> {
+    pub(crate) fn newest_unanswered(&self) -> Option<&SessionMessageEntry> {
         let echo = self
             .pending_echoes()
             .iter()
             .filter(|entry| entry.role == zuse_model::MessageRole::User)
-            .map(|entry| entry.created_at)
-            .max();
+            .max_by_key(|entry| entry.created_at);
         echo.or_else(|| {
             if reply_drawn(&self.transcript) {
                 return None;
@@ -5063,7 +5082,6 @@ impl AppState {
                 .iter()
                 .rev()
                 .find(|entry| entry.role == zuse_model::MessageRole::User)
-                .map(|entry| entry.created_at)
         })
     }
 
@@ -5073,10 +5091,19 @@ impl AppState {
         if self.send_pending(chat_id, now) {
             return Indicator::Working;
         }
+        self.session_indicator(chat_id, now)
+    }
+
+    /// [`Self::indicator_for`] by the chat's session alone: a send in flight
+    /// has no turn yet.
+    pub(crate) fn session_indicator(&self, chat_id: &str, now: DateTime<Utc>) -> Indicator {
         let indicator = effective_indicator(self.session_for(chat_id), now);
         // An offline computer's sessions are what it last sent: they never
-        // claim work is running now.
+        // claim work is running now. One that is only reconnecting (a server
+        // deploy) works on: its last word stands until it is back with a new
+        // one, or for as long as any session does without an update.
         if self.computer_offline()
+            && !self.remote_reconnecting
             && matches!(indicator, Indicator::Working | Indicator::AwaitingInput)
         {
             return Indicator::None;
@@ -5169,8 +5196,8 @@ impl AppState {
                 .map(|at| at + chrono::TimeDelta::milliseconds(REPLY_LANDING_MS))
         });
         let awaited = self
-            .newest_unanswered_at()
-            .and_then(|at| DateTime::<Utc>::from_timestamp_millis(at + REPLY_AWAIT_MS));
+            .newest_unanswered()
+            .and_then(|it| DateTime::from_timestamp_millis(it.created_at + REPLY_AWAIT_MS));
         stale
             .chain(offline)
             .chain(grace)
@@ -5676,6 +5703,7 @@ impl AppState {
                 self.sub_watch_tasks.clear();
                 self.sub_transcripts.clear();
                 self.sub_history.clear();
+                self.unrun.clear();
                 self.echoes.clear();
                 self.pending_sends.clear();
                 self.context_usage = None;
@@ -5778,12 +5806,12 @@ impl AppState {
         self.sub_watch_tasks.clear();
         self.sub_transcripts.clear();
         self.sub_history.clear();
+        self.unrun.clear();
         self.echoes.clear();
         self.confirmed_echoes.clear();
         self.optimistic_queue.clear();
         self.removed_queued.clear();
         self.queued_message_ids.clear();
-        self.dispatched_queued.clear();
         self.queue_paused = None;
         self.pending_sends.clear();
         self.pending_send_tasks.clear();
@@ -5902,10 +5930,7 @@ impl AppState {
             chat_id.clone(),
             self.transcript_history.generation,
         ));
-        if handle
-            .engine_info()
-            .supports(zuse_protocol::capabilities::MESSAGE_QUEUE_V1)
-        {
+        if watches_queue(&handle) {
             self.queue_task = Some(spawn_queue_watch(cx, handle, chat_id));
         }
     }
@@ -5958,7 +5983,13 @@ impl AppState {
             return;
         }
         let started_at = std::time::Instant::now();
+        // A cloud computer is reached through this computer's engine.
+        let switched = matches!(config.target, Some(RemoteTarget::Cloud(_)))
+            .then(|| crate::computers::switch_settled(cx));
         let boot = Tokio::spawn(cx, async move {
+            if let Some(switched) = switched {
+                switched.await;
+            }
             let Some(deadline) = target.deadline() else {
                 return EngineHandle::bootstrap(config).await;
             };
@@ -6186,6 +6217,23 @@ impl AppState {
         if let Some(previous) = std::mem::replace(&mut self.boot_attempt.wake_hold, hold) {
             Tokio::spawn(cx, async move { drop(previous) }).detach();
         }
+    }
+
+    /// The cloud computer this state reads, connected or not. `None` for any
+    /// other computer.
+    pub(crate) fn cloud_target(&self, cx: &App) -> Option<CloudTarget> {
+        if let Some(target) = self.engine.as_ref().and_then(EngineHandle::cloud_target) {
+            return Some(target);
+        }
+        let Some(RemoteTarget::Cloud(mut target)) =
+            self.boot_attempt.cloud.as_ref()?.target.clone()
+        else {
+            return None;
+        };
+        if let Some(local) = crate::computers::local_controller(cx) {
+            target.controller = local;
+        }
+        Some(target)
     }
 
     pub(crate) fn computer_wake_error(&self) -> Option<&str> {
@@ -6575,7 +6623,6 @@ impl AppState {
         }
         self.cloud_watches = None;
         self.start_cloud_watches(cx);
-        self.reconcile_intern_watches(cx);
         // EngineInfo is part of the attachment boundary: views must know which
         // data profile they reached before they are allowed to render Ready.
         self.connection = ConnectionStatus::Ready;
@@ -6588,6 +6635,8 @@ impl AppState {
     /// Replace lease-bound subscriptions together so their opening frames
     /// use the new connection and retired subscriptions can't apply updates.
     fn rebuild_connection_watches(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
+        self.intern_watches.clear();
+        self.reconcile_intern_watches(cx);
         self.watch_tasks = vec![
             spawn_watch(
                 cx,
@@ -7049,7 +7098,6 @@ impl AppState {
         self.transcript_task = None;
         self.queue.clear();
         self.host_queue.clear();
-        self.host_queue_at = None;
         self.queue_task = None;
         if let Some(id) = chat_id.as_deref() {
             self.missing_repository = None;
@@ -7098,10 +7146,7 @@ impl AppState {
         else {
             return;
         };
-        if handle
-            .engine_info()
-            .supports(zuse_protocol::capabilities::MESSAGE_QUEUE_V1)
-        {
+        if watches_queue(&handle) {
             self.queue_task = Some(spawn_queue_watch(cx, handle, chat_id));
         }
     }
@@ -8003,8 +8048,19 @@ fn spawn_transcript_watch(
     })
 }
 
-/// A queued row an Intern delivers by itself, such as a worker thread's report
-/// or a coordinator wake, rather than one a person typed.
+/// Whether a chat's queue is read from the engine behind `handle`: it has
+/// one, and is no cloud computer's (the server's records list what waits in
+/// its chats).
+fn watches_queue(handle: &EngineHandle) -> bool {
+    handle.cloud_target().is_none()
+        && handle
+            .engine_info()
+            .supports(zuse_protocol::capabilities::MESSAGE_QUEUE_V1)
+}
+
+/// A row of a device's own queue an Intern delivers by itself, such as a
+/// worker thread's report or a coordinator wake, rather than one a person
+/// typed. A cloud chat's records say it themselves (`MessageRecord::internal`).
 fn is_internal_queued(row: &zuse_doc::QueuedMessage) -> bool {
     zuse_protocol::presentation::intern_message::is_internal_delivery(&row.id, &row.text)
 }
@@ -8030,7 +8086,8 @@ pub(crate) fn reply_drawn(transcript: &[zuse_model::SessionMessageEntry]) -> boo
 /// The selected chat's pending-message queue, straight off its doc. Whole-list
 /// frames (the queue is a handful of rows at most), retried like the transcript
 /// watch — a queue that silently stopped updating would show messages the host
-/// has already sent.
+/// has already sent. Never for a cloud computer's chat: its waiting messages
+/// are the server's records ([`AppState::apply_cloud_queue`]).
 fn spawn_queue_watch(
     cx: &mut Context<AppState>,
     handle: EngineHandle,
@@ -8040,17 +8097,9 @@ fn spawn_queue_watch(
     struct QueueFrame {
         #[serde(default)]
         items: Vec<zuse_doc::QueuedMessage>,
-        /// A cloud queue's reason for waiting.
-        #[serde(default, rename = "queueError")]
-        queue_error: Option<String>,
-        #[serde(default, rename = "initialTurnError")]
-        initial_turn_error: Option<String>,
         /// Whether Stop holds the queue; absent from older hosts.
         #[serde(default)]
         paused: Option<bool>,
-        /// When a cloud queue's read was sent (epoch millis).
-        #[serde(default, rename = "readAt")]
-        read_at: Option<i64>,
     }
     cx.spawn(async move |this, cx| {
         let mut backoff = WatchBackoff::default();
@@ -8077,30 +8126,6 @@ fn spawn_queue_watch(
                 }
             };
             while let Some(value) = rx.recv().await {
-                let revisions = value["items"]
-                    .as_array()
-                    .map(|rows| {
-                        rows.iter()
-                            .filter_map(|r| {
-                                Some((r["id"].as_str()?.to_owned(), r["revision"].as_i64()?))
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                // A cloud row names the transcript message it sends.
-                let message_ids = value["items"]
-                    .as_array()
-                    .map(|rows| {
-                        rows.iter()
-                            .filter_map(|r| {
-                                Some((
-                                    r["id"].as_str()?.to_owned(),
-                                    r["messageId"].as_str()?.to_owned(),
-                                ))
-                            })
-                            .collect::<HashMap<_, _>>()
-                    })
-                    .unwrap_or_default();
                 let frame: QueueFrame = match serde_json::from_value(value) {
                     Ok(frame) => frame,
                     Err(err) => {
@@ -8116,46 +8141,17 @@ fn spawn_queue_watch(
                             .engine()
                             .is_some_and(|engine| engine.same_connection(&handle))
                     {
-                        let revisions_changed = {
-                            let existing_count = state
-                                .cloud_queue_revisions
-                                .keys()
-                                .filter(|(chat, _)| chat == &chat_id)
-                                .count();
-                            existing_count != revisions.len()
-                                || revisions.iter().any(|(id, rev)| {
-                                    state
-                                        .cloud_queue_revisions
-                                        .get(&(chat_id.clone(), id.clone()))
-                                        != Some(rev)
-                                })
-                        };
-                        let prev_error = state.cloud_queue_error.clone();
                         let prev_paused = state.queue_paused.clone();
                         let prev_rev = state.transcript_revision;
                         let had_pending = state.pending_sends.contains_key(&chat_id);
                         let prev_queue = state.queue.clone();
 
-                        state
-                            .cloud_queue_revisions
-                            .retain(|(chat, _), _| chat != &chat_id);
-                        for (id, revision) in revisions {
-                            state
-                                .cloud_queue_revisions
-                                .insert((chat_id.clone(), id), revision);
-                        }
-                        state.cloud_queue_error =
-                            frame.queue_error.map(|code| (chat_id.clone(), code));
-                        state.cloud_initial_turn_error =
-                            frame.initial_turn_error.map(|code| (chat_id.clone(), code));
                         if let Some(paused) = frame.paused {
                             state.set_queue_paused(&chat_id, paused);
                         }
-                        state.apply_cloud_queue_read(frame.items, message_ids, frame.read_at);
+                        state.apply_queue(frame.items);
 
-                        if revisions_changed
-                            || state.cloud_queue_error != prev_error
-                            || state.queue_paused != prev_paused
+                        if state.queue_paused != prev_paused
                             || state.transcript_revision != prev_rev
                             || state.pending_sends.contains_key(&chat_id) != had_pending
                             || state.queue != prev_queue
@@ -8447,6 +8443,79 @@ pub(crate) fn intern_thread_owner_in(
 mod tests {
     use super::*;
 
+    impl EngineHandle {
+        /// This test engine as the relayed one of cloud computer `target`.
+        pub(crate) fn on_test_computer(self, target: CloudTarget) -> Self {
+            struct Relayed(EngineHandle, CloudTarget);
+            #[async_trait]
+            impl EngineBackend for Relayed {
+                fn client(&self) -> &RpcClient {
+                    self.0.client()
+                }
+                fn cloud_target(&self) -> Option<CloudTarget> {
+                    Some(self.1.clone())
+                }
+                fn mode(&self) -> EngineMode {
+                    EngineMode::Remote {
+                        url: "memory://test".into(),
+                    }
+                }
+                async fn shutdown(&self) {}
+            }
+            Self {
+                inner: Arc::new(Relayed(self.clone(), target)),
+                ..self
+            }
+        }
+    }
+
+    /// An Intern's chat opens while its computer starts, on the Intern its
+    /// launch describes, which has no home yet. What the computer lists once
+    /// it is up replaces that one, so the threads it starts show.
+    #[test]
+    fn what_a_computer_lists_replaces_the_intern_its_launch_described() {
+        let launched = zuse_protocol::interns::launch_placeholder(&serde_json::json!({
+            "commandId": "intern-launch-captain", "internId": "captain",
+            "action": {"type": "create", "config": {"name": "Captain", "purpose": "Ship it",
+                "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
+                "coordinatorModel": {"harness": "codex", "model": "gpt-6.1-sol"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}}))
+        .unwrap();
+        let mut state = AppState::new();
+        state.interns = vec![launched.clone()];
+        let mut listed = launched.clone();
+        listed.config.home_device_id = "cloud".into();
+        listed.workers = serde_json::from_value(serde_json::json!([{"chatId": "thread",
+            "deviceId": "cloud", "spaceId": "", "objective": "Look", "followups": 0}]))
+        .unwrap();
+        assert!(state.apply_device_interns("cloud", vec![listed.clone()]));
+        let shown = state.coordinator_for_chat(&launched.coordinator_chat_id);
+        assert_eq!(shown, Some(&listed));
+        assert_eq!(state.interns.len(), 1);
+    }
+
+    /// An Intern's chat opens before its computer has made it: the computer's
+    /// first lists, without it, don't close it. Once listed, a list without
+    /// it means it is gone, as for any chat.
+    #[test]
+    fn a_chat_its_computer_has_not_made_yet_stays_open() {
+        let chat = |id: &str| -> Chat {
+            serde_json::from_value(serde_json::json!({"id": id, "deviceId": "cloud",
+                "archived": false, "createdAt": "2026-12-01T00:00:00Z"}))
+            .unwrap()
+        };
+        let mut state = AppState::new();
+        state.initial_cloud_chat = Some("intern".into());
+        state.selected_chat = Some("intern".into());
+        state.apply_chats(vec![]);
+        state.apply_chats(vec![chat("first")]);
+        assert_eq!(state.selected_chat.as_deref(), Some("intern"));
+        state.apply_chats(vec![chat("first"), chat("intern")]);
+        state.initial_cloud_chat = None;
+        state.apply_chats(vec![chat("first")]);
+        assert_eq!(state.selected_chat, None);
+    }
+
     /// Cloud Interns come from their own computers: one still starting shows
     /// from its launch, the published Intern replaces it, the computer's
     /// state is the Intern's computer status, and when the computer is gone
@@ -8505,6 +8574,67 @@ mod tests {
             HashMap::new(),
         );
         assert!(state.interns.is_empty() && state.cloud_intern_workspaces.is_empty());
+    }
+
+    /// The list keeps its order whoever reports: a change to a local Intern
+    /// sorted all of them by name until the cloud ones were read again
+    /// (2026-12-24), so a click could open another Intern.
+    #[test]
+    fn no_intern_moves_when_one_of_them_changes() {
+        use zuse_protocol::interns::{Intern, InternSnapshot};
+        let intern = |id: &str, name: &str, home: &str| -> Intern {
+            serde_json::from_value(serde_json::json!({"id": id, "revision": 1,
+                "config": {"name": name, "purpose": "", "homeDeviceId": home,
+                    "workerDeviceId": home, "repositories": [],
+                    "coordinatorModel": {"harness": "codex", "model": null},
+                    "maxConcurrentWorkers": 4, "maxFollowups": 3},
+                "status": "active", "coordinatorChatId": format!("zapper-{id}-0"),
+                "previousCoordinatorChats": [], "workers": [], "decisions": []}))
+            .unwrap()
+        };
+        // As the server lists them: the oldest computer first.
+        let cloud = [("seo", "seo agent"), ("open", "zz open"), ("ask", "zz ask")];
+        let computers: Vec<_> = (1..)
+            .zip(cloud)
+            .map(|(at, (id, _))| {
+                serde_json::json!({"internId": id, "launch": null,
+                    "workspace": {"workspaceId": format!("w-{id}"), "createdAt": at,
+                        "state": "ready", "desiredState": "ready",
+                        "computerPurpose": "intern", "internId": id}})
+            })
+            .collect();
+        let listed = serde_json::json!({ "internComputers": computers });
+        let published = || {
+            let snapshot = |id: &str, name: &str| -> InternSnapshot {
+                serde_json::from_value(serde_json::json!({
+                    "intern": intern(id, name, ""), "files": [], "events": []}))
+                .unwrap()
+            };
+            HashMap::from(cloud.map(|(id, name)| (format!("w-{id}"), vec![snapshot(id, name)])))
+        };
+        let mut local = vec![intern("b", "zz loc", "mac"), intern("a", "zz two", "mac")];
+        let order = |state: &AppState| -> Vec<String> {
+            let name = |z: &Intern| z.config.name.clone();
+            state.interns.iter().map(name).collect()
+        };
+        let expected = ["zz loc", "zz two", "seo agent", "zz open", "zz ask"];
+
+        // Whichever is read first.
+        for cloud_first in [false, true] {
+            let mut state = AppState::new();
+            if cloud_first {
+                state.apply_cloud_intern_computers(&listed, published());
+            }
+            state.apply_device_interns("mac", local.clone());
+            state.apply_cloud_intern_computers(&listed, published());
+            assert_eq!(order(&state), expected, "{cloud_first}");
+            // A turn ends on the local one, then the cloud is read again.
+            local[0].activity_revision += 1;
+            assert!(state.apply_device_interns("mac", local.clone()));
+            assert_eq!(order(&state), expected, "{cloud_first}");
+            state.apply_cloud_intern_computers(&listed, published());
+            assert_eq!(order(&state), expected, "{cloud_first}");
+        }
     }
 
     /// A cloud conversation carries the Intern it belongs to, so the Intern
@@ -9236,6 +9366,53 @@ mod tests {
         assert!(!state.reply_landing("c", now), "drawn");
     }
 
+    /// Release gate flow 25: an answered turn, then a message stopped before
+    /// the agent said anything. The line goes when the stop arrives; the
+    /// answer before it says nothing about the newer message.
+    #[test]
+    fn a_stopped_message_is_not_the_turn_completed_before_it() {
+        let now = Utc::now();
+        let mut state = AppState::new();
+        state.selected_chat = Some("c".into());
+        let mut answer = user_entry("answer");
+        answer.role = zuse_doc::MessageRole::Assistant;
+        answer.status = Some(zuse_doc::MessageStatus::Complete);
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "t0".into(),
+            text: "Here it is.".into(),
+        }];
+        state.transcript = vec![user_entry("asked"), answer, user_entry("stopped")];
+        let session = |completed: &str| zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: Some(now),
+            last_urgent_at: None,
+            last_completed_turn: Some(completed.into()),
+            running_subagents: 0,
+            awaiting_input: None,
+            background_tasks: Vec::new(),
+            notice: None,
+            prompt_suggestion: None,
+            chat_id: "c".into(),
+            device_id: "dev".into(),
+            status: zuse_protocol::SessionStatus::Idle,
+            started_at: None,
+            updated_at: now,
+        };
+        state.sessions = vec![session("answer")];
+        assert!(!state.reply_landing("c", now), "stopped");
+        // The newer message's own turn completed and its reply is still on
+        // its way: no gap (ZAP-48), also once an empty start of it is here.
+        state.sessions = vec![session("reply")];
+        assert!(state.reply_landing("c", now), "on its way");
+        let mut reply = user_entry("reply");
+        reply.role = zuse_doc::MessageRole::Assistant;
+        reply.status = Some(zuse_doc::MessageStatus::Streaming);
+        state.transcript.push(reply);
+        assert!(state.reply_landing("c", now), "only its start is here");
+        state.transcript[3].status = Some(zuse_doc::MessageStatus::Complete);
+        assert!(!state.reply_landing("c", now), "all of it is here");
+    }
+
     fn user_entry(id: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),
@@ -9418,7 +9595,7 @@ mod tests {
             assert!(!state.send_pending("sent-chat", started));
             assert!(state.send_undelivered("sent-chat", started));
             assert_eq!(
-                state.send_rejection_reason("sent-chat"),
+                state.send_failure_reason("sent-chat", started).as_deref(),
                 Some("Could not refresh origin/main: fetch timed out.")
             );
             assert_eq!(state.indicator_for("sent-chat", started), Indicator::None);
@@ -9459,7 +9636,7 @@ mod tests {
             ));
             assert!(!state.send_pending("sent-chat", retry_at));
             assert_eq!(
-                state.send_rejection_reason("sent-chat"),
+                state.send_failure_reason("sent-chat", retry_at).as_deref(),
                 Some("still timed out")
             );
         });
@@ -9639,37 +9816,11 @@ mod tests {
         OptimisticQueued {
             item: queued_row(id, text),
             message_id: format!("message-{id}"),
-            state: OptimisticState::Sending,
         }
     }
 
     fn queue_ids(state: &AppState) -> Vec<&str> {
         state.queue.iter().map(|row| row.id.as_str()).collect()
-    }
-
-    /// A message the server refused stays in the queue, marked not sent,
-    /// through every frame, until the user retries or removes it.
-    #[test]
-    fn a_queued_message_the_server_refused_stays_as_not_sent() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("session".into());
-        state.push_optimistic_queued("session", optimistic("q1", "and also"));
-        state.set_optimistic_queued("session", "q1", OptimisticState::Failed("not sent".into()));
-        state.apply_queue(vec![]);
-        assert_eq!(queue_ids(&state), vec!["q1"]);
-        assert!(matches!(
-            state.optimistic_queued("q1").map(|row| &row.state),
-            Some(OptimisticState::Failed(_))
-        ));
-        // Retry: sending again, same row.
-        state.push_optimistic_queued("session", optimistic("q1", "and also"));
-        assert_eq!(queue_ids(&state), vec!["q1"]);
-        assert_eq!(
-            state.optimistic_queued("q1").map(|row| &row.state),
-            Some(&OptimisticState::Sending)
-        );
-        state.drop_optimistic_queued("session", "q1");
-        assert!(state.queue.is_empty());
     }
 
     /// A row removed here doesn't come back from a frame read before the
@@ -9688,50 +9839,55 @@ mod tests {
     /// The owner's report: two messages queued on the server behind a long
     /// turn, and one just sent from this app. The panel lists all three in
     /// server order, keeps them past any timer, and when the turn claims the
-    /// first one only that one leaves.
+    /// first one only that one leaves. What the records say decides, never
+    /// when they were read.
     #[test]
     fn the_queue_lists_every_server_row_and_drops_only_claimed_ones() {
         let mut state = AppState::new();
         state.selected_chat = Some("session".into());
-        let saved_long_ago = Utc::now().timestamp_millis() - 10 * 60_000;
-        // Queued from this app a while ago; the server listed it since.
+        let nothing = |_: &str| false;
+        // Queued from this app; the records don't know it yet.
         state.push_optimistic_queued("session", optimistic("first", "first"));
-        state.set_optimistic_queued("session", "first", OptimisticState::Saved(saved_long_ago));
-        assert_eq!(
-            queue_ids(&state),
-            vec!["first"],
-            "no queue read yet: the saved message keeps showing, however old"
-        );
-        state.apply_queue(vec![queued_row("first", "first"), queued_row("yo", "yo")]);
-        assert_eq!(queue_ids(&state), vec!["first", "yo"]);
-        // A third, just sent and not listed yet.
-        state.push_optimistic_queued("session", optimistic("third", "and this"));
-        state.set_optimistic_queued(
+        assert_eq!(queue_ids(&state), vec!["first"]);
+        // A read of the records from before it was accepted keeps it.
+        state.apply_cloud_queue("session", vec![], HashMap::new(), HashSet::new(), nothing);
+        assert_eq!(queue_ids(&state), vec!["first"]);
+        let waiting =
+            |ids: &[&str]| -> Vec<_> { ids.iter().map(|id| queued_row(id, id)).collect() };
+        state.apply_cloud_queue(
             "session",
-            "third",
-            OptimisticState::Saved(Utc::now().timestamp_millis()),
+            waiting(&["first", "yo"]),
+            message_ids(&["first", "yo"]),
+            HashSet::new(),
+            |message| ["message-first", "message-yo"].contains(&message),
         );
+        assert_eq!(queue_ids(&state), vec!["first", "yo"]);
+        // A third, just sent and not in the records yet: it goes last.
+        state.push_optimistic_queued("session", optimistic("third", "and this"));
         assert_eq!(queue_ids(&state), vec!["first", "yo", "third"]);
-        // A read sent before the third was saved, arriving after the save,
-        // still keeps it.
-        let saved_at = match state.optimistic_queued("third").map(|row| &row.state) {
-            Some(OptimisticState::Saved(at)) => *at,
-            other => panic!("saved row expected, got {other:?}"),
-        };
-        state.apply_queue_read(
-            vec![queued_row("first", "first"), queued_row("yo", "yo")],
-            Some(saved_at - 1),
-        );
-        assert_eq!(queue_ids(&state), vec!["first", "yo", "third"]);
-        // The running turn claims the first: it leaves, the rest stay in order.
-        state.apply_queue_read(
-            vec![queued_row("yo", "yo"), queued_row("third", "and this")],
-            Some(saved_at + 1),
+        // The running turn claims the first: its record no longer waits. It
+        // leaves, the rest stay in order.
+        state.apply_cloud_queue(
+            "session",
+            waiting(&["yo"]),
+            message_ids(&["yo"]),
+            HashSet::new(),
+            |message| ["message-first", "message-yo"].contains(&message),
         );
         assert_eq!(queue_ids(&state), vec!["yo", "third"]);
-        // Its message runs and the server lists only the rest.
-        state.apply_queue(vec![queued_row("third", "and this")]);
-        assert_eq!(queue_ids(&state), vec!["third"]);
+        // The third ran before any read listed it as waiting: its record
+        // says so, and its row goes.
+        state.apply_cloud_queue(
+            "session",
+            waiting(&["yo"]),
+            message_ids(&["yo"]),
+            HashSet::new(),
+            |message| ["message-yo", "message-third"].contains(&message),
+        );
+        assert_eq!(queue_ids(&state), vec!["yo"]);
+        // Another chat's records never touch this queue.
+        state.apply_cloud_queue("other", vec![], HashMap::new(), HashSet::new(), nothing);
+        assert_eq!(queue_ids(&state), vec!["yo"]);
     }
 
     /// The server's message id for each listed cloud row.
@@ -9783,10 +9939,12 @@ mod tests {
         // A cloud Intern's queue, read from the server.
         let mut state = AppState::new();
         state.selected_chat = Some("zapper-ded8f0df-0".into());
-        state.apply_cloud_queue_read(
+        state.apply_cloud_queue(
+            "zapper-ded8f0df-0",
             rows(),
             message_ids(&["mine", "wake", "zapper-report-4f2a", "teammate"]),
-            Some(0),
+            ["wake", "zapper-report-4f2a"].map(String::from).into(),
+            |_| true,
         );
         assert_eq!(queue_ids(&state), vec!["mine", "teammate"]);
         // A move names the host's position, past the hidden rows.
@@ -9804,22 +9962,54 @@ mod tests {
                 queued_row("c", "c"),
             ]
         };
-        let after = || Some(Utc::now().timestamp_millis() + 1);
         // The read that no longer lists it first, then the chat.
         let mut state = AppState::new();
         state.selected_chat = Some("session".into());
-        state.apply_cloud_queue_read(rows(), message_ids(&["a", "b", "c"]), Some(0));
-        state.apply_cloud_queue_read(rows()[1..].to_vec(), message_ids(&["b", "c"]), after());
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
+        state.apply_cloud_queue(
+            "session",
+            rows()[1..].to_vec(),
+            message_ids(&["b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
         state.apply_transcript(vec![user_entry("message-a")]);
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
         // The chat first, then the read.
         let mut state = AppState::new();
         state.selected_chat = Some("session".into());
-        state.apply_cloud_queue_read(rows(), message_ids(&["a", "b", "c"]), Some(0));
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         state.apply_transcript(vec![user_entry("message-a")]);
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
-        state.apply_cloud_queue_read(rows()[1..].to_vec(), message_ids(&["b", "c"]), after());
+        // Records read before the message ran still list it: it stays out.
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
+        assert_eq!(queue_ids(&state), vec!["b", "c"]);
+        state.apply_cloud_queue(
+            "session",
+            rows()[1..].to_vec(),
+            message_ids(&["b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
         // A queued message whose id happens to match nothing in the chat stays.
         state.apply_transcript(vec![user_entry("message-a"), user_entry("b")]);
@@ -9832,10 +10022,12 @@ mod tests {
     fn a_sent_queued_message_leaves_only_its_own_conversations_queue() {
         let mut state = AppState::new();
         state.selected_chat = Some("one".into());
-        state.apply_cloud_queue_read(
+        state.apply_cloud_queue(
+            "one",
             vec![queued_row("one-a", "a")],
             message_ids(&["one-a"]),
-            Some(0),
+            HashSet::new(),
+            |_| true,
         );
         state.apply_transcript(vec![user_entry("message-one-a")]);
         assert!(state.queue.is_empty());
@@ -9843,10 +10035,12 @@ mod tests {
         // message isn't in its chat.
         state.selected_chat = Some("two".into());
         state.apply_transcript(vec![user_entry("message-one-a")]);
-        state.apply_cloud_queue_read(
+        state.apply_cloud_queue(
+            "two",
             vec![queued_row("two-a", "a")],
             message_ids(&["two-a"]),
-            Some(0),
+            HashSet::new(),
+            |message| message == "message-two-a",
         );
         assert_eq!(queue_ids(&state), vec!["two-a"]);
         state.push_optimistic_queued("two", optimistic("two-b", "b"));

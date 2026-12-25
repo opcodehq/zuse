@@ -10,9 +10,10 @@
 #
 # 2: a new chat and its reply. 3: a second message, after a server restart.
 # 14: a message steered into a running turn. 17: an Intern's queued message.
+# 26: Stop while a message waits for the agent to read it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-flows=(2 3 14 17)
+flows=(2 3 14 17 26)
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
 export ZUSE_TEAM_LIVE_PROFILE=${ZUSE_TEAM_LIVE_PROFILE:-dev}
 state=${ZUSE_TEAM_LIVE_STATE:-$PWD/.context/old-runtime-flows}

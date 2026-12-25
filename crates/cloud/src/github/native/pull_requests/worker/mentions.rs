@@ -6,6 +6,7 @@
 //! cloud project for the repository; anyone else is ignored without a reply.
 use super::*;
 use crate::github::native::mentions::{Mention, Reply};
+use crate::runtime::messages::{NewMessage, Origin};
 use zuse_protocol::cloud::CloudRuntimeMode;
 use zuse_protocol::pull_request_links::PullRequestMention;
 
@@ -242,29 +243,15 @@ impl PullRequestWorker {
             .fetch_optional(&self.github.pool).await?;
         if let Some((workspace, session)) = existing {
             let command = format!("github-mention-{}", hash(job));
-            let request = wire::Request {
-                command_id: command.clone(),
-                session_id: session,
-                action: wire::Action::Queue {
-                    queue_id: command.clone(),
-                    message_id: format!("{command}-message"),
-                    input: wire::Input {
-                        run_selection: None,
-                        text: mention.follow_up(),
-                        attachments: vec![],
-                        computer_files: vec![],
-                        file_refs: vec![],
-                        skill_refs: vec![],
-                        annotations: vec![],
-                        as_goal: false,
-                        source: None,
-                    },
-                    hold_for_turn_end: false,
-                },
-                wake: wire::WakePolicy::ExplicitResume,
+            let message = NewMessage {
+                session,
+                id: format!("{command}-message"),
+                command,
+                input: wire::Input::text(mention.follow_up()),
+                origin: Origin::PullRequest,
             };
             match runtime
-                .task_command_submit(&workspace, &target.access, request, now())
+                .accept_message(&workspace, &target.access, message, now())
                 .await
             {
                 Ok(_) => {

@@ -12,6 +12,22 @@ use crate::{
 use gpui::{Context, Entity, EventEmitter, Render, Task, div, prelude::*, px};
 pub(crate) use shared::{open_project, open_setup};
 
+/// Starts the part id of a message shown from the server's record of it.
+const RECORD_PART: &str = "record:";
+
+/// `rows` as the computer wrote them, without the messages that
+/// [`CloudHistory::record_rows`] shows from the server's records.
+pub(crate) fn computer_rows(
+    rows: &[zuse_model::SessionMessageEntry],
+) -> Vec<zuse_model::SessionMessageEntry> {
+    let from_record = |row: &zuse_model::SessionMessageEntry| {
+        let part = row.parts.first();
+        part.is_some_and(|part| part.id().starts_with(RECORD_PART))
+    };
+    let own = rows.iter().filter(|row| !from_record(row));
+    own.cloned().collect()
+}
+
 /// Whether a `CloudHistory` read found only that nothing is saved yet: a new
 /// conversation (a cloud Intern's coordinator while its computer starts).
 /// A live conversation shows that as starting, never as an error.
@@ -29,6 +45,7 @@ pub(crate) fn history_error_text(error: &zuse_rpc::RpcError) -> String {
     }
 }
 use zuse_model::cloud::{Head, Workspace};
+use zuse_protocol::messages::{MessageRecord, MessageState, Records};
 
 pub enum Event {
     Back,
@@ -60,7 +77,9 @@ pub struct CloudHistory {
     page_rows: Vec<zuse_model::SessionMessageEntry>,
     older_loading: bool,
     older_task: Option<Task<()>>,
-    admissions: Vec<serde_json::Value>,
+    /// The server's records of the session shown, once read.
+    records: Vec<MessageRecord>,
+    records_task: Option<Task<()>>,
 }
 impl EventEmitter<Event> for CloudHistory {}
 impl CloudHistory {
@@ -85,14 +104,16 @@ impl CloudHistory {
                 });
             }
         });
-        let history_events = cx.subscribe(&view, |this: &mut Self, _, event, cx| {
-            if matches!(
-                event,
-                crate::transcript::TranscriptEvent::LoadEarlierHistory
-            ) {
-                this.load_older(cx);
-            }
-        });
+        let history_events =
+            cx.subscribe(
+                &view,
+                |this: &mut Self, transcript, event, cx| match event {
+                    crate::transcript::TranscriptEvent::LoadEarlierHistory => this.load_older(cx),
+                    event => this.composer.update(cx, |composer, cx| {
+                        composer.on_transcript_event(&transcript, event, cx)
+                    }),
+                },
+            );
         Self {
             root,
             owner,
@@ -116,45 +137,79 @@ impl CloudHistory {
             page_head: head,
             older_loading: false,
             older_task: None,
-            admissions: vec![],
+            records: vec![],
+            records_task: None,
         }
     }
     pub(crate) fn with_scope(
         mut self,
         organization: Option<String>,
-        metadata: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Self {
         self.organization = organization;
-        self.admissions = metadata["commandAdmissions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         self.project_rows(cx);
+        self.read_records(cx);
         self
     }
-    // Only presentation changes: page_head/cursor and encrypted cache certificates
-    // stay canonical. This view never installs an execution engine.
-    pub(crate) fn admission_rows(
+    /// Read the server's records of the session shown, once: a message it
+    /// took that the saved transcript does not hold yet shows from them.
+    fn read_records(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let session = self.page_head.session_id.clone();
+        let params = serde_json::json!({
+            "expectedAccountId": self.owner,
+            "expectedOrganizationId": self.organization,
+            "workspaceId": self.workspace.workspace_id,
+            "sessionId": session,
+        });
+        self.records.clear();
+        self.records_task = Some(cx.spawn(async move |this, cx| {
+            let read = root
+                .client()
+                .call_scoped(zuse_protocol::methods::READ_MESSAGES, params)
+                .await;
+            let read = match read.map(serde_json::from_value::<Records>) {
+                Ok(Ok(read)) => read,
+                Ok(Err(error)) => {
+                    tracing::warn!(%session, %error, "a saved conversation's records could not be read");
+                    return;
+                }
+                Err(error) => {
+                    tracing::debug!(%session, %error, "a saved conversation's records were not answered");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.page_head.session_id == session {
+                    this.records = read.records;
+                    this.project_rows(cx);
+                }
+            });
+        }));
+    }
+    /// `rows` with the messages the server took that the transcript may not
+    /// hold yet, from its records, after the latest turn and oldest first.
+    /// Only presentation changes: page_head/cursor and encrypted cache
+    /// certificates stay canonical. This view never installs an execution
+    /// engine.
+    pub(crate) fn record_rows(
         head: &Head,
-        admissions: &[serde_json::Value],
+        records: &[MessageRecord],
         mut rows: Vec<zuse_model::SessionMessageEntry>,
     ) -> Vec<zuse_model::SessionMessageEntry> {
-        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-
         let mut seen: std::collections::HashSet<_> = rows.iter().map(|m| m.id.clone()).collect();
-        // The computer's transcript may carry an admitted message under its
-        // own id. Its user messages that no admission names by id stand in
-        // for admissions with the same text, one for one, so the message
-        // never shows twice (once from the transcript, once appended here).
-        let admitted_ids: std::collections::HashSet<&str> = admissions
+        // The computer's transcript may carry a message under its own id.
+        // Its user messages that no record names by id stand in for records
+        // with the same text, one for one, so the message never shows twice
+        // (once from the transcript, once appended here).
+        let recorded: std::collections::HashSet<&str> = records
             .iter()
-            .filter_map(|entry| entry["messageId"].as_str())
+            .map(|record| record.message_id.as_str())
             .collect();
         let mut unclaimed: Vec<(i64, String)> = rows
             .iter()
             .filter(|m| {
-                m.role == zuse_model::MessageRole::User && !admitted_ids.contains(m.id.as_str())
+                m.role == zuse_model::MessageRole::User && !recorded.contains(m.id.as_str())
             })
             .map(|m| {
                 let text = m
@@ -171,78 +226,64 @@ impl CloudHistory {
         // Only messages that may be missing from the transcript show from the
         // server's record. A finished one is in the transcript, maybe on an
         // earlier page that isn't loaded; appending it here would put it,
-        // without its reply, after the latest turn.
-        let older_unloaded = head.older_message_sequence.is_some();
-        let first_loaded_at = rows.first().map(|row| row.created_at);
+        // without its reply, after the latest turn. One that waits is in the
+        // queue. When earlier entries aren't loaded, a message sent before
+        // the first loaded entry belongs to them.
+        let first_loaded_at = rows
+            .first()
+            .filter(|_| head.older_message_sequence.is_some())
+            .map(|row| row.created_at);
+        let awaits_transcript = |record: &MessageRecord| match record.state {
+            MessageState::Accepted
+            | MessageState::Held
+            | MessageState::Delivered
+            | MessageState::Started => !crate::turn_activity::cloud::queued(record),
+            // One that never ran stands where it was sent instead
+            // (`AppState::unrun`).
+            MessageState::Interrupted => {
+                record.notice_open && record.started_at.is_some() && !record.internal()
+            }
+            _ => false,
+        };
         // Every sent message still claims its transcript copy, oldest first,
         // so a later one with the same text isn't mistaken for it.
-        let mut ordered: Vec<_> = admissions.iter().take(256).collect();
-        ordered.sort_by_key(|entry| entry["createdAt"].as_i64().unwrap_or_default());
+        let mut ordered: Vec<_> = records.iter().collect();
+        ordered.sort_by_key(|record| record.accepted_at);
         let mut echoes = Vec::new();
-        for entry in ordered {
-            let Some(id) = entry["messageId"]
-                .as_str()
-                .filter(|id| !id.is_empty() && id.len() <= 512)
-            else {
-                continue;
-            };
+        for record in ordered {
+            let id = record.message_id.as_str();
             if !seen.insert(id.to_owned()) {
                 continue;
             }
-            let Some(text) = entry["text"].as_str() else {
-                continue;
-            };
+            let text = record.input.text.as_str();
             // The computer records a message after the server accepts it, so
             // an earlier message with the same text never stands in for it
             // (a minute allows for clock skew).
-            let sent_at = entry["createdAt"].as_i64().unwrap_or_default();
+            let sent_at = record.accepted_at;
             if let Some(index) = unclaimed.iter().position(|(at, shown)| {
                 at.saturating_add(60_000) >= sent_at && shown.trim() == text.trim()
             }) {
                 unclaimed.swap_remove(index);
                 continue;
             }
-            if !zuse_protocol::cloud_task_commands::admission_shown(
-                entry,
-                older_unloaded,
-                first_loaded_at,
-            ) {
+            if !awaits_transcript(record) || first_loaded_at.is_some_and(|first| sent_at < first) {
                 continue;
             }
-            let Ok(assets) = serde_json::from_value::<Vec<zuse_protocol::cloud_assets::Asset>>(
-                entry
-                    .get("attachments")
-                    .cloned()
-                    .unwrap_or(serde_json::json!([])),
-            ) else {
+            let files = record.input.attachments.iter();
+            let Ok(refs) = files
+                .map(zuse_engine::cloud::task_commands::asset_ref)
+                .collect::<Result<Vec<_>, _>>()
+            else {
                 continue;
             };
-            let refs: Vec<_> = assets
-                .iter()
-                .filter_map(|asset| {
-                    serde_json::to_vec(asset)
-                        .ok()
-                        .filter(|bytes| bytes.len() <= 3072)
-                        .map(|bytes| {
-                            format!(
-                                "cloud-asset://{}/{}",
-                                URL_SAFE_NO_PAD.encode(bytes),
-                                asset.original_name.replace(['/', '\\'], "_")
-                            )
-                        })
-                })
-                .collect();
-            if refs.len() != assets.len() {
-                continue;
-            }
             echoes.push(zuse_model::SessionMessageEntry {
                 id: id.into(),
                 role: zuse_model::MessageRole::User,
                 parts: vec![zuse_model::MessagePart::Text {
-                    id: format!("admission:{id}"),
+                    id: format!("{RECORD_PART}{id}"),
                     text: zuse_protocol::message_attachments::with_attachments(text, &refs),
                 }],
-                created_at: entry["createdAt"].as_i64().unwrap_or_default(),
+                created_at: sent_at,
                 device_id: head.chat.device_id.clone(),
                 status: None,
                 continuation_of: None,
@@ -257,10 +298,16 @@ impl CloudHistory {
         rows.extend(echoes);
         rows
     }
+    #[cfg(test)]
+    pub(crate) fn transcript_for_test(&self) -> Entity<Transcript> {
+        self.view.clone()
+    }
     fn project_rows(&self, cx: &mut Context<Self>) {
-        let rows = Self::admission_rows(&self.page_head, &self.admissions, self.page_rows.clone());
+        let rows = Self::record_rows(&self.page_head, &self.records, self.page_rows.clone());
         self._state.update(cx, |state, cx| {
             state.apply_transcript(rows);
+            let chat = &self.page_head.session_id;
+            crate::composer::cloud::show_unrun(state, chat, &self.records);
             cx.notify();
         });
     }
@@ -277,6 +324,7 @@ impl CloudHistory {
                 state.chats.push(head.chat.clone());
             }
             for chat in &mut state.chats {
+                crate::state::readable_title(chat);
                 chat.archived = archived;
             }
             state.selected_chat = Some(head.session_id.clone());
@@ -331,16 +379,16 @@ impl CloudHistory {
                         Ok(head) if head.workspace_id == workspace && head.session_id == id => {
                             this.page_rows=match &head.transcript.frame {zuse_model::TranscriptFrame::Reset{reset}=>reset.as_ref().clone(),_=>vec![]};
                             this.page_head=head.clone();
-                            this.admissions=value["commandAdmissions"].as_array().cloned().unwrap_or_default();
                             let archived = this.workspace.archived();
                             this._state.update(cx, |state, cx| {
                                 state.chats = head.conversations.clone();
                                 if !state.chats.iter().any(|chat|chat.id == head.chat.id) { state.chats.push(head.chat.clone()); }
-                                for chat in &mut state.chats { chat.archived = archived; }
+                                for chat in &mut state.chats { crate::state::readable_title(chat); chat.archived = archived; }
                                 state.selected_chat = Some(head.session_id.clone());
                                 let _ = state.receive_transcript_update(head.transcript.clone(), cx);
                                 cx.notify();
                             });
+                            this.read_records(cx);
                             this.project_rows(cx);
                         }
                         _ => {

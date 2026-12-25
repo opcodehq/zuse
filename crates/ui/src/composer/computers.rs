@@ -1036,24 +1036,6 @@ impl Composer {
     }
 }
 
-impl Composer {
-    /// The chat a send claims its primary computer for, through the local
-    /// engine bound to this cloud chat.
-    pub(super) fn primary_claim(
-        &self,
-        request: &Value,
-        cx: &App,
-    ) -> Option<(crate::state::CloudTarget, String)> {
-        let target = self.native_cloud_target()?.clone();
-        let chat = request["sessionId"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .or_else(|| self.state.read(cx).selected_chat.clone())?;
-        Some((target, chat))
-    }
-}
-
 /// Make the computer the owner is typing on the chat's primary (the local
 /// engine proves it with this computer's own key, or clears the primary when
 /// its connector is off). A send never waits more than a moment for it and

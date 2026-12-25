@@ -173,8 +173,7 @@ impl RpcService for Controller {
                 RpcReply::value(&value)
             }
             // The computer records the first message under its own id and
-            // replies; the launch command row still reads running (a missed
-            // end event).
+            // replies.
             methods::CLOUD_HISTORY
                 if self.new_chat
                     && admit_provisioning()
@@ -226,14 +225,33 @@ impl RpcService for Controller {
                 RpcReply::value(&self.seed)
             }
             methods::CLOUD_WORKSPACE => RpcReply::value(&self.seed["workspace"]),
-            // `FIXTURE_QUEUE=1`: three messages wait behind the running turn.
-            methods::CLOUD_RPC if queued() && _params["method"] == methods::WATCH_QUEUE => {
-                let id = _params["requestId"].clone();
-                let rows = queue_rows();
+            // The server's records of the chat in front. `FIXTURE_QUEUE=1`:
+            // three messages wait behind the running turn. A new chat: its
+            // first message, accepted while its computer starts and started
+            // once it is ready (the record misses that the turn ended).
+            methods::OUTBOX_WATCH => {
+                let records = if self.new_chat && admit() {
+                    let started = !admit_provisioning()
+                        || self.ready.load(std::sync::atomic::Ordering::SeqCst);
+                    json!([{"messageId":"admitted-first","sessionId":"admitted-session",
+                        "state":if started { "started" } else { "accepted" },"attempt":1,"revision":1,
+                        "acceptedAt":1793361600000_i64,"input":{"text":"Fix the flaky sync test"}}])
+                } else if queued() {
+                    waiting_records()
+                } else {
+                    json!([])
+                };
                 Ok(RpcReply::Stream(Box::pin(
-                    stream::once(async move { json!({"id":id,"item":{"sessionId":"fixture-session","items":rows,"paused":false}}) })
+                    stream::once(async move { json!({"sending":[],"records":records}) })
                         .chain(stream::pending()),
                 )))
+            }
+            // This computer's engine saved the message and is sending it.
+            methods::OUTBOX_SEND => {
+                let mut row = _params.clone();
+                row["createdAt"] = json!(1793361700000_i64);
+                row["state"] = json!("sending");
+                RpcReply::value(&row)
             }
             methods::CLOUD_RPC => Ok(RpcReply::Stream(Box::pin(
                 stream::once(async move {
@@ -328,6 +346,7 @@ fn main() -> anyhow::Result<()> {
             gpui_base::init(cx);
             let mut settings = settings::UiSettings::default();
             if mixed {settings.sidebar_organization=settings::SidebarOrganization::ByProject;}
+            if form() {settings.onboarding_completed=true;settings.tour_completed=true;}
             settings::init(settings.clone(), temp.path(), cx);
             let fonts = typography::register_fonts(cx);
             typography::init(
@@ -573,22 +592,33 @@ fn computer_seed() -> Value {
         workspace["computerRecreationCanEdit"] = json!(true);
         workspace["computerRecreationAvailable"] = json!(true);
     }
+    if form() {
+        workspace["agent"] = json!("codex");
+        workspace["model"] = json!("gpt-5.5");
+        workspace["runtimeMode"] = json!("full-access");
+    }
     let chat = json!({"id":"fixture-session","threadId":"fixture-thread","deviceId":"cloud:fixture-computer","title":"Improve cloud startup","archived":false,"cwd":".","branch":"cloud/startup","createdAt":"2026-10-30T12:00:00Z","config":{"harness":"codex","model":"gpt-5.5","sandbox":"workspace-write"}});
     let messages = json!([
         {"id":"fixture-user","role":"user","parts":[{"id":"fixture-text","kind":"text","text":"Inspect the startup path and reduce redundant repository fetches."}],"createdAt":1793361600000_i64,"deviceId":"cloud:fixture-computer"},
         {"id":"fixture-assistant","role":"assistant","parts":[{"id":"fixture-result","kind":"text","text":"The clone step fetched every branch on each start. It now does a shallow fetch of the task branch only, and the setup cache is keyed by the lockfile, so a warm start skips the install. Startup went from 48 s to 19 s in three runs."}],"createdAt":1793361601000_i64,"deviceId":"cloud:fixture-computer","status":"complete"}
     ]);
     // `FIXTURE_QUEUE=1`: a follow-up is running (the agent mid-turn).
-    let (messages, admissions) = if queued() {
+    let messages = if queued() {
         let mut messages = messages.as_array().unwrap().clone();
         messages.push(json!({"id":"fixture-follow-up","role":"user","parts":[{"id":"fixture-follow-up-text","kind":"text","text":"Now make the warm start skip the install entirely."}],"createdAt":1793361650000_i64,"deviceId":"cloud:fixture-computer"}));
         messages.push(json!({"id":"fixture-working","role":"assistant","parts":[{"id":"fixture-working-text","kind":"text","text":"Checking which install steps the lockfile cache already covers."}],"createdAt":1793361651000_i64,"deviceId":"cloud:fixture-computer","status":"streaming"}));
-        (
-            json!(messages),
-            json!([{"commandId":"follow-up","messageId":"fixture-follow-up","text":"Now make the warm start skip the install entirely.","executionState":"running","createdAt":1793361650000_i64}]),
-        )
+        json!(messages)
     } else {
-        (messages, json!([]))
+        messages
+    };
+    // `FIXTURE_FORM=1`: the agent just showed a form.
+    let messages = if form() {
+        json!([
+            {"id":"fixture-ask","role":"user","parts":[{"id":"fixture-ask-text","kind":"text","text":"Ask me with a question card which month I like: May, June or July."}],"createdAt":1793361650000_i64,"deviceId":"cloud:fixture-computer"},
+            {"id":"fixture-form","role":"assistant","parts":[{"id":"fixture-form-spec","kind":"uiBlock","spec":"root = Form([month], \"Submit\", \"Favourite month\")\nmonth = RadioGroup(\"month\", \"Which month do you like?\", [\"May\", \"June\", \"July\"], \"June\")"}],"createdAt":1793361651000_i64,"deviceId":"cloud:fixture-computer","status":"complete"}
+        ])
+    } else {
+        messages
     };
     // `FIXTURE_COMPUTERS=running|all`: the agent ran tests on this Mac and is
     // building on the Linux box.
@@ -607,17 +637,22 @@ fn computer_seed() -> Value {
     } else {
         messages
     };
-    let queue = if queued() { queue_rows() } else { json!([]) };
-    json!({"apiOrigin":"https://fixture-api.example.test","accountId":"fixture-owner","workspace":workspace,"commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2,"taskCommandCanEdit":true,"commandAdmissions":admissions,"head":{"schemaVersion":1,"payloadFormat":"zuse-transcript-v1","workspaceId":"fixture-computer","sessionId":"fixture-session","runtimeGeneration":1,"cursor":{"epoch":"fixture-checkpoint","version":4},"chat":chat,"conversations":[chat],"transcript":{"reset":messages},"queue":queue,"queuePaused":false,"olderMessageSequence":null}})
+    json!({"apiOrigin":"https://fixture-api.example.test","accountId":"fixture-owner","workspace":workspace,"commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2,"taskCommandCanEdit":true,"head":{"schemaVersion":1,"payloadFormat":"zuse-transcript-v1","workspaceId":"fixture-computer","sessionId":"fixture-session","runtimeGeneration":1,"cursor":{"epoch":"fixture-checkpoint","version":4},"chat":chat,"conversations":[chat],"transcript":{"reset":messages},"queue":[],"queuePaused":false,"olderMessageSequence":null}})
 }
 
 /// Three messages queued behind the running turn, in server order.
-fn queue_rows() -> Value {
+fn waiting_records() -> Value {
     json!(["Then update the setup docs", "yo", "Also check the cache key"]
         .iter()
         .enumerate()
-        .map(|(ix, text)| json!({"id":format!("queued-{ix}"),"messageId":format!("queued-message-{ix}"),"revision":1,"position":ix+1,"text":text,"attachments":[],"holdForTurnEnd":true,"issuedBy":"cloud-authority","issuedAt":1793361700000_i64 + ix as i64}))
+        .map(|(ix, text)| json!({"messageId":format!("queued-message-{ix}"),"sessionId":"fixture-session",
+            "state":"held","heldReason":if ix == 0 { "turn-running" } else { "earlier-message" },
+            "attempt":1,"revision":1,"position":ix+1,"acceptedAt":1793361700000_i64 + ix as i64,
+            "input":{"text":text}}))
         .collect::<Vec<_>>())
+}
+fn form() -> bool {
+    std::env::var("FIXTURE_FORM").is_ok()
 }
 fn queued() -> bool {
     std::env::var("FIXTURE_QUEUE").is_ok()
@@ -699,7 +734,6 @@ fn provisioning_history() -> Value {
     history["workspace"] = admitted_workspace();
     history["head"]["transcript"]["reset"] = json!([]);
     history["head"]["cursor"]["version"] = json!(1);
-    history["commandAdmissions"][0]["executionState"] = json!("admitted");
     history
 }
 fn admitted_history() -> Value {
@@ -714,7 +748,6 @@ fn admitted_history() -> Value {
         {"id":"runtime-reply","role":"assistant","parts":[{"id":"runtime-reply-text","kind":"text","text":"The sync test raced the file watcher. It now waits for the watcher's ready signal before writing, and passed 50 runs in a row."}],"createdAt":1793361607000_i64,"deviceId":"cloud:admitted-computer","status":"complete","durationMs":7000}
     ]);
     json!({"apiOrigin":"https://fixture-api.example.test","accountId":"fixture-owner","workspace":workspace,"commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2,"taskCommandCanEdit":true,
-        "commandAdmissions":[{"commandId":"launch:admitted-computer","messageId":"admitted-first","text":"Fix the flaky sync test","executionState":"running","createdAt":1793361600000_i64}],
         "head":{"schemaVersion":1,"payloadFormat":"zuse-transcript-v1","workspaceId":"admitted-computer","sessionId":"admitted-session","runtimeGeneration":1,"cursor":{"epoch":"fixture-checkpoint","version":4},"chat":chat,"conversations":[chat],"transcript":{"reset":messages},"queue":[],"queuePaused":false,"olderMessageSequence":null}})
 }
 fn admitted_workspace() -> Value {

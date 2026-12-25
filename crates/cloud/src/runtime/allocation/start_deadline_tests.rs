@@ -10,7 +10,8 @@
 //!     definite provider refusal, otherwise once
 //!     `ALLOCATION_START_DEADLINE_MS` has passed since the start (or its last
 //!     Retry);
-//! and a definite refusal is never journaled as `unknown`. Archive of a first
+//! and a refusal, for good or for now, is never journaled as `unknown`: one
+//! for now is asked again within seconds, after the same lookup by name. Archive of a first
 //! start that never finished cancels it through deletion instead of "busy".
 //!
 //! Every row below is a stuck combination seen in production or in the code.
@@ -31,6 +32,7 @@ enum Create {
     Rejected,
     /// gRPC NOT_FOUND: the snapshot is not visible on this endpoint.
     NotFound,
+    /// No room, or too many requests: nothing was created, for now.
     RateLimited,
     /// Lost response; the machine exists anyway.
     LostButCreated,
@@ -46,6 +48,7 @@ struct Fake {
     create: Mutex<Create>,
     find: Mutex<Find>,
     creates: AtomicUsize,
+    finds: AtomicUsize,
     launches: AtomicUsize,
     machine: Mutex<Option<Machine>>,
 }
@@ -55,6 +58,7 @@ impl Fake {
             create: Mutex::new(create),
             find: Mutex::new(find),
             creates: AtomicUsize::new(0),
+            finds: AtomicUsize::new(0),
             launches: AtomicUsize::new(0),
             machine: Mutex::new(None),
         }
@@ -69,6 +73,7 @@ impl AllocationProvider for Fake {
         "boxd"
     }
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
+        self.finds.fetch_add(1, Ordering::SeqCst);
         if *self.find.lock().unwrap() == Find::Fails {
             return Err(ProviderError::Unavailable);
         }
@@ -273,6 +278,14 @@ impl Fixture {
             .await
             .unwrap()
     }
+    async fn due_at(&self) -> i64 {
+        sqlx::query_scalar("SELECT due_at FROM zuse_rust_jobs WHERE resource_id=$1 AND kind=$2")
+            .bind(&self.id)
+            .bind(JOB_KIND)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
     async fn row(&self) -> Value {
         sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
             .bind(&self.id)
@@ -383,7 +396,6 @@ fn matrix() -> Vec<Case> {
             Create::LostButCreated,
             Waits,
         ),
-        case("create rate limited", Create::RateLimited, Waits),
         Case {
             seeded: Some(("unknown", MIN)),
             ..case(
@@ -414,12 +426,9 @@ fn matrix() -> Vec<Case> {
             seeded: Some(("rejected", 4 * MIN)),
             start_age: 4 * MIN,
             ..case(
-                "rejected journal (operator edit after the incident)",
+                "rejected journal of a start that still runs",
                 Create::Ok,
-                Visible {
-                    reason: "rejected",
-                    creates: 0,
-                },
+                Ready { creates: 1 },
             )
         },
         Case {
@@ -571,6 +580,110 @@ async fn first_start_never_hangs_in_any_stuck_state() {
     }
 }
 
+/// The provider has no room, or is asked too often: nothing was created, so
+/// it is asked again within seconds, each time after a lookup by name.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_create_refused_for_now_is_asked_again_in_seconds_and_makes_one_machine() {
+    for batched in [false, true] {
+        let f = Fixture::new(batched).await;
+        let fake = Fake::new(Create::RateLimited, Find::Works);
+        let mut waits = vec![];
+        for tries in 1..=2 {
+            let before = clock_ms();
+            assert!(f.attempt(&fake).await.is_err());
+            assert_eq!(fake.creates(), tries, "batched={batched}");
+            assert_eq!(f.journal().await, Some(("rejected".into(), None)));
+            assert_eq!(f.job_state().await, "pending");
+            assert!(
+                f.row().await["request_config"]["rustAllocationRejection"].is_null(),
+                "it is still being tried"
+            );
+            waits.push(f.due_at().await - before);
+        }
+        assert!(waits[0] < waits[1] && waits[1] < 10_000, "{waits:?}");
+        *fake.create.lock().unwrap() = Create::Ok;
+        f.attempt(&fake).await.unwrap();
+        assert_eq!(f.machine().await.as_deref(), Some("machine-1"));
+        assert_eq!(fake.creates(), 3, "two refused, one machine");
+        assert!(
+            fake.finds.load(Ordering::SeqCst) >= 2,
+            "looked up by name before each new try"
+        );
+        f.close().await;
+    }
+}
+
+/// Should a machine be there after all, the lookup finds it: never a second.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_machine_that_is_there_after_a_refusal_is_adopted() {
+    let f = Fixture::new(false).await;
+    let fake = Fake::new(Create::RateLimited, Find::Works);
+    assert!(f.attempt(&fake).await.is_err());
+    let name: String =
+        sqlx::query_scalar("SELECT machine_name FROM zuse_rust_allocations WHERE operation_id=$1")
+            .bind(&f.op)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    *fake.machine.lock().unwrap() = Some(Machine {
+        id: "machine-1".into(),
+        name,
+        state: MachineState::Starting,
+        vcpu: None,
+        memory_bytes: None,
+    });
+    *fake.create.lock().unwrap() = Create::Ok;
+    f.attempt(&fake).await.unwrap();
+    assert_eq!(f.machine().await.as_deref(), Some("machine-1"));
+    assert_eq!(fake.creates(), 1);
+    f.close().await;
+}
+
+/// Refused the whole time: the waits stay under a minute, and the start ends
+/// at its deadline with a reason a person can read, and a Retry that works.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_create_refused_throughout_ends_with_a_reason_to_read() {
+    for batched in [false, true] {
+        let f = Fixture::new(batched).await;
+        let fake = Fake::new(Create::RateLimited, Find::Works);
+        for tries in 1..=9 {
+            let before = clock_ms();
+            assert!(f.attempt(&fake).await.is_err());
+            assert_eq!(fake.creates(), tries);
+            assert!(f.due_at().await - before < 60_000, "try {tries}");
+        }
+        f.age_start(11 * MIN).await;
+        assert!(f.attempt(&fake).await.is_err());
+        assert_eq!(f.job_state().await, "failed");
+        let recovery = crate::runtime::allocation::rejection::metadata(&f.row().await);
+        assert_eq!(recovery["reason"], "no-computer");
+        assert_eq!(
+            recovery["message"],
+            "No computer is available right now. Try again in a few minutes."
+        );
+        // What released apps read to offer Retry.
+        assert_eq!(recovery["errorCode"], "cloud_provider_rejected");
+        assert_eq!(recovery["retryAvailable"], true);
+        assert!(
+            !f.attempt(&fake).await.unwrap(),
+            "stopped: nobody asks again"
+        );
+        let refused = fake.creates();
+        f.retry().await.unwrap();
+        // Refused once more after the Retry, then there is room.
+        assert!(f.attempt(&fake).await.is_err());
+        assert_eq!(f.job_state().await, "pending", "its deadline began again");
+        *fake.create.lock().unwrap() = Create::Ok;
+        f.attempt(&fake).await.unwrap();
+        assert_eq!(f.machine().await.as_deref(), Some("machine-1"));
+        assert_eq!(fake.creates(), refused + 2);
+        f.close().await;
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_late_original_create_is_adopted_not_duplicated() {
@@ -718,7 +831,7 @@ async fn an_enrolled_runtime_that_never_comes_online_stops_its_machine_at_the_de
     for shape in shapes {
         let label = shape.name;
         let f = Fixture::new(false).await;
-        sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+        sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,notice_open boolean NOT NULL DEFAULT false,finished_at bigint,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
             .execute(&f.pool).await.unwrap();
         let fake = Fake::new(Create::Ok, Find::Works);
         let name: String = sqlx::query_scalar(
@@ -871,7 +984,7 @@ async fn a_computer_whose_storage_never_committed_archives_and_its_machine_is_de
     ] {
         let label = state;
         let f = Fixture::new(false).await;
-        sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+        sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,notice_open boolean NOT NULL DEFAULT false,finished_at bigint,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
             .execute(&f.pool).await.unwrap();
         // Deletion also looks for machines a restore or recovery recorded.
         for migration in [
@@ -1041,7 +1154,7 @@ async fn a_computer_whose_storage_never_committed_archives_and_its_machine_is_de
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn archive_never_retires_a_computer_whose_storage_committed_after_the_check() {
     let f = Fixture::new(false).await;
-    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,notice_open boolean NOT NULL DEFAULT false,finished_at bigint,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
         .execute(&f.pool).await.unwrap();
     f.exec("UPDATE zuse_rust_allocations SET phase='launching',machine_id='machine-1' WHERE workspace_id=$1 AND operation_id=$2").await;
     let disk: String = sqlx::query_scalar(

@@ -38,6 +38,12 @@ mod tests {
         let receipt = dir.path().join("receipt");
         std::fs::write(&gate, b"patched gate").unwrap();
         std::fs::write(&receipt,serde_json::to_vec(&serde_json::json!({"version":2,"gateSha256":format!("{:x}",Sha256::digest(b"patched gate"))})).unwrap()).unwrap();
+        // The check refuses files others can write. Under a umask that lets
+        // the group write, new files are such files: set what the installer sets.
+        for path in [&gate, &receipt] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         let owner = unsafe { libc::getuid() };
         assert!(verified(&gate, &receipt, owner));
         std::fs::write(&gate, b"base gate after reset").unwrap();

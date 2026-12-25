@@ -1,4 +1,7 @@
 # API and gateway share a process; the lifecycle worker has separate provider credentials.
+# runtime.env is the one file every process reads. What decides whether a message
+# may run belongs there: the API, the worker and the automation worker all take
+# messages, and the one that lacks a setting refuses what the others accept.
 x-runtime: &runtime
   image: ${ZUSE_CLOUD_IMAGE:?Set an immutable API image tag or digest}
   # API and lifecycle operations do not launch coding-agent tooling. Only the
@@ -119,8 +122,8 @@ services:
 
   # Fires scheduled and event automations (project and Intern ones a cloud
   # computer registers): wakes the sleeping computer through normal lifecycle
-  # control and delivers results. It never calls a provider itself, so it gets
-  # no provider keys. Selected when runtime.env has ZUSE_AUTOMATIONS_ENABLED=true
+  # control and delivers results. It never calls a computer provider itself, so
+  # it gets none of their keys. Selected when runtime.env has ZUSE_AUTOMATIONS_ENABLED=true
   # (deploy.py adds the profile); that same line turns on the API's
   # registration routes. api.env carries the optional Slack signing secret and
   # automation email settings, which the API and this worker both read.

@@ -89,7 +89,9 @@ pub(crate) fn history_context(
 }
 
 impl RuntimeControl {
-    pub(super) async fn save_task_admission_tx(
+    /// An admission as creation's batch stores it.
+    #[cfg(test)]
+    async fn save_task_admission_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         owner: &str,
@@ -357,7 +359,7 @@ impl RuntimeControl {
             None
         };
         let access = fresh.as_ref().map_or(access, |(access, _)| access);
-        let (row, admissions, conversations, queue_paused, mut result) = {
+        let (row, admissions, messages, settings, conversations, queue_paused, mut result) = {
             let mut tx = self.pool.begin().await?;
             sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 .execute(&mut *tx)
@@ -398,6 +400,7 @@ impl RuntimeControl {
             let mut admissions = self
                 .task_command_admissions_tx(&mut tx, &row, session)
                 .await?;
+            let messages = Some(self.message_records_tx(&mut tx, &row, session).await?);
             if !super::task_commands::command_mode(&row)
                 && before.is_none()
                 && row["initial_session_id"] == session
@@ -445,6 +448,7 @@ impl RuntimeControl {
                 .await?
                 .filter(|saved| saved.admitted)
                 .map(|saved| saved.config);
+            let settings = self.settings_view_tx(&mut tx, &row, session).await?;
             let queue_paused = registered.as_ref().and_then(|v| v["queuePaused"].as_bool());
 
             let orig_before = before;
@@ -574,7 +578,15 @@ impl RuntimeControl {
                 }
             };
             tx.commit().await?;
-            (row, admissions, conversations, queue_paused, body)
+            (
+                row,
+                admissions,
+                messages,
+                settings,
+                conversations,
+                queue_paused,
+                body,
+            )
         };
 
         let workspace_view = if options.include_workspace {
@@ -608,6 +620,12 @@ impl RuntimeControl {
                     .ok()
                     == Some(crate::access::Permission::Edit)
             );
+            if let Some(messages) = messages {
+                result["messages"] = json!(messages);
+            }
+            if let Some(settings) = settings {
+                result["conversationSettings"] = json!(settings);
+            }
             result["registeredConversations"] = json!(conversations);
             result["queuePaused"] = json!(queue_paused);
         }

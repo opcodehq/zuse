@@ -1,42 +1,21 @@
 import Foundation
 
-/// Delivery for cloud chats whose runtime only takes server-admitted commands. Such a runtime
-/// refuses a direct `QueueCommand` with `cloud_server_command_admission_required`; the same
-/// command is posted to the cloud API instead, which admits it durably and hands it to the
-/// runtime, as desktop's cloud composer does.
+/// What a cloud chat asks of its computer other than a message (stopping, answering, a new
+/// session): posted to the cloud API, which admits it durably and hands it to the computer.
 public enum CloudTaskCommands {
-  public static let admissionRequired = "cloud_server_command_admission_required"
-
-  /// True for a runtime's refusal of a direct session command.
-  public static func requiresAdmission(_ error: Error) -> Bool {
-    if let failure = error as? ClientError {
-      return failure.code == admissionRequired || failure.message.contains(admissionRequired)
-    }
-    return "\(error)".contains(admissionRequired)
-  }
-
-  /// The admission request for one session command (what `QueueCommand` carries in `command`).
-  /// A run is made task-relative: a cloud run starts in its task's folder and never resumes a
-  /// harness session from another computer. A new message may wake a sleeping cloud computer;
-  /// answering or stopping never does.
+  /// The request for one session command (what `QueueCommand` carries in `command`). None of
+  /// them wakes a sleeping computer; only a message does, and messages don't come this way.
   public static func request(commandID: String, sessionID: String, command: JSONValue)
     -> JSONValue
   {
-    var payload = command
-    if payload["kind"].string == "run", case .object(var run) = payload["request"] {
-      run["cwd"] = .string(".")
-      run["resume"] = JSONValue.null
-      if (run["plan"] ?? .null).bool != true { run.removeValue(forKey: "plan") }
-      payload = payload.setting("request", to: .object(run))
-    }
-    let messageID = payload["messageId"].string ?? "message:\(commandID)"
-    let wakes = payload["kind"].string == "run"
-    return .object([
+    .object([
       "commandId": .string(commandID), "sessionId": .string(sessionID),
       "action": .object([
-        "type": .string("submit"), "messageId": .string(messageID), "payload": payload,
+        "type": .string("submit"),
+        "messageId": .string(command["messageId"].string ?? "message:\(commandID)"),
+        "payload": command,
       ]),
-      "wake": .string(wakes ? "explicit-resume" : "preserve-sleep"),
+      "wake": .string("preserve-sleep"),
     ])
   }
 }
@@ -58,7 +37,6 @@ extension CloudClient {
   /// this very command, so a lost response can be retried under the same command id.
   public func submitTaskCommand(workspaceID: String, request body: JSONValue) async throws {
     let id = workspaceID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-    // A run whose computer is still waking is queued for it instead of refused.
     let response = try await request(
       "/v1/cloud/workspaces/\(id)/task-commands?queueWhileWaiting=true", method: "POST",
       body: body)

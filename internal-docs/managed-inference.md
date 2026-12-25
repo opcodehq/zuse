@@ -30,12 +30,14 @@ Credit models have no automatic default and require no vendor connection.
 
 The sealed workload grant endpoint issues a five-minute inference credential
 to the enrolled runtime's recipient key. The grant is scoped to the computer,
-billing owner, runtime generation, gateway epoch, and lifecycle operation. It
-is kept in the runtime broker's memory and refreshed on demand before expiry.
-The guest clears its cached grant when leaving the active cycle, including
-memory sleep. The API checks the current computer and subscription before
-issuing a grant and before admitting or dispatching inference. A stopped,
-sleeping, deleted, re-enrolled, or transferred computer cannot use its prior
+billing owner, creator, runtime generation, gateway epoch, and recipient key.
+It is kept in the runtime broker's memory and refreshed on demand before
+expiry. A computer's memory survives a sleep, so the grant can too: the same
+computer goes on using it after a wake until it expires (INF-16 in
+`reliability/inference-relay.md`). The API checks the current computer and
+subscription before issuing a grant and before admitting or dispatching
+inference. A stopped, sleeping, archived, deleted, re-enrolled, replaced, or
+transferred computer cannot use its prior
 grant. A grant has a dedicated signature audience and is accepted only by the
 inference API.
 
@@ -74,7 +76,9 @@ Existing bases without that receipt do not advertise credit models. Update the
 desktop to remove its former local credit-model path and enable credit-only
 Cloud launch catalogs.
 
-Configure these environment variables through the deployment's secret manager:
+Configure these environment variables through the deployment's secret manager.
+On a single host they stand in the environment's `runtime.env`, the one file
+every process reads, and in no other file:
 
 - `EXPLABS_API_KEY` is the confidential upstream key. Missing or empty disables inference.
 - `ZUSE_INFERENCE_MODELS` is the JSON array of approved model capabilities and prices.
@@ -106,6 +110,50 @@ The picker displays these prices and only the configured reasoning choices.
 Prices are not discovered or silently changed from upstream marketing pages.
 A new rate must use a new price version. Upstream invoice cost remains separate
 from these customer charges; invoice reconciliation is an operational task.
+
+### Moving the model settings
+
+Any process that takes a message decides whether it may run on a credit model:
+the API, the worker and the automation worker. Until 2026-12-24 the settings
+stood in `api.env`. The worker did not have them, and refused every waiting
+message on a credit model that it was the first to look at. All processes now
+read them in one place (`inference::Models::from_env`, which
+`RuntimeControl::open` asks for).
+
+For an environment that still has them in `api.env`, in this order. A container
+keeps the environment it was created with, also when it restarts, so nothing
+stops between moving the lines and deploying:
+
+1. Keep a private copy of `runtime.env` and `api.env`.
+2. Move the lines with these names, unchanged, from `api.env` to the end of
+   `runtime.env`: `EXPLABS_API_KEY`, `ZUSE_INFERENCE_MODELS`,
+   `ZUSE_INFERENCE_ACCOUNTS`, `BOUNDLESS_PROVISIONING_KEY`,
+   `BOUNDLESS_INFERENCE_KEY`, `BOUNDLESS_API_URL`, `BOUNDLESS_INFERENCE_URL`,
+   `BOUNDLESS_UNLIMITED_MODELS`, `ZUSE_BOUNDLESS_PLAN_MAP`. Leave out a name
+   that is not there: an empty `ZUSE_INFERENCE_ACCOUNTS` or
+   `BOUNDLESS_UNLIMITED_MODELS` turns models off. `STRIPE_PRICE_*` stays in
+   `api.env`.
+3. `deploy.py check <environment>` with the new release. It names every setting
+   that still stands in the wrong file, never its value.
+4. `deploy.py up <environment>`.
+5. Every process must show the same names and the same hash. This prints no
+   value:
+
+   ```sh
+   environment=staging
+   names='EXPLABS_API_KEY|BOUNDLESS_[A-Z_]+|ZUSE_INFERENCE_[A-Z_]+|ZUSE_BOUNDLESS_PLAN_MAP'
+   for service in api worker automation-worker; do
+     id=$(docker ps -q --filter "label=com.docker.compose.project=zuse-$environment" \
+       --filter "label=com.docker.compose.service=$service")
+     [ -n "$id" ] || { echo "$service does not run"; continue; }
+     settings=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" \
+       | grep -E "^($names)=" | sort)
+     echo "$service $(cut -d= -f1 <<<"$settings" | xargs) $(sha256sum <<<"$settings" | cut -c1-16)"
+   done
+   ```
+
+The way back needs no change to the files. The release before this one gives
+`runtime.env` to its API as well, so it starts with the same settings as before.
 
 ## API and application behavior
 

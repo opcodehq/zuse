@@ -592,7 +592,7 @@ pub fn anchored_menu_below_end(
     content: AnyElement,
     closing: Option<std::time::Instant>,
 ) -> AnyElement {
-    anchored_menu_below_end_with(id, content, closing, true, 0.0)
+    anchored_menu_below_end_with(id, content, closing, true, 0.0, 1)
 }
 
 /// [`anchored_menu_below_end`] for content that frosts its own cards
@@ -607,8 +607,9 @@ pub fn anchored_menu_below_end_bare(
     id: impl Into<SharedString>,
     content: AnyElement,
     closing: Option<std::time::Instant>,
+    layer: usize,
 ) -> AnyElement {
-    anchored_menu_below_end_with(id, content, closing, false, BARE_MENU_SHIFT)
+    anchored_menu_below_end_with(id, content, closing, false, BARE_MENU_SHIFT, layer)
 }
 
 fn anchored_menu_below_end_with(
@@ -617,6 +618,7 @@ fn anchored_menu_below_end_with(
     closing: Option<std::time::Instant>,
     frost: bool,
     shift: f32,
+    layer: usize,
 ) -> AnyElement {
     let exit = closing.map(exit_progress);
     let content = if frost {
@@ -641,7 +643,7 @@ fn anchored_menu_below_end_with(
                         -MENU_TRAVEL,
                     )),
             )
-            .priority(1)
+            .priority(layer)
             .into_any_element(),
         )
         .into_any_element()
@@ -930,7 +932,7 @@ pub fn anchored_menu_above_end(
     content: AnyElement,
     closing: Option<std::time::Instant>,
 ) -> AnyElement {
-    anchored_menu_above_end_with(id, content, closing, true, 0.0)
+    anchored_menu_above_end_with(id, content, closing, true, 0.0, 1)
 }
 
 /// [`anchored_menu_above_end`] for content that frosts its own cards; see
@@ -939,8 +941,9 @@ pub fn anchored_menu_above_end_bare(
     id: impl Into<SharedString>,
     content: AnyElement,
     closing: Option<std::time::Instant>,
+    layer: usize,
 ) -> AnyElement {
-    anchored_menu_above_end_with(id, content, closing, false, BARE_MENU_SHIFT)
+    anchored_menu_above_end_with(id, content, closing, false, BARE_MENU_SHIFT, layer)
 }
 
 fn anchored_menu_above_end_with(
@@ -949,6 +952,7 @@ fn anchored_menu_above_end_with(
     closing: Option<std::time::Instant>,
     frost: bool,
     shift: f32,
+    layer: usize,
 ) -> AnyElement {
     let exit = closing.map(exit_progress);
     let content = if frost {
@@ -973,7 +977,7 @@ fn anchored_menu_above_end_with(
                         MENU_TRAVEL,
                     )),
             )
-            .priority(1)
+            .priority(layer)
             .into_any_element(),
         )
         .into_any_element()

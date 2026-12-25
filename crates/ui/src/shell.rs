@@ -2058,7 +2058,7 @@ fn resolve_shell_escape(
     escape_stops_active_agent: bool,
     route: Route,
     selected_chat: Option<&str>,
-    indicator: Indicator,
+    stoppable: bool,
     interrupting: bool,
 ) -> ShellEscapeOutcome {
     if key != "escape" {
@@ -2067,7 +2067,7 @@ fn resolve_shell_escape(
         ShellEscapeOutcome::Blocked
     } else if !escape_stops_active_agent || !matches!(route, Route::Chat) || interrupting {
         ShellEscapeOutcome::Ignored
-    } else if matches!(indicator, Indicator::Working | Indicator::AwaitingInput) {
+    } else if stoppable {
         selected_chat
             .map(|chat_id| ShellEscapeOutcome::InterruptChat(chat_id.to_owned()))
             .unwrap_or(ShellEscapeOutcome::Ignored)
@@ -4253,8 +4253,9 @@ impl Shell {
             }
         }
         // Boot landing: the most recent session once the first chats frame
-        // syncs (manual selection wins).
-        if !self.workspace_switch_landing {
+        // syncs (manual selection wins, and so does a cloud Intern saved in
+        // front).
+        if !self.workspace_switch_landing && !self.awaits_cloud_intern_front(cx) {
             self.boot_select_chat(cx);
         }
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
@@ -6082,8 +6083,14 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         match event {
-            TranscriptEvent::StageContext(context) => {
-                self.stage_transcript_context(&transcript, context.clone(), cx);
+            TranscriptEvent::StageContext(_)
+            | TranscriptEvent::FindClosed
+            | TranscriptEvent::SendUiBlockReply { .. }
+            | TranscriptEvent::FocusRefusedDraft
+            | TranscriptEvent::RetryMessage(_)
+            | TranscriptEvent::DismissMessage(_)
+            | TranscriptEvent::DiagnoseMessage(_) => {
+                self.composer_answers(&transcript, event, cx);
             }
             TranscriptEvent::OpenSubagent {
                 chat_id,
@@ -6139,21 +6146,11 @@ impl ChatSurface {
                     self.fork_chat(source, *target, cx);
                 }
             }
-            TranscriptEvent::FindClosed => self.focus_transcript_composer(&transcript, cx),
-            TranscriptEvent::SendUiBlockReply { row_id, text } => {
-                let sent = self.send_transcript_reply(&transcript, text.clone(), cx);
-                transcript.update(cx, |transcript, cx| {
-                    transcript.ui_block_reply_sent(row_id, sent, cx)
-                });
-            }
             TranscriptEvent::UiBlockPlugin(action) => {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
-            // A cloud chat's own conversation answers its not-sent line.
-            TranscriptEvent::LoadEarlierHistory
-            | TranscriptEvent::RetryNotSent
-            | TranscriptEvent::RemoveNotSent
-            | TranscriptEvent::FocusRefusedDraft => {}
+            // Only a cloud conversation offers it, and it answers this itself.
+            TranscriptEvent::LoadEarlierHistory => {}
         }
     }
 
@@ -14212,13 +14209,12 @@ impl Shell {
             .map(|tab| (tab.state.clone(), tab.composer.clone()))
             .unwrap_or_else(|| (self.state.clone(), self.chat(cx).composer().clone()));
         let selected_chat = state.read(cx).selected_chat.clone();
-        let indicator = selected_chat
+        let stoppable = selected_chat
             .as_deref()
-            .map(|chat_id| state.read(cx).indicator_for(chat_id, Utc::now()))
-            .unwrap_or(Indicator::None);
+            .is_some_and(|chat_id| composer.read(cx).stoppable(chat_id, cx));
         let interrupting = selected_chat
             .as_deref()
-            .is_some_and(|chat_id| composer.read(cx).is_interrupting(chat_id));
+            .is_some_and(|chat_id| composer.read(cx).is_interrupting(chat_id, cx));
         let escape_stops_active_agent = self.settings.escape_stops_active_agent;
 
         match resolve_shell_escape(
@@ -14227,7 +14223,7 @@ impl Shell {
             escape_stops_active_agent,
             self.route,
             selected_chat.as_deref(),
-            indicator,
+            stoppable,
             interrupting,
         ) {
             ShellEscapeOutcome::Blocked => cx.stop_propagation(),
@@ -14874,11 +14870,17 @@ impl ChatSurface {
         let intern_coordinator = self.front_is_intern_coordinator(cx);
         // The same answer the transcript's bottom clearance reads.
         let show_composer = self.shows_session_composer(cx);
+        // A chat never names its computer's sleep. Only a window opened on a
+        // cloud computer itself, with nothing of it loaded, offers Wake.
         let sleeping_without_composer = (!show_composer)
             .then(|| {
-                let client = self.source().client(cx);
-                crate::composer::tray::saved_history_failed_row(&client, cx)
-                    .or_else(|| crate::composer::tray::sleeping_computer_row(&client, cx))
+                let source = self.source();
+                let client = source.client(cx);
+                crate::composer::tray::saved_history_failed_row(&client, cx).or_else(|| {
+                    (source.remote().is_none() && !has_selection)
+                        .then(|| crate::composer::tray::sleeping_computer_row(&client, cx))
+                        .flatten()
+                })
             })
             .flatten();
         let transcript_geometry_ready = bottom_stack_measurement_matches(
@@ -18849,7 +18851,7 @@ mod tests {
                 true,
                 Route::Chat,
                 Some("chat-a"),
-                Indicator::Working,
+                true,
                 false,
             ),
             ShellEscapeOutcome::InterruptChat("chat-a".to_owned())
@@ -18861,10 +18863,22 @@ mod tests {
                 true,
                 Route::Chat,
                 Some("chat-b"),
-                Indicator::AwaitingInput,
+                true,
                 false,
             ),
             ShellEscapeOutcome::InterruptChat("chat-b".to_owned())
+        );
+        assert_eq!(
+            resolve_shell_escape(
+                "escape",
+                false,
+                true,
+                Route::Chat,
+                Some("chat-c"),
+                false,
+                false,
+            ),
+            ShellEscapeOutcome::Ignored
         );
     }
 

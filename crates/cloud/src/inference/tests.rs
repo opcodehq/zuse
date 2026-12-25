@@ -1449,19 +1449,12 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
         *ledger.outcomes.lock().unwrap(),
         vec![Some(0), Some(20), Some(20)]
     );
-    let unlimited = inference
-        .unlimited("plan-account", &["fixture/model", "other/model"])
-        .await;
+    let unlimited = inference.covered("plan-account").await.models;
     assert_eq!(
         unlimited.into_iter().collect::<Vec<_>>(),
         vec!["fixture/model"]
     );
-    assert!(
-        inference
-            .unlimited("credit-account", &["fixture/model"])
-            .await
-            .is_empty()
-    );
+    assert!(inference.covered("credit-account").await.models.is_empty());
     task.abort();
 }
 
@@ -1758,30 +1751,28 @@ async fn the_local_catalog_lists_only_models_the_add_on_covers() {
             endpoint: "http://127.0.0.1:9/plan/responses".into(),
         }));
     let ids = |models: Vec<Model>| models.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    let plan = inference.covered("plan-account").await;
     assert_eq!(
-        ids(inference.local_offer("plan-account", &[]).await),
+        ids(inference.local_offer(&plan, &[])),
         vec!["fixture/model"]
     );
     // No add-on: no model at all, never the credit list.
     assert!(
         inference
-            .local_offer("credit-account", &[])
-            .await
+            .local_offer(&inference.covered("credit-account").await, &[])
             .is_empty()
     );
     // The workspace model policy still narrows it.
     assert!(
         inference
-            .local_offer("plan-account", &["other/model".into()])
-            .await
+            .local_offer(&plan, &["other/model".into()])
             .is_empty()
     );
     // Without a plan upstream nothing is Unlimited, so nothing is local.
     let credits_only = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
     assert!(
         credits_only
-            .local_offer("plan-account", &[])
-            .await
+            .local_offer(&credits_only.covered("plan-account").await, &[])
             .is_empty()
     );
 }
@@ -1857,13 +1848,9 @@ async fn closed_models_never_reach_the_plan_from_anywhere() {
         vec![("credits".into(), "claude-fixture".into())]
     );
     // Nor is it ever marked Unlimited, so no picker lists it locally.
-    assert!(
-        inference
-            .unlimited("plan-account", &["claude-fixture"])
-            .await
-            .is_empty()
-    );
-    assert!(inference.local_offer("plan-account", &[]).await.is_empty());
+    let plan = inference.covered("plan-account").await;
+    assert!(plan.models.is_empty());
+    assert!(inference.local_offer(&plan, &[]).is_empty());
     task.abort();
 }
 
@@ -1939,8 +1926,7 @@ async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
         let inference = inference.clone();
         async move {
             inference
-                .offered(owner, &[], Placement::Cloud)
-                .await
+                .offered(&inference.covered(owner).await, &[], Placement::Cloud)
                 .into_iter()
                 .map(|(model, unlimited)| (model.id.clone(), unlimited))
                 .collect::<Vec<_>>()
@@ -1965,18 +1951,18 @@ async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
         ("credit-account", 1, false),
         ("plan-account", 2, false),
     ] {
-        let (models, missing) = inference.offered_now(owner, &[], Placement::Cloud).await;
+        let plan = inference.covered(owner).await;
+        let (models, missing) = inference.offered_now(&plan, &[], Placement::Cloud);
         assert_eq!((models.len(), missing), (count, unread), "{owner}");
     }
     // The workspace model policy still narrows a covering plan's list.
     assert_eq!(
         inference
             .offered(
-                "plan-account",
+                &inference.covered("plan-account").await,
                 &["managed/fixture/model".into()],
                 Placement::Cloud
             )
-            .await
             .into_iter()
             .map(|(model, _)| model.id.as_str())
             .collect::<Vec<_>>(),
@@ -1987,8 +1973,7 @@ async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
         let inference = inference.clone();
         async move {
             inference
-                .offered(owner, &[], Placement::Local)
-                .await
+                .offered(&inference.covered(owner).await, &[], Placement::Local)
                 .into_iter()
                 .map(|(model, _)| model.id.clone())
                 .collect::<Vec<_>>()

@@ -27,11 +27,15 @@ The existing Zuse Node service and cloudflared tunnel remain separate.
 
 The optional `authority` Compose profile adds one auth-worker per enabled environment
 on the same host; it does not provision another server. It receives `runtime.env`
-without infrastructure keys. `ZUSE_CLOUD_AUTH_WRITE_ACCOUNTS`, or
+without computer provider keys. `ZUSE_CLOUD_AUTH_WRITE_ACCOUNTS`, or
 `ZUSE_CLOUD_ACCESS_POLICY=entitled`, activates the profile only for that environment. Apply the computers migration and use the tested
 authority image before enabling it. The auth worker has its own CPU, memory, process
 and temporary-storage limits. The deployment preflight uses `auth-worker --check`,
 which validates tooling/schema without claiming a pending user login.
+
+What decides whether a message may run belongs in `runtime.env`, because every
+process that takes messages must decide alike. That includes the settings of the
+service's own models; `deploy.py check` and `up` refuse them in any other file.
 
 Keep `BOXD_API_KEY`, `BOAT_API_KEY`, `E2B_API_KEY`, `DAYTONA_API_KEY` and `PRIZED_API_KEY` exclusively in
 the private worker configuration. A configured key alone does not certify a managed

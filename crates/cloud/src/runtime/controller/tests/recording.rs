@@ -275,7 +275,7 @@ impl Lab {
             allocation::MIGRATION,
             "CREATE TABLE IF NOT EXISTS api_machines(machine_id text,state text)",
             // No message waits in a queue here; the workers only look.
-            "CREATE TABLE zuse_rust_task_command_queue(workspace_id text,session_id text,state text); CREATE TABLE zuse_rust_task_command_drains(workspace_id text,session_id text,revision bigint,next_attempt_at bigint,PRIMARY KEY(workspace_id,session_id))",
+            "CREATE TABLE zuse_rust_task_command_queue(workspace_id text,session_id text,queue_id text,message_id text,actor_id text,origin text,state text,position bigint,claimed_command_id text,held_reason text,edit_lease_hash text,wake_attempts integer NOT NULL DEFAULT 0,wake_next_at bigint,attempt integer NOT NULL DEFAULT 1,created_at bigint); CREATE TABLE zuse_rust_task_command_drains(workspace_id text,session_id text,revision bigint,next_attempt_at bigint,PRIMARY KEY(workspace_id,session_id))",
         ] {
             w.run(sql).await;
         }
@@ -542,7 +542,7 @@ impl Lab {
             .task_command_wake_tx(&mut tx, &row, "user-bob", key, clock())
             .await
             .unwrap();
-        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,updated_at) VALUES('ws-bob',$1,'queued',$2)")
+        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,created_at,updated_at) VALUES('ws-bob',$1,'queued',$2,$2)")
             .bind(key).bind(clock()).execute(&mut *tx).await.unwrap();
         sqlx::query("UPDATE api_cloud_workspaces SET last_activity_at=$1,revision=revision+1")
             .bind(clock())

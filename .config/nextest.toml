@@ -2,6 +2,14 @@
 # A test that runs past a minute is hung, not slow: kill it and say which one.
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+[[profile.default.overrides]]
+# A model seed that fails once and passes again is a finding, never flaky: no
+# profile retries it (the ci profile says the same below).
+filter = 'package(zuse-cloud) & test(message_model)'
+retries = 0
+# Hundreds of seeded runs each: minutes, by design.
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 [profile.ci]
 # One retry: a test that fails and then passes is reported as FLAKY in the
 # log instead of failing the whole run. A test that fails twice still fails.
@@ -51,3 +59,19 @@ test-group = 'cloud-postgres'
 # Bound how many run at once so they do not starve each other on busy runners.
 filter = 'package(zuse-ui) & test(/^markdown::mermaid::tests::corpus_renders_through_gpui::/)'
 test-group = 'mermaid-corpus'
+
+[[profile.ci.overrides]]
+# The message model prints a failing seed to replay: a retry would hide it.
+filter = 'package(zuse-cloud) & test(message_model)'
+retries = 0
+# Hundreds of seeded runs each: minutes, by design.
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.ci.overrides]]
+# The controller's recorded-run tests take 1 to 4 s alone and more than 60 s
+# when the whole suite shares the box: slow under load, never stuck. The
+# controller is frozen, so they are given time here instead of being split; a
+# retry would hide a real failure.
+filter = 'package(zuse-cloud) & test(runtime::controller::tests::)'
+retries = 0
+slow-timeout = { period = "60s", terminate-after = 5 }

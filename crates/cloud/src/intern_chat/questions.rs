@@ -10,6 +10,21 @@ pub(crate) struct Pending {
     /// The user message whose turn asked it.
     pub turn: Option<String>,
 }
+impl Pending {
+    /// A question to a person, not a permission or a secret it asks for.
+    pub(crate) fn only_asks(&self) -> bool {
+        self.questions.iter().all(|question| {
+            question.approval.is_none()
+                && question.approval_prompt.is_none()
+                && !question.id.starts_with("private-secret:")
+        })
+    }
+}
+
+/// The command that closes a question without an answer.
+pub(crate) fn dismissal(session: &str, request: &str) -> String {
+    format!("question-dismissed:{session}:{request}")
+}
 
 /// The newest input request after the entry `after` (anywhere in the loaded
 /// transcript when `None`), if the agent is still waiting on it. A request

@@ -159,6 +159,15 @@ struct Inner {
 #[derive(Clone)]
 pub struct Account(Arc<Inner>, Option<(String, String, String)>);
 
+enum Session {
+    Fresh(Credential),
+    Expired {
+        generation: u64,
+        saved: SavedSession,
+        cancel: CancellationToken,
+    },
+}
+
 struct LoginPreflight<'a> {
     account: &'a Account,
     generation: u64,
@@ -1347,35 +1356,61 @@ impl Account {
     }
 
     pub async fn credential(&self) -> Result<Credential, AccountError> {
-        let _gate = self.0.refresh.lock().await;
+        if let Session::Fresh(credential) = self.session()? {
+            return Ok(credential);
+        }
+        // A caller may go away (a Stop, a time limit) after the service has
+        // rotated the refresh token. The renewal finishes and saves it anyway.
+        let account = self.clone();
+        tokio::spawn(async move { account.renew().await })
+            .await
+            .map_err(|_| AccountError::Unavailable)?
+    }
+
+    /// The signed-in session, if it may be used or renewed now.
+    fn session(&self) -> Result<Session, AccountError> {
         if !self.actor_binding_current() {
             return Err(AccountError::Changed);
         }
-        let (generation, saved, cancel) = {
-            let state = lock(&self.0.state);
-            if state.retired {
-                return Err(AccountError::Changed);
+        let state = lock(&self.0.state);
+        if state.retired {
+            return Err(AccountError::Changed);
+        }
+        let saved = state.saved.clone().ok_or(AccountError::SignedOut)?;
+        if self
+            .1
+            .as_ref()
+            .is_some_and(|(_, _, user)| user != &saved.user.id)
+        {
+            return Err(AccountError::Changed);
+        }
+        if let Some(access) = &state.access {
+            if access.expires_at > now() + 30 {
+                return Ok(Session::Fresh(Credential {
+                    subject: saved.user.id,
+                    access_token: access.token.clone(),
+                }));
             }
-            let saved = state.saved.clone().ok_or(AccountError::SignedOut)?;
-            if self
-                .1
-                .as_ref()
-                .is_some_and(|(_, _, user)| user != &saved.user.id)
-            {
-                return Err(AccountError::Changed);
-            }
-            if let Some(access) = &state.access {
-                if access.expires_at > now() + 30 {
-                    return Ok(Credential {
-                        subject: saved.user.id,
-                        access_token: access.token.clone(),
-                    });
-                }
-            }
-            if state.retry_after > now() {
-                return Err(AccountError::Unavailable);
-            }
-            (state.generation, saved, state.session_cancel.clone())
+        }
+        if state.retry_after > now() {
+            return Err(AccountError::Unavailable);
+        }
+        Ok(Session::Expired {
+            generation: state.generation,
+            saved,
+            cancel: state.session_cancel.clone(),
+        })
+    }
+
+    async fn renew(&self) -> Result<Credential, AccountError> {
+        let _gate = self.0.refresh.lock().await;
+        let (generation, saved, cancel) = match self.session()? {
+            Session::Fresh(credential) => return Ok(credential),
+            Session::Expired {
+                generation,
+                saved,
+                cancel,
+            } => (generation, saved, cancel),
         };
         let response = tokio::select! {
             _=cancel.cancelled()=>return Err(AccountError::Changed),
@@ -1912,6 +1947,69 @@ mod tests {
         account.fixture_install("bob");
         assert!(lifetime_a.is_cancelled());
         assert!(lifetime_b.is_cancelled());
+    }
+
+    /// The identity service takes each refresh token once. A Stop drops the
+    /// caller after the service has rotated it and before the reply is saved.
+    #[tokio::test]
+    async fn abandoning_a_renewal_cannot_discard_a_rotated_refresh_token() {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let rotated = Arc::new(tokio::sync::Notify::new());
+        let reply = Arc::new(tokio::sync::Notify::new());
+        let used = Arc::new(AtomicBool::new(false));
+        let (entered, answer) = (rotated.clone(), reply.clone());
+        let service = Router::new().route(
+            "/user_management/authenticate",
+            post(move || async move {
+                if used.swap(true, Ordering::SeqCst) {
+                    let refused = json!({"error": "invalid_grant"});
+                    return (StatusCode::BAD_REQUEST, Json(refused));
+                }
+                entered.notify_one();
+                answer.notified().await;
+                let fresh = token("a", now() + 3600);
+                let reply = json!({"access_token": fresh.access_token,
+                    "refresh_token": "rotated-refresh",
+                    "user": {"id": "a", "email": "a@example.test"}});
+                (StatusCode::OK, Json(reply))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            Account::configured(
+                dir.path(),
+                API_URL.into(),
+                "test-client".into(),
+                origin.clone(),
+            )
+            .unwrap()
+        };
+        let account = open();
+        account.install(token("a", now() + 10), 0, None).unwrap();
+        let caller = tokio::spawn({
+            let account = account.clone();
+            async move { account.credential().await }
+        });
+        rotated.notified().await;
+        caller.abort();
+        assert!(caller.await.is_err_and(|error| error.is_cancelled()));
+        reply.notify_one();
+        assert_eq!(account.credential().await.unwrap().subject, "a");
+        drop(account);
+        let reopened = open();
+        assert_eq!(
+            lock(&reopened.0.state)
+                .saved
+                .as_ref()
+                .unwrap()
+                .refresh_token,
+            "rotated-refresh"
+        );
+        server.abort();
     }
 
     #[tokio::test]

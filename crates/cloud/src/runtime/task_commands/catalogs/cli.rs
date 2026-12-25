@@ -94,7 +94,7 @@ impl CliSupport {
     }
 }
 
-pub(in crate::runtime::task_commands) async fn require_run(
+pub(in crate::runtime) async fn require_run(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
     harness: HarnessId,

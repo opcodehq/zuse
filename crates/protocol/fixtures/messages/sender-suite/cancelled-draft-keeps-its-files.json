@@ -1,0 +1,77 @@
+{
+  "name": "cancelled-draft-keeps-its-files",
+  "about": "Cancel-to-edit of a message with a file: the draft comes back with its text and its file, and sending that draft is a new message that names the same file. The file is uploaded once.",
+  "invariants": [
+    "I2",
+    "I3",
+    "I7"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit",
+        "text": "Message a"
+      },
+      "do": "hold",
+      "reason": "turn-running"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a",
+      "files": [
+        {
+          "name": "shot.png",
+          "bytes": 2048
+        }
+      ]
+    },
+    {
+      "step": "settle"
+    },
+    {
+      "step": "act",
+      "label": "a",
+      "verb": "cancel"
+    },
+    {
+      "step": "settle"
+    },
+    {
+      "step": "send-draft",
+      "label": "b",
+      "of": "a",
+      "text": "Message b"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a",
+      "b"
+    ],
+    "states": {
+      "a": "cancelled"
+    },
+    "client": {
+      "a": "draft",
+      "b": "record"
+    },
+    "uploads": {
+      "shot.png": 1
+    }
+  }
+}

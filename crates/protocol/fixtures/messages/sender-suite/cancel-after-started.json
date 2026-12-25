@@ -1,0 +1,52 @@
+{
+  "name": "cancel-after-started",
+  "about": "The message already started. The cancel's receipt says `started`: the record stands and the text does not come back as a draft.",
+  "invariants": [
+    "I2",
+    "I3"
+  ],
+  "killAtEachStep": false,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "settle"
+    },
+    {
+      "step": "advance",
+      "label": "a",
+      "state": "started"
+    },
+    {
+      "step": "act",
+      "label": "a",
+      "verb": "cancel"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "states": {
+      "a": "started"
+    },
+    "client": {
+      "a": "record"
+    }
+  }
+}

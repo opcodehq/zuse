@@ -368,7 +368,7 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
     let read_only = kind == Kind::ReadOnly;
     // The billing writer always bounded its lock waits; keep that.
     let lock_timeout = budget.role == Role::BillingWorker;
-    PgPoolOptions::new()
+    clean_on_release(PgPoolOptions::new())
         .max_connections(max.max(1))
         .min_connections(u32::from(budget.role == Role::Serve && !read_only))
         .acquire_timeout(budget.acquire_timeout)
@@ -386,7 +386,6 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
                 Ok(true)
             })
         })
-        .after_release(|connection, _| Box::pin(end_unknown_transaction(connection)))
         .after_connect(move |connection, _| {
             Box::pin(async move {
                 use sqlx::Executor;
@@ -411,6 +410,12 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
                 Ok(())
             })
         })
+}
+
+/// A pool whose connections come back without an open transaction, as every
+/// pool of the server's. A test that drops requests needs it as well.
+pub fn clean_on_release(options: PgPoolOptions) -> PgPoolOptions {
+    options.after_release(|connection, _| Box::pin(end_unknown_transaction(connection)))
 }
 
 /// End a transaction the driver does not know of before a connection is used

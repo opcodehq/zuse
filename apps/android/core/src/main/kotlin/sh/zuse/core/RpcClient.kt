@@ -94,7 +94,9 @@ class RpcClient(
             Request.Builder()
                 .url(url)
                 .apply {
-                    if (canonical) {
+                    // A person's own computer refuses a connection without its own Origin; the cloud
+                    // gateway refuses one with an Origin it was not configured for.
+                    if (canonical && !gateway) {
                         header("Origin", "${url.scheme}://${url.toUri().rawAuthority}")
                         if (!token.isNullOrEmpty()) header("Authorization", "Bearer $token")
                     }
@@ -142,14 +144,9 @@ class RpcClient(
                 },
             )
         try {
-            cloudExpiresAt?.let { expiry ->
-                val remaining = expiry - System.currentTimeMillis()
-                check(remaining > 0)
-                lifetime.launch {
-                    delay(remaining)
-                    fail(ClientException("Cloud authorization expired. Reconnect to continue."))
-                }
-            }
+            // The ticket only opens the connection. The gateway checks open ones itself and
+            // closes one whose access ended.
+            cloudExpiresAt?.let { check(it > System.currentTimeMillis()) { "Cloud authorization expired." } }
             withTimeout(45_000) {
                 connected.await()
                 ready.await()

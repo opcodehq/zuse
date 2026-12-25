@@ -172,6 +172,59 @@ pub(crate) async fn handle_with_api(
     .boxed();
     Ok(RpcReply::Stream(stream))
 }
+/// How often a watched conversation is read while the feed is down.
+const UNHEARD_READ: Duration = Duration::from_secs(10);
+/// One item each time something on `workspace`'s computer may have changed:
+/// an event that names it, or a moment from which events may have been
+/// missed. While the feed is down, one every [`UNHEARD_READ`].
+pub(crate) fn changes(
+    api: &Arc<CloudApi>,
+    auth: &Auth,
+    workspace: &str,
+) -> futures::stream::BoxStream<'static, ()> {
+    let (api, auth, workspace) = (api.clone(), auth.clone(), workspace.to_owned());
+    futures::stream::unfold(None, move |mut heard| {
+        let (api, auth, workspace) = (api.clone(), auth.clone(), workspace.clone());
+        async move {
+            loop {
+                let Some((feed, frames)) = &mut heard else {
+                    // Signed out, or another account: asked again later.
+                    match api.account_events.subscribe(api.clone(), auth.clone()) {
+                        Ok(subscribed) => heard = Some(subscribed),
+                        Err(_) => tokio::time::sleep(UNHEARD_READ).await,
+                    }
+                    return Some(((), heard));
+                };
+                let live = *feed.live().borrow();
+                let frame = tokio::select! {
+                    frame = frames.recv() => Some(frame),
+                    () = tokio::time::sleep(UNHEARD_READ), if !live => None,
+                };
+                let mut closed = false;
+                let about = match frame {
+                    None => true,
+                    Some(Ok(frame)) => match frame["data"]["type"].as_str() {
+                        Some("events") => frame["data"]["events"].to_string().contains(&workspace),
+                        Some("connected" | "reset" | "revalidate") => true,
+                        _ => false,
+                    },
+                    Some(Err(broadcast::error::RecvError::Lagged(_))) => true,
+                    Some(Err(broadcast::error::RecvError::Closed)) => {
+                        closed = true;
+                        true
+                    }
+                };
+                if closed {
+                    heard = None;
+                }
+                if about {
+                    return Some(((), heard));
+                }
+            }
+        }
+    })
+    .boxed()
+}
 fn publish(feed: &std::sync::Weak<Feed>, scope: &Scope, value: Value) {
     if let Some(feed) = feed.upgrade() {
         // `connected` is published only after the socket's checkpoint; every

@@ -240,7 +240,7 @@ impl RuntimeControl {
         match turn.hand {
             Hand::Sleep(None) => {
                 // Asks a runtime that can answer to park or stop first.
-                lifecycle::backstop::force_sleep_tx(
+                let slept = lifecycle::backstop::force_sleep_tx(
                     &mut tx,
                     &row,
                     generation,
@@ -249,6 +249,7 @@ impl RuntimeControl {
                 )
                 .await?
                 .ok_or_else(|| ApiError::conflict("cloud_retained_storage_missing"))?;
+                self.ended_tx(&mut tx, &row, &slept.lost, now).await?;
             }
             Hand::Sleep(Some(cause)) => {
                 let code: Option<String> = sqlx::query_scalar("SELECT last_error_code FROM zuse_rust_jobs WHERE resource_id=$1 AND payload->>'operationId'=$2 AND last_error_code IS NOT NULL ORDER BY updated_at DESC LIMIT 1")

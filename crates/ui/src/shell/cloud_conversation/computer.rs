@@ -1,6 +1,8 @@
 //! Native Computer actions use the account API; execution availability is not authority.
 use super::environment_card::{self, StatusAction};
 use super::*;
+use crate::state::Lifecycle;
+use zuse_protocol::cloud_computers::RefusedStart;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -9,6 +11,8 @@ pub(super) enum Action {
     Delete,
     RetryRestart,
     RetryRecreate,
+    /// Ask again for the computer a start ended without.
+    RetryStart,
     Continue,
     Discard,
 }
@@ -20,6 +24,7 @@ impl Action {
             Self::Delete => "Delete computer",
             Self::RetryRestart => "Retry runtime restart",
             Self::RetryRecreate => "Retry computer recreation",
+            Self::RetryStart => "Retry computer start",
             Self::Continue => "Continue with new commands",
             Self::Discard => "Discard unstarted messages",
         }
@@ -31,6 +36,9 @@ impl Action {
             }
             Self::Recreate | Self::RetryRecreate => {
                 "Verify a recovery backup before replacing this computer. Files and supported environment state are restored; running processes and terminals restart. The task and its messages keep their identities."
+            }
+            Self::RetryStart => {
+                "Ask for this chat's computer again. Nothing ran on it yet, and your messages are kept."
             }
             Self::Delete => {
                 "Permanently delete this task's computer, retained disk, stored cloud history and recovery data. Save any work you need first. This cannot be undone."
@@ -49,14 +57,15 @@ impl Action {
                 methods::CLOUD_RUNTIME_REPAIR
             }
             Self::Recreate | Self::RetryRecreate => methods::CLOUD_COMPUTER_RECREATION,
+            Self::RetryStart => methods::CLOUD_ALLOCATION_RETRY,
             Self::Delete => methods::CLOUD_DELETE,
         }
     }
     pub(super) fn summary(self) -> &'static str {
-        if matches!(self, Self::Recreate | Self::RetryRecreate) {
-            "computerRecreation"
-        } else {
-            "runtimeRepair"
+        match self {
+            Self::Recreate | Self::RetryRecreate => "computerRecreation",
+            Self::RetryStart => RefusedStart::FIELD,
+            _ => "runtimeRepair",
         }
     }
 }
@@ -87,6 +96,9 @@ pub(in crate::shell) struct ComputerSummary {
     pub step: Option<&'static str>,
     pub tone: Tone,
     pub sleeping: bool,
+    /// The server's own record of it takes a pause: not while it is set up,
+    /// even when its early connection is already open.
+    pub can_sleep: bool,
     pub repository: Option<String>,
     pub branch: Option<String>,
     pub created: Option<String>,
@@ -294,6 +306,7 @@ impl State {
             "startupPhase",
             "computerRecreation",
             "runtimeRepair",
+            RefusedStart::FIELD,
         ]
         .iter()
         .any(|key| self.metadata[*key] != row[*key]);
@@ -387,6 +400,32 @@ pub(super) fn updating_step(row: &Value) -> Option<&'static str> {
     }
     None
 }
+/// Whether the server takes a runtime restart of this computer now.
+fn restartable(row: &Value) -> bool {
+    !active(row) && row["runtimeRepairAvailable"] == true
+}
+/// The call that sets a computer up again.
+pub(in crate::shell) struct SetupRetry {
+    pub method: &'static str,
+    pub params: Value,
+    /// What the answer replaces in the computer's row.
+    pub summary: &'static str,
+}
+/// How a computer is set up again, for a page outside its chat; `None` while
+/// the server takes nothing. The caller knows who may ask: the row of an
+/// Intern's computer doesn't say.
+pub(in crate::shell) fn setup_retry(scope: Value, key: &str, row: &Value) -> Option<SetupRetry> {
+    let action = if RefusedStart::of(row).is_some() {
+        Action::RetryStart
+    } else {
+        restartable(row).then_some(Action::Restart)?
+    };
+    Some(SetupRetry {
+        method: action.method(),
+        params: request(scope, action, key, row, false)?,
+        summary: action.summary(),
+    })
+}
 pub(super) fn allowed(row: &Value, action: Action) -> bool {
     if !editable(row)
         || matches!(
@@ -397,17 +436,14 @@ pub(super) fn allowed(row: &Value, action: Action) -> bool {
         return false;
     }
     match action {
-        Action::Restart => {
-            !active(row)
-                && row["runtimeRepairCanEdit"] == true
-                && row["runtimeRepairAvailable"] == true
-        }
+        Action::Restart => row["runtimeRepairCanEdit"] == true && restartable(row),
         Action::Recreate => {
             !active(row)
                 && row["computerRecreationCanEdit"] == true
                 && row["computerRecreationAvailable"] == true
         }
         Action::Delete => true,
+        Action::RetryStart => RefusedStart::of(row).is_some_and(|start| start.retry.is_some()),
         Action::RetryRestart => {
             let operation = &row[action.summary()];
             row["runtimeRepairCanEdit"] == true
@@ -432,9 +468,22 @@ pub(super) fn allowed(row: &Value, action: Action) -> bool {
         }
     }
 }
+/// Why the server doesn't take an action on this computer now.
+pub(super) fn unavailable(row: &Value) -> &'static str {
+    if row["runtimeRepairCanEdit"] == false {
+        "Only people who can edit this chat can do this."
+    } else if updating_step(row).is_some() {
+        "This computer is being updated. Try again when that is done."
+    } else if Lifecycle::of_row(row).sleeping() {
+        "This computer is asleep. Wake it first."
+    } else {
+        "This computer can't do this right now. Try again in a moment."
+    }
+}
 /// The repair the status line's Retry asks to confirm, when the server offers one.
 fn retry_action(row: &Value) -> Option<Action> {
     [
+        Action::RetryStart,
         Action::RetryRestart,
         Action::RetryRecreate,
         Action::Restart,
@@ -443,7 +492,11 @@ fn retry_action(row: &Value) -> Option<Action> {
     .into_iter()
     .find(|action| allowed(row, *action))
 }
-pub(super) fn issue(row: &Value) -> Option<(&'static str, &'static str)> {
+/// Why this computer needs attention, for every place that says so.
+pub(in crate::shell) fn issue(row: &Value) -> Option<(&'static str, &'static str)> {
+    if let Some(start) = RefusedStart::of(row) {
+        return Some((start.title(), start.detail()));
+    }
     issue_code(row["statusCode"].as_str().unwrap_or_default()).or_else(|| {
         zuse_viewport::cloud_preparation_progress(row,false).steps.into_iter()
             .filter(|step|step.key!="computer" && step.state==zuse_viewport::CloudPreparationStepState::Failed)
@@ -454,7 +507,7 @@ pub(super) fn issue(row: &Value) -> Option<(&'static str, &'static str)> {
                 "agent"=>Some(("Coding agent startup needs attention","Review the startup output and selected connection in Cloud settings. Your saved message will not be resent.")),
                 _=>Some(("Computer start needs attention","Review the computer status and compute access in Cloud settings. Your saved message will not be resent.")),
             }))
-    }).or_else(|| (row["state"]=="failed").then_some(("Computer start needs attention","Review the computer status and compute access in Cloud settings. Your saved message will not be resent.")))
+    }).or_else(|| (Lifecycle::of_row(row) == Lifecycle::Failed).then_some(("Computer start needs attention","Review the computer status and compute access in Cloud settings. Your saved message will not be resent.")))
 }
 /// The computer stopped because this person's own GitHub isn't linked.
 pub(super) fn needs_github_link(row: &Value) -> bool {
@@ -468,7 +521,7 @@ fn issue_code(code: &str) -> Option<(&'static str, &'static str)> {
         )),
         "repository_network_unavailable" => Some((
             "Couldn't reach GitHub from the cloud computer",
-            "Network problem on the cloud computer, not a GitHub access problem. Retry restarts setup on this computer; your message stays saved and is sent once setup finishes.",
+            "Network problem on the cloud computer, not a GitHub access problem. Retry restarts setup on this computer. Your message is kept; if it didn't go through, send it again with its own Retry.",
         )),
         // Nobody's identity to push as yet: linking it is the fix.
         "github_user_reconnect_required" | "github_user_connection_required" => Some((
@@ -513,6 +566,10 @@ fn request(mut scope: Value, action: Action, key: &str, row: &Value, check: bool
     }
     match action {
         Action::Delete => scope["commandId"] = json!(key),
+        Action::RetryStart => {
+            scope["operationId"] = json!(RefusedStart::of(row)?.retry?);
+            scope["commandId"] = json!(key);
+        }
         Action::RetryRestart | Action::RetryRecreate => {
             scope["action"] = json!("retry");
             scope["operationId"] = row[action.summary()]["operationId"].clone();
@@ -642,13 +699,7 @@ impl CloudConversation {
         if !self.availability.owner() || self.operation.is_some() {
             return;
         }
-        if !check
-            && self
-                .computer
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.action != action)
-        {
+        if !check && self.earlier_request(action) {
             return;
         }
         let retry = self
@@ -842,7 +893,6 @@ impl CloudConversation {
     }
     /// What the summary and the menu say about this computer.
     pub(in crate::shell) fn computer_summary(&self, cx: &App) -> ComputerSummary {
-        use crate::state::Lifecycle;
         let availability = self.availability(cx);
         let row = &self.computer.metadata;
         // An update stops and replaces the machine: never "Sleeping" then.
@@ -895,6 +945,7 @@ impl CloudConversation {
             // Still asleep until its record says otherwise; menus keep
             // offering Wake, which asks again.
             sleeping: step.is_none() && availability.sleeping(),
+            can_sleep: step.is_none() && Lifecycle::of_row(row).up(),
             repository,
             branch: self.branch_label(),
             size: row["computerSizeId"]
@@ -990,6 +1041,16 @@ impl CloudConversation {
     /// Pause a running computer, or wake a sleeping one.
     pub(in crate::shell) fn toggle_sleep(&mut self, cx: &mut Context<Self>) {
         self.apply(super::availability::Event::ToggleSleep, cx);
+    }
+    /// The computer card's row: wake it, or put it to sleep. The server puts
+    /// it to sleep, so this needs no connection to it.
+    pub(in crate::shell) fn sleep_or_wake(&mut self, cx: &mut Context<Self>) {
+        let summary = self.computer_summary(cx);
+        if summary.sleeping {
+            self.toggle_sleep(cx);
+        } else if summary.can_sleep {
+            cx.emit(CloudConversationEvent::Sleep);
+        }
     }
     /// Whether the computer is up, so SSH can reach it.
     pub(in crate::shell) fn desktop_view(
@@ -1141,6 +1202,11 @@ impl CloudConversation {
     pub(super) fn cancel_computer_action(&mut self, cx: &mut Context<Self>) {
         self.computer.dialog = None;
         cx.notify();
+    }
+    /// Whether an earlier, different request still waits for its answer.
+    pub(super) fn earlier_request(&self, action: Action) -> bool {
+        let pending = self.computer.pending.as_ref();
+        pending.is_some_and(|pending| pending.action != action)
     }
     /// The dialog's confirm: run its action.
     pub(super) fn run_computer_dialog(&mut self, cx: &mut Context<Self>) {
@@ -1668,30 +1734,35 @@ impl CloudConversation {
         // Every action lives on the "More" page.
         let mut more_rows: Vec<AnyElement> = Vec::new();
         let lifecycle_enabled = !busy && self.computer.execution_controls_enabled();
-        more_rows.push(
-            popover::menu_row(&theme, false, "native-cloud-lifecycle")
-                .id("native-cloud-lifecycle")
-                .debug_selector(|| "native-cloud-lifecycle".into())
-                .opacity(if lifecycle_enabled { 1. } else { 0.45 })
-                .child(
-                    icon(if summary.sleeping {
-                        icons::ACTION_PLAY
-                    } else {
-                        icons::MOON
-                    })
-                    .size(px(14.))
-                    .text_color(theme.text_muted),
-                )
-                .child(if summary.sleeping {
-                    "Wake computer"
-                } else if self.ready(cx) {
-                    "Put computer to sleep"
-                } else {
-                    "Reconnect"
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sleep(cx)))
-                .into_any_element(),
-        );
+        // While the server sets it up it takes neither, so neither is here.
+        let starting = crate::state::Lifecycle::of_row(&row) == crate::state::Lifecycle::Starting;
+        let label = if summary.sleeping {
+            Some("Wake computer")
+        } else if !self.ready(cx) {
+            (!starting).then_some("Reconnect")
+        } else {
+            summary.can_sleep.then_some("Put computer to sleep")
+        };
+        if let Some(label) = label {
+            more_rows.push(
+                popover::menu_row(&theme, false, "native-cloud-lifecycle")
+                    .id("native-cloud-lifecycle")
+                    .debug_selector(|| "native-cloud-lifecycle".into())
+                    .opacity(if lifecycle_enabled { 1. } else { 0.45 })
+                    .child(
+                        icon(if summary.sleeping {
+                            icons::ACTION_PLAY
+                        } else {
+                            icons::MOON
+                        })
+                        .size(px(14.))
+                        .text_color(theme.text_muted),
+                    )
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sleep(cx)))
+                    .into_any_element(),
+            );
+        }
         if editable(&row) && !busy && self.ready(cx) && self.computer.execution_controls_enabled() {
             more_rows.push(
                 popover::menu_row(&theme, false, "computer-stop-agent")
@@ -1785,6 +1856,7 @@ impl CloudConversation {
         // Repair and removal.
         let mut repair = Vec::new();
         for action in [
+            Action::RetryStart,
             Action::RetryRestart,
             Action::RetryRecreate,
             Action::Continue,
@@ -2061,6 +2133,68 @@ mod tests {
         assert_eq!(retry["operationId"], "original");
         assert_eq!(retry["action"], "retry");
         assert!(retry.get("idempotencyKey").is_none());
+    }
+
+    /// The provider had no computer to give and the server stopped asking
+    /// (its row stays on `provisioning`): every place says so and offers
+    /// another try of that same start, which is no restart: there is no
+    /// computer yet. A code this app doesn't know reads as a plain failure.
+    #[test]
+    fn a_computer_that_could_not_be_given_says_so_and_is_asked_for_again() {
+        use zuse_protocol::interns::ComputerStatus;
+        let mut row = json!({"workspaceId":"task","state":"provisioning","desiredState":"ready",
+            "statusCode":"cloud_provider_rejected","taskCommandCanEdit":true,
+            "runtimeRepairCanEdit":true,"runtimeRepairAvailable":false,
+            "allocationRecovery":{"operationId":"start-1","state":"rejected",
+                "errorCode":"cloud_provider_rejected","reason":"no-computer",
+                "message":"No computer is available right now. Try again in a few minutes.",
+                "retryAvailable":true,"rejectedAt":7}});
+        let (title, detail) = issue(&row).expect("a reason");
+        assert_eq!(title, "No computer is available right now");
+        assert!(
+            detail.starts_with("Try again in a few minutes."),
+            "{detail}"
+        );
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Failed));
+        assert_eq!(
+            crate::state::Lifecycle::of_row(&row),
+            crate::state::Lifecycle::Failed
+        );
+        let chat = zuse_viewport::cloud_preparation_progress(&row, false);
+        assert!(!chat.busy, "the chat says it too");
+        assert_eq!(chat.title, title);
+        // The chat's Retry and the Intern page's ask for the same start.
+        let action = retry_action(&row).expect("Retry");
+        let scope = json!({"workspaceId":"task","expectedAccountId":"owner"});
+        let asked = json!({"workspaceId":"task","expectedAccountId":"owner",
+            "operationId":"start-1","commandId":"key"});
+        assert_eq!(action.method(), methods::CLOUD_ALLOCATION_RETRY);
+        assert_eq!(
+            request(scope.clone(), action, "key", &row, false),
+            Some(asked.clone())
+        );
+        let retry = setup_retry(scope, "key", &row).expect("Retry on the page");
+        assert_eq!(retry.method, methods::CLOUD_ALLOCATION_RETRY);
+        assert_eq!(retry.params, asked);
+        // Who may not ask reads the reason alone.
+        row["allocationRecovery"]["retryAvailable"] = json!(false);
+        assert_eq!(retry_action(&row), None);
+        assert!(issue(&row).is_some());
+        // Another reason, or a code nobody here knows: a plain sentence.
+        row["allocationRecovery"]["reason"] = json!("another-word");
+        let unknown = [
+            row,
+            json!({"state":"failed","statusCode":"a_new_code"}),
+            json!({"state":"error","statusCode":"a_new_code"}),
+            json!({"state":"setup","preparation":{"repository":{"state":"failed",
+                "errorCode":"a_new_code"}}}),
+        ];
+        for row in unknown {
+            let (title, detail) = issue(&row).unwrap_or_else(|| panic!("silent: {row}"));
+            for text in [title, detail] {
+                assert!(!text.is_empty() && !text.contains('_') && !text.contains("another-word"));
+            }
+        }
     }
 
     #[test]

@@ -20,6 +20,8 @@ export interface StoredAttachment {
   /** The engine copy, when the upload finished. A reload then checks it instead of uploading again. */
   uploadId?: string;
   path?: string;
+  /** The cloud's own copy, when a message that was taken back had uploaded it. */
+  asset?: Record<string, unknown>;
   savedAt: number;
 }
 

@@ -17,6 +17,7 @@ mod introduction;
 mod issues;
 mod memory;
 mod migrate;
+mod person;
 mod remote_files;
 mod remote_threads;
 mod requests;
@@ -96,6 +97,27 @@ struct Inner {
     /// On a computer running one of an Intern's threads, its Intern link
     /// (see `autonomy`).
     thread_computer: std::sync::OnceLock<zuse_protocol::cloud_orchestration::InternThread>,
+}
+/// What an agent still has of a chat when its next message is prepared.
+/// Looked up before the Interns locks: finding a session can read the whole
+/// journal of a chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentConversation {
+    /// Nothing: it starts fresh.
+    None,
+    /// A run that takes the message.
+    Live,
+    /// A session to resume, only in this folder.
+    Resumable { cwd: String },
+}
+impl AgentConversation {
+    fn continues_in(&self, cwd: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Live => true,
+            Self::Resumable { cwd: session } => crate::sessions::same_session_folder(session, cwd),
+        }
+    }
 }
 
 impl Interns {
@@ -483,6 +505,7 @@ impl Interns {
                 return Err(error.into());
             }
         }
+        person::create_tables(&db)?;
         let token_file = root.join("control-token");
         let token = match std::fs::read_to_string(&token_file) {
             Ok(token) => {
@@ -841,14 +864,26 @@ impl Interns {
     ) -> Result<()> {
         self.prepare_message(chat, harness, None, request)
     }
-    /// Adds what an Intern chat runs with to its message. `harness` is the one
-    /// the run would use when the request names none.
+    #[cfg(test)]
     pub fn prepare_message(
         &self,
         chat: &str,
         harness: zuse_protocol::HarnessId,
         message_id: Option<&str>,
         request: &mut zuse_protocol::RunRequest,
+    ) -> Result<()> {
+        self.prepare_message_for(chat, harness, message_id, request, &AgentConversation::Live)
+    }
+    /// Adds what an Intern chat runs with to its message. `harness` is the one
+    /// the run would use when the request names none, and `conversation` what
+    /// that agent still has of this chat.
+    pub fn prepare_message_for(
+        &self,
+        chat: &str,
+        harness: zuse_protocol::HarnessId,
+        message_id: Option<&str>,
+        request: &mut zuse_protocol::RunRequest,
+        conversation: &AgentConversation,
     ) -> Result<()> {
         let attributed = zuse_protocol::presentation::intern_message::parse(&request.prompt)
             .map(|(sender, body)| (sender, body.to_owned()));
@@ -908,12 +943,13 @@ impl Interns {
                     request.prompt = turn;
                 }
                 let harness = request.harness.unwrap_or(harness);
-                self.prepare_coordinator_turn(
+                self.prepare_coordinator_turn_for(
                     &intern,
                     chat,
                     harness,
                     request,
                     attributed.is_none(),
+                    conversation,
                 )?;
             } else if intern
                 .previous_coordinator_chats
@@ -1233,6 +1269,18 @@ impl Interns {
             }
             _ => None,
         };
+        // Only the owner's own scope arrives without an actor.
+        let person = actor.is_none() && !coordinator;
+        if person
+            && matches!(
+                command.action,
+                InternAction::CommentIssue { .. }
+                    | InternAction::RecordDecision { .. }
+                    | InternAction::Decide { .. }
+            )
+        {
+            person::wrote_now(&tx, &intern.coordinator_chat_id)?;
+        }
         issues::apply(&mut intern, &command, &tx, actor, coordinator)?;
         match &command.action {
             InternAction::Consult {
@@ -1343,9 +1391,11 @@ impl Interns {
                     params![worker.chat_id, worker.device_id, intern.id],
                 )
                 .context("worker already belongs to an Intern")?;
+                let followups = person::taken_on(&tx, &intern, worker)?;
                 // The queue position is derived on read, never stored.
                 intern.workers.push(InternWorker {
                     queue_position: None,
+                    followups,
                     ..worker.clone()
                 });
                 if matches!(command.action, InternAction::Delegate { .. }) {
@@ -1374,9 +1424,18 @@ impl Interns {
                     "Intern is not active"
                 );
                 ensure!(!text.trim().is_empty(), "message is empty");
+                let by_person = person && !automatic;
+                if by_person {
+                    person::wrote_now(&tx, chat_id)?;
+                }
+                ensure!(!person::stopped(&tx, &intern, chat_id)?, person::STOPPED);
+                // The Intern's own word that this isn't a follow-up counts
+                // only once per message a person wrote to it.
+                let chase = !by_person
+                    && (*automatic || !person::wrote_since_reset(&tx, &intern, chat_id)?);
                 // A reopen or owner comment the thread hasn't seen makes this
                 // a new request, not a chase: see `issues::new_request`.
-                let request = automatic
+                let request = chase
                     .then(|| issues::new_request(&intern, chat_id))
                     .flatten();
                 let worker = intern
@@ -1384,44 +1443,28 @@ impl Interns {
                     .iter_mut()
                     .find(|w| w.chat_id == *chat_id)
                     .context("worker not found")?;
-                if *automatic {
-                    let hold: Option<String> = tx
-                        .query_row(
-                            "SELECT reason FROM intern_worker_holds WHERE intern=?1 AND chat=?2",
-                            params![intern.id, chat_id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
+                if chase && request.is_none() {
                     ensure!(
-                        hold.as_deref().map(HoldSource::of) != Some(HoldSource::User),
-                        "worker needs explicit user continuation: the user stopped this thread, so only they can restart it. Don't retry; askUser on its issue (or record a decision) asking whether to continue it. If they continue it in its own chat, this clears once it runs again"
+                        worker.followups < intern.config.max_followups,
+                        "automatic follow-up limit reached ({} of {}) for this request; askUser before chasing this thread again. For a new request on a closed issue, reopen it with editIssue first; otherwise delegate a new thread on the same issue",
+                        worker.followups,
+                        intern.config.max_followups
                     );
-                    if request.is_some() {
-                        // The previous budget was for the previous request.
-                        worker.followups = 0;
-                    } else {
-                        ensure!(
-                            worker.followups < intern.config.max_followups,
-                            "automatic follow-up limit reached ({} of {}) for this request; askUser before chasing this thread again. For a new request on a closed issue, reopen it with editIssue first; otherwise delegate a new thread on the same issue",
-                            worker.followups,
-                            intern.config.max_followups
-                        );
-                        worker.followups += 1;
-                    }
-                    // The Intern may resume a thread that it stopped, or that
-                    // stopped or failed by itself.
-                    tx.execute(
-                        "DELETE FROM intern_worker_holds WHERE intern=?1 AND chat=?2",
-                        params![intern.id, chat_id],
-                    )?;
+                    worker.followups += 1;
                 } else {
-                    tx.execute(
-                        "DELETE FROM intern_worker_holds WHERE intern=?1 AND chat=?2",
-                        params![intern.id, chat_id],
-                    )?;
+                    // The previous budget was for the previous request.
                     worker.followups = 0;
+                    person::reset_now(&tx, chat_id)?;
+                }
+                if !automatic {
                     worker.objective = text.clone();
                 }
+                // Nobody's Stop holds it any more, and the Intern may resume a
+                // thread that it stopped, or that stopped or failed by itself.
+                tx.execute(
+                    "DELETE FROM intern_worker_holds WHERE intern=?1 AND chat=?2",
+                    params![intern.id, chat_id],
+                )?;
                 tx.execute(
                     "INSERT INTO intern_outbox(id,intern,chat,action) VALUES(?1,?2,?3,?4)",
                     params![
@@ -1442,13 +1485,19 @@ impl Interns {
                 }
             }
             InternAction::StopWorker { chat_id } | InternAction::ArchiveWorker { chat_id } => {
+                if !coordinator {
+                    person::stopped_now(&tx, chat_id)?;
+                }
+                // A person's Stop stays theirs when the Intern stops the
+                // thread as well.
+                let reason = if coordinator && !person::stopped(&tx, &intern, chat_id)? {
+                    HOLD_INTERN
+                } else {
+                    HOLD_USER
+                };
                 tx.execute(
                     "INSERT OR REPLACE INTO intern_worker_holds(intern,chat,reason) VALUES(?1,?2,?3)",
-                    params![
-                        intern.id,
-                        chat_id,
-                        if coordinator { HOLD_INTERN } else { HOLD_USER }
-                    ],
+                    params![intern.id, chat_id, reason],
                 )?;
                 ensure!(
                     intern.workers.iter().any(|w| w.chat_id == *chat_id),
@@ -1467,6 +1516,7 @@ impl Interns {
             }
             InternAction::ReleaseWorker { chat_id } => {
                 if let Some(worker) = intern.workers.iter().find(|w| w.chat_id == *chat_id) {
+                    person::released(&tx, worker)?;
                     tx.execute(
                         "INSERT OR REPLACE INTO intern_releases VALUES(?1,?2,?3,?4)",
                         params![

@@ -601,6 +601,7 @@ async fn a_request_reaches_the_coordinator_queue_once() {
         include_str!("../../migrations/0015_github.sql"),
         include_str!("../../migrations/0017_account_events.sql"),
         crate::runtime::task_commands::MIGRATION,
+        crate::runtime::messages::MIGRATION,
     ] {
         sqlx::raw_sql(sql).execute(&f.pool).await.unwrap();
     }
@@ -1186,6 +1187,7 @@ async fn in_thread_agent_question_is_posted_and_answered_with_reactions() {
         include_str!("../../migrations/0015_github.sql"),
         include_str!("../../migrations/0017_account_events.sql"),
         crate::runtime::task_commands::MIGRATION,
+        crate::runtime::messages::MIGRATION,
     ] {
         sqlx::raw_sql(sql).execute(&f.pool).await.unwrap();
     }

@@ -1,0 +1,695 @@
+diff --git a/crates/ui/src/shell/cloud_conversation.rs b/crates/ui/src/shell/cloud_conversation.rs
+index b5e97fb70..0fac4379d 100644
+--- a/crates/ui/src/shell/cloud_conversation.rs
++++ b/crates/ui/src/shell/cloud_conversation.rs
+@@ -1824,6 +1824,40 @@ impl CloudConversation {
+         }));
+     }
+ }
++/// What the agent said after the user's latest message holding `tag`, up to
++/// the next message of the user; `None` while the message does not show.
++#[cfg(test)]
++pub(super) fn reply_after(
++    transcript: &[zuse_model::SessionMessageEntry],
++    tag: &str,
++) -> Option<String> {
++    let texts = |entry: &zuse_model::SessionMessageEntry| {
++        entry
++            .parts
++            .iter()
++            .filter_map(|part| match part {
++                zuse_model::MessagePart::Text { text, .. } => Some(text.trim().to_owned()),
++                _ => None,
++            })
++            .filter(|text| !text.is_empty())
++            .collect::<Vec<_>>()
++            .join(" ")
++    };
++    let message = transcript.iter().rposition(|entry| {
++        entry.role == zuse_model::MessageRole::User && texts(entry).contains(tag)
++    })?;
++    Some(
++        transcript[message + 1..]
++            .iter()
++            .take_while(|entry| entry.role != zuse_model::MessageRole::User)
++            .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
++            .map(texts)
++            .filter(|text| !text.is_empty())
++            .collect::<Vec<_>>()
++            .join("\n"),
++    )
++}
++
+ /// What the desktop release gate (`super::release_gate`) reads of a cloud
+ /// chat: what the user sees, not the engine's own answers.
+ #[cfg(all(test, feature = "release-gate"))]
+@@ -1835,29 +1869,6 @@ impl CloudConversation {
+             notice => (notice.offers_reconnect(), notice.text().to_string()),
+         })
+     }
+-    /// The agent's text reply to the latest message, once there is one.
+-    pub(super) fn gate_reply(&self, cx: &App) -> Option<String> {
+-        let transcript = &self.state.read(cx).transcript;
+-        if !latest_message_answered(transcript) {
+-            return None;
+-        }
+-        let last_user = transcript
+-            .iter()
+-            .rposition(|entry| entry.role == zuse_model::MessageRole::User)?;
+-        Some(
+-            transcript[last_user + 1..]
+-                .iter()
+-                .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+-                .flat_map(|entry| entry.parts.iter())
+-                .filter_map(|part| match part {
+-                    zuse_model::MessagePart::Text { text, .. } => Some(text.trim()),
+-                    _ => None,
+-                })
+-                .filter(|text| !text.is_empty())
+-                .collect::<Vec<_>>()
+-                .join(" "),
+-        )
+-    }
+     /// Messages in the transcript, by role, for failure output.
+     pub(super) fn gate_transcript_summary(&self, cx: &App) -> String {
+         let transcript = &self.state.read(cx).transcript;
+@@ -2495,6 +2506,35 @@ mod tests {
+         assert!(latest_message_settled(&transcript), "the error settles it");
+         assert!(!latest_message_answered(&transcript), "but is no reply");
+     }
++
++    /// 2026-12-24: flow 3 took the reply on screen for the answer to a
++    /// message the conversation did not show yet, in every run.
++    #[test]
++    fn a_reply_is_what_the_agent_said_after_its_own_message() {
++        let entry = |role, text: &str| zuse_model::SessionMessageEntry {
++            id: text.into(),
++            role,
++            parts: vec![zuse_model::MessagePart::Text {
++                id: "t".into(),
++                text: text.into(),
++            }],
++            created_at: 0,
++            device_id: "runtime".into(),
++            status: Some(zuse_model::MessageStatus::Complete),
++            continuation_of: None,
++            duration_ms: None,
++        };
++        use zuse_model::MessageRole::{Assistant, User};
++        let mut transcript = vec![entry(User, "first"), entry(Assistant, "e2e-ok")];
++        assert_eq!(reply_after(&transcript, "second"), None, "not shown yet");
++        transcript.push(entry(User, "say second"));
++        assert_eq!(reply_after(&transcript, "second").as_deref(), Some(""));
++        transcript.push(entry(Assistant, "again"));
++        transcript.push(entry(User, "third"));
++        transcript.push(entry(Assistant, "later"));
++        assert_eq!(reply_after(&transcript, "second").as_deref(), Some("again"));
++        assert_eq!(reply_after(&transcript, "first").as_deref(), Some("e2e-ok"));
++    }
+     fn initialize(cx: &mut App) {
+         gpui_base::init(cx);
+         cx.set_global(Theme::default());
+diff --git a/crates/ui/src/shell/release_gate/cloud_chat.rs b/crates/ui/src/shell/release_gate/cloud_chat.rs
+index 58bd8cddf..229c6880b 100644
+--- a/crates/ui/src/shell/release_gate/cloud_chat.rs
++++ b/crates/ui/src/shell/release_gate/cloud_chat.rs
+@@ -6,6 +6,8 @@ use crate::shell::cloud_conversation::CloudConversation;
+ const PROMPT: &str = "This is an automated test. Reply with one word: the letters e, 2, e, \
+ then a hyphen, then the letters o and k, all lowercase. Use no tools.";
+ const EXPECT: &str = "e2e-ok";
++/// What names [`PROMPT`] among the conversation's messages.
++const PROMPT_TAG: &str = "This is an automated test.";
+ /// The notice a started chat must never show (today's bug).
+ const CHOOSE_MODEL: &str = "Choose a Cloud model before starting.";
+ 
+@@ -185,7 +187,13 @@ pub(super) fn start_cloud_chat_on(
+         "cloud chat {} on computer {}",
+         target.initial_session, target.workspace
+     ));
+-    let reply = wait_for_reply(gate, &chat, "the agent replies to the first message")?;
++    let reply = wait_for_reply(
++        gate,
++        &chat,
++        "the agent replies to the first message",
++        PROMPT_TAG,
++        "",
++    )?;
+     gate.note(format!(
+         "agent replied {:?}{}",
+         reply.chars().take(80).collect::<String>(),
+@@ -198,25 +206,26 @@ pub(super) fn start_cloud_chat_on(
+     Ok(chat)
+ }
+ 
++/// Wait for the reply to the message holding `tag` ([`Gate::reply_to`]).
+ fn wait_for_reply(
+     gate: &mut Gate,
+     chat: &Entity<CloudConversation>,
+     expected: &str,
++    tag: &str,
++    word: &str,
+ ) -> Result<String, String> {
+     let chat = chat.clone();
+     gate.wait(expected, Duration::from_secs(420), |gate| {
+-        gate.cx.update(|_, cx| {
+-            let view = chat.read(cx);
+-            match view.gate_reply(cx) {
+-                Some(reply) if !reply.is_empty() => Ok(reply),
+-                _ => Err(format!(
+-                    "{}; strip {:?}; error {:?}; {}",
++        gate.reply_to(tag, word).map_err(|seen| {
++            gate.cx.update(|_, cx| {
++                let view = chat.read(cx);
++                format!(
++                    "{seen}; {}; error {:?}; {}",
+                     view.gate_transcript_summary(cx),
+-                    view.gate_strip(cx),
+                     view.gate_error(),
+                     view.gate_availability(cx)
+-                )),
+-            }
++                )
++            })
+         })
+     })
+ }
+@@ -337,14 +346,21 @@ fn reconnects(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), S
+         gate.note("the connection never visibly dropped; checking it still answers");
+     }
+     let composer = gate.cx.update(|_, cx| chat.read(cx).composer.clone());
++    let word = format!("again{}", super::team_intern::nonce());
+     composer.update(gate.cx, |composer, cx| {
+         composer.input.update(cx, |input, cx| {
+-            input.set_text("Reply with the single word: again", cx)
++            input.set_text(&format!("Reply with the single word: {word}"), cx)
+         });
+         composer.submit_for_test(cx);
+     });
+     gate.tick();
+-    let reply = wait_for_reply(gate, &chat, "a message after the reconnect gets a reply")?;
++    let reply = wait_for_reply(
++        gate,
++        &chat,
++        "a message after the reconnect gets its reply",
++        &word,
++        &word,
++    )?;
+     gate.note(format!(
+         "after reconnect the agent replied {:?}",
+         reply.chars().take(80).collect::<String>()
+diff --git a/crates/ui/src/shell/release_gate/everyday.rs b/crates/ui/src/shell/release_gate/everyday.rs
+index 45ff8ba05..37c64d87d 100644
+--- a/crates/ui/src/shell/release_gate/everyday.rs
++++ b/crates/ui/src/shell/release_gate/everyday.rs
+@@ -340,14 +340,17 @@ pub(super) fn answer(
+     asked: &Screen,
+     accepted: Duration,
+ ) -> Result<String, String> {
+-    // Answer the card as a person does.
+-    // A reply after an answered question continues the same agent message
+-    // (the question is a tool call inside the turn), so the reply is new
+-    // agent text on screen, not a new message.
+-    const ANSWER: &str = "Just say hello back in one short sentence; there is no work today.";
++    // Answer the card as a person does. A reply after an answered question
++    // continues the same agent message (the question is a tool call inside
++    // the turn), so it is told by a code word only the answer holds.
++    let code = format!("hello{}", super::team_intern::nonce());
++    let text = format!(
++        "Just say hello back in one short sentence that has the code word {code} in it; \
++         there is no work today."
++    );
+     let before = asked.assistant.join("\n");
+     let mut answered = gate.question_page();
+-    let how = gate.send(ANSWER)?;
++    let how = gate.send(&text)?;
+     gate.note(format!("answered the question: {how}"));
+     // A card with several questions shows them one page at a time and
+     // submits after the last: answer each page, as a person does. Pages are
+@@ -363,7 +366,7 @@ pub(super) fn answer(
+                 None => Ok(()),
+                 Some((next, _)) if page.is_some() && page != answered && pages < 8 => {
+                     answered = page;
+-                    let how = gate.send(ANSWER)?;
++                    let how = gate.send(&text)?;
+                     gate.note(format!("answered the card's next page {next:?}: {how}"));
+                     pages += 1;
+                     Err(screen.brief())
+@@ -383,7 +386,7 @@ pub(super) fn answer(
+                 gate.note(format!("waiting for the reply: {}", screen.brief()));
+             }
+             let now = screen.assistant.join("\n");
+-            if now != before && now.len() > before.len() && !screen.working() {
++            if now.contains(&code) && !screen.working() {
+                 Ok(now
+                     .strip_prefix(before.as_str())
+                     .map(str::trim)
+@@ -440,12 +443,14 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
+                 .map(|z| z.coordinator_chat_id.clone())
+         })
+         .ok_or_else(|| gate.failure("the Intern is listed", "missing"))?;
+-    let token = format!(
+-        "gate-worker-{}",
+-        &uuid::Uuid::new_v4().simple().to_string()[..8]
++    // The request holds a sum, never the token: only the command's output does.
++    let (left, right) = (
++        uuid::Uuid::new_v4().as_fields().0 % 900_000,
++        uuid::Uuid::new_v4().as_fields().0 % 900_000,
+     );
++    let token = format!("gate-worker-{}", 100_000 + left + right);
+     let how = gate.send(&format!(
+-        "Start one worker thread now. Its objective: run the shell command `sleep 60; echo {token}` \
++        "Start one worker thread now. Its objective: run the shell command `sleep 60; echo gate-worker-$((100000 + {left} + {right}))` \
+          and report the output. When it reports, tell me the output in one sentence. Do nothing else."
+     ))?;
+     gate.note(format!("asked for a worker thread: {how}"));
+@@ -726,19 +731,12 @@ fn quiet_through_restart(
+         gate.tick();
+     }
+     gate.note("no strip for two minutes after the restart");
+-    let before = gate.screen().assistant.len();
+-    gate.send("Reply with the single word: again")?;
++    let word = format!("again{}", super::team_intern::nonce());
++    gate.send(&format!("Reply with the single word: {word}"))?;
+     gate.wait(
+-        "a message after the deploy gets a reply",
++        "a message after the deploy gets its reply",
+         Duration::from_secs(420),
+-        |gate| {
+-            let screen = gate.screen();
+-            if screen.assistant.len() > before && !screen.working() {
+-                Ok(())
+-            } else {
+-                Err(screen.brief())
+-            }
+-        },
++        |gate| gate.reply_to(&word, &word).map(drop),
+     )
+ }
+ 
+@@ -791,31 +789,17 @@ fn slack_chat_answers(
+     gate.wait(
+         "the Slack chat opens and shows the agent's reply",
+         Duration::from_secs(480),
+-        |gate| {
+-            let screen = gate.screen();
+-            if !screen.assistant.is_empty() && !screen.working() {
+-                Ok(())
+-            } else {
+-                Err(screen.brief())
+-            }
+-        },
++        |gate| gate.reply_to(nonce, "").map(drop),
+     )?;
+-    let before = gate.screen().assistant.len();
++    let again = format!("{nonce}-again");
+     let thread = mention["ts"].as_str().unwrap_or_default().to_owned();
+-    if let Err(error) = gate.slack_mention(&format!("{nonce}-again"), Some(&thread)) {
++    if let Err(error) = gate.slack_mention(&again, Some(&thread)) {
+         return Err(infra(gate.flow, &format!("{error:?}")));
+     }
+     gate.wait(
+         "a reply in the Slack thread reaches the same chat and gets an answer",
+         Duration::from_secs(420),
+-        |gate| {
+-            let screen = gate.screen();
+-            if screen.assistant.len() > before && !screen.working() {
+-                Ok(())
+-            } else {
+-                Err(screen.brief())
+-            }
+-        },
++        |gate| gate.reply_to(&again, "").map(drop),
+     )
+ }
+ 
+diff --git a/crates/ui/src/shell/release_gate/faults.rs b/crates/ui/src/shell/release_gate/faults.rs
+index 3face8b6c..ed9080709 100644
+--- a/crates/ui/src/shell/release_gate/faults.rs
++++ b/crates/ui/src/shell/release_gate/faults.rs
+@@ -47,28 +47,22 @@ impl Gate<'_> {
+ 
+     /// Ask for the word `word`, tagged `tag`, and wait for it.
+     fn ask_word(&mut self, tag: &str, word: &str, expected: &str) -> Result<(), String> {
+-        let before = self.screen().assistant.join("\n");
+         let how = self.send(&format!("{tag}: reply with the single word: {word}"))?;
+         self.note(format!("asked for {word:?} ({tag}): {how}"));
+-        self.said(word, &before, expected)
++        self.said(tag, word, expected)
+     }
+ 
+-    /// Wait for a new reply holding `word`, with the turn over.
+-    fn said(&mut self, word: &str, before: &str, expected: &str) -> Result<(), String> {
++    /// Wait for the reply to the message tagged `tag`: it holds `word` and
++    /// its turn is over.
++    fn said(&mut self, tag: &str, word: &str, expected: &str) -> Result<(), String> {
+         self.wait_clean(expected, Duration::from_secs(180), |gate| {
+-            let screen = gate.screen();
+-            let now = screen.assistant.join("\n");
+-            let new = now.strip_prefix(before).unwrap_or(&now);
+-            if new.contains(word) && !screen.working() {
+-                Ok(())
+-            } else {
+-                Err(format!(
+-                    "{}; failed turn {:?}; queue {:?}",
+-                    screen.brief(),
++            gate.reply_to(tag, word).map(drop).map_err(|seen| {
++                format!(
++                    "{seen}; failed turn {:?}; queue {:?}",
+                     gate.failed_turn(),
+                     gate.queue()
+-                ))
+-            }
++                )
++            })
+         })
+     }
+ }
+@@ -144,7 +138,6 @@ pub(super) fn connection_drops_mid_turn(gate: &mut Gate) -> Result<(), String> {
+         const COMMAND: &str = "sleep 8";
+         const AWAY: &str = "15";
+         let tag = format!("away{}", team_intern::nonce());
+-        let before = gate.screen().assistant.join("\n");
+         let how = gate.send(&format!(
+             "{tag}: Run the shell command `{COMMAND}` and then reply with the single word: kept."
+         ))?;
+@@ -162,8 +155,8 @@ pub(super) fn connection_drops_mid_turn(gate: &mut Gate) -> Result<(), String> {
+         let shown = gate.screen().brief();
+         gate.note(format!("while disconnected: {shown}"));
+         gate.said(
++            &tag,
+             "kept",
+-            &before,
+             "the reply that finished while disconnected shows once the connection is back",
+         )?;
+         gate.wait_clean(
+@@ -217,7 +210,6 @@ pub(super) fn model_stops_responding(gate: &mut Gate) -> Result<(), String> {
+ fn stopped_and_retried(gate: &mut Gate, mode: &str) -> Result<(), String> {
+     let tag = format!("{mode}{}", team_intern::nonce());
+     gate.fault("model", &[mode, "50"])?;
+-    let before = gate.screen().assistant.join("\n");
+     let how = gate.send(&format!("{tag}: reply with the single word: back"))?;
+     gate.note(format!("sent while the model only does {mode}: {how}"));
+     let shown = gate.wait_clean(
+@@ -245,7 +237,7 @@ fn stopped_and_retried(gate: &mut Gate, mode: &str) -> Result<(), String> {
+     gate.cx
+         .simulate_click(retry.center(), gpui::Modifiers::default());
+     gate.note("clicked Retry");
+-    gate.said("back", &before, "Retry gets the reply")
++    gate.said(&tag, "back", "Retry gets the reply")
+ }
+ 
+ /// Flow 20: an image sent to a model that cannot view images still gets a
+diff --git a/crates/ui/src/shell/release_gate/owner_scenarios.rs b/crates/ui/src/shell/release_gate/owner_scenarios.rs
+index 83c35dcbf..f56032ec4 100644
+--- a/crates/ui/src/shell/release_gate/owner_scenarios.rs
++++ b/crates/ui/src/shell/release_gate/owner_scenarios.rs
+@@ -593,7 +593,7 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
+     gate.note(format!(
+         "steer shown in the conversation; turn running then: {working}; turn had already replied: {finished_first}"
+     ));
+-    let reply = gate.replied("the steered turn finishes with a reply", &before)?;
++    let reply = gate.replied("the steered turn finishes with a reply", &code, "")?;
+     let reflects = reply.contains(&code);
+     gate.note(format!(
+         "reply after the steer (has the code word: {reflects}): {:?}",
+@@ -621,6 +621,9 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
+     let shell = gate.shell.clone();
+     let state = gate.state.clone();
+     everyday::ask(gate)?;
++    // The Intern speaks while its project is still being fetched. Until that
++    // is done its computer is being set up, and cannot go to sleep yet.
++    intern::computer_comes_up(gate, id)?;
+     let (workspace, coordinator, key) = gate.cx.update(|_, cx| {
+         let state = state.read(cx);
+         (
+diff --git a/crates/ui/src/shell/release_gate/team_intern.rs b/crates/ui/src/shell/release_gate/team_intern.rs
+index 62260864a..cf3b2ac3d 100644
+--- a/crates/ui/src/shell/release_gate/team_intern.rs
++++ b/crates/ui/src/shell/release_gate/team_intern.rs
+@@ -172,28 +172,54 @@ impl Gate<'_> {
+         })
+     }
+ 
+-    /// Wait for the agent to finish answering what was sent after its
+-    /// messages read `before`.
+-    pub(super) fn replied(&mut self, expected: &str, before: &str) -> Result<String, String> {
++    /// The finished reply to the user's latest message holding `tag`: what
++    /// the agent said after that message, never what was on screen before
++    /// it, and holding `word` (or any text, when it is empty). `Err` says
++    /// what shows instead.
++    pub(super) fn reply_to(&mut self, tag: &str, word: &str) -> Result<String, String> {
++        let shell = self.shell.clone();
++        let reply = self.cx.update(|_, cx| {
++            let state = shell.read(cx).conversation_state(cx);
++            crate::shell::cloud_conversation::reply_after(&state.read(cx).transcript, tag)
++        });
++        let screen = self.screen();
++        match reply {
++            Some(reply)
++                if !reply.is_empty()
++                    && reply.to_lowercase().contains(&word.to_lowercase())
++                    && !screen.working() =>
++            {
++                Ok(reply)
++            }
++            Some(reply) => Err(format!(
++                "after the message {tag:?} the agent said {:?}; {}",
++                reply.chars().take(160).collect::<String>(),
++                screen.brief()
++            )),
++            None => Err(format!(
++                "the conversation does not show the message {tag:?}; {}",
++                screen.brief()
++            )),
++        }
++    }
++
++    /// Wait for the reply to the message holding `tag` ([`Gate::reply_to`]).
++    pub(super) fn replied(
++        &mut self,
++        expected: &str,
++        tag: &str,
++        word: &str,
++    ) -> Result<String, String> {
+         let mut last_note = Instant::now();
+         self.wait_clean(expected, Duration::from_secs(420), |gate| {
+-            let screen = gate.screen();
+-            if last_note.elapsed() > Duration::from_secs(60) {
++            let reply = gate.reply_to(tag, word);
++            if let Err(seen) = &reply
++                && last_note.elapsed() > Duration::from_secs(60)
++            {
+                 last_note = Instant::now();
+-                gate.note(format!("waiting for the reply: {}", screen.brief()));
+-            }
+-            let now = screen.assistant.join("\n");
+-            let working =
+-                screen.line.starts_with("working") || screen.line.starts_with("subagents");
+-            if now != before && now.len() > before.len() && !working {
+-                Ok(now
+-                    .strip_prefix(before)
+-                    .map(str::trim)
+-                    .map(str::to_owned)
+-                    .unwrap_or_else(|| screen.assistant.last().cloned().unwrap_or_default()))
+-            } else {
+-                Err(screen.brief())
++                gate.note(format!("waiting for the reply: {seen}"));
+             }
++            reply
+         })
+     }
+ }
+@@ -393,44 +419,48 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
+         },
+     )?;
+     let nonce = nonce();
++    let word = format!("queued{nonce}");
+     let how = gate.send(&format!(
+-        "Queued {nonce}: when you read this, reply with the single word: queued"
++        "When you read this, reply with the single word: {word}"
+     ))?;
+     gate.note(format!("sent a message while it works: {how}"));
+-    let row = gate.wait_clean(
+-        "the message waits in the queue with its send action",
+-        Duration::from_secs(60),
+-        |gate| {
+-            let (rows, held) = gate.queue();
+-            rows.iter()
+-                .find(|row| row.text.contains(&nonce) && row.action != "waiting")
+-                .cloned()
+-                .ok_or_else(|| {
+-                    format!(
+-                        "queue rows {rows:?}, header {held:?}; {}",
+-                        gate.screen().brief()
+-                    )
+-                })
+-        },
+-    )?;
+-    gate.note(format!("queued row {} shows {:?}", row.id, row.action));
+-    let before = gate.screen().assistant.join("\n");
+-    let shell = gate.shell.clone();
+-    let composer = gate
+-        .cx
+-        .update(|_, cx| shell.read(cx).conversation_composer(cx));
+-    let pressed = composer.update(gate.cx, |composer, cx| {
+-        composer.gate_press_queued(&row.id, cx)
+-    });
+-    let pressed = match pressed {
+-        Ok(pressed) => pressed,
+-        Err(seen) => return Err(gate.failure("the queued row's send action is enabled", &seen)),
+-    };
+-    gate.note(format!("pressed {pressed:?} on the queued row"));
++    let delay = std::env::var("ZUSE_GATE_LOOK_DELAY_MS")
++        .ok()
++        .and_then(|ms| ms.parse().ok())
++        .unwrap_or(0u64);
++    let look = Instant::now() + Duration::from_millis(delay);
++    while Instant::now() < look {
++        gate.tick();
++    }
++    match gate
++        .queue()
++        .0
++        .into_iter()
++        .find(|row| row.text.contains(&nonce))
++    {
++        Some(row) => {
++            let shell = gate.shell.clone();
++            let composer = gate
++                .cx
++                .update(|_, cx| shell.read(cx).conversation_composer(cx));
++            let pressed = composer.update(gate.cx, |composer, cx| {
++                composer.gate_press_queued(&row.id, cx)
++            });
++            match pressed {
++                Ok(pressed) => gate.note(format!(
++                    "PATH pressed: the row was there, pressed {pressed:?}"
++                )),
++                Err(seen) => {
++                    return Err(gate.failure("the queued row's send action is enabled", &seen));
++                }
++            }
++        }
++        None => gate.note("PATH by itself: no queue row, the app steered it"),
++    }
+     gate.tick();
+     gate.wait_clean(
+-        &format!("{pressed} delivers it: it leaves the queue and shows in the conversation"),
+-        Duration::from_secs(150),
++        "the message leaves the queue and shows in the conversation",
++        Duration::from_secs(60),
+         |gate| {
+             let (rows, held) = gate.queue();
+             let queued = rows.iter().any(|row| row.text.contains(&nonce));
+@@ -438,17 +468,70 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
+             if !queued && shown {
+                 Ok(())
+             } else {
+-                Err(format!(
+-                    "still queued {queued}, in the conversation {shown}; queue {rows:?}, header {held:?}"
+-                ))
++                Err(format!("still queued {queued}, in the conversation {shown}; queue {rows:?}, header {held:?}"))
+             }
+         },
+     )?;
+-    let reply = gate.replied("the Intern answers the queued message", &before)?;
++    let reply = gate.replied("the Intern answers the queued message", &word, &word)?;
+     gate.note(format!(
+         "reply after the queued message: {:?}",
+         reply.chars().take(120).collect::<String>()
+     ));
++    // A second copy shows shortly after.
++    let (mut least, mut most, mut left) = (usize::MAX, 0, 0);
++    let until = Instant::now() + Duration::from_secs(8);
++    while Instant::now() < until {
++        gate.tick();
++        let copies = gate
++            .sent()
++            .iter()
++            .filter(|sent| sent.text.contains(&nonce))
++            .count();
++        least = least.min(copies);
++        most = most.max(copies);
++        left = left.max(
++            gate.queue()
++                .0
++                .iter()
++                .filter(|row| row.text.contains(&nonce))
++                .count(),
++        );
++    }
++    gate.expect(
++        "one copy on screen and no row left in the queue",
++        (least, most, left) == (1, 1, 0),
++        format!("{least} to {most} copies, {left} rows left"),
++    )?;
++    let log = std::env::var("ZUSE_TEAM_LIVE_STATE")
++        .map_err(|error| error.to_string())
++        .and_then(|state| {
++            std::fs::read_to_string(format!("{state}/model-wire.log"))
++                .map_err(|error| error.to_string())
++        })
++        .map_err(|error| gate.failure("the scripted model's log is readable", &error))?;
++    let lines: Vec<&str> = log.lines().collect();
++    let taken: Vec<usize> = (0..lines.len())
++        .filter(|&at| lines[at].contains(" < user ") && lines[at].contains(&nonce))
++        .collect();
++    gate.expect(
++        "the model took the message exactly once",
++        taken.len() == 1,
++        format!("taken {} times", taken.len()),
++    )?;
++    let started = (0..taken[0])
++        .rev()
++        .find(|&at| lines[at].contains("tool_use") && lines[at].contains("sleep 90"));
++    let ended = started.map(|start| {
++        lines[start..taken[0]]
++            .iter()
++            .filter(|line| line.contains(" > result "))
++            .count()
++    });
++    gate.expect(
++        "the message joined the running turn",
++        ended == Some(0),
++        format!("results between the running call and the message: {ended:?}"),
++    )?;
+     Ok(nonce)
+ }
+ 
+@@ -485,7 +568,6 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
+         },
+     )?;
+     gate.note(format!("attached {attached:?}"));
+-    let before = gate.screen().assistant.join("\n");
+     composer.update(gate.cx, |composer, cx| composer.submit_for_test(cx));
+     gate.tick();
+     let sent = gate.wait_clean(
+@@ -507,7 +589,11 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
+         },
+     )?;
+     gate.note(format!("sent with an image: {sent}"));
+-    let reply = gate.replied("the Intern answers the message with the image", &before)?;
++    let reply = gate.replied(
++        "the Intern answers the message with the image",
++        &format!("Image {nonce}"),
++        "",
++    )?;
+     gate.note(format!(
+         "reply to the image: {:?}",
+         reply.chars().take(120).collect::<String>()
+@@ -584,10 +670,13 @@ pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
+             }
+         },
+     )?;
+-    let before = gate.screen().assistant.join("\n");
+     let how = gate.send(AFTER_MODEL_CHANGE)?;
+     gate.note(format!("sent after the model change: {how}"));
+-    let reply = gate.replied("the Intern answers on the new model", &before)?;
++    let reply = gate.replied(
++        "the Intern answers on the new model",
++        AFTER_MODEL_CHANGE,
++        "switched",
++    )?;
+     gate.note(format!(
+         "reply on the new model: {:?}",
+         reply.chars().take(120).collect::<String>()

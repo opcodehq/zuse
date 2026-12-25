@@ -223,8 +223,9 @@ impl crate::store::Store {
         let mut seen = std::collections::HashSet::new();
         let credits = match &self.inference {
             Some(inference) if inference.authorize(owner).is_ok() => {
+                let plan = inference.covered(owner).await;
                 inference
-                    .launch_catalog(&mut *self.pool.acquire().await?, owner)
+                    .launch_catalog(&mut *self.pool.acquire().await?, owner, &plan)
                     .await?
             }
             _ => Default::default(),
@@ -592,78 +593,6 @@ fn manifest_settings(
     settings
 }
 
-/// Read lock pins the immutable release through allocation admission, including retirement races.
-pub(crate) async fn source_for(
-    tx: &mut Transaction<'_, Postgres>,
-    provider: &str,
-    agent: &str,
-    model: &str,
-    size: &str,
-    organization: bool,
-) -> Result<Value, ApiError> {
-    let ready: bool = crate::db::schema::present_in(&mut **tx, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest')").await?;
-    if !ready {
-        return Err(ApiError::conflict("managed_base_unavailable"));
-    }
-    let records:Vec<String>=sqlx::query_scalar("SELECT release_id FROM cloud_managed_bases WHERE provider=$1 AND state='verified' AND runtime_manifest IS NOT NULL ORDER BY created_at DESC,release_id DESC").bind(provider).fetch_all(&mut **tx).await?;
-    let agent = if agent == "claude-code" {
-        "claude"
-    } else {
-        agent
-    };
-    let mut supervisor_missing = false;
-    let mut organization_missing = false;
-    for id in records {
-        let Some(row) = admission_lock::record(tx, provider, &id).await? else {
-            continue;
-        };
-        if row["state"] != "verified" || row["runtime_manifest"].is_null() {
-            continue;
-        }
-        let artifact = &row["artifact_id"];
-        let architecture = &row["architecture"];
-        let capabilities = &row["capabilities"];
-        let release: ManagedBaseRelease =
-            serde_json::from_value(row["runtime_manifest"].clone())
-                .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
-        release
-            .validate()
-            .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
-        if release.provider.as_str() != provider
-            || release.release_id != id
-            || json!(release.artifact_id) != *artifact
-            || json!(release.architecture) != *architecture
-            || json!(release.capabilities) != *capabilities
-        {
-            return Err(ApiError::unavailable("managed_base_manifest_invalid"));
-        }
-        let eligible = supports_model(&release.manifest, &release.harnesses, agent, model)
-            && release.capabilities.sizes.iter().any(|s| s.id == size);
-        if eligible {
-            if release.provider == ProviderId::Boxd
-                && release.manifest.rust_runtime_supervisor_version != Some(1)
-            {
-                supervisor_missing = true;
-                continue;
-            }
-            if organization && release.manifest.rust_organization_execution_version != Some(1) {
-                organization_missing = true;
-                continue;
-            }
-            return Ok(
-                json!({"build_id":null,"snapshot_id":release.artifact_id,"settings":release.settings()}),
-            );
-        }
-    }
-    Err(ApiError::conflict(if supervisor_missing {
-        "managed_base_runtime_supervisor_required"
-    } else if organization_missing {
-        "managed_base_organization_runtime_required"
-    } else {
-        "managed_base_unavailable_for_agent"
-    }))
-}
-
 /// Retirement stops new admission. Existing archives retain their exact compatible base;
 /// a missing or failed release requires operator recovery rather than a silent upgrade.
 pub(crate) async fn retained_source(
@@ -887,6 +816,16 @@ mod tests {
             "manifest":{"managedBase":true,"rustRuntimeSupervisorVersion":1,"version":1,"buildId":"managed-fixture-v1","templateVersion":"fixture","configurationDigest":"fixture","planDigest":"c".repeat(64),"runtimeRpcProtocol":"zuse-rpc-v1","rustRuntimeStorageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"rustSessionCommandVersion":1,"credentialsRemoved":true,"repositories":[],"rustRepositoryFetchVersion":1,"rustEnvironmentRecipeVersion":1,"rustLaunchModelConfigVersion":1,"rustLaunchAssetsVersion":1}
         })).unwrap()
     }
+    /// [`release`] as every certified base is: the server takes its
+    /// computers' messages.
+    pub(super) fn admitted() -> ManagedBaseRelease {
+        let mut release = json!(release());
+        release["manifest"]["rustCommandAdmissionVersion"] = json!(2);
+        release["manifest"]["githubCli"] = json!({"version":"gh version 2.80.0","sha256":"a".repeat(64),"wrapperSha256":"b".repeat(64),"loginShellResolvedManaged":true});
+        release["manifest"]["rustGithubCliVersion"] = json!(1);
+        release["manifest"]["commandAdmission"] = json!({"version":1,"runtimeSha256":"a".repeat(64),"commandAdmissionVersion":2,"runtimeRpcProtocol":"zuse-rpc-v1","storageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"sessionCommandVersion":1,"executionProgressVersion":1});
+        serde_json::from_value(release).unwrap()
+    }
     #[test]
     fn a_base_that_lists_the_curated_antigravity_catalog_admits_antigravity() {
         // infra/cloud/managed-base-release.py adds this entry for every base
@@ -1021,6 +960,10 @@ mod admission;
 #[cfg(test)]
 #[path = "managed_bases/organization.rs"]
 mod organization_tests;
+
+#[cfg(test)]
+#[path = "managed_bases/intern_thread.rs"]
+mod intern_thread_tests;
 
 #[cfg(test)]
 #[path = "managed_bases/slack_launch.rs"]

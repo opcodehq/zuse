@@ -120,6 +120,12 @@ fn config(model: &InternModel, sandbox: Option<SandboxLevel>) -> Result<ChatConf
     })
 }
 impl Interns {
+    /// The access an Intern's own conversation has, whatever anyone picked:
+    /// its access policy decides what it may do, and it never plans instead.
+    pub fn set_access(config: &mut ChatConfig) {
+        config.sandbox = SandboxLevel::Auto;
+        config.plan = false;
+    }
     pub(crate) fn coordinator_config(
         intern: &Intern,
         workspace: &WorkspaceHost,
@@ -153,6 +159,34 @@ fn delivery(id: String, text: String, worktree: Option<WorktreeSpec>) -> Deliver
 
 pub(super) fn event_id(parts: &[&str]) -> String {
     format!("{:x}", Sha256::digest(parts.join("\0")))
+}
+
+/// What an Intern reads of a turn its worker finished without a word.
+pub(super) const NO_REPLY: &str = "The worker wrote no reply this turn.";
+
+/// The last thing the agent wrote in the turn that ended at entry `turn`, or
+/// in the latest one. A turn without words never repeats an earlier result.
+fn turn_text(entries: &[zuse_model::SessionMessageEntry], turn: Option<&str>) -> Option<String> {
+    let end = turn
+        .and_then(|turn| entries.iter().position(|entry| entry.id == turn))
+        .map_or(entries.len(), |at| at + 1);
+    entries[..end]
+        .iter()
+        .rev()
+        .take_while(|entry| entry.role != zuse_model::MessageRole::User)
+        .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+        .find_map(|entry| {
+            let text = entry
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    zuse_model::MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.trim().is_empty()).then_some(text)
+        })
 }
 
 pub(super) fn bounded_report(text: &str) -> String {
@@ -309,6 +343,26 @@ fn reconcile(
     )
 }
 
+/// Match the coordinator RPC and desktop picker on resume, including older
+/// non-plan chats saved before automatic review was the default.
+fn settle_coordinator_mode(
+    workspace: &WorkspaceHost,
+    intern: &Intern,
+    chat: &zuse_protocol::Chat,
+) -> Result<()> {
+    let mut settled = match &chat.config {
+        Some(config) => config.clone(),
+        None => config(&intern.config.coordinator_model, None)?,
+    };
+    Interns::set_access(&mut settled);
+    // Only over what was read: a pick made since then wins, and the next round
+    // settles it.
+    if chat.config.as_ref() != Some(&settled) {
+        workspace.compare_set_chat_config(&chat.id, &chat.device_id, &chat.config, &settled)?;
+    }
+    Ok(())
+}
+
 fn reconcile_with_pending(
     interns: &Interns,
     sessions: &SessionsEngine,
@@ -353,15 +407,8 @@ fn reconcile_with_pending(
         if let Some(thread) = interns.hosted_thread() {
             workspace.join_thread(&intern.coordinator_chat_id, thread)?;
         }
-        let mut selected = workspace
-            .chat_config(&intern.coordinator_chat_id)
-            .unwrap_or(config(&intern.config.coordinator_model, None)?);
-        // Match the coordinator RPC and desktop picker on resume, including
-        // older non-plan chats saved before automatic review was the default.
-        selected.plan = false;
-        selected.sandbox = SandboxLevel::Auto;
-        if workspace.chat_config(&intern.coordinator_chat_id).as_ref() != Some(&selected) {
-            workspace.set_chat_config(&intern.coordinator_chat_id, &selected)?;
+        if let Some(chat) = workspace.chat(&intern.coordinator_chat_id)? {
+            settle_coordinator_mode(workspace, intern, &chat)?;
         }
         if matches!(
             intern.status,
@@ -521,38 +568,27 @@ fn reconcile_with_pending(
                         .into(),
                 }
             } else {
-                let full = docs
+                let entries = docs
                     .open(&worker.chat_id)
                     .ok()
-                    .and_then(|doc| doc.doc_arc().read_entries().ok())
-                    .and_then(|entries| {
-                        entries
-                            .into_iter()
-                            .rev()
-                            .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
-                            .find_map(|entry| {
-                                let text = entry
-                                    .parts
-                                    .into_iter()
-                                    .filter_map(|part| match part {
-                                        zuse_model::MessagePart::Text { text, .. } => Some(text),
-                                        _ => None,
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                (!text.trim().is_empty()).then_some(text)
-                            })
-                    });
-                full.map(|text| bounded_report(&text))
-                    .or_else(|| {
-                        workspace
-                            .chat(&worker.chat_id)
-                            .ok()
-                            .flatten()
-                            .and_then(|c| c.last_message_preview)
-                            .map(|text| format!("{text}…"))
-                    })
-                    .unwrap_or_else(|| format!("Worker update: {kind}"))
+                    .and_then(|doc| doc.doc_arc().read_entries().ok());
+                // The marker names the turn that finished last, which one
+                // that failed or asks a question comes after.
+                let turn = status.last_completed_turn.as_deref();
+                let said = match &entries {
+                    Some(entries) => turn_text(entries, turn.filter(|_| kind == "settled")),
+                    None => workspace
+                        .chat(&worker.chat_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|c| c.last_message_preview)
+                        .map(|text| format!("{text}…")),
+                };
+                match said {
+                    Some(text) => bounded_report(&text),
+                    None if kind == "settled" => NO_REPLY.into(),
+                    None => format!("Worker update: {kind}"),
+                }
             };
             interns.record_event(&InternEvent {
                 id: report_id,
@@ -851,6 +887,7 @@ fn reconcile_with_pending(
                     chats.deliver(&chat, delivery(id.clone(), text, Some(worktree)))?;
                 }
                 InternAction::MessageWorker { text, .. } => {
+                    interns.check_person_stop(docs, workspace, intern, &chat)?;
                     let text = zuse_protocol::presentation::intern_message::envelope(intern, text);
                     chats.deliver(&chat, delivery(id.clone(), text, None))?;
                 }
@@ -893,7 +930,14 @@ fn reconcile_with_pending(
         if creates && !waits()?.due(&chat, &newest[&chat]) {
             continue;
         }
-        let sent = interns.deliver_remote(remote.as_ref(), &intern, &id, &chat, &action);
+        let allowed = match &action {
+            InternAction::MessageWorker { .. } => {
+                interns.check_person_stop(docs, workspace, &intern, &chat)
+            }
+            _ => Ok(()),
+        };
+        let sent = allowed
+            .and_then(|()| interns.deliver_remote(remote.as_ref(), &intern, &id, &chat, &action));
         if creates {
             waits()?.tried(&chat, &newest[&chat], &sent);
         }
@@ -1192,6 +1236,100 @@ mod hosted_tests {
         core.shutdown().await;
     }
 
+    /// A worker that finishes without a word tells its Intern so, once. Its
+    /// earlier result never comes again as a new one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_without_words_never_reports_the_result_before_it() {
+        use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, ToolCall};
+        let dir = tempfile::tempdir().unwrap();
+        let core = interns_with_updates(dir.path(), &[]).await;
+        let mut intern = config();
+        intern.home_device_id = core.device_id.clone();
+        intern.worker_device_id = core.device_id.clone();
+        intern.repositories[0].device_id = core.device_id.clone();
+        core.interns
+            .command(command(
+                "release",
+                "create",
+                InternAction::Create { config: intern },
+            ))
+            .unwrap();
+        let checkout = dir.path().to_str().unwrap();
+        core.workspace
+            .create_space("repo", &core.device_id, checkout, None, true)
+            .unwrap();
+        core.workspace
+            .create_chat(
+                "worker",
+                None,
+                Some(&core.device_id),
+                Some(zuse_protocol::ChatConfig {
+                    plan: false,
+                    harness: HarnessId::Mock,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    sandbox: SandboxLevel::WorkspaceWrite,
+                }),
+                Some(dir.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let worker = InternWorker {
+            device_id: core.device_id.clone(),
+            ..crate::interns::tests::worker()
+        };
+        core.interns
+            .command(command(
+                "release",
+                "adopt",
+                InternAction::AdoptWorker { worker },
+            ))
+            .unwrap();
+        let reports = || {
+            let events = core.interns.events("release").unwrap();
+            events
+                .into_iter()
+                .filter(|event| event.kind == "settled")
+                .map(|event| event.summary)
+                .collect::<Vec<_>>()
+        };
+        let done = AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        let said = AgentEvent::TextDelta {
+            text: "ALPHA".into(),
+        };
+        let worked = AgentEvent::ToolCall {
+            id: "work".into(),
+            call: ToolCall::Exec {
+                command: "true".into(),
+            },
+        };
+        for (turn, did) in [said, worked].into_iter().enumerate() {
+            core.registry
+                .register(Arc::new(zuse_providers::mock::MockHarness {
+                    script: vec![did, done.clone()],
+                }));
+            let message = delivery(format!("message-{turn}"), "Go on".into(), None);
+            core.chat_runtime
+                .deliver_from("worker", message, "owner".into())
+                .unwrap();
+            let reported = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while reports().len() <= turn {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    pass(&core).unwrap();
+                }
+            });
+            reported.await.expect("the worker reports");
+        }
+        pass(&core).unwrap();
+        assert_eq!(reports(), ["ALPHA", NO_REPLY]);
+        core.shutdown().await;
+    }
+
     /// On a cloud computer, an Intern's chats join the computer's thread, so
     /// the computer archives, reopens and publishes them with it.
     #[tokio::test]
@@ -1248,6 +1386,17 @@ mod hosted_tests {
         let resumed = core.workspace.chat_config(&coordinator).unwrap();
         assert_eq!(resumed.sandbox, SandboxLevel::Auto);
         assert!(!resumed.plan);
+        // A model or effort picked after this round read the chat stays.
+        let read = core.workspace.chat(&coordinator).unwrap().unwrap();
+        let mut picked = resumed;
+        picked.model = Some("picked-later".into());
+        picked.model_options.insert("effort".into(), "high".into());
+        core.workspace
+            .set_chat_config(&coordinator, &picked)
+            .unwrap();
+        let intern = core.interns.get("release").unwrap();
+        settle_coordinator_mode(&core.workspace, &intern, &read).unwrap();
+        assert_eq!(core.workspace.chat_config(&coordinator), Some(picked));
         core.shutdown().await;
     }
 }

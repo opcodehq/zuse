@@ -97,7 +97,6 @@ impl Host for Fixture {
     async fn save(&self, state: &Checkpoint) -> Result<(), Error> {
         if self.mode.load(Ordering::Relaxed) == 9 && !state.consumed_notifications.is_empty()
             || self.mode.load(Ordering::Relaxed) == 10 && state.model == "unsaved-model"
-            || self.mode.load(Ordering::Relaxed) == 11 && !state.cancelled_notifications.is_empty()
             || self.mode.load(Ordering::Relaxed) == 12 && state.notifications.contains("first")
             || self.mode.load(Ordering::Relaxed) == 13
         {
@@ -106,6 +105,9 @@ impl Host for Fixture {
         state.validate()?;
         *lock(&self.store) = Some(state.clone());
         Ok(())
+    }
+    fn coordinator(&self) -> bool {
+        self.mode.load(Ordering::Relaxed) == 15
     }
     async fn instructions(&self) -> Result<String, Error> {
         Ok("Preserve user requirements.".into())
@@ -132,7 +134,10 @@ impl Host for Fixture {
             self.release.notified().await;
             return Ok(output("child survived", vec![]));
         }
-        if self.mode.load(Ordering::Relaxed) == 3 {
+        if [3, 16].contains(&self.mode.load(Ordering::Relaxed)) {
+            if self.mode.load(Ordering::Relaxed) == 16 {
+                (input.text)("One, two, thr".into());
+            }
             self.blocked.notify_one();
             self.release.notified().await;
         }
@@ -773,17 +778,21 @@ async fn failed_mail_commit_never_acknowledges_steering_and_recovery_delivers_it
 }
 
 #[tokio::test]
-async fn cancelled_mail_is_durable_and_failed_cancellation_restores_its_original_order() {
-    let f = Fixture::new(vec![output("continued", vec![])]);
+async fn withdrawn_mail_can_be_sent_again_and_a_failed_withdrawal_keeps_its_order() {
+    let f = Fixture::new(vec![
+        output("continued", vec![]),
+        output("answered", vec![]),
+        output("answered again", vec![]),
+    ]);
     let e = engine(f.clone()).await;
     for (id, text) in [("a", "first"), ("b", "second"), ("c", "third")] {
         e.enqueue(id.into(), "root", text.into(), vec![], false)
             .await
             .unwrap();
     }
-    f.mode.store(11, Ordering::Relaxed);
+    f.mode.store(13, Ordering::Relaxed);
     assert!(matches!(
-        e.cancel_deliveries(&["a".into(), "c".into()]).await,
+        e.withdraw_deliveries(&["a".into(), "c".into()]).await,
         Err(Error::Storage)
     ));
     assert_eq!(
@@ -798,43 +807,43 @@ async fn cancelled_mail_is_durable_and_failed_cancellation_restores_its_original
         ["a", "b", "c"]
     );
     f.mode.store(0, Ordering::Relaxed);
-    e.cancel_deliveries(&["a".into(), "c".into()])
+    e.withdraw_deliveries(&["a".into(), "c".into()])
         .await
         .unwrap();
     e.close().await.unwrap();
     let recovered = engine(f.clone()).await;
-    assert!(matches!(
-        recovered
-            .enqueue("a".into(), "root", "must not return".into(), vec![], false)
-            .await,
-        Err(Error::Interrupted)
-    ));
+    let said = |state: &Checkpoint, text: &str| {
+        let history = &state.agent("root").unwrap().history;
+        history.iter().filter(|m| m.content == text).count()
+    };
     recovered.send(String::new(), vec![]).await.unwrap();
     let state = recovered.snapshot().await;
-    assert!(state.cancelled_notifications.contains("a"));
-    assert!(
-        state
-            .agent("root")
-            .unwrap()
-            .history
-            .iter()
-            .any(|message| message.content == "second")
-    );
-    assert!(
-        !state
-            .agent("root")
-            .unwrap()
-            .history
-            .iter()
-            .any(|message| message.content == "first" || message.content == "third")
-    );
+    assert_eq!(said(&state, "second"), 1);
+    assert_eq!(said(&state, "first") + said(&state, "third"), 0);
+
+    // Taken back is not refused: a later attempt under the same id runs.
+    let go_on = tokio_util::sync::CancellationToken::new();
+    recovered
+        .send_delivery_with_cancel("a".into(), "first".into(), vec![], &go_on)
+        .await
+        .unwrap();
+    assert_eq!(said(&recovered.snapshot().await, "first"), 1);
+
+    // What was read stays read, unless its attempt is over.
+    let read = ["b".into()];
     assert!(
         recovered
-            .cancel_deliveries(&["b".into()])
+            .withdraw_deliveries(&read)
             .await
             .unwrap()
             .is_empty()
     );
+    recovered.forget_deliveries(&read).await.unwrap();
+    recovered
+        .send_delivery_with_cancel("b".into(), "second again".into(), vec![], &go_on)
+        .await
+        .unwrap();
+    assert_eq!(said(&recovered.snapshot().await, "second again"), 1);
     recovered.close().await.unwrap();
 }
 
@@ -979,18 +988,6 @@ async fn initial_delivery_waits_for_durable_admission_and_cancellation_prevents_
             .count(),
         1
     );
-    assert_eq!(lock(&f.models).len(), 1);
-    e.cancel_deliveries(&["withdrawn".into()]).await.unwrap();
-    assert!(matches!(
-        e.send_delivery_with_cancel(
-            "withdrawn".into(),
-            "Stopped text".into(),
-            vec![],
-            &tokio_util::sync::CancellationToken::new()
-        )
-        .await,
-        Err(Error::Interrupted)
-    ));
     assert_eq!(lock(&f.models).len(), 1);
 }
 
@@ -1150,4 +1147,253 @@ async fn a_conversation_a_released_version_left_stuck_goes_on_with_the_next_mess
     assert_eq!(f.executions.load(Ordering::Relaxed), 0);
     drop(requests);
     e.close().await.unwrap();
+}
+
+/// SILENT-16. This only proves that the rule is sent, with every request and
+/// always in the same place; that models follow it is seen in the real app.
+#[tokio::test]
+async fn every_conversation_is_told_to_deal_with_each_waiting_message() {
+    const RULE: &str = "deal with every one of them, in order";
+    // A new conversation, one an earlier version saved, and its reopening.
+    for coordinator in [false, true] {
+        for saved in [false, true] {
+            let spawn = call("spawn", "spawn_agent", json!({"message":"look"}));
+            let f = Fixture::new(vec![
+                output("one", vec![]),
+                output("two", vec![spawn]),
+                output("three", vec![]),
+                output("four", vec![]),
+                output("five", vec![]),
+            ]);
+            f.mode
+                .store(if coordinator { 15 } else { 0 }, Ordering::Relaxed);
+            if saved {
+                let mut state = engine(f.clone()).await.snapshot().await;
+                let history = &mut state.agent_mut("root").unwrap().history;
+                let old = history[0].plain();
+                let (old, _) = old.split_once(" When several messages").unwrap();
+                history[0] = Message::text(Role::System, old);
+                *lock(&f.store) = Some(state);
+            }
+            let e = engine(f.clone()).await;
+            e.send("first".into(), vec![]).await.unwrap();
+            drop(e);
+            let e = engine(f.clone()).await;
+            e.send("second".into(), vec![]).await.unwrap();
+            let requests = lock(&f.requests);
+            assert!(requests.iter().any(|(agent, _)| agent != "root"));
+            let standing = |messages: &Messages| {
+                let system = messages.iter().filter(|m| m.role == Role::System);
+                system.map(Message::plain).collect::<Vec<_>>()
+            };
+            let first = standing(&requests[0].1);
+            assert_eq!(first.concat().matches(RULE).count(), 1, "{first:?}");
+            assert_eq!(first[0].starts_with("You are a persistent"), coordinator);
+            for (agent, messages) in requests.iter() {
+                assert_eq!(standing(messages), first, "{agent}");
+            }
+        }
+    }
+}
+
+/// Each message but the standing instructions, in a few words.
+fn outline(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|message| message.role != Role::System)
+        .map(|message| match message.role {
+            _ if message.is_called_off() => "STOPPED".into(),
+            Role::Tool => {
+                let result = message.content[0]["output"]["value"].as_str().unwrap();
+                let cut_off = is_cut_off(result);
+                if cut_off { "cut off" } else { result }.to_owned()
+            }
+            _ => message.plain(),
+        })
+        .collect()
+}
+async fn stopped_note() -> Message {
+    let mut state = asked_for(vec![]).await;
+    state.agent_mut("root").unwrap().history.pop();
+    let f = Fixture::new(vec![]);
+    *lock(&f.store) = Some(state);
+    let e = engine(f).await;
+    e.call_off().await.unwrap();
+    let mut state = e.snapshot().await;
+    state.agent_mut("root").unwrap().history.pop().unwrap()
+}
+async fn stop(engine: &Engine) {
+    engine.interrupt(None).await.unwrap();
+    engine.call_off().await.unwrap();
+}
+
+/// INVARIANT SILENT-17: wherever a person's Stop ends a turn, the conversation
+/// says so behind everything the turn had, once, and the next message follows.
+/// That models obey the note is seen in the real app.
+#[tokio::test]
+async fn a_stopped_turn_is_called_off_for_the_next_message() {
+    const BEFORE_ANY_TEXT: usize = 3;
+    const IN_THE_TEXT: usize = 16;
+    const DURING_A_CALL: usize = 1;
+    for mode in [BEFORE_ANY_TEXT, IN_THE_TEXT, DURING_A_CALL] {
+        let calls = ["one", "two"].map(|id| call(id, "edit", json!({"path":id})));
+        let f = Fixture::new(match mode {
+            DURING_A_CALL => vec![output("editing", calls.to_vec())],
+            _ => vec![],
+        });
+        f.mode.store(mode, Ordering::Relaxed);
+        let e = engine(f.clone()).await;
+        let joined = e.enqueue("joined".into(), "root", "and this".into(), vec![], false);
+        joined.await.unwrap();
+        let turn = {
+            let e = e.clone();
+            tokio::spawn(async move { e.send("count".into(), vec![]).await })
+        };
+        f.blocked.notified().await;
+        stop(&e).await;
+        turn.await.unwrap().unwrap();
+        stop(&e).await;
+        e.close().await.unwrap();
+
+        let mut expected = vec!["and this", "count"];
+        if mode == DURING_A_CALL {
+            expected.extend(["editing", "cut off"]);
+            expected.push(
+                "This call did not run: the call before it was cut off. Make it again if it is still needed.",
+            );
+        }
+        expected.push("STOPPED");
+        let saved = lock(&f.store).clone().unwrap();
+        let history = saved.agent("root").unwrap().history.clone();
+        assert_eq!(outline(&history), expected, "{mode}");
+        // A summary keeps the first task word for word, so also its end.
+        let summary = Compaction {
+            covered: history.len(),
+            summary: "short".into(),
+        };
+        assert_eq!(
+            outline(&prompt::render(&history, Some(&summary))),
+            ["and this", "STOPPED", "Durable context summary:\nshort"]
+        );
+
+        f.mode.store(0, Ordering::Relaxed);
+        lock(&f.responses).push_back(output("answered", vec![]));
+        let e = engine(f.clone()).await;
+        e.send("only this".into(), vec![]).await.unwrap();
+        expected.push("only this");
+        let requests = lock(&f.requests);
+        let [(_, first), (_, next)] = &requests[..] else {
+            panic!("{} requests", requests.len());
+        };
+        assert_eq!(outline(next), expected, "{mode}");
+        let bytes = |messages: &[Message]| serde_json::to_string(messages).unwrap();
+        assert_eq!(bytes(&next[..first.len()]), bytes(first), "the cache holds");
+        let told = format!("{:?}", lock(&f.events));
+        assert!(!told.contains("not from the person"), "{told}");
+    }
+}
+
+/// Only a person's Stop calls anything off, and only what was unfinished.
+#[tokio::test]
+async fn nothing_else_is_called_off() {
+    let f = Fixture::new(vec![output("answered", vec![])]);
+    let e = engine(f.clone()).await;
+    stop(&e).await;
+    let history = |f: &Fixture| {
+        let saved = lock(&f.store).clone().unwrap();
+        outline(&saved.agent("root").unwrap().history)
+    };
+    assert!(history(&f).is_empty(), "nothing was read");
+    e.send("first".into(), vec![]).await.unwrap();
+    stop(&e).await;
+    assert_eq!(history(&f), ["first", "answered"]);
+
+    // After a summary, a later Stop says nothing about a first task that ended.
+    let finished = [
+        Message::text(Role::User, "first"),
+        output("answered", vec![]).messages.remove(0),
+        Message::text(Role::User, "second"),
+        stopped_note().await,
+    ];
+    let summary = Compaction {
+        covered: finished.len(),
+        summary: "short".into(),
+    };
+    assert_eq!(
+        outline(&prompt::render(&finished, Some(&summary))),
+        ["first", "Durable context summary:\nshort"]
+    );
+
+    // The computer goes away in the middle: the turn goes on.
+    f.mode.store(3, Ordering::Relaxed);
+    let turn = {
+        let e = e.clone();
+        tokio::spawn(async move { e.send("second".into(), vec![]).await })
+    };
+    f.blocked.notified().await;
+    e.close().await.unwrap();
+    turn.await.unwrap().unwrap();
+    f.mode.store(0, Ordering::Relaxed);
+    lock(&f.responses).push_back(output("answered too", vec![]));
+    let e = engine(f.clone()).await;
+    e.send(String::new(), vec![]).await.unwrap();
+    assert_eq!(history(&f), ["first", "answered", "second", "answered too"]);
+}
+
+/// A Stop ends the turn's children with it. The next message does not start
+/// them again, and the agent keeps what others had finished.
+#[tokio::test]
+async fn a_stop_calls_off_the_children_too() {
+    let spawn = call("spawn", "spawn_agent", json!({"message":"look"}));
+    let f = Fixture::new(vec![
+        output("starting", vec![spawn]),
+        output("wait", vec![]),
+    ]);
+    f.mode.store(8, Ordering::Relaxed);
+    let e = engine(f.clone()).await;
+    let turn = {
+        let e = e.clone();
+        tokio::spawn(async move { e.send("research".into(), vec![]).await })
+    };
+    f.blocked.notified().await;
+    while e.snapshot().await.agent("root").unwrap().summary != "wait" {
+        tokio::task::yield_now().await;
+    }
+    stop(&e).await;
+    turn.await.unwrap().unwrap();
+    let mut state = e.snapshot().await;
+    e.close().await.unwrap();
+    let child = state.agents.iter_mut().find(|a| a.parent_id.is_some());
+    let child = child.unwrap();
+    assert_eq!(child.status, Status::Idle);
+    assert_eq!(outline(&child.history).last().unwrap(), "STOPPED");
+    let root = outline(&state.agent("root").unwrap().history);
+    assert_eq!(root[root.len() - 2..], ["wait", "STOPPED"]);
+
+    f.mode.store(0, Ordering::Relaxed);
+    let asked = lock(&f.requests).len();
+    lock(&f.responses).push_back(output("answered", vec![]));
+    let e = engine(f.clone()).await;
+    e.send("something else".into(), vec![]).await.unwrap();
+    assert_eq!(lock(&f.requests).len(), asked + 1, "a child ran again");
+    let root = e.snapshot().await.agent("root").unwrap().status;
+    assert_eq!(root, Status::Completed);
+
+    // One had finished, and the root had not heard it yet.
+    let child = state.agents.iter_mut().find(|a| a.parent_id.is_some());
+    let child = child.unwrap();
+    child.status = Status::Completed;
+    child.summary = "found it".into();
+    let root = state.agent_mut("root").unwrap();
+    root.status = Status::Interrupted;
+    root.history.truncate(root.history.len() - 2);
+    *lock(&f.store) = Some(state);
+    let e = engine(f.clone()).await;
+    stop(&e).await;
+    let root = outline(&e.snapshot().await.agent("root").unwrap().history);
+    let [.., result, note] = &root[..] else {
+        panic!("{root:?}");
+    };
+    assert!(result.ends_with("found it"), "{root:?}");
+    assert_eq!(note, "STOPPED");
 }

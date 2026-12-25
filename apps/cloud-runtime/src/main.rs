@@ -222,11 +222,18 @@ fn main() -> Result<()> {
         zuse_engine::command_host::run_blocking()?;
         return Ok(());
     }
+    let args = Args::parse();
+    // An update replaced the runtime in this process: its agents still run.
+    // The other commands may be started beside someone's own children.
+    #[cfg(unix)]
+    if args.command.is_none() {
+        zuse_cloud_runtime::updates::end_children();
+    }
     let result = tokio::runtime::Builder::new_multi_thread()
         .thread_stack_size(zuse_engine::RUNTIME_STACK_SIZE)
         .enable_all()
         .build()?
-        .block_on(run());
+        .block_on(run(args));
     #[cfg(unix)]
     if result.as_ref().is_err_and(supervisor::retryable) {
         zuse_cloud_runtime::updates::waiting_for_server(true);
@@ -280,7 +287,7 @@ fn apply_machine_delivery(
         Err(error) => tracing::warn!(error = %error, "Machine delivery failed"),
     }
 }
-async fn run() -> Result<()> {
+async fn run(args: Args) -> Result<()> {
     let secret_filter = Arc::new(zuse_providers::credentials::redaction::Secrets::default());
     tracing_subscriber::fmt()
         .with_writer(secret_logs::Writer::new(secret_filter.clone()))
@@ -292,7 +299,6 @@ async fn run() -> Result<()> {
             }),
         )
         .init();
-    let args = Args::parse();
     #[cfg(all(unix, feature = "local-acceptance"))]
     if args.command.is_none() {
         zuse_cloud_runtime::github::validate_runtime_api(args.api_url.as_deref())?;
@@ -570,7 +576,7 @@ async fn run() -> Result<()> {
         storage.database_path(),
         &bootstrap,
         &command_key,
-        zuse_cloud_runtime::mailbox::process_start(),
+        zuse_cloud_runtime::mailbox::process_start(&bootstrap),
     )?;
     let (credentials, updates) = tokio::sync::watch::channel(bootstrap.clone());
     let retained = storage.initialized();
@@ -759,7 +765,7 @@ async fn run() -> Result<()> {
             storage.database_path(),
             &bootstrap,
             &core,
-            zuse_cloud_runtime::mailbox::process_start(),
+            zuse_cloud_runtime::mailbox::process_start(&bootstrap),
         )?)
     } else {
         None
@@ -1097,6 +1103,7 @@ async fn run() -> Result<()> {
                     cancel.clone(),
                 )?;
             }
+            if let Some(progress) = &task_progress { progress.confirm_carried(&authority, &updates, &cancel).await?; }
             core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?;
             let intent = bootstrap.launch_intent.as_ref().expect("fast start requires initial intent");
             let current = updates.borrow().clone();
@@ -1553,6 +1560,7 @@ async fn run() -> Result<()> {
         )
         .await;
         report_adoption(adopted, &authority, &updates, &cancel, &directory).await?;
+        if !core.chat_runtime.preparation_ready() && let Some(progress) = &task_progress { progress.confirm_carried(&authority, &updates, &cancel).await?; }
         if !core.chat_runtime.preparation_ready() { core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?; }
         core.chat_runtime.kick();
         early_ingress::complete(&directory, &bootstrap, &enrollment)?;

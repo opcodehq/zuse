@@ -1,0 +1,517 @@
+{
+  "_about": "What released desktop 0.29.4 and its web app send to POST /v1/cloud/workspaces/{id}/task-commands, read from tag v0.29.4 (crates/engine/src/cloud/task_commands.rs, crates/ui/src/composer/cloud.rs, apps/web-solid/src/features/composer/cloudSend.ts), and the reply fields it reads for each (`reads`). Every reply must also echo `commandId` and say `durablyAdmitted: true`. It never sends `retry` or `dismiss`, and never queues a queue id again after deleting it. From the history read it takes `commandAdmissions` rows (`history`), from GET \u2026/task-commands/queue the `queue` fields.",
+  "cases": [
+    {
+      "name": "create-session",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "create-session",
+          "title": null
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "sessionId",
+        "threadId",
+        "createdAt"
+      ]
+    },
+    {
+      "name": "submit-run",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "explicit-resume",
+        "action": {
+          "type": "submit",
+          "messageId": "message-1",
+          "payload": {
+            "kind": "run",
+            "messageId": "message-1",
+            "request": {
+              "prompt": "hello",
+              "harness": "codex",
+              "model": "gpt-6.3-astra",
+              "reasoning": "high",
+              "modelOptions": {},
+              "cwd": ".",
+              "sandbox": "workspace-write",
+              "autoApprove": false,
+              "resume": null
+            }
+          },
+          "attachments": [],
+          "basedOn": null
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "submit-run-to-a-computer-that-cannot-take-it",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "explicit-resume",
+        "action": {
+          "type": "submit",
+          "messageId": "message-1",
+          "payload": {
+            "kind": "run",
+            "messageId": "message-1",
+            "request": {
+              "prompt": "hello",
+              "harness": "codex",
+              "model": "gpt-6.3-astra",
+              "reasoning": "high",
+              "modelOptions": {},
+              "cwd": ".",
+              "sandbox": "workspace-write",
+              "autoApprove": false,
+              "resume": null
+            }
+          },
+          "attachments": [],
+          "basedOn": null
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "waitingFor",
+        "queuedItemId",
+        "id",
+        "revision"
+      ]
+    },
+    {
+      "name": "submit-steer",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "submit",
+          "messageId": "message-1",
+          "payload": {
+            "kind": "steer",
+            "prompt": "hello",
+            "messageId": "message-1"
+          },
+          "attachments": [],
+          "basedOn": null
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "submit-interrupt",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "submit",
+          "messageId": "message-1",
+          "payload": {
+            "kind": "interrupt"
+          },
+          "attachments": [],
+          "basedOn": null
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "queue-hold-for-turn-end",
+      "request": {
+        "commandId": "queue-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "queue",
+          "queueId": "queue-1",
+          "messageId": "message-1",
+          "holdForTurnEnd": true,
+          "input": {
+            "runSelection": {
+              "harness": "codex",
+              "model": "gpt-6.3-astra",
+              "reasoning": "high",
+              "modelOptions": {},
+              "sandbox": "workspace-write"
+            },
+            "text": "hello",
+            "attachments": [],
+            "fileRefs": [],
+            "skillRefs": [],
+            "annotations": [],
+            "asGoal": false
+          }
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "id",
+        "revision"
+      ]
+    },
+    {
+      "name": "queue",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "queue",
+          "queueId": "message:command-1",
+          "messageId": "message:command-1",
+          "holdForTurnEnd": true,
+          "input": {
+            "text": "hello",
+            "attachments": [],
+            "fileRefs": [],
+            "skillRefs": [],
+            "annotations": [],
+            "asGoal": false
+          }
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "id",
+        "revision"
+      ]
+    },
+    {
+      "name": "queue-moved-to-cloud",
+      "request": {
+        "commandId": "handoff-1:queue:0",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "queue",
+          "queueId": "queue-1",
+          "messageId": "queue-1",
+          "holdForTurnEnd": false,
+          "input": {
+            "text": "hello",
+            "attachments": [],
+            "fileRefs": [],
+            "skillRefs": [],
+            "annotations": [],
+            "asGoal": false
+          }
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "begin-edit",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "begin-edit",
+          "queueId": "queue-1",
+          "revision": 1,
+          "editorDeviceId": "device-1",
+          "editorInstanceId": "instance-1"
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "leaseId",
+        "expiresAt",
+        "revision"
+      ]
+    },
+    {
+      "name": "renew-edit",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "renew-edit",
+          "queueId": "queue-1",
+          "leaseId": "lease-1"
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "expiresAt"
+      ]
+    },
+    {
+      "name": "edit",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "edit",
+          "queueId": "queue-1",
+          "revision": 1,
+          "leaseId": "lease-1",
+          "input": {
+            "runSelection": {
+              "harness": "codex",
+              "model": "gpt-6.3-astra",
+              "reasoning": "high",
+              "modelOptions": {},
+              "sandbox": "workspace-write"
+            },
+            "text": "edited",
+            "attachments": [],
+            "fileRefs": [],
+            "skillRefs": [],
+            "annotations": [],
+            "asGoal": false
+          }
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "cancel-edit",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "cancel-edit",
+          "queueId": "queue-1",
+          "leaseId": "lease-1"
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "edit-waiting-files",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "edit",
+          "queueId": "queue-1",
+          "revision": 1,
+          "leaseId": null,
+          "input": {
+            "runSelection": {
+              "harness": "codex",
+              "model": "gpt-6.3-astra",
+              "reasoning": "high",
+              "modelOptions": {},
+              "sandbox": "workspace-write"
+            },
+            "text": "hello",
+            "attachments": [],
+            "fileRefs": [],
+            "skillRefs": [],
+            "annotations": [],
+            "asGoal": false
+          }
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "move",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "move",
+          "queueId": "queue-1",
+          "revision": 1,
+          "toIndex": 0
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "changed"
+      ]
+    },
+    {
+      "name": "delete",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "delete",
+          "queueId": "queue-1",
+          "revision": 1,
+          "leaseId": null
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "removed"
+      ]
+    },
+    {
+      "name": "delete-discard-edit",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "delete",
+          "queueId": "queue-1",
+          "revision": 1,
+          "leaseId": "lease-1"
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "send-now",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "send-now",
+          "queueId": "queue-1",
+          "revision": 1
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "steer-now",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "steer-now",
+          "explicit": true,
+          "queueId": "queue-1",
+          "revision": 1,
+          "basedOn": null
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "steer-now-implicit",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "steer-now",
+          "queueId": "queue-1",
+          "revision": 1,
+          "basedOn": null
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "pause-queue",
+      "request": {
+        "commandId": "command-1",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "pause-queue",
+          "paused": false
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted"
+      ]
+    },
+    {
+      "name": "review-unknown",
+      "request": {
+        "commandId": "command-2",
+        "sessionId": "session-1",
+        "wake": "preserve-sleep",
+        "action": {
+          "type": "review-unknown",
+          "interruptedCommandId": "command-1"
+        }
+      },
+      "reads": [
+        "commandId",
+        "durablyAdmitted",
+        "reviewed"
+      ]
+    }
+  ],
+  "history": [
+    "commandId",
+    "messageId",
+    "text",
+    "attachments",
+    "createdAt",
+    "executionState",
+    "unknownReviewed",
+    "errorCode"
+  ],
+  "queue": [
+    "id",
+    "revision",
+    "text",
+    "attachments",
+    "createdAt",
+    "messageId",
+    "input"
+  ],
+  "errorsReadAsDone": [
+    "cloud_task_queue_not_found",
+    "cloud_task_queue_already_claimed",
+    "cloud_task_unknown_outcome_not_found"
+  ]
+}

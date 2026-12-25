@@ -79,6 +79,15 @@ impl AppState {
         self.controller.clone()
     }
 
+    /// This state's controller, also while a workspace switch replaces its
+    /// engine. What is opened with it meanwhile first waits for the next
+    /// engine ([`crate::computers::switch_settled`]).
+    pub(crate) fn controller_through_switch(&self) -> Option<Controller> {
+        self.controller
+            .clone()
+            .filter(|_| self.engine.is_some() || self.replacing_foreground())
+    }
+
     /// Whether `controller` is this state's, connected right now or not.
     pub(crate) fn is_controller(&self, controller: &Controller) -> bool {
         self.controller
@@ -123,13 +132,13 @@ mod tests {
         // One operation, or one open panel of the workspace on screen.
         ("dictation.rs", "Native"),
         ("files/client.rs", "EngineFilesTransport"),
-        ("queue.rs", "QueueRoute"),
         ("shell/agent_usage.rs", "AgentUsage"),
         // Hands the next engine to calls made during a switch; keeps none.
         ("state/foreground.rs", "Foreground"),
         ("shell/cloud_conversation/monitor.rs", "Transport"),
         ("shell/computer_rows.rs", "ComputerRows"),
         ("simulator.rs", "SimulatorPane"),
+        ("submit.rs", "Route"),
         ("tool_images.rs", "Loader"),
     ];
 

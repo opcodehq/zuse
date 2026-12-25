@@ -335,8 +335,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
             )
         }
 
-    suspend fun send(item: PendingMessage, choices: CloudChatChoices? = null): JsonElement =
-        queue(item.sessionId, runCommand(item, choices))
+    suspend fun send(item: PendingMessage): JsonElement = queue(item.sessionId, runCommand(item))
 
     /** Sends one session command to the chat's computer. */
     suspend fun queue(chatId: String, command: JsonElement): JsonElement =
@@ -357,26 +356,14 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         )
     }
 
-    /** Steers, sends or removes a waiting message. False when it had already left the queue. */
+    /** Sends a waiting message now, or removes it. False when it had already left the queue. */
     suspend fun act(action: QueueAction, row: MessageQueue.Row, chatId: String): Boolean =
         rpc.call(action.method, obj("chatId" to chatId.json(), "id" to row.id.json()))
             .flag(if (action == QueueAction.Remove) "removed" else "sent")
 
-    /**
-     * The run a message starts, from the chat's resolved agent and folder. A cloud chat's message
-     * carries the model and permissions picked for it ([choices]).
-     */
-    suspend fun runCommand(
-        item: PendingMessage,
-        choices: CloudChatChoices? = null,
-        addedTo: String? = null,
-    ): JsonObject {
-        val paths =
-            item.attachments.map {
-                requireNotNull((it.text("path") ?: it.text("id"))?.takeIf { path -> path.startsWith("/") }) {
-                    "Upload this attachment to the connected host again."
-                }
-            }
+    /** The run a message starts, from the chat's resolved agent and folder. */
+    suspend fun runCommand(item: PendingMessage): JsonObject {
+        val paths = item.files()
         val prompt =
             if (paths.isEmpty()) item.text
             else
@@ -384,12 +371,11 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                     MessageQueue.ATTACHMENT_NOTE +
                     paths.joinToString("\n") { "- $it" })
         // Checks before QueueCommand fail as IllegalArgumentException: the message was never sent.
-        // A session added to a cloud chat isn't listed until its first message; its chat's row stands in.
         val chat =
-            requireNotNull(row(item.sessionId, addedTo)) {
+            requireNotNull(row(item.sessionId, null)) {
                 "This chat is no longer on the host."
             }
-        val config = choices?.applied(chat.field("config"), item.sessionId) ?: chat.field("config")
+        val config = chat.field("config")
         val harness = requireNotNull(config.text("harness")) { "Choose an agent for this chat." }
         val sandbox = AccessLevel.sandbox(config.text("sandbox") ?: AccessLevel.ASK)
         val request =
@@ -427,20 +413,28 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
 
         val interruptCommand: JsonObject = obj("kind" to "interrupt".json())
 
-        /** The command that answers a chat's question with the chosen options and any text. */
+        /**
+         * The command that answers a chat's questions. Each has an answer: what was typed, or else
+         * the chosen option; to a choose-all question, the ticked options and what was typed.
+         */
         fun answerCommand(requestId: String, questions: List<JsonElement>, answers: JsonArray): JsonObject {
+            if (questions.isEmpty() || answers.mapNotNull { it.long("questionIndex") }.toSet().size != questions.size)
+                throw ClientException("Answer every question first.")
             val encoded =
                 answers.map { answer ->
                     val index = requireNotNull(answer.long("questionIndex")).toInt()
                     val question =
                         questions.getOrNull(index)
                             ?: throw ClientException("The question changed. Refresh before answering.")
+                    val typed = answer.text("other")?.trim().orEmpty()
                     val labels =
-                        answer.array("selected").map { selected ->
+                        if (typed.isNotEmpty() && !question.flag("multiSelect")) listOf(typed.json())
+                        else answer.array("selected").map { selected ->
                             val option = selected.jsonPrimitive.int
                             question.array("options").getOrNull(option)
                                 ?: throw ClientException("The answer option changed.")
-                        } + listOfNotNull(answer.text("other")?.takeIf { it.isNotBlank() }?.json())
+                        } + listOfNotNull(typed.takeIf { it.isNotEmpty() }?.json())
+                    if (labels.isEmpty()) throw ClientException("Answer every question first.")
                     obj("questionId" to question.field("id"), "labels" to JsonArray(labels))
                 }
             return obj(

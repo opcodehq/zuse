@@ -24,6 +24,8 @@ public struct InternCommand: Sendable, Hashable, Identifiable {
       "action": try action.json(),
     ]
     if let expectedRevision { payload["expectedRevision"] = .number(Double(expectedRevision)) }
+    // A new Intern says hello and asks its first question.
+    if case .create = action { payload["introduce"] = .bool(true) }
     return payload
   }
 }

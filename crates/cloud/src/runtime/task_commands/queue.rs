@@ -9,6 +9,8 @@ use zuse_protocol::chat_queue::{
 };
 // Live message-bearing Steer inference uses the control transport lane;
 // its lifetime, rather than its delivery ACK, governs conversation controls.
+/// The running turn can't take a message's files.
+pub(in crate::runtime) const STEER_WITH_FILES: &str = "cloud_task_steer_attachments_unsupported";
 fn conflict() -> ApiError {
     error("cloud_task_queue_changed")
 }
@@ -32,6 +34,8 @@ pub(super) struct NewRow {
     message_id: String,
     input: wire::Input,
     hold_for_turn_end: bool,
+    joins_turn: bool,
+    origin: Origin,
 }
 
 /// One session's queue rows, inside the admission transaction. Rows are
@@ -46,6 +50,8 @@ pub(super) struct PgQueue<'a, 't> {
     now: i64,
     /// The last row read had already been claimed or deleted.
     claimed: bool,
+    /// What a message just added has as its revision.
+    added: i64,
 }
 
 impl<'a, 't> PgQueue<'a, 't> {
@@ -65,6 +71,7 @@ impl<'a, 't> PgQueue<'a, 't> {
             session,
             now,
             claimed: false,
+            added: 1,
         }
     }
     fn id(&self) -> Result<&'a str, ApiError> {
@@ -83,7 +90,7 @@ impl<'a, 't> PgQueue<'a, 't> {
             QueueError::Store(error) => error,
             QueueError::Changed => conflict(),
             QueueError::Blocked => error("cloud_task_queue_review_required"),
-            QueueError::AttachmentsCannotSteer => error("cloud_task_steer_attachments_unsupported"),
+            QueueError::AttachmentsCannotSteer => error(STEER_WITH_FILES),
         }
     }
     fn view(&self, item: Value) -> Result<Row<Value>, ApiError> {
@@ -124,15 +131,7 @@ impl<'a, 't> PgQueue<'a, 't> {
     }
     fn seal(&self, id: &str, input: &wire::Input) -> Result<String, ApiError> {
         self.control
-            .master
-            .seal_api(
-                &context(&self.access.owner_id, self.id()?, self.session, "queue", id),
-                &serde_json::to_string(input)
-                    .map_err(|_| ApiError::bad_request("cloud_task_input_invalid"))?,
-            )
-            .map_err(ApiError::unavailable_because(
-                "cloud_task_command_encryption_failed",
-            ))
+            .seal_message(self.access, self.id()?, self.session, id, input)
     }
 }
 
@@ -237,9 +236,7 @@ impl QueueStore for PgQueue<'_, '_> {
 
     async fn remove(&mut self, id: &str) -> Result<bool, ApiError> {
         let workspace = self.id()?;
-        let written = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='deleted',revision=revision+1,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'")
-            .bind(workspace).bind(self.session).bind(id).bind(self.now).execute(&mut **self.tx).await?;
-        Ok(written.rows_affected() == 1)
+        transitions::remove_tx(&mut **self.tx, workspace, self.session, id, self.now).await
     }
 
     async fn move_to(&mut self, id: &str, index: usize) -> Result<bool, ApiError> {
@@ -273,12 +270,24 @@ impl QueueStore for PgQueue<'_, '_> {
             return Err(error("cloud_task_queue_full"));
         }
         let ciphertext = self.seal(&row.queue_id, &row.input)?;
-        let position:i64=sqlx::query_scalar("SELECT COALESCE(MAX(position),0)+1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2").bind(workspace).bind(self.session).fetch_one(&mut **self.tx).await?;
-        let inserted=sqlx::query("INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,hold_for_turn_end,ciphertext,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,'queued',$8,$9,$10,$10) ON CONFLICT DO NOTHING")
-            .bind(workspace).bind(self.session).bind(&row.queue_id).bind(&row.message_id).bind(&self.access.actor.account_id).bind(authorized_actor(self.access)).bind(position).bind(row.hold_for_turn_end).bind(ciphertext).bind(self.now).execute(&mut **self.tx).await?;
-        if inserted.rows_affected() != 1 {
-            return Err(error("cloud_task_queue_identity_conflict"));
-        }
+        let added = transitions::waiting_tx(
+            &mut **self.tx,
+            &transitions::Row {
+                workspace,
+                session: self.session,
+                queue_id: &row.queue_id,
+                message_id: &row.message_id,
+                actor_id: &self.access.actor.account_id,
+                actor: authorized_actor(self.access),
+                hold_for_turn_end: row.hold_for_turn_end,
+                joins_turn: row.joins_turn,
+                ciphertext,
+                origin: Some(row.origin.as_str()),
+                now: self.now,
+            },
+        )
+        .await?;
+        self.added = added.ok_or_else(|| error(crate::runtime::messages::ID_TAKEN))?;
         if !row.input.attachments.is_empty() {
             // Held until this message is sent or removed.
             self.control
@@ -317,12 +326,68 @@ impl QueueStore for PgQueue<'_, '_> {
 }
 
 impl RuntimeControl {
-    pub(super) async fn task_queue_action_tx(
+    /// A person sent a waiting message now and the running turn can't take
+    /// it, or can't yet: it is the first of those that wait, and joins as
+    /// soon as the turn can be joined. The turn is left alone. Sending is
+    /// what resumes a paused queue, or the message would not run after the
+    /// turn.
+    pub(in crate::runtime) async fn send_next_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        access: &Access,
+        session: &str,
+        queue_id: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        self.first_in_queue_tx(tx, workspace, access, session, queue_id, now)
+            .await?;
+        self.resume_queue_tx(tx, workspace, session, now).await?;
+        let id = required(workspace, "workspace_id")?;
+        transitions::joins_tx(&mut **tx, id, session, queue_id).await
+    }
+    /// Put a waiting message before all others that wait.
+    pub(in crate::runtime) async fn first_in_queue_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        access: &Access,
+        session: &str,
+        queue_id: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        PgQueue::new(self, tx, workspace, access, session, now)
+            .move_to(queue_id, 0)
+            .await?;
+        Ok(())
+    }
+    /// Stop pauses the queue so it cannot run on by itself. A new message is
+    /// the deliberate action that resumes it, as in a chat on this device; no
+    /// app offers another way to resume. True when this resumed it.
+    pub(in crate::runtime) async fn resume_queue_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        session: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let id = required(workspace, "workspace_id")?;
+        let resumed = sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=false WHERE workspace_id=$1 AND session_id=$2 AND queue_paused")
+            .bind(id).bind(session).execute(&mut **tx).await?;
+        if resumed.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":false}'::jsonb,$4)")
+            .bind(required(workspace, "account_id")?).bind(session).bind(id).bind(now).execute(&mut **tx).await?;
+        Ok(true)
+    }
+    pub(in crate::runtime) async fn task_queue_action_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         workspace: &Value,
         access: &Access,
         request: &wire::Request,
+        origin: Origin,
         now: i64,
     ) -> Result<Option<Value>, ApiError> {
         let id = required(workspace, "workspace_id")?;
@@ -344,18 +409,21 @@ impl RuntimeControl {
                 message_id,
                 input,
                 hold_for_turn_end,
+                join_turn,
             } => {
                 let row = NewRow {
                     queue_id: queue_id.clone(),
                     message_id: message_id.clone(),
                     input: input.clone(),
                     hold_for_turn_end: *hold_for_turn_end,
+                    joins_turn: *join_turn,
+                    origin,
                 };
                 chat_queue::queue(queue, row)
                     .await
                     .map_err(|e| queue.refused(e))?;
                 Ok(Some(
-                    json!({"id":queue_id,"messageId":message_id,"revision":1,"state":"queued","durablyAdmitted":true}),
+                    json!({"id":queue_id,"messageId":message_id,"revision":queue.added,"state":"queued","durablyAdmitted":true}),
                 ))
             }
             wire::Action::Edit {
@@ -496,9 +564,10 @@ impl RuntimeControl {
             | wire::Action::SteerNow {
                 queue_id, revision, ..
             } => {
-                let steer = matches!(request.action, wire::Action::SteerNow { .. });
+                // Whether a file is in the way depends on the turn it would
+                // join, below: with nothing running it is the next run.
                 let Some(Row { stored: item, .. }) =
-                    chat_queue::claimable(queue, queue_id, Some(&version(revision)), steer)
+                    chat_queue::claimable(queue, queue_id, Some(&version(revision)), false)
                         .await
                         .map_err(|e| queue.refused(e))?
                 else {
@@ -526,15 +595,13 @@ impl RuntimeControl {
                 let input = self.open_queue_input(workspace, session, &item)?;
                 self.verify_launch_assets(tx, owner, id, &input.attachments)
                     .await?;
-                let message = required(&item, "message_id")?;
+                let sent_as = self.sent_as(workspace, &item)?;
+                let message = sent_as.message_id.as_str();
                 let run = self
                     .queued_run_tx(tx, workspace, session, message, &input)
                     .await?;
-                let result = if let wire::Action::SteerNow {
-                    based_on, explicit, ..
-                } = &request.action
-                {
-                    let current:Option<String>=sqlx::query_scalar("SELECT e.turn_id FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1").bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_optional(&mut **tx).await?;
+                let result = if let wire::Action::SteerNow { based_on, .. } = &request.action {
+                    let current:Option<String>=sqlx::query_scalar("SELECT e.turn_id FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input'))) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1").bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_optional(&mut **tx).await?;
                     if current.is_none() {
                         let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL)) AND e.state IN ('queued','starting','running','waiting-input'))")
                             .bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_one(&mut **tx).await?;
@@ -542,25 +609,15 @@ impl RuntimeControl {
                             return Err(error("cloud_task_steer_turn_required"));
                         }
                     }
+                    if current.is_some() && self.turn_stops_tx(tx, id, session).await? {
+                        // Whatever joins a turn that is being stopped is lost
+                        // with it: this one is the next turn.
+                        return Err(error("cloud_task_steer_turn_changed"));
+                    }
                     if let Some(turn) = current {
-                        if let Some(selected) = &input.run_selection {
-                            let (_, actual, sealed) = self
-                                .active_task_turn_evidence_tx(tx, workspace, session)
-                                .await?
-                                .ok_or_else(|| error("cloud_task_active_selection_unavailable"))?;
-                            let (policy, _) = self.task_policy_tx(tx, workspace).await?;
-                            if *explicit && selected.harness != actual.harness {
-                                return Err(error("cloud_task_steer_harness_changed"));
-                            }
-                            if !*explicit
-                                && !selected.steers_into_with_catalog(
-                                    &actual,
-                                    policy.catalog_for(&actual.harness).ok(),
-                                    sealed.as_ref(),
-                                )
-                            {
-                                return Err(error("cloud_task_steer_selection_changed"));
-                            }
+                        // A steer is only its text.
+                        if !input.attachments.is_empty() || !input.computer_files.is_empty() {
+                            return Err(error(STEER_WITH_FILES));
                         }
                         if based_on
                             .as_ref()
@@ -568,6 +625,13 @@ impl RuntimeControl {
                             .is_some_and(|v| v != &turn)
                         {
                             return Err(error("cloud_task_steer_turn_changed"));
+                        }
+                        // It joins the turn whatever settings it carries: the
+                        // steer is only its text, so the turn keeps its own.
+                        // The message's are the conversation's from here on.
+                        if let Some(selection) = &input.run_selection {
+                            self.record_settings_tx(tx, workspace, access, session, selection, now)
+                                .await?;
                         }
                         let mut based_on = based_on.clone().unwrap_or_default();
                         based_on.turn_id = Some(turn);
@@ -594,6 +658,7 @@ impl RuntimeControl {
                             &[],
                             Some(based_on),
                             input.source.as_ref(),
+                            sent_as.cut_off,
                             now,
                         )
                         .await?
@@ -611,6 +676,7 @@ impl RuntimeControl {
                             &input.attachments,
                             None,
                             input.source.as_ref(),
+                            sent_as.cut_off,
                             now,
                         )
                         .await?
@@ -639,16 +705,21 @@ impl RuntimeControl {
                             &input.attachments,
                             None,
                             input.source.as_ref(),
+                            sent_as.cut_off,
                             now,
                         )
                         .await?;
                     sqlx::query("UPDATE zuse_rust_task_command_execution SET priority=1,wait_for_control_id=$3 WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).bind(&control).execute(&mut **tx).await?;
                     accepted
                 };
-                sqlx::query("UPDATE zuse_rust_task_command_queue SET state='claimed',claimed_command_id=$4,updated_at=$5 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3").bind(id).bind(session).bind(queue_id).bind(&request.command_id).bind(now).execute(&mut **tx).await?;
+                if !transitions::sent_tx(&mut **tx, id, session, queue_id, &request.command_id, now)
+                    .await?
+                {
+                    return Err(queue.gone());
+                }
                 let mut result = result;
                 result["id"] = json!(queue_id);
-                result["messageId"] = json!(message);
+                result["messageId"] = item["message_id"].clone();
                 result["revision"] = json!(revision);
                 result["state"] = json!("claimed");
                 Ok(Some(result))
@@ -671,6 +742,8 @@ impl chat_queue::scenarios::Fixture for PgQueue<'_, '_> {
             message_id: id.clone(),
             input: Self::edit(text, attachments),
             hold_for_turn_end: false,
+            joins_turn: false,
+            origin: Origin::App,
         };
         (id, row)
     }
@@ -689,9 +762,17 @@ impl chat_queue::scenarios::Fixture for PgQueue<'_, '_> {
     }
     async fn claim(&mut self, id: &str) {
         let workspace = self.id().unwrap();
-        let claimed = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='claimed',claimed_command_id='scenario-claim' WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'")
-            .bind(workspace).bind(self.session).bind(id).execute(&mut **self.tx).await.unwrap();
-        assert_eq!(claimed.rows_affected(), 1, "the drain claims an open row");
+        let sent = transitions::sent_tx(
+            &mut **self.tx,
+            workspace,
+            self.session,
+            id,
+            "scenario-claim",
+            self.now,
+        )
+        .await
+        .unwrap();
+        assert!(sent, "the drain claims an open row");
     }
     async fn order(&mut self) -> Vec<String> {
         let workspace = self.id().unwrap();

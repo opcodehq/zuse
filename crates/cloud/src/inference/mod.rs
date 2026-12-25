@@ -20,8 +20,8 @@ pub use catalog::Model;
 use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
-use route::Route;
 pub use route::{CLOUD_ONLY, PLAN_ONLY, PLAN_UNAVAILABLE, PlanCredential, PlanUpstream};
+use route::{Covered, Route};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -71,9 +71,35 @@ pub(crate) struct LaunchCredits {
     /// read just now.
     pub unread: bool,
 }
+/// The models this service pays for: on credits, and the plan that covers some
+/// of them. A process that takes, prepares or starts a message decides with
+/// them whether it may run, so [`crate::runtime::RuntimeControl::open`] asks
+/// for them, and every such process reads the same settings (`runtime.env`,
+/// `infra/cloud/single-host/compose.yaml`). A process without them refuses
+/// each message of a chat on credits that it is the first to look at.
+#[derive(Clone, Default)]
+pub struct Models {
+    pub credits: Option<Arc<Inference>>,
+    pub plan: Option<Arc<crate::boundless::BoundlessControl>>,
+}
+impl Models {
+    pub fn from_env(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        let plan = crate::boundless::BoundlessControl::from_env(pool)?.map(Arc::new);
+        let mut credits = Inference::from_env()?;
+        // Plan-covered models of accounts with the add-on run on the plan;
+        // every other request stays on credits.
+        if let Some(plan) = &plan {
+            credits = credits.map(|credits| credits.with_plan(plan.clone()));
+        }
+        Ok(Self {
+            credits: credits.map(Arc::new),
+            plan,
+        })
+    }
+}
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
-    pub fn from_env() -> anyhow::Result<Option<Self>> {
+    fn from_env() -> anyhow::Result<Option<Self>> {
         let Some(key) = std::env::var("EXPLABS_API_KEY")
             .ok()
             .filter(|k| !k.is_empty())
@@ -148,8 +174,9 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
     ) -> Result<LaunchCredits, ApiError> {
-        self.catalog(connection, owner, true).await
+        self.catalog(connection, owner, plan, true).await
     }
     /// Every Zuse-credit model the plan offers, ignoring the workspace model
     /// policy, so the policy editor can allow models the policy excludes.
@@ -158,13 +185,15 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
     ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
-        Ok(self.catalog(connection, owner, false).await?.catalog)
+        Ok(self.catalog(connection, owner, plan, false).await?.catalog)
     }
     async fn catalog(
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
         apply_policy: bool,
     ) -> Result<LaunchCredits, ApiError> {
         if self.authorize(owner).is_err()
@@ -177,7 +206,7 @@ impl Inference {
         } else {
             vec![]
         };
-        let (offered, unread) = self.offered_now(owner, &allowed, Placement::Cloud).await;
+        let (offered, unread) = self.offered_now(plan, &allowed, Placement::Cloud);
         let models: Vec<_> = offered
             .into_iter()
             .map(|(model, unlimited)| model.launch_model(unlimited))
@@ -199,16 +228,16 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
     ) -> Result<Vec<Model>, ApiError> {
         if self.authorize(owner).is_err() {
             return Ok(vec![]);
         }
         let allowed = workspace_allowed_models(connection, owner).await?;
-        Ok(self.local_offer(owner, &allowed).await)
+        Ok(self.local_offer(plan, &allowed))
     }
-    async fn local_offer(&self, owner: &str, allowed: &[String]) -> Vec<Model> {
-        self.offered(owner, allowed, Placement::Local)
-            .await
+    fn local_offer(&self, plan: &Covered, allowed: &[String]) -> Vec<Model> {
+        self.offered(plan, allowed, Placement::Local)
             .into_iter()
             .map(|(model, _)| model.clone())
             .collect()
@@ -551,11 +580,11 @@ pub(crate) async fn models_relay(
         return Ok(Json(json!({"data":[]})));
     };
     inference.authorize(&owner)?;
+    let plan = inference.covered(&owner).await;
     let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
     // The runtime of a cloud computer lists these.
     let models: Vec<_> = inference
-        .offered(&owner, &allowed, Placement::Cloud)
-        .await
+        .offered(&plan, &allowed, Placement::Cloud)
         .into_iter()
         .map(|(model, _)| model)
         .collect();
@@ -626,8 +655,10 @@ pub async fn local_models(
     let Some(inference) = &state.store.inference else {
         return Ok(Json(json!({"data":[],"object":"list"})));
     };
+    let plan = inference.covered(&access.owner_id).await;
+    let mut connection = state.store.pool.acquire().await?;
     let models = inference
-        .local_catalog(&mut *state.store.pool.acquire().await?, &access.owner_id)
+        .local_catalog(&mut connection, &access.owner_id, &plan)
         .await?;
     Ok(Json(json!({"data": models, "object":"list"})))
 }
@@ -747,9 +778,20 @@ impl Store {
     pub(super) fn inference_pool(&self) -> &sqlx::PgPool {
         self.inference_writer.as_ref().unwrap_or(&self.pool)
     }
-    pub fn with_inference(mut self, inference: Inference, writer: sqlx::PgPool) -> Self {
-        self.inference_writer = Some(writer);
-        self.inference = Some(Arc::new(inference));
+    pub fn with_models(mut self, models: &Models, writer: sqlx::PgPool) -> Self {
+        self.boundless = models.plan.clone();
+        if let Some(credits) = &models.credits {
+            self.inference_writer = Some(writer);
+            self.inference = Some(credits.clone());
+        }
         self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_inference(self, inference: Inference, writer: sqlx::PgPool) -> Self {
+        let models = Models {
+            credits: Some(Arc::new(inference)),
+            plan: None,
+        };
+        self.with_models(&models, writer)
     }
 }

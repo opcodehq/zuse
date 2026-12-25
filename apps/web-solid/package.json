@@ -19,6 +19,7 @@
     "e2e:undo-multi": "node e2e/undo-multi.mjs",
     "e2e:composer-min-font": "node e2e/composer-min-font.mjs",
     "gen:methods": "python3 scripts/gen-methods.py",
+    "gen:messages": "node scripts/gen-messages.mjs",
     "e2e": "node e2e/smoke.mjs",
     "e2e:sidebar-section-move": "node e2e/sidebar-section-move.mjs",
     "e2e:sidebar-drop-gap": "node e2e/sidebar-drop-gap.mjs",

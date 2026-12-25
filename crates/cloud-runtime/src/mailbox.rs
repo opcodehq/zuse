@@ -132,7 +132,25 @@ pub trait Executor: Send + Sync {
         Ok(())
     }
 
+    /// A Stop ended this command's admission, which is dropped by now. When
+    /// it is certain that the command never entered the conversation's queue,
+    /// and so never reached an agent, end its turn as stopped: `true`. `false`
+    /// when that is not certain.
+    async fn stopped_unsent(
+        &self,
+        _payload: &CloudSessionCommand,
+        _fingerprint: &str,
+        _created_at: i64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Read proof only. A missing proof must never execute work without a fresh lease.
+    /// Whether this command's admission ended while its launch still waited
+    /// for the server to take its start: it never launched, and never will.
+    async fn never_launched(&self, _command: &str) -> Result<bool> {
+        Ok(false)
+    }
     async fn admitted(&self, payload: &MessageSend, fingerprint: &str) -> Result<bool>;
     async fn native_admitted(
         &self,
@@ -145,6 +163,11 @@ pub trait Executor: Send + Sync {
         fingerprint: &str,
         created_at: i64,
     ) -> Result<()>;
+    /// The place the server gave a command among this computer's, before it is
+    /// admitted.
+    async fn place(&self, _session: &str, _command: &str, _place: i64) -> Result<()> {
+        Ok(())
+    }
     /// Must durably admit to the canonical engine queue, retaining the command ID.
     async fn admit(&self, payload: &MessageSend, fingerprint: &str, created_at: i64) -> Result<()>;
     /// Run an Intern call the server relayed (see `intern_call`) and return
@@ -358,12 +381,23 @@ pub struct Mailbox {
 /// How this runtime process began. After a planned in-place update swap the
 /// previous process stopped at a boundary it chose: execution was closed, so
 /// a command it admitted but never claimed did not reach an agent and is
-/// carried, not declared lost. After any other start (a crash, a cold boot)
-/// that cannot be known, and such a command is quarantined.
+/// carried, not declared lost.
+///
+/// The claim is durable, so the same holds after any restart on this disk; but
+/// after a crash or a cold boot the server may have given such a command up,
+/// and offered it again. It is carried then only when the server says it keeps
+/// them ([`Start::Redeliver`]), and quarantined otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
     Cold,
     AfterUpdateSwap,
+    Redeliver,
+}
+impl Start {
+    /// Whether an unclaimed command is carried.
+    pub(crate) fn carries(self) -> bool {
+        self != Self::Cold
+    }
 }
 // Captured by the guest's single-threaded main, before it clears the environment.
 static STARTUP_SWAP_TOKEN: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
@@ -378,9 +412,15 @@ pub fn initialize_swap_token(token: Option<String>) {
 
 /// How this process began: the previous runtime execs its successor with a
 /// swap token only from a planned in-place update swap.
-pub fn process_start() -> Start {
+pub fn process_start(bootstrap: &CloudRuntimeBootstrap) -> Start {
     if STARTED_BY_UPDATE_SWAP.get().copied().unwrap_or(false) {
         Start::AfterUpdateSwap
+    } else if bootstrap
+        .extra
+        .get(zuse_protocol::cloud_task_commands::REDELIVER_FIELD)
+        == Some(&json!(true))
+    {
+        Start::Redeliver
     } else {
         Start::Cold
     }
@@ -423,7 +463,7 @@ impl Mailbox {
                 .zuse_account_id
                 .strip_prefix("organization:")
                 .map(str::to_owned),
-            start: process_start(),
+            start: process_start(bootstrap),
             push: zuse_rpc::cloud::command_push().clone(),
         })
     }
@@ -492,18 +532,25 @@ impl Mailbox {
                     && lease.storage_incarnation_id == self.incarnation,
                 "runtime-receipt-invalid"
             );
-            // A planned update swap closed execution before the previous
-            // process stopped, so a command it was still admitting never
-            // reached an agent: admit it again under its identity (the queue
-            // keeps one entry per command) instead of losing it (ZUSE-303).
-            if self.start == Start::AfterUpdateSwap
+            // Leased to this computer before it was started again: the server
+            // leases it once more under this generation.
+            if self.start == Start::Redeliver
+                && (lease.runtime_generation < self.generation
+                    || lease.provider_sandbox_id != self.sandbox)
+            {
+                continue;
+            }
+            // Its admission was cut short: admit it again under its identity
+            // (the queue keeps one entry per command, and one an agent
+            // already got is not run twice) instead of losing it (ZUSE-303).
+            if self.start.carries()
                 && lease.runtime_generation == self.generation
                 && lease.provider_sandbox_id == self.sandbox
             {
                 tracing::info!(
                     command = %lease.command.command_id,
                     kind = %lease.command.kind,
-                    "Message admission interrupted by an update swap; admitting it again"
+                    "Message admission interrupted by a restart; admitting it again"
                 );
                 self.admit_lease(&lease, false).await?;
                 continue;
@@ -588,6 +635,13 @@ impl Mailbox {
                     return Ok(None);
                 }
                 let identity = execution_identity(&lease.command, self.organization.as_deref())?;
+                self.executor
+                    .place(
+                        &lease.command.session_id,
+                        &lease.command.command_id,
+                        lease.workspace_sequence,
+                    )
+                    .await?;
                 let admission =
                     self.admit_until_open(&payload, &identity, lease.command.created_at, lease);
                 let result = if self.canonical || !live {
@@ -637,7 +691,20 @@ impl Mailbox {
                                 "Message admission failed; outcome unknown"
                             );
                             ack.state = AcknowledgmentState::OutcomeUnknown;
-                            ack.category = Some("runtime-admission-not-proven".into());
+                            // Unlaunched, it reads as lost before it started:
+                            // the server runs the message again by itself.
+                            let unlaunched = self
+                                .executor
+                                .never_launched(&lease.command.command_id)
+                                .await?;
+                            ack.category = Some(
+                                if unlaunched {
+                                    "runtime-process-lost-before-terminal-ack"
+                                } else {
+                                    "runtime-admission-not-proven"
+                                }
+                                .into(),
+                            );
                         }
                     },
                 }
@@ -839,21 +906,16 @@ impl Mailbox {
         Ok(answered)
     }
     async fn interrupt_admission(&self, lease: &RuntimeLease) -> Result<RuntimeAcknowledgment> {
-        // Reuse a committed receipt if admission won the race. Otherwise the
-        // boundary may have crossed: quarantine rather than claim cancellation.
+        // Reuse a committed receipt if admission won the race. Otherwise it is
+        // stopped when nothing can have run, and quarantined when the
+        // boundary may have been crossed.
         if let Some(mut receipt) = self.receipts.bind(lease)? {
             receipt.lease_token = lease.lease_token.clone();
             self.receipts.save(&receipt)?;
             return Ok(receipt);
         }
-        self.executor
-            .quarantine(
-                &lease.command.session_id,
-                &lease.command.command_id,
-                &execution_identity(&lease.command, self.organization.as_deref())?,
-            )
-            .await?;
-        let receipt = RuntimeAcknowledgment {
+        let identity = execution_identity(&lease.command, self.organization.as_deref())?;
+        let mut receipt = RuntimeAcknowledgment {
             command_id: lease.command.command_id.clone(),
             lease_token: lease.lease_token.clone(),
             fingerprint: lease.command.fingerprint.clone(),
@@ -862,6 +924,34 @@ impl Mailbox {
             result_iv: None,
             result_ciphertext: None,
         };
+        let stopped = match self.decode(&lease.command) {
+            Ok(DecodedCommand::Session(command)) => {
+                self.executor
+                    .stopped_unsent(&command, &identity, lease.command.created_at)
+                    .await?
+            }
+            _ => false,
+        };
+        if stopped {
+            // Taken and over: the turn's own report says it was stopped.
+            tracing::info!(command = %lease.command.command_id, "Message stopped before an agent got it");
+            let result = json!({"commandId":lease.command.command_id,"result":null});
+            let (iv, ciphertext) = self
+                .key
+                .encrypt(&lease.command, result.to_string().as_bytes())?;
+            receipt.state = AcknowledgmentState::Applied;
+            receipt.category = None;
+            receipt.result_iv = Some(iv);
+            receipt.result_ciphertext = Some(ciphertext);
+        } else {
+            self.executor
+                .quarantine(
+                    &lease.command.session_id,
+                    &lease.command.command_id,
+                    &identity,
+                )
+                .await?;
+        }
         self.receipts.save(&receipt)?;
         Ok(receipt)
     }

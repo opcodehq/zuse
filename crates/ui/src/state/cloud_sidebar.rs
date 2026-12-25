@@ -219,6 +219,17 @@ pub(crate) struct CloudChatActivity {
     /// A turn finished while it was not in front.
     pub unseen: bool,
 }
+/// A chat named from a delegated thread's prompt (before the server named it
+/// for its task) shows the task.
+fn readable_title(row: &mut Value) {
+    let Some(title) = row["title"].as_str() else {
+        return;
+    };
+    let read = zuse_protocol::presentation::intern_threads::without_delegation_header(title);
+    if read != title {
+        row["title"] = json!((!read.trim().is_empty()).then_some(read));
+    }
+}
 fn archived_row(row: &Value) -> bool {
     matches!(
         row["state"].as_str(),
@@ -427,6 +438,14 @@ impl CloudCatalogs {
                         !archived_row(row) && !zuse_protocol::interns::is_computer_row(row)
                     })
                     .cloned()
+                    .map(|mut row| {
+                        readable_title(&mut row);
+                        // A saved copy's turn may be long over.
+                        if provisional && let Some(row) = row.as_object_mut() {
+                            row.remove("turn");
+                        }
+                        row
+                    })
                     .collect();
                 catalog.changes.merge(&mut rows, !provisional);
                 rows.retain(|row| !catalog.revoked_through.contains_key(row.key()));
@@ -487,7 +506,8 @@ impl CloudCatalogs {
             *fence = (*fence).max(read);
         }
     }
-    fn note_created(&mut self, scope: &CloudSidebarScope, row: Value) {
+    fn note_created(&mut self, scope: &CloudSidebarScope, mut row: Value) {
+        readable_title(&mut row);
         let catalog = self.catalog_mut(scope);
         if !zuse_protocol::interns::is_computer_row(&row)
             && !catalog.revoked_through.contains_key(row.key())
@@ -509,6 +529,7 @@ impl CloudCatalogs {
                     row["title"] = update["title"].clone();
                     row["renamedTitle"] = update["renamedTitle"].clone();
                     row["revision"] = update["revision"].clone();
+                    readable_title(row);
                 }
             });
     }

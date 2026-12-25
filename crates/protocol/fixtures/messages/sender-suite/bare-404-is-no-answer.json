@@ -1,0 +1,55 @@
+{
+  "name": "bare-404-is-no-answer",
+  "about": "A server without the route (a rollback) answers 404 with no refusal body. The message stays in the outbox and is sent when the route is back.",
+  "invariants": [
+    "I2",
+    "I3"
+  ],
+  "killAtEachStep": false,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit"
+      },
+      "do": "bare-404"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "wait-requests",
+      "route": "submit",
+      "count": 3
+    },
+    {
+      "step": "script",
+      "server": []
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "client": {
+      "a": "record"
+    },
+    "requestsAtLeast": {
+      "submit": 4
+    }
+  }
+}

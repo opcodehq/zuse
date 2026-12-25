@@ -49,6 +49,29 @@ pub const SLACK_SESSION_SOURCE_CAPABILITY: &str = "rust-slack-session-source-v1"
 /// The server-sealed launch intent field holding the Slack request a
 /// Slack-created chat launches with. Only the server writes it.
 pub const LAUNCH_SLACK_SOURCE: &str = "slackSource";
+/// The computer settles every message by its claim after any restart on the
+/// same disk: one no agent got runs, one an agent got is reported interrupted.
+/// It takes a message id again as the next attempt, and reads
+/// [`RuntimeBinding::cut_off`]. The server keeps what such a computer already
+/// had across its restarts, and retries what was interrupted by itself.
+pub const MESSAGE_LIFECYCLE_CAPABILITY: &str = "rust-message-lifecycle-v1";
+/// In a computer's bootstrap: the server keeps messages it already delivered
+/// here, so one no agent got may run after a crash too. Without it the server
+/// may have given such a message up, and running it could run it twice.
+pub const REDELIVER_FIELD: &str = "redeliverUnstarted";
+/// Leads the prompt of an attempt after one that was cut off, from the
+/// computer's queue to its agent. The engine takes it off again, so neither
+/// the transcript nor an Intern's request shows it.
+const CUT_OFF_MARK: &str = "[An earlier attempt at this message was cut off.]\n\n";
+pub fn mark_cut_off(prompt: &str) -> String {
+    format!("{CUT_OFF_MARK}{prompt}")
+}
+/// The prompt as it was written, and whether it was marked.
+pub fn unmark_cut_off(prompt: &str) -> (&str, bool) {
+    prompt
+        .strip_prefix(CUT_OFF_MARK)
+        .map_or((prompt, false), |written| (written, true))
+}
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";
@@ -141,6 +164,10 @@ pub struct RunSelection {
     /// servers without breaking version skew.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payer: Option<crate::cloud_launch::Payer>,
+    /// Plan mode, as the composer showed it. Omitted by older clients: the
+    /// message then runs without it, as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<bool>,
 }
 impl RunSelection {
     /// Whether a queued message chose the same agent, model, reasoning and
@@ -167,19 +194,6 @@ impl RunSelection {
         }
         let catalog = catalog.filter(|catalog| catalog.id == active.harness);
         self.normalized(catalog) == active.normalized(catalog)
-    }
-    /// Compare against the immutable catalog sealed when the turn started.
-    /// A refreshed catalog may have removed this model or changed its defaults.
-    pub fn steers_into_with_catalog(
-        &self,
-        active: &RunSelection,
-        current: Option<&crate::cloud_catalog::CloudAgentModels>,
-        sealed: Option<&crate::cloud_catalog::CloudAgentModels>,
-    ) -> bool {
-        let catalog = sealed
-            .filter(|c| c.id == active.harness && c.resolve_model(&active.model).is_some())
-            .or(current);
-        self.steers_into(active, catalog)
     }
     fn normalized(
         &self,
@@ -243,6 +257,24 @@ pub struct Input {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::slack::MessageSource>,
 }
+impl Input {
+    /// Text alone, on the conversation's own settings: what chat apps,
+    /// pull request activity and thread reports send.
+    pub fn text(text: String) -> Self {
+        Self {
+            run_selection: None,
+            text,
+            attachments: vec![],
+            computer_files: vec![],
+            file_refs: vec![],
+            skill_refs: vec![],
+            annotations: vec![],
+            as_goal: false,
+            source: None,
+        }
+    }
+}
+pub use crate::messages::{MessageRecord, MessageState};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -275,6 +307,10 @@ pub enum Action {
         input: Input,
         #[serde(default)]
         hold_for_turn_end: bool,
+        /// Into the running turn when there is one it fits. A server that
+        /// does not know this field leaves the message queued.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        join_turn: bool,
     },
     #[serde(rename_all = "camelCase")]
     Edit {
@@ -312,6 +348,12 @@ pub enum Action {
     PauseQueue { paused: bool },
     #[serde(rename_all = "camelCase")]
     ReviewUnknown { interrupted_command_id: String },
+    /// Try a failed or interrupted message again, as its next attempt.
+    #[serde(rename_all = "camelCase")]
+    Retry { message_id: String },
+    /// Stop showing a failed or interrupted message as open.
+    #[serde(rename_all = "camelCase")]
+    Dismiss { message_id: String },
     #[serde(rename_all = "camelCase")]
     BeginEdit {
         queue_id: String,
@@ -359,9 +401,19 @@ pub struct Progress {
     pub turn_id: Option<String>,
     #[serde(default)]
     pub error_code: Option<String>,
+    /// Whether this attempt has done anything yet: true from its first tool
+    /// call or first output on, false until then. A runtime from before this
+    /// field sends none, which reads as "may have": the server retries a lost
+    /// attempt by itself only when it provably did nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted: Option<bool>,
 }
 /// Unresolved paths are private operational binding, not part of the rendered
 /// transcript. The original envelope/fingerprint is checked before resolution.
+///
+/// Runtimes up to 0.27.x refuse a command with a field they do not know, here,
+/// in [`RuntimeSession`] and in `CloudSessionCommand`: a new field is only sent
+/// to a computer that named the capability for it.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeBinding {
@@ -377,6 +429,10 @@ pub struct RuntimeBinding {
     /// Empty or '.' selects the recorded conversation checkout. Other values
     /// must be relative and remain below that checkout after canonicalization.
     pub cwd_relative: String,
+    /// An earlier attempt at this message was cut off and may have done part
+    /// of the work: the agent is told, the transcript is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
     #[serde(default)]
     pub attachments: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -416,13 +472,14 @@ mod steer_selection_tests {
             model_options: Default::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             payer: None,
+            plan: None,
         };
         edit(&mut selection);
         selection
     }
 
     #[test]
-    fn running_model_uses_its_sealed_defaults_after_catalog_refresh() {
+    fn a_model_the_catalog_no_longer_lists_is_compared_as_written() {
         let sealed: CloudAgentModels = serde_json::from_value(json!({"id":"codex","name":"Codex","defaultModel":"gpt-6.1-sol","models":[
             {"id":"gpt-6.1-sol","label":"GPT-6.1-Sol","reasoningLevels":["low","medium","high"],"options":[
                 {"id":"serviceTier","label":"Tier","defaultChoice":"default","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}]}]}]})).unwrap();
@@ -435,6 +492,7 @@ mod steer_selection_tests {
             model_options: Default::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             payer: None,
+            plan: None,
         };
         let mut followup = active.clone();
         followup.reasoning = Some(ReasoningLevel::High);
@@ -442,11 +500,11 @@ mod steer_selection_tests {
             .model_options
             .insert("serviceTier".into(), json!("default"));
         assert!(!followup.steers_into(&active, Some(&current)));
-        assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(followup.steers_into(&active, Some(&sealed)));
         followup
             .model_options
             .insert("serviceTier".into(), json!("fast"));
-        assert!(!followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(!followup.steers_into(&active, Some(&sealed)));
     }
 
     #[test]
@@ -493,10 +551,8 @@ mod steer_selection_tests {
     }
 
     #[test]
-    fn alias_defaults_and_option_spellings_use_sealed_catalog() {
+    fn alias_defaults_and_option_spellings_use_the_catalog() {
         let sealed = claude();
-        let mut current = sealed.clone();
-        current.models.clear();
         let active = selection(|s| s.reasoning = None);
         let followup = selection(|s| {
             s.model = "opus".into();
@@ -505,7 +561,7 @@ mod steer_selection_tests {
                 .insert("contextWindow".into(), json!("200k"));
             s.model_options.insert("fastMode".into(), json!("off"));
         });
-        assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(followup.steers_into(&active, Some(&sealed)));
     }
 
     #[test]

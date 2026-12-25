@@ -34,6 +34,9 @@ struct ModelPicker {
   /// New chats remember the pick for the next one.
   var newChat = false
   var modelOptions: Binding<[String: String]> = .constant([:])
+  /// Why there is no list, when it couldn't be read.
+  var problem: String? = nil
+  var refresh: () -> Void = {}
   let select: (String, String) -> Void
 
   private var model: ModelProvider.Model? {
@@ -77,7 +80,7 @@ struct ModelPicker {
     ModelSheet(
       catalog: catalog.filter { lockedProvider == nil || $0.id == lockedProvider },
       agent: providerID, model: modelID, sample: sample, remembers: newChat && !sample,
-      options: modelOptions, select: select)
+      options: modelOptions, problem: problem, refresh: refresh, select: select)
   }
 }
 
@@ -86,21 +89,36 @@ struct ModelPickerButton: View {
   let picker: ModelPicker
   /// Shows the reasoning menu beside the model, where there is room.
   let showsReasoning: Bool
+  /// Why the model can't be changed now: the button is dimmed, and a tap says so.
+  let blocked: String?
   @State private var presented = false
+  @State private var explains = false
   init(
     catalog: [ModelProvider], providerID: String, modelID: String, lockedProvider: String? = nil,
     sample: Bool = false, showsReasoning: Bool = false,
-    modelOptions: Binding<[String: String]> = .constant([:]),
+    modelOptions: Binding<[String: String]> = .constant([:]), blocked: String? = nil,
+    problem: String? = nil, refresh: @escaping () -> Void = {},
     select: @escaping (String, String) -> Void
   ) {
     self.showsReasoning = showsReasoning
+    self.blocked = blocked
     picker = ModelPicker(
       catalog: catalog, providerID: providerID, modelID: modelID, lockedProvider: lockedProvider,
-      sample: sample, modelOptions: modelOptions, select: select)
+      sample: sample, modelOptions: modelOptions, problem: problem, refresh: refresh,
+      select: select)
   }
   var body: some View {
     HStack(spacing: 0) {
-      picker.button { presented = true }
+      picker.button {
+        if blocked != nil {
+          explains = true
+        } else {
+          presented = true
+          picker.refresh()
+        }
+      }
+        .opacity(blocked == nil ? 1 : 0.5).accessibilityHint(blocked ?? "")
+        .alert(blocked ?? "", isPresented: $explains) { Button("OK") {} }
         .sheet(isPresented: $presented) { picker.sheet }
         #if DEBUG
           .task {
@@ -109,7 +127,7 @@ struct ModelPickerButton: View {
             }
           }
         #endif
-      if showsReasoning { picker.reasoningMenu }
+      if showsReasoning { picker.reasoningMenu.disabled(blocked != nil) }
     }
   }
 }
@@ -118,6 +136,8 @@ private struct ModelSheet: View {
   let catalog: [ModelProvider]
   let sample: Bool
   let remembers: Bool
+  let problem: String?
+  let refresh: () -> Void
   let select: (String, String) -> Void
   @Environment(\.dismiss) private var dismiss
   @Binding private var options: [String: String]
@@ -126,8 +146,11 @@ private struct ModelSheet: View {
   @State private var search = ""
   init(
     catalog: [ModelProvider], agent: String, model: String, sample: Bool, remembers: Bool,
-    options: Binding<[String: String]>, select: @escaping (String, String) -> Void
+    options: Binding<[String: String]>, problem: String?, refresh: @escaping () -> Void,
+    select: @escaping (String, String) -> Void
   ) {
+    self.problem = problem
+    self.refresh = refresh
     self.catalog = catalog
     self.sample = sample
     self.remembers = remembers
@@ -156,6 +179,15 @@ private struct ModelSheet: View {
   var body: some View {
     NavigationStack {
       List {
+        if catalog.isEmpty {
+          Section {
+            HStack {
+              Text(problem ?? "Loading models…").foregroundStyle(.secondary)
+              Spacer(minLength: 8)
+              if problem != nil { Button("Retry", action: refresh) }
+            }
+          }
+        }
         // The chat's own agent may no longer be on its computer.
         if catalog.count > 1 || provider == nil {
           Section {

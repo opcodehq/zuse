@@ -206,6 +206,35 @@ mod tests {
         assert_eq!(organization(&state, "other"), None);
         assert_eq!(organization(&AuthState::SignedOut, "member"), None);
     }
+    /// The app's start waits to hear who is signed in before it opens the
+    /// chat it had in front. That answer is this computer's saved session:
+    /// it is there at once, signed in or not, whatever the network does.
+    #[test]
+    fn who_is_signed_in_is_known_without_a_network() {
+        use futures::{FutureExt, StreamExt};
+        let nowhere = || "http://127.0.0.1:1".to_owned();
+        let root = tempfile::tempdir().unwrap();
+        let first_answer = || {
+            // Opened from disk again, as a restart does.
+            let account =
+                Account::configured(root.path(), nowhere(), "client".into(), nowhere()).unwrap();
+            let workspace = Auth::new(crate::auth::AuthConfig::new(
+                "http://127.0.0.1:1",
+                root.path().to_path_buf(),
+            ));
+            CloudIdentity::workspace(workspace)
+                .with_account(Some(account))
+                .status_stream()
+                .next()
+                .now_or_never()
+                .expect("answered without waiting")
+                .expect("a status")
+        };
+        let signed_out = first_answer();
+        assert!(signed_out.get("user").is_some_and(|user| user.is_null()));
+        drop(Account::fixture_signed_in(root.path(), nowhere(), "alice"));
+        assert_eq!(first_answer()["user"]["id"], "alice");
+    }
     #[test]
     fn a_pinned_workspace_is_background_once_another_is_selected() {
         let root = tempfile::tempdir().unwrap();

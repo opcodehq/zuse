@@ -31,7 +31,9 @@ sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
 import computer  # noqa: E402
-from launch import API, BIN, DIRECTORY, PORT, PROFILE, ROOT, STATE, prepare_database, wait_http  # noqa: E402
+import evidence  # noqa: E402
+from launch import (API, BIN, DIRECTORY, GUEST, PORT, PROFILE, ROOT, STATE, database_running,  # noqa: E402
+                    prepare_database, stop_database, wait_http)
 from services import CHAT_APP, WORKSPACE  # noqa: E402
 
 OWNER = "alice"
@@ -61,6 +63,8 @@ FLOWS = {
     22: "flow_22_runtime_killed_as_chat_starts",
     23: "flow_23_click_a_questions_option",
     24: "flow_24_intern_threads_on_two_models",
+    25: "flow_25_message_after_stop",
+    26: "flow_26_stop_with_a_message_waiting",
 }
 # A flow number followed by this runs it on computers that sleep without their
 # memory: asleep, they are off, and wake from their disk.
@@ -69,7 +73,7 @@ DISK_SLEEP = "-disk"
 DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
 # Seconds a flow takes, to share the flows out over parallel stacks; a flow not
 # listed takes about 20. Only the balance depends on these.
-SECONDS = {"8": 130, "9": 130, "15-disk": 45, "7": 85, "15": 45, "18": 30, "19": 36, "17": 30}
+SECONDS = {"8": 130, "9": 130, "15-disk": 80, "7": 85, "15": 80, "18": 75, "19": 36, "17": 30}
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.
@@ -258,6 +262,7 @@ def write_target(disk_sleep):
         "teamProject": team,
         "teamChat": True,
         "creditModels": True,
+        "stopsJoinedMessages": stops_joined_messages(),
         "knownFailures": {flow.removesuffix(DISK_SLEEP): {"step": step, "reference": reference}
                           for flow, (step, reference) in KNOWN_FAILURES.items()
                           if flow.endswith(DISK_SLEEP) == disk_sleep},
@@ -295,6 +300,7 @@ def restart_api():
 
 
 def start_stack(disk_sleep=False):
+    shutil.rmtree(STATE / "red", ignore_errors=True)  # where the run before kept its red flows
     log = (STATE / "launch.out").open("w")
     env = {**os.environ, "ZUSE_TEAM_LIVE_SLEEP": "disk" if disk_sleep else "memory"}
     process = subprocess.Popen([sys.executable, str(HERE / "launch.py"), "--no-build", "--api-only"],
@@ -326,6 +332,8 @@ def cargo(*extra):
 def test_binary():
     """Where cargo put the gate's tests: a flow runs it directly, so parallel
     stacks never wait for each other's cargo and its warnings stay out."""
+    if gate := os.environ.get("ZUSE_FAST_FLOWS_GATE"):  # a released app's: scripts/fast-flows-legacy-0.29.4.sh
+        return gate
     built = subprocess.run(cargo("--no-run", "--message-format=json"), cwd=ROOT, check=True,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
     found = [message["executable"] for message in map(json.loads, built.splitlines())
@@ -383,6 +391,78 @@ def swept():
     """The computers of this stack that stopped agents outside themselves."""
     return {log.stem for log in (STATE / "runtime-logs").glob("*.log")
             if SWEPT in log.read_text(errors="replace")}
+
+
+# How a worker thread's first prompt starts in the scripted model's log.
+DELEGATED = '"[Delegated by cloud workspace '
+
+
+def worker_runs():
+    """How many worker threads' turns the scripted model has run."""
+    log = STATE / "model-wire.log"
+    return sum(" < user " in line and DELEGATED in line
+               for line in log.read_text(errors="replace").splitlines()) if log.exists() else 0
+
+
+# The flows in which a message joins a running turn, and nobody presses Stop.
+JOINS = ("11", "14", "17")
+# MSG-30: a computer up to 0.29.4 records a message as stopped
+# (`cancelled / turn-interrupted`) when another one joins its turn, though its
+# work goes on and is answered. The first release after 0.29.4 names this
+# capability and no longer does it. Nothing else is excused on older ones.
+KEEPS_JOINED_MESSAGES = "rust-message-lifecycle-v1"
+JOINED_AS_STOPPED = "cancelled turn-interrupted"
+# Where it shows every time: ten runs each on 0.28.0 and 0.29.3, two or three
+# messages a run. A run without it is red, so that the exception can't outlive it.
+ALWAYS_STOPS = ("14", "17")
+
+
+def stops_joined_messages():
+    """Whether this stack's computers run software that has the fault MSG-30."""
+    named = subprocess.run([str(GUEST), "bootstrap-capabilities"], capture_output=True, text=True, check=True)
+    return KEEPS_JOINED_MESSAGES not in json.loads(named.stdout)
+
+
+def server_log():
+    log = STATE / "api.log"
+    return log.stat().st_size if log.exists() else 0
+
+
+def unfinished(since, flow):
+    """The messages started since `since` that did not finish, by Reference,
+    each with what the server recorded of it. A message another one joined
+    ends as their turn does; the screen looks right either way."""
+    with (STATE / "api.log").open("rb") as log:
+        log.seek(since)
+        lines = log.read().decode(errors="replace").splitlines()
+    rows = [json.loads(line)["fields"] for line in lines if '"message event"' in line]
+    events = {}
+    for at, fields in enumerate(rows):
+        events.setdefault(fields["ref"], []).append(
+            (at, fields["session"], f"{fields['event']} {fields['code']}".strip()))
+    started = {ref: seen for ref, seen in events.items() if "started" in [each[2] for each in seen]}
+    if not started:
+        return "no message started in the server's log"
+    left = {ref: [each[2] for each in seen] for ref, seen in started.items()
+            if "finished" not in [each[2] for each in seen]}
+    if not stops_joined_messages():
+        return left
+
+    def joined(ref):
+        """Recorded as stopped, once, just when the computer took another
+        message of the conversation into its turn (MSG-30)."""
+        seen = events[ref]
+        if left[ref][-1] != JOINED_AS_STOPPED or left[ref].count("started") != 1:
+            return False
+        began = next(at for at, _, event in seen if event == "started")
+        return any(session == seen[0][1] and began < at < seen[-1][0] and event == "claimed"
+                   for other in started if other != ref for at, session, event in events[other])
+
+    excused = [ref for ref in left if joined(ref)]
+    print(f"MSG-30: {len(excused)} of {len(started)} messages recorded as stopped when another one joined", flush=True)
+    if flow in ALWAYS_STOPS and not excused:
+        return "MSG-30 did not show: this release no longer needs the exception"
+    return {ref: seen for ref, seen in left.items() if ref not in excused}
 
 
 def test_of(flow):
@@ -460,14 +540,28 @@ def run_here(flows, args, timings):
             env = gate_environment(target)
             known = swept()
             for flow in group:
+                before, since = worker_runs(), server_log()
                 result, seconds, log = run_flow(binary, flow, env, args.attempts)
                 rows.append((flow, test_of(flow), result, seconds, detail(result, log)))
+                # An Intern that does not read its thread's result asks for
+                # the work again until it does; the flow alone passes then.
+                if flow == "7" and result == "passed" and (runs := worker_runs() - before) != 1:
+                    rows[-1] = (flow, test_of(flow), "failed", seconds,
+                                f"one task ran {runs} worker threads; expected exactly 1")
+                if flow in JOINS and result == "passed" and (left := unfinished(since, flow)):
+                    rows[-1] = (flow, test_of(flow), "failed", seconds,
+                                f"messages that started and did not finish: {left}")
                 # Whatever the flow saw, some other flow's agent was stopped.
                 if crossed := swept() - known:
                     known |= crossed
                     rows[-1] = (flow, test_of(flow), "failed", seconds,
                                 f"a computer started here stopped the other computers' agents: {SWEPT!r} in "
                                 f"runtime-logs/{sorted(crossed)[0]}.log")
+                if rows[-1][2] in ("failed", "infra"):
+                    try:
+                        print(f"Flow {flow} is red. Its stack is kept in {evidence.keep_all(flow)}", flush=True)
+                    except Exception as error:  # never hides the result it reports on
+                        print(f"Flow {flow} is red. Its stack was not kept: {error}"[:300], flush=True)
         finally:
             if args.keep and group[-1] == flows[-1]:
                 print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")
@@ -568,13 +662,20 @@ def main():
     for binary in ("zuse-cloud-api", "zuse-cli", "zuse-cloud-runtime"):
         if not (BIN / binary).is_file():
             raise SystemExit(f"{BIN / binary} is missing: build the stack first (scripts/fast-flows.sh does)")
-    if args.stacks > 1 and not args.seed_only and not args.keep:
-        rows = run_stacks(share_out(flows, args.stacks), args.attempts)
-        rows.sort(key=lambda row: flows.index(row[0]))
-    else:
-        rows = run_here(flows, args, timings)
-        if rows is None:
-            return 0
+    # The database server this run starts ends with it, so the next run on
+    # this machine finds its port free.
+    ours = not database_running()
+    try:
+        if args.stacks > 1 and not args.seed_only and not args.keep:
+            rows = run_stacks(share_out(flows, args.stacks), args.attempts)
+            rows.sort(key=lambda row: flows.index(row[0]))
+        else:
+            rows = run_here(flows, args, timings)
+            if rows is None:
+                return 0
+    finally:
+        if ours and not args.keep:
+            stop_database()
     failed = any(row[2] in ("failed", "infra") for row in rows)
     if args.rows:
         args.rows.write_text(json.dumps(rows))

@@ -1089,6 +1089,7 @@ impl ChatSurface {
             .selected_chat_row()
             .is_some_and(|selected| selected.last_message_at.is_none())
             && state.transcript.is_empty()
+            && state.unrun(false).is_empty()
             && state.pending_echoes().is_empty()
             && state.queue.is_empty();
         strip.open.len() == 1

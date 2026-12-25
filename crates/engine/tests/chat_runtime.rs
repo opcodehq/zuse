@@ -9,7 +9,9 @@
 //! - an outside message (Slack, pull request, Intern) is one message and one
 //!   turn however often it is delivered, context-only activity starts no
 //!   turn and reaches the next one once, and archived or unattended chats
-//!   are not woken.
+//!   are not woken;
+//! - a message whose turn takes in another ends when that turn ends, as it
+//!   ended.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -85,24 +87,42 @@ impl Harness for HeldHarness {
                 text: "working".into(),
             }),
         ]);
-        let done = || {
+        // A turn that was told to break fails when it is finished.
+        let done = |prompts: &Mutex<Vec<String>>| {
+            let fails = prompts.lock().unwrap().iter().any(|p| p == "break");
             Ok(AgentEvent::Done {
-                status: DoneStatus::Completed,
+                status: if fails {
+                    DoneStatus::Errored
+                } else {
+                    DoneStatus::Completed
+                },
                 result: None,
-                error: None,
+                error: fails.then(|| "it broke".into()),
                 session_id: Some("held-session".into()),
             })
         };
         let rest = futures::stream::unfold(
-            (finish, controls.steering, self.prompts.clone(), false),
-            move |(mut finish, mut steering, prompts, ended)| async move {
+            (finish, controls.steering, self.prompts.clone(), false, None),
+            move |(mut finish, mut steering, prompts, ended, says)| async move {
                 if ended {
                     return None;
                 }
+                if let Some(text) = says {
+                    let said = Ok(AgentEvent::TextDelta { text });
+                    return Some((said, (finish, steering, prompts, false, None)));
+                }
+                let mut says = None;
                 let (event, ended) = tokio::select! {
-                    _ = finish.recv() => (done(), true),
+                    _ = finish.recv() => (done(&prompts), true),
                     steer = steering.recv() => match steer {
+                        // An agent in the middle of a step: it has the
+                        // message and has not read it.
+                        Some(message) if message.prompt == "unread" => {
+                            prompts.lock().unwrap().push(message.prompt);
+                            (Ok(AgentEvent::TextDelta { text: "still".into() }), false)
+                        }
                         Some(message) => {
+                            says = Some(format!("now {}", message.prompt));
                             prompts.lock().unwrap().push(message.prompt);
                             (Ok(AgentEvent::Steered {
                                 assistant_message_id: None,
@@ -110,10 +130,10 @@ impl Harness for HeldHarness {
                                 message_id: None,
                             }), false)
                         }
-                        None => (done(), true),
+                        None => (done(&prompts), true),
                     },
                 };
-                Some((event, (finish, steering, prompts, ended)))
+                Some((event, (finish, steering, prompts, ended, says)))
             },
         );
         Ok(started.chain(rest).boxed())
@@ -312,6 +332,219 @@ async fn an_admitted_run_drains_once_and_records_its_outcome_across_a_retried_ad
             .count(),
         1
     );
+    rig.core.shutdown().await;
+}
+
+/// A turn that `first` started and `second` joined, both requests from Slack,
+/// and what the engine reports of them.
+struct Joined {
+    rig: Rig,
+    facts: Arc<Mutex<Vec<zuse_engine::execution_progress::Fact>>>,
+}
+const FIRST: &str = "cloud-slack-first-message";
+const SECOND: &str = "cloud-slack-second-message";
+
+impl Joined {
+    async fn start(path: &Path, second: &str) -> Self {
+        let rig = start(path, false).await;
+        let facts = Arc::new(Mutex::new(Vec::new()));
+        let observed = facts.clone();
+        let runtime = &rig.core.chat_runtime;
+        runtime
+            .set_execution_observer(Arc::new(move |fact| {
+                observed.lock().unwrap().push(fact.clone());
+                Ok(())
+            }))
+            .unwrap();
+        runtime
+            .admit(CHAT, mailbox("run-1", run(FIRST, "long task"), None), None)
+            .await
+            .unwrap();
+        wait_for(|| runtime.turn_in_flight(CHAT), "the turn to start").await;
+        let steer = SessionCommandPayload::Steer {
+            prompt: second.into(),
+            message_id: Some(SECOND.into()),
+        };
+        runtime
+            .admit(CHAT, mailbox("steer-1", steer, Some(FIRST)), None)
+            .await
+            .unwrap();
+        let joined = Self { rig, facts };
+        wait_for(
+            || joined.states(SECOND) == [State::Running],
+            "the second message to join",
+        )
+        .await;
+        joined
+    }
+    fn states(&self, message: &str) -> Vec<State> {
+        self.of(message).iter().map(|fact| fact.state).collect()
+    }
+    fn of(&self, message: &str) -> Vec<zuse_engine::execution_progress::Fact> {
+        let facts = self.facts.lock().unwrap();
+        facts
+            .iter()
+            .filter(|fact| fact.message_id == message)
+            .cloned()
+            .collect()
+    }
+    fn last(&self, message: &str) -> State {
+        *self.states(message).last().unwrap()
+    }
+    async fn ends(&self) {
+        let runtime = &self.rig.core.chat_runtime;
+        wait_for(|| !runtime.turn_in_flight(CHAT), "the turn to end").await;
+        wait_for(|| self.last(SECOND) != State::Running, "its report").await;
+    }
+}
+
+/// INVARIANT MSG-30: a message whose turn takes in another one is not over: it
+/// ends when that turn ends, as it ended. Each of the turn's requests from
+/// Slack has all that was said from it on as its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_another_one_joins_ends_with_their_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let joined = Joined::start(dir.path(), "also do this").await;
+    assert!(
+        joined
+            .states(FIRST)
+            .iter()
+            .all(|state| *state == State::Running),
+        "nothing ended when the second message joined: {:?}",
+        joined.states(FIRST)
+    );
+    let results = || {
+        let handle = joined.rig.core.chat_runtime.reopen(CHAT).unwrap();
+        handle.doc().slack_turn_results()
+    };
+    assert!(results().is_empty(), "no request has its result yet");
+    // They are one turn: both are at the reply it writes now.
+    let at = |message| {
+        joined
+            .of(message)
+            .last()
+            .unwrap()
+            .assistant_message_id
+            .clone()
+    };
+    assert_eq!(at(FIRST), at(SECOND));
+    wait_for(
+        || {
+            joined.rig.entries().iter().any(|entry| {
+                entry.parts.iter().any(
+                    |p| matches!(p, zuse_model::MessagePart::Text { text, .. } if text == "now also do this"),
+                )
+            })
+        },
+        "the reply after the join",
+    )
+    .await;
+
+    joined.rig.finish.send(()).unwrap();
+    joined.ends().await;
+    for message in [FIRST, SECOND] {
+        let ended: Vec<State> = joined
+            .states(message)
+            .into_iter()
+            .filter(|state| *state != State::Running)
+            .collect();
+        assert_eq!(ended, [State::Completed], "{message}");
+    }
+    wait_for(|| results().len() == 2, "both results").await;
+    let results = results();
+    assert_eq!(results[FIRST].text, "working\nnow also do this");
+    assert_eq!(results[SECOND].text, "now also do this");
+    assert_eq!(results[FIRST].completed_at, results[SECOND].completed_at);
+    assert!(
+        results
+            .values()
+            .all(|result| result.status == DoneStatus::Completed)
+    );
+    joined.rig.core.shutdown().await;
+}
+
+/// MSG-30: a joined turn that fails, fails for each of its messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_joined_turn_that_fails_fails_for_each_of_its_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let joined = Joined::start(dir.path(), "break").await;
+    joined.rig.finish.send(()).unwrap();
+    joined.ends().await;
+    assert!(matches!(joined.last(FIRST), State::Failed(_)));
+    assert_eq!(joined.last(FIRST), joined.last(SECOND));
+    joined.rig.core.shutdown().await;
+}
+
+/// MSG-30: a person's Stop may name any message of the turn. It ends the turn,
+/// and each of its messages as stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_names_either_message_of_a_joined_turn_stops_it() {
+    for (command, message) in [("run-1", FIRST), ("steer-1", SECOND)] {
+        let dir = tempfile::tempdir().unwrap();
+        let joined = Joined::start(dir.path(), "also do this").await;
+        let runtime = &joined.rig.core.chat_runtime;
+        runtime.require_canonical_commands();
+        runtime
+            .bind_interrupt(CHAT, "stop-1", Some((command, message)))
+            .unwrap();
+        let stop = mailbox("stop-1", SessionCommandPayload::Interrupt {}, None);
+        runtime.admit(CHAT, stop, None).await.unwrap();
+        runtime.drain(CHAT).await.unwrap();
+        joined.ends().await;
+        assert_eq!(joined.last(FIRST), State::Cancelled, "stop of {message}");
+        assert_eq!(joined.last(SECOND), State::Cancelled, "stop of {message}");
+        joined.rig.core.shutdown().await;
+    }
+}
+
+/// MSG-40: a Stop also cancels a message that was sent into the turn and that
+/// the agent had not read yet, and says so. Unsaid, the server took it for a
+/// message still on its way, and everything behind it waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_says_that_the_message_the_agent_had_not_read_is_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let facts = Arc::new(Mutex::new(Vec::new()));
+    let observed = facts.clone();
+    let runtime = &rig.core.chat_runtime;
+    runtime.require_canonical_commands();
+    runtime
+        .set_execution_observer(Arc::new(move |fact| {
+            let mut observed = observed.lock().unwrap();
+            observed.push((fact.message_id.clone(), fact.state));
+            Ok(())
+        }))
+        .unwrap();
+    let first = mailbox("run-1", run(FIRST, "long task"), None);
+    runtime.admit(CHAT, first, None).await.unwrap();
+    wait_for(|| runtime.turn_in_flight(CHAT), "the turn to start").await;
+    let steer = SessionCommandPayload::Steer {
+        prompt: "unread".into(),
+        message_id: Some(SECOND.into()),
+    };
+    let steer = mailbox("steer-1", steer, Some(FIRST));
+    runtime.admit(CHAT, steer, None).await.unwrap();
+    wait_for(
+        || rig.prompts().iter().any(|prompt| prompt == "unread"),
+        "the message to reach the agent",
+    )
+    .await;
+    runtime
+        .bind_interrupt(CHAT, "stop-1", Some(("run-1", FIRST)))
+        .unwrap();
+    let stop = mailbox("stop-1", SessionCommandPayload::Interrupt {}, None);
+    runtime.admit(CHAT, stop, None).await.unwrap();
+    runtime.drain(CHAT).await.unwrap();
+    wait_for(|| !runtime.turn_in_flight(CHAT), "the Stop to end the turn").await;
+    let said = |message: &str| -> Vec<State> {
+        let facts = facts.lock().unwrap();
+        let of = facts.iter().filter(|(id, _)| id == message);
+        of.map(|(_, state)| *state).collect()
+    };
+    wait_for(|| !said(SECOND).is_empty(), "what became of the message").await;
+    assert_eq!(said(SECOND), [State::Cancelled]);
+    assert_eq!(said(FIRST).last(), Some(&State::Cancelled));
+    assert_eq!(rig.prompts(), ["long task", "unread"], "nothing runs again");
     rig.core.shutdown().await;
 }
 
@@ -536,7 +769,11 @@ async fn a_stop_admitted_while_preparing_cancels_the_first_message() {
         "the stopped message reached the agent"
     );
     assert!(!runtime.turn_in_flight(CHAT));
-    assert!(rig.entries().iter().all(|entry| entry.id != "message-1"));
+    // It stays in the chat as the person wrote it: once the message is over,
+    // the apps read its text from there.
+    let entries = rig.entries();
+    let kept: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(kept, ["message-1"]);
     rig.core.shutdown().await;
 }
 
@@ -978,6 +1215,8 @@ struct AskingHarness {
     requests: Arc<Mutex<Vec<RunRequest>>>,
     /// The cards the first turn waits on, each its own request.
     cards: Vec<zuse_protocol::UserInputQuestion>,
+    /// Another message joins the first turn before it asks.
+    joins: bool,
 }
 
 #[async_trait]
@@ -989,10 +1228,14 @@ impl Harness for AskingHarness {
         "Asking"
     }
     fn supports_steering(&self) -> bool {
-        false
+        self.joins
     }
     fn steering_mode(&self) -> SteeringMode {
-        SteeringMode::TurnBoundary
+        if self.joins {
+            SteeringMode::StepBoundary
+        } else {
+            SteeringMode::TurnBoundary
+        }
     }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[ReasoningLevel::Medium]
@@ -1003,14 +1246,15 @@ impl Harness for AskingHarness {
     async fn run(
         &self,
         request: RunRequest,
-        controls: RunControls,
+        mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let first = self.requests.lock().unwrap().is_empty();
         self.requests.lock().unwrap().push(request.clone());
         let requests = self.requests.clone();
         let cards = self.cards.clone();
+        let joins = self.joins;
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
-        // The engine asks for the next event once it has read the start; a
+        // The engine asks for the next event once it has read the last; a
         // real agent asks nothing before that.
         let started = Arc::new(tokio::sync::Notify::new());
         let read = started.clone();
@@ -1026,6 +1270,17 @@ impl Harness for AskingHarness {
                 }))
                 .await;
             started.notified().await;
+            if first && joins && controls.steering.recv().await.is_some() {
+                let _ = tx
+                    .send(Ok(AgentEvent::Steered {
+                        assistant_message_id: None,
+                        next_assistant_message_id: Some(uuid::Uuid::new_v4().to_string()),
+                        message_id: None,
+                    }))
+                    .await;
+                // It asks once the engine has taken the join in.
+                started.notified().await;
+            }
             if first {
                 // The agent waits on its question; only the process ending
                 // stops it. An answer here is one nobody gave: it counts as
@@ -1058,7 +1313,7 @@ impl Harness for AskingHarness {
         Ok(futures::stream::unfold((rx, 0), move |(mut rx, seen)| {
             let read = read.clone();
             async move {
-                if seen == 1 {
+                if seen >= 1 {
                     read.notify_one();
                 }
                 rx.recv().await.map(|event| (event, (rx, seen + 1)))
@@ -1088,6 +1343,7 @@ fn asking_core(path: &Path, requests: Arc<Mutex<Vec<RunRequest>>>) -> EngineCore
         requests,
         vec![question("q1", "Where should we start?")],
         true,
+        false,
     )
 }
 
@@ -1096,9 +1352,14 @@ fn asking_core_with(
     requests: Arc<Mutex<Vec<RunRequest>>>,
     cards: Vec<zuse_protocol::UserInputQuestion>,
     cloud: bool,
+    joins: bool,
 ) -> EngineCore {
     let registry = HarnessRegistry::new();
-    registry.register(Arc::new(AskingHarness { requests, cards }));
+    registry.register(Arc::new(AskingHarness {
+        requests,
+        cards,
+        joins,
+    }));
     let profile = EngineProfile::legacy_personal(path, "owner")
         .with_durable_command_commits()
         .with_managed_recovery();
@@ -1596,17 +1857,18 @@ fn input_cards(entries: &[SessionMessageEntry], open_only: bool) -> Vec<String> 
 }
 
 async fn restarted_with(dir: &Path, cards: Vec<zuse_protocol::UserInputQuestion>) -> Restarted {
-    restarted_on(dir, cards, true).await
+    restarted_on(dir, cards, true, false).await
 }
 
 async fn restarted_on(
     dir: &Path,
     cards: Vec<zuse_protocol::UserInputQuestion>,
     cloud: bool,
+    joins: bool,
 ) -> Restarted {
     let requests: Arc<Mutex<Vec<RunRequest>>> = Default::default();
     let count = cards.len();
-    let core = asking_core_with(dir, requests.clone(), cards.clone(), cloud);
+    let core = asking_core_with(dir, requests.clone(), cards.clone(), cloud, joins);
     zuse_rpc::memory_client(core.rpc_service())
         .call(
             zuse_rpc::methods::MUTATE,
@@ -1644,6 +1906,19 @@ async fn restarted_on(
         .await
         .unwrap();
     runtime.drain(CHAT).await.unwrap();
+    if joins {
+        wait_for(|| runtime.turn_in_flight(CHAT), "the turn to start").await;
+        let steer = SessionCommandPayload::Steer {
+            prompt: "and this".into(),
+            message_id: Some("joined-message".into()),
+        };
+        runtime
+            .admit(CHAT, mailbox("join", steer, Some("ask-message")), None)
+            .await
+            .unwrap();
+    }
+    // Each card is reported for each message of the turn.
+    let count_reports = count * if joins { 2 } else { 1 };
     wait_for(
         || {
             ended
@@ -1652,7 +1927,7 @@ async fn restarted_on(
                 .iter()
                 .filter(|state| **state == State::WaitingInput)
                 .count()
-                == count
+                == count_reports
         },
         "every card",
     )
@@ -1667,7 +1942,7 @@ async fn restarted_on(
     let ended = ended.lock().unwrap().clone();
     drop(rig);
 
-    let core = asking_core_with(dir, requests.clone(), cards, cloud);
+    let core = asking_core_with(dir, requests.clone(), cards, cloud, joins);
     let facts = Arc::new(Mutex::new(Vec::new()));
     let observed = facts.clone();
     core.chat_runtime
@@ -1779,7 +2054,7 @@ async fn a_stop_ends_a_question_kept_across_a_shutdown() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_on_a_device_ends_a_question_kept_across_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let asked = restarted_on(dir.path(), vec![question("q1", "Where?")], false).await;
+    let asked = restarted_on(dir.path(), vec![question("q1", "Where?")], false, false).await;
     assert_eq!(asked.ended, []);
     assert_eq!(
         asked
@@ -2040,4 +2315,38 @@ async fn questions_kept_together_resume_the_turn_with_every_answer() {
         assert!(requests[1].prompt.contains(line), "{}", requests[1].prompt);
     }
     asked.rig.core.shutdown().await;
+}
+
+/// MSG-30: a question asked after another message joined the turn is kept for
+/// both of them. Its answer goes on with one turn, which ends both; a Stop
+/// that names either one ends both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_of_a_joined_turn_is_kept_for_each_of_its_messages() {
+    let cards = || vec![question("q1", "Where?")];
+    for stopped in [None, Some(("ask", "ask-message"))] {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = restarted_on(dir.path(), cards(), true, true).await;
+        let runtime = &asked.rig.core.chat_runtime;
+        assert_eq!(asked.ended, [], "neither message is over");
+        for message in ["ask-message", "joined-message"] {
+            assert!(runtime.carries_question_of(CHAT, message), "{message}");
+        }
+        let (outcome, command) = match stopped {
+            None => (State::Completed, answer("answer", &asked.cards[0])),
+            Some(target) => {
+                runtime.bind_interrupt(CHAT, "stop", Some(target)).unwrap();
+                let stop = mailbox("stop", SessionCommandPayload::Interrupt {}, None);
+                (State::Cancelled, stop)
+            }
+        };
+        assert_eq!(asked.send(command).await, SessionCommandStatus::Applied);
+        for message in ["ask-message", "joined-message"] {
+            wait_for(
+                || asked.states(message).last() == Some(&outcome),
+                "each message to end with the turn",
+            )
+            .await;
+        }
+        asked.rig.core.shutdown().await;
+    }
 }

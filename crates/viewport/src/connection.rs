@@ -15,7 +15,12 @@ impl WorkspaceView {
             return false;
         }
         if self.cloud.cached {
-            let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            if self.cloud_read_only() {
+                self.error = Some(crate::cloud::commands::READ_ONLY.into());
+                cx.notify();
+            } else {
+                let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            }
             return false;
         }
         if self.cached_only {
@@ -155,9 +160,6 @@ impl WorkspaceView {
             self.provider_actions.clear();
         }
         if let Some((_, chat)) = self.queue_pause_request.take() {
-            self.queue_unconfirmed.insert(chat);
-        }
-        if let Some((_, chat, _)) = self.unknown_review_request.take() {
             self.queue_unconfirmed.insert(chat);
         }
         for (_, action) in self.queue_actions.drain() {
@@ -339,10 +341,13 @@ impl WorkspaceView {
         }
         if let Some(chat) = self.selected.clone() {
             self.begin_transcript(cx);
-            self.queue_watch = Some(self.call(
-                methods::WATCH_QUEUE,
-                zuse_protocol::presentation::chat_request(&chat, json!({})),
-            ));
+            self.queue_watch = (!self.cloud_conversation()).then(|| {
+                self.call(
+                    methods::WATCH_QUEUE,
+                    zuse_protocol::presentation::chat_request(&chat, json!({})),
+                )
+            });
+            self.read_cloud_messages(cx);
             self.load_directory(&self.directory.clone());
             if self.file_reconnect_needed {
                 if let Some(file) = &self.open_file {

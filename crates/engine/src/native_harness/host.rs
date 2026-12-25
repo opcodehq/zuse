@@ -9,10 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock},
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -349,46 +346,21 @@ fn application_output(name: &str, value: Value) -> ToolOutput {
     }
 }
 
-// The coordinator may answer and acknowledge the owner request in one
-// response. A subsequent empty completion has nothing left to add. Only
-// accept the immediately preceding exchange, never a prior turn or a batch.
-fn acknowledged_reply(messages: &[Message]) -> Option<String> {
-    const ACK: &str = "zuse_intern_acknowledge";
-    let [.., answer, receipt] = messages else {
-        return None;
-    };
-    if answer.role != Role::Assistant || receipt.role != Role::Tool {
-        return None;
-    }
-    let [result] = receipt.content.as_array()?.as_slice() else {
-        return None;
-    };
-    let parts = answer.content.as_array()?;
-    let mut calls = parts.iter().filter(|part| part["type"] == "tool-call");
-    let call = calls.next()?;
-    if calls.next().is_some()
-        || call["toolName"] != ACK
-        || result["type"] != "tool-result"
-        || result["toolName"] != ACK
-        || result["toolCallId"] != call["toolCallId"].as_str()?
-        || result["output"]["type"] != "text"
-        || serde_json::from_str::<Value>(result["output"]["value"].as_str()?).ok()?["ok"] != true
-    {
-        return None;
-    }
-    let text: String = parts
-        .iter()
-        .filter(|part| part["type"] == "text")
-        .filter_map(|part| part["text"].as_str())
-        .collect();
-    (!text.trim().is_empty()).then_some(text)
+/// Whether a coordinator's message only brings what its worker threads did.
+/// The engine's header says who sent it, on every way to the agent.
+fn reports_a_thread(message: &str) -> bool {
+    zuse_protocol::presentation::intern_message::parse(message).is_some_and(|(sender, body)| {
+        let update = body.starts_with("Activity update") || body.starts_with("Status: ");
+        sender.activity && update
+    })
 }
 
 pub(super) struct Application {
     pub models: Arc<dyn Models>,
-    pub events: mpsc::Sender<Event>,
+    /// Never full: it holds what the turn produced, which the conversation
+    /// keeps anyway, until it is read. A slow reader is no reason to stop.
+    pub events: mpsc::UnboundedSender<Event>,
     pub stop: CancellationToken,
-    pub overflow: AtomicBool,
     pub callbacks: Arc<Callbacks>,
     pub mode: Arc<Mutex<RuntimeMode>>,
     pub tools: Option<Arc<zuse_mcp::Tools>>,
@@ -443,6 +415,9 @@ impl Host for Application {
     async fn save(&self, _: &Checkpoint) -> Result<(), Error> {
         Err(Error::Storage)
     }
+    fn awaits_answer(&self, message: &str) -> bool {
+        !reports_a_thread(message)
+    }
     fn coordinator(&self) -> bool {
         self.tools
             .as_ref()
@@ -476,24 +451,7 @@ impl Host for Application {
         Ok(result)
     }
     async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error> {
-        let history = (input.purpose == RequestPurpose::Agent && input.agent_id == input.root_id)
-            .then(|| input.messages.clone());
-        let response = self.models.request(input).await;
-        if let Err(Error::Model { code, status: None }) = &response
-            && code == "empty_model_response"
-            && let Some(history) = history
-            && let Some(text) = acknowledged_reply(&history)
-        {
-            // The answer is already streamed and persisted. Supply only
-            // the turn summary without replaying text or the tool.
-            return Ok(ModelOutput {
-                text,
-                messages: vec![],
-                calls: vec![],
-                usage: Usage::default(),
-            });
-        }
-        response
+        self.models.request(input).await
     }
     async fn execute(
         &self,
@@ -597,10 +555,7 @@ impl Host for Application {
         }
     }
     fn notify(&self, event: Event) {
-        if let Err(error) = self.events.try_send(event) {
-            if matches!(error, mpsc::error::TrySendError::Full(_)) {
-                self.overflow.store(true, Ordering::Release);
-            }
+        if self.events.send(event).is_err() {
             self.stop.cancel();
         }
     }
@@ -674,39 +629,6 @@ pub(super) fn callbacks(controls: &mut RunControls) -> Arc<Callbacks> {
 #[cfg(test)]
 mod simulator_tests {
     use super::*;
-
-    #[test]
-    fn intern_empty_completion_requires_an_answer_and_its_successful_ack() {
-        let call = Call {
-            id: "ack".into(),
-            name: "zuse_intern_acknowledge".into(),
-            input: json!({}),
-        };
-        let answer = |text: &str| Message {
-            role: Role::Assistant,
-            content: json!([{"type":"text","text":text},
-                {"type":"tool-call","toolName":call.name,"toolCallId":call.id}])
-            .into(),
-            metadata: Default::default(),
-        };
-        let receipt = Message::tool(&call, &ToolOutput::Text(r#"{"ok":true}"#.into()));
-        assert_eq!(
-            acknowledged_reply(&[answer("Ready"), receipt.clone()]).as_deref(),
-            Some("Ready")
-        );
-        assert!(acknowledged_reply(&[answer(" "), receipt.clone()]).is_none());
-        assert!(
-            acknowledged_reply(&[
-                answer("Ready"),
-                Message::tool(&call, &ToolOutput::Text("Tool failed".into()))
-            ])
-            .is_none()
-        );
-        assert!(
-            acknowledged_reply(&[answer("Ready"), receipt, Message::text(Role::User, "Next")])
-                .is_none()
-        );
-    }
 
     #[test]
     fn persisted_image_callbacks_survive_restart_without_reopening_uploads() {

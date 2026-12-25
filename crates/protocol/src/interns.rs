@@ -499,10 +499,27 @@ impl ComputerStatus {
         {
             return None;
         }
+        // Retry of a failed set-up stops the runtime and starts it again.
+        let repair = &row["runtimeRepair"];
+        if repair["operationId"].is_string()
+            && !matches!(
+                repair["state"].as_str(),
+                Some("ready" | "failed" | "attention-required") | None
+            )
+        {
+            return Some(Self::Starting);
+        }
+        // A step that failed leaves the state on set-up until someone retries.
+        let step_failed = row["preparation"]
+            .as_object()
+            .is_some_and(|steps| steps.values().any(|step| step["state"] == "failed"));
         Some(match state {
             "failed" | "error" => Self::Failed,
             "paused" | "pausing" => Self::Asleep,
             "ready" | "running" | "active" => Self::Running,
+            _ if step_failed || crate::cloud_computers::RefusedStart::of(row).is_some() => {
+                Self::Failed
+            }
             _ => Self::Starting,
         })
     }
@@ -1953,6 +1970,21 @@ mod tests {
         assert_eq!(status("ready", "ready"), Some(ComputerStatus::Running));
         assert_eq!(status("paused", "paused"), Some(ComputerStatus::Asleep));
         assert_eq!(status("failed", "ready"), Some(ComputerStatus::Failed));
+        // A step that failed leaves the computer in setup until Retry.
+        let mut row = json!({"state": "setup", "desiredState": "ready",
+            "preparation": {"credentials": {"state": "completed"},
+                "repository": {"state": "failed", "errorCode": "repository_preparation_failed"}}});
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Failed));
+        // Retry stops its runtime and sets it up again: that is starting,
+        // whatever the old step and the pause on the way say.
+        row["runtimeRepair"] = json!({"operationId": "repair", "state": "quiescing"});
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Starting));
+        row["state"] = json!("pausing");
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Starting));
+        // A Retry that gave up left it asleep.
+        row["state"] = json!("paused");
+        row["runtimeRepair"]["state"] = json!("failed");
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Asleep));
         assert_eq!(status("ready", "deleted"), None);
         let launch = json!({"commandId": "intern-launch-captain", "internId": "captain",
             "action": {"type": "create", "config": {"name": "Captain", "purpose": "Ship it",
