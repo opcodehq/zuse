@@ -41,6 +41,10 @@ name = "browser-fixture"
 required-features = ["browser-fixture"]
 
 [[example]]
+name = "intern-create-fixture"
+required-features = ["compact-picker-fixture"]
+
+[[example]]
 name = "intern-panel-fixture"
 required-features = ["appshots-fixture"]
 
