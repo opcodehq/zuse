@@ -3,7 +3,7 @@
 // search, grouped rows), plus the separate detail card from crates/ui/src/pickers/model_detail.rs.
 import { navigate, setView, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
-import { Spinner, toast } from "@/ui/primitives";
+import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { Popover } from "@kobalte/core/popover";
 import { Tooltip as KTooltip } from "@kobalte/core/tooltip";
@@ -117,7 +117,7 @@ export function ModelPill() {
         aria-label={label() ? `Model: ${label()}${selectedAccountLabel() ? `, ${selectedAccountLabel()}` : ""}${r().reasoning ? `, ${reasoningLabel(r().reasoning!)} reasoning` : ""}` : "Choose a model"}
         title={`${summary() ? `${summary()} · ` : ""}Switch model (${mac ? "⌥P" : "Alt+P"})`}
       >
-        <Show when={r().harness} fallback={<Show when={!r().noAgents}><Spinner label="Loading agents" /></Show>}>
+        <Show when={r().harness} fallback={<Show when={!r().noAgents}><span class="cmp-model-coming skeleton" role="status" aria-label="Loading agents" /></Show>}>
           <span class="cmp-account-mark">
             <BrandMark harness={r().harness} size={12} />
             <Show when={selectedAccount()}>{account => <span class="cmp-account-badge">{accountBadge(account())}</span>}</Show>

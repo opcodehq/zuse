@@ -6,6 +6,7 @@ import type { Chat } from "@/core/protocol";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
+import { readCloudTarget } from "@/features/connection/cloud";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot, createStore } from "solid-js";
 
@@ -155,6 +156,8 @@ function save() {
   }
 }
 
+// A cloud chat's computer also lists the chat itself, which holds its conversations and has no messages of its own.
+const cloudChat = (() => { try { return !!readCloudTarget(); } catch { return false; } })();
 export const threadOf = (chat: Chat) => chat.threadId ?? chat.id;
 const lastActive = (chat: Chat) => Date.parse(chat.lastMessageAt ?? chat.createdAt) || 0;
 
@@ -167,7 +170,7 @@ export function conversationTabs() {
   const anchor = parent && !parent.parentChatId ? parent : selected;
   const root = threadOf(anchor);
   const rows = Object.values(state.chats)
-    .filter((chat) => threadOf(chat) === root && !chat.parentChatId && !chat.archived)
+    .filter((chat) => threadOf(chat) === root && !chat.parentChatId && !chat.archived && !(cloudChat && chat.id === root && chat !== anchor))
     .sort((a, b) => Number(a.id !== root) - Number(b.id !== root) || Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const hiddenIds = closed[root] ?? [];
   const open = rows.filter((chat) => chat.id === anchor.id || !hiddenIds.includes(chat.id));

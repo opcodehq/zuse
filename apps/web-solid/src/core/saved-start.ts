@@ -30,10 +30,15 @@ export const savedAccount = () => current()?.account ?? null;
 export const savedTeam = (accountId: string) => (current()?.account.user.id === accountId ? current()!.team : []);
 export const savedLists = (accountId: string, orgId: string | null): SavedLists => (current()?.account.user.id === accountId ? current()!.lists[listKey(orgId)] : undefined) ?? { chats: [], context: null };
 
+const SIGNED_OUT = "signed-out";
 export function forgetStart() {
   saved = null;
   clearTimeout(timer);
-  try { localStorage.removeItem(KEY); } catch { /* Nothing was kept. */ }
+  try { localStorage.setItem(KEY, SIGNED_OUT); } catch { /* Nothing was kept. */ }
+}
+/** Nobody is signed in as far as this browser knows: they signed out, or it has never been here. */
+export function expectsSignIn() {
+  try { return localStorage.getItem(KEY) === SIGNED_OUT || !Object.keys(localStorage).some(key => key.startsWith("zuse.web.")); } catch { return false; }
 }
 /** The server named the signed-in person; anyone else's lists go. */
 export function keepAccount(account: SavedAccount) {

@@ -2,25 +2,39 @@
 import { setHostedBrowser } from "@/core/auth";
 import { rpc, setAccountStart } from "@/core/connection";
 import { M } from "@/core/methods";
-import { forgetStart, keepAccount, savedAccount, type SavedAccount } from "@/core/saved-start";
+import { expectsSignIn, forgetStart, keepAccount, savedAccount, type SavedAccount } from "@/core/saved-start";
 import { setState, state } from "@/core/store";
 import { createEffect, createRoot, createSignal } from "solid-js";
 
 const [started, setStarted] = createSignal(false);
 /** Whether the app is up from its saved lists. */
 export const startedFromSaved = started;
+const [entry, setEntry] = createSignal<"signIn" | "returning" | null>(null);
+/** The sign-in page is what this visit opens on, before the server has said so: nobody is signed in here, or the
+ * browser is just back from signing in. */
+export const entryFirst = () => entry() !== null;
+/** The account answered and the app or the setup took over. */
+export const endEntry = () => { setEntry(null); };
+export const returning = () => entry() === "returning";
 
 export function startFromSaved() {
   // A sign-in on its way back names a new account.
-  const saved = new URL(location.href).searchParams.has("code") ? null : savedAccount();
+  const back = new URL(location.href).searchParams.has("code");
+  const saved = back ? null : savedAccount();
   if (saved) {
     setHostedBrowser(true);
     rpc.hold();
     setState(draft => { draft.account = { ...saved }; draft.accountEpoch = draft.epoch; });
     setStarted(true);
+  } else if (back || expectsSignIn()) {
+    setHostedBrowser(true);
+    rpc.hold();
+    setEntry(back ? "returning" : "signIn");
   }
   setAccountStart(settle);
   createRoot(() => {
+    // A sign-in that failed offers another.
+    createEffect(() => !!(state.account as { error?: string | null } | null)?.error, failed => { if (failed && returning()) setEntry("signIn"); });
     createEffect(() => (state.connection.kind === "connected" ? (state.account as { user?: SavedAccount["user"] | null; orgId?: string | null } | null) : null), account => {
       if (!account) return;
       if (account.user?.id) keepAccount({ user: { id: account.user.id, name: account.user.name ?? null, email: account.user.email ?? null }, orgId: account.orgId ?? null });

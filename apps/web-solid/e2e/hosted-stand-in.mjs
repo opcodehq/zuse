@@ -25,13 +25,14 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
   const chatOf = n => ({ id: `s${n}`, deviceId: "box", title: `Chat number ${n}`, archived: false, cwd: "/home/user/work", createdAt: new Date(now - DAY).toISOString(), config });
   const messages = n => Array.from({ length: 12 }, (_, i) => text(`m${n}-${i}`, i % 2 ? "assistant" : "user", i % 2 ? `Reply ${i} of chat ${n}.\n\nThe total ignored discounts, so the sum was wrong. I fixed it and added a test.` : `Question ${i} of chat ${n}`, now - DAY + i * 1000));
 
+  const account = () => (world.signedIn ? { user: { id: ACCOUNT, name: "Ada Lovelace", email: "ada@acme.dev" }, orgId: ORG } : { user: null });
   const records = [];
   /** One of the computer's own methods, as the gateway carries it. */
   const computer = (n, method) => {
     switch (method) {
       case "EngineInfo": return { ok: { deviceId: "box", workspaceScope: "local", capabilities: [] } };
       case "LocalDevice": return { ok: { deviceId: "box" } };
-      case "WatchChats": return { item: [chatOf(n)] };
+      case "WatchChats": return { item: [{ ...chatOf(n), threadId: `chat_c${n}` }, { ...chatOf(n), id: `chat_c${n}`, config: null }] };
       case "WatchSessions": return { item: [{ chatId: `s${n}`, status: "idle" }] };
       case "WatchDevices": return { item: [{ id: "box", name: "Cloud", platform: "linux", lastSeenAt: new Date().toISOString() }] };
       case "WatchSpaces": return { item: [] };
@@ -46,7 +47,12 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
     switch (method) {
       case "EngineInfo": case "LocalDevice": return { ok: { deviceId: "controller", workspaceScope: "local", capabilities: ["cloud-controller-v1"] } };
       case "CloudComputerControl": return { ok: [] };
-      case "CloudAccountStatus": return { item: world.signedIn ? { user: { id: ACCOUNT, name: "Ada Lovelace", email: "ada@acme.dev" }, orgId: ORG } : { user: null } };
+      case "CloudAccountStatus": socket.accounts.push(id); return { item: account() };
+      case "CloudAccountSignIn":
+        if (!params?.code) return { ok: { url: "https://sign-in.invalid/", expiresAt: Date.now() + 60_000 } };
+        world.signedIn = true;
+        for (const watcher of socket.accounts) later(world.latency, () => socket.reply({ id: watcher, item: account() }));
+        return { ok: account() };
       case "CloudWorkspaceList": return { ok: bound({ data: { workspaces: [{ id: ORG, name: "Acme", role: "owner" }], available: true } }) };
       case "CloudWorkspaceInvitationsReceived": return { ok: bound({ data: { invitations: [] } }) };
       case "CloudWorkspaceTeam": return { ok: bound({ data: { role: "owner", members: [{ id: "m1", membershipId: "m1", userId: ACCOUNT, displayName: "Ada Lovelace", email: "ada@acme.dev", role: "owner", status: "active" }], invitations: [], defaults: { newChatSharing: "private", revision: 1 } } }) };
@@ -80,7 +86,7 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
     const path = new URL(request.url, "http://x").pathname;
     if (path === "/api/session/check") return void later(world.latency, () => { response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify({ controllerReady: true })); });
     if (path.startsWith("/api/")) { response.writeHead(404); return void response.end(); }
-    const file = join(assets, normalize(path === "/" ? "/index.html" : path));
+    const file = join(assets, normalize(path === "/" || path === "/app/" ? "/index.html" : path));
     if (!file.startsWith(assets) || !existsSync(file) || !statSync(file).isFile()) { response.writeHead(404); return void response.end(); }
     response.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache" });
     createReadStream(file).pipe(response);
@@ -89,6 +95,7 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
   server.on("upgrade", (request, socket, head) => later(world.latency, () => sockets.handleUpgrade(request, socket, head, client => {
     world.sockets++;
     client.environments = new Map();
+    client.accounts = [];
     client.reply = frame => { if (client.readyState === 1) client.send(JSON.stringify(frame)); };
     client.on("message", raw => {
       const frame = JSON.parse(String(raw));

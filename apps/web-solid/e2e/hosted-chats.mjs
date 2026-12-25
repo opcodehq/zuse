@@ -41,7 +41,7 @@ const shot = async name => { await new Promise(done => setTimeout(done, 200)); a
 const reload = async () => { await page.eval("window.before = true"); await page.call("Page.reload"); };
 const fresh = expression => `!window.before && (${expression})`;
 const step = async (name, run) => { await run(); console.log(`ok  ${name}`); };
-const LOADERS = /Connecting to your|Loading your account|Starting computer|Paused|not connected/;
+const LOADERS = /Connecting to|Authentication|Reconnecting|Loading your account|Starting computer|Paused|not connected/;
 const quiet = async () => assert.doesNotMatch(await page.eval(`document.body.innerText + "\\n" + (${frame}?.contentDocument?.body?.innerText ?? "")`), LOADERS);
 try {
   await step("a first visit shows the chats", async () => { await within(4000, listed, "the first list"); await quiet(); });
@@ -103,6 +103,8 @@ try {
     await page.waitFor("__zuse.state.connection.kind !== 'connected'");
     await page.waitFor(`${frame}.contentWindow.__zuse.state.connection.kind === "connected"`, 20_000);
     assert.ok(hosted.world.awake.has(5));
+    await page.waitFor(inFrame("Object.keys(view.defaultView.__zuse.state.chats).length === 2"));
+    assert.equal(await page.eval(`${frame}.contentDocument.querySelectorAll("[role=tab]").length`), 1, "the chat's one conversation is its one tab");
     await quiet();
     await open(1);
   });
@@ -131,8 +133,36 @@ try {
     await page.waitFor(fresh("document.body.innerText.includes('Sign in to Zuse')"), 15_000);
     assert.equal(await page.eval(`!!(${listed})`), false);
     await new Promise(done => setTimeout(done, 500));
-    assert.equal(await page.eval("localStorage.getItem('zuse.web.start.v1')"), null);
+    assert.equal(await page.eval("localStorage.getItem('zuse.web.start.v1')"), "signed-out");
     await shot("05-signed-out");
+  });
+  await step("a signed-out person sees the sign-in page before the cloud answers, and nothing before it", async () => {
+    hosted.world.latency = 1500;
+    await page.call("Page.addScriptToEvaluateOnNewDocument", { source: `window.shown = []; setInterval(() => { const now = document.body?.innerText.trim(); if (now && now !== window.shown.at(-1)) window.shown.push(now); }, 10);` });
+    await reload();
+    await within(1400, fresh("document.body.innerText.includes('Sign in to Zuse')"), "the sign-in page");
+    await new Promise(done => setTimeout(done, 3500));
+    assert.equal((await page.eval("window.shown")).length, 1, "one page, from the first moment on");
+    await shot("06-sign-in");
+  });
+  await step("coming back from signing in never asks to sign in again", async () => {
+    hosted.world.latency = 600;
+    await page.call("Page.navigate", { url: `${hosted.origin}/app/?code=a&state=b` });
+    await page.waitFor("document.body?.innerText.includes('Signing you in')", 5000);
+    await shot("07-signing-in");
+    await page.waitFor(listed, 15_000);
+    assert.equal((await page.eval("window.shown")).some(text => text.includes("Sign in to Zuse")), false);
+    await quiet();
+  });
+  await step("a connection that does not come up is one quiet line, with a way to try again", async () => {
+    await page.eval("localStorage.setItem('zuse.web.start.v1', 'signed-out')");
+    const dropping = setInterval(() => hosted.drop(), 100);
+    await reload();
+    await page.waitFor(fresh("document.body.innerText.includes(\"Can't reach Zuse\")"), 15_000);
+    clearInterval(dropping);
+    await shot("08-unreachable");
+    await page.waitFor("window.__zuse.state.connection.kind === 'connected'", 20_000);
+    await page.waitFor("!document.body.innerText.includes(\"Can't reach Zuse\")");
   });
   assert.deepEqual([...new Set(page.errors)], [], "the page reported errors");
 } catch (error) {

@@ -13,7 +13,7 @@ import { issueLabel, type ReferenceCatalog } from "@/features/transcript/referen
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
 import { providerMarkdownHtml } from "@/ui/markdown";
-import { Button, IconButton, Menu, Spinner, Tabs, toast, type MenuItem } from "@/ui/primitives";
+import { Button, IconButton, Menu, Tabs, toast, type MenuItem } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { createAvatar } from "@/core/avatar";
@@ -22,7 +22,7 @@ import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPromp
 import { type DiffFocus } from "./placement";
 import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
-import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
+import { Banner, DiffStat, Empty, Loading, PrStateIcon } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
@@ -191,9 +191,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
           <span class="ws-faint ws-small">{total()}</span>
         </Show>
         <div class="ws-grow" />
-        <Show when={loading()} fallback={<IconButton icon="refresh" label="Refresh pull requests" size="sm" iconSize={14} onClick={refresh} />}>
-          <span class="ws-icon-slot"><Spinner label="Loading pull requests" /></span>
-        </Show>
+        <IconButton icon="refresh" label="Refresh pull requests" size="sm" iconSize={14} disabled={loading()} class={loading() ? "ws-turning" : undefined} onClick={refresh} />
       </div>
       <Show when={repository()}>
         <div class="ws-subbar">
@@ -552,9 +550,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
         <Show when={open() && detail()}>
           {(d) => <MergeControl detail={d()} busy={!!updating()} onMerge={(method) => update({ kind: "merge", method }, "Merging")} onReady={() => update({ kind: "markReady" }, "Marking ready")} />}
         </Show>
-        <Show when={loading()} fallback={<IconButton icon="refresh" label="Refresh pull request" size="sm" iconSize={14} onClick={() => read()} />}>
-          <span class="ws-icon-slot"><Spinner label="Loading pull request" /></span>
-        </Show>
+        <IconButton icon="refresh" label="Refresh pull request" size="sm" iconSize={14} disabled={loading()} class={loading() ? "ws-turning" : undefined} onClick={() => read()} />
         <Show when={detail()}>
           <Menu
             placement="bottom-end"
@@ -573,7 +569,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
       <Show when={notice()}>
         <Banner tone="warning">{notice()}</Banner>
       </Show>
-      <Show when={detail()} fallback={<Show when={!error()}><div class="ws-empty"><Spinner label="Loading pull request" /></div></Show>}>
+      <Show when={detail()} fallback={<Show when={!error()}><Loading label="Loading pull request" /></Show>}>
         {(d) => (
           <div class="ws-pr-detail">
             <div class="ws-subbar">
@@ -693,7 +689,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                 <Show when={patchError()}>
                   <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={loadPatch}>Retry</Button>}>{patchError()}</Banner>
                 </Show>
-                <Show when={patch() !== null} fallback={<Show when={!patchError()}><div class="ws-empty"><Spinner label="Loading diff" /></div></Show>}>
+                <Show when={patch() !== null} fallback={<Show when={!patchError()}><Loading label="Loading diff" /></Show>}>
                   <PatchView patch={patch() ?? ""} label={`${plural(d().files.length, "changed file")}`} threads={d().reviewThreads} focus={diffFocus()} />
                 </Show>
               </Match>

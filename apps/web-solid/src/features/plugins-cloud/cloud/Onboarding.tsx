@@ -5,7 +5,9 @@ import { BrandMark } from "@/features/composer/assets";
 import { draftCloudChat } from "@/features/composer/cloud";
 import { addComputer } from "@/features/connection/add";
 import { setWebMode } from "@/features/connection/computers";
+import { entryFirst, returning } from "@/features/connection/hosted-start";
 import { signOutOfAccount } from "@/features/connection/signin";
+import { Unreachable } from "@/features/connection/StartScreen";
 import { InviteComposer, InviteResults, inviteReady } from "@/features/team/Invite";
 import { expiryLabel, roleLabel, validEmail } from "@/features/team/model";
 import { inviteMore, sendInvitations, team } from "@/features/team/state";
@@ -14,13 +16,13 @@ import { SlackConnect } from "@/features/team/Slack";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
-import { accountError, accountLoaded, accountSession, login, openExternal, owner, ownerKey, signedIn, signIn, user } from "../account";
+import { accountError, accountSession, login, openExternal, owner, ownerKey, signedIn, signIn, user } from "../account";
 import { AgentDialog, AGENTS, GithubDialog, type CloudAgentKind } from "./ConnectDialogs";
 import { STARTER_TASKS, workspaceSuggestion } from "./flow";
 import { baseBuild, buildBaseComputer, loadMachine, machine, rebuildMachine, repositorySlug, setupChatPrompt } from "./machine";
 import { CLOUD_TRIAL_OFFER, dollars } from "./money";
 import { buyPlan, canGoBack, closeOnboarding, currentStep, goBack, joinWorkspace, leadsToBaseComputer, manualOnboarding, nameWorkspace, next, onboardingReady, otherPlan, planActive, skipStep } from "./onboarding";
-import { Connected, Dialog, ErrorLine, Footer, IconTile, ListRow, Note, Numbered, Primary, Step, Waiting } from "./OnboardingParts";
+import { Connected, Dialog, Entrance, ErrorLine, Footer, IconTile, ListRow, Note, Numbered, Primary, Step, Waiting } from "./OnboardingParts";
 import { FALLBACK_CATALOG, offerFeatures, SETUP_CALL_URL, vcpuHoursLabel } from "./plans";
 import {
   agentConnected, agentState, cancelAgentLogin, canManageRepositories, checkoutPhase, checkoutSlow, clearAgentError, cloud, connectGithub, connectRepositories,
@@ -44,26 +46,20 @@ export function Onboarding() {
   });
   const art = () => !(currentStep() === "plan" && choosingPlan());
   return (
-    <main class="ob" aria-label="Set up Zuse" data-art={art() ? undefined : "false"}>
-      <section class="ob-pane">
-        <header class="ob-top">
-          <Icon name="zuse-logo" size={18} />
-          <span class="ob-brand">Zuse</span>
-          <span class="ob-spacer" />
-          <Show when={manualOnboarding()}>
-            <button type="button" class="ob-quiet" onClick={() => closeOnboarding()}>Back to app</button>
-          </Show>
-          <Show when={signedIn()}>
-            <button type="button" class="ob-quiet" onClick={() => void signOutOfAccount()}>Sign out</button>
-          </Show>
-        </header>
-        <div class="ob-column" data-wide={art() ? undefined : "true"}>
+    <Entrance label="Set up Zuse" wide={!art()} actions={<>
+      <Show when={manualOnboarding()}>
+        <button type="button" class="ob-quiet" onClick={() => closeOnboarding()}>Back to app</button>
+      </Show>
+      <Show when={signedIn()}>
+        <button type="button" class="ob-quiet" onClick={() => void signOutOfAccount()}>Sign out</button>
+      </Show>
+    </>}>
           <Show when={team.welcome && currentStep() !== "workspace"}>
             <p class="ob-arrival" role="status"><Icon name="check" size={13} />{team.welcome!.joined ? `You joined ${team.welcome!.name}` : `${team.welcome!.name} is ready`}</p>
           </Show>
-          <Switch fallback={<Loading />}>
+          <Switch>
             <Match when={!signedIn()}><Entry /></Match>
-            <Match when={!onboardingReady()}><Loading /></Match>
+            <Match when={!onboardingReady()}><Arriving /></Match>
             <Match when={currentStep() === "workspace"}><WorkspaceStep /></Match>
             <Match when={currentStep() === "invite"}><InviteStep /></Match>
             <Match when={currentStep() === "repositories"}><RepositoriesStep /></Match>
@@ -72,15 +68,13 @@ export function Onboarding() {
             <Match when={currentStep() === "plan"}><PlanStep /></Match>
             <Match when={currentStep() === "base-computer"}><BaseComputerStep /></Match>
           </Switch>
-        </div>
-      </section>
-      <Show when={art()}><div class="ob-art" aria-hidden="true" /></Show>
-    </main>
+    </Entrance>
   );
 }
 
-function Loading() {
-  return <div class="ob-loading" role="status"><GlyphSpinner box={16} cell={1.75} decorative /><span>Loading your account…</span></div>;
+/** Back from the sign-in page, until it is known whether the app or the setup comes next. */
+function Arriving() {
+  return <div role="status"><Step title="Signing you in" sub="One moment." /></div>;
 }
 
 // Sign in ------------------------------------------------------------------------------------------------------------
@@ -91,18 +85,22 @@ function Entry() {
 }
 
 function SignInStep(props: { computer: () => void }) {
-  const connecting = () => !accountLoaded() || state.connection.kind !== "connected";
+  // A click before the connection is up waits for it, so the button is ready from the start.
+  const offline = () => state.connection.kind !== "connected" && !entryFirst();
   return (
+    <Show when={!returning() || accountError()} fallback={<Arriving />}>
     <Step title="Sign in to Zuse" sub="Your workspace, repositories and agents follow you to every computer.">
       <Show when={login()?.userCode}>
         {code => <div class="ob-code" role="status"><span>Confirm this code on the sign-in page</span><strong>{code()}</strong></div>}
       </Show>
-      <Primary busy={accountSession.busy || connecting()} onClick={() => { setWebMode("cloud"); void signIn(); }}>
-        {accountSession.busy ? "Opening sign-in…" : connecting() ? "Connecting…" : "Sign in or create an account"}
+      <Primary busy={accountSession.busy} disabled={offline()} onClick={() => { setWebMode("cloud"); void signIn(); }}>
+        {accountSession.busy ? "Opening sign-in…" : "Sign in or create an account"}
       </Primary>
       <ErrorLine message={accountError()} />
       <button type="button" class="ob-link ob-center" onClick={() => props.computer()}>Connect to Zuse on your own computer instead</button>
+      <Unreachable />
     </Step>
+    </Show>
   );
 }
 

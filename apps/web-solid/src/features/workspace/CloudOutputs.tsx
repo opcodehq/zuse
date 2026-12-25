@@ -4,12 +4,12 @@ import { M } from "@/core/methods";
 import { readCloudTarget } from "@/features/connection/cloud";
 import { bound, errorText, newId, owner, ownerKey } from "@/features/plugins-cloud/account";
 import { ConfirmDialog } from "@/features/plugins-cloud/ui";
-import { Button, Spinner } from "@/ui/primitives";
+import { Button } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { accountReply, outputPath, previewSleeping, recipientIds, safeLink, visibilityChangedBy } from "./cloud-outputs";
 import { files } from "./files/model";
-import { Banner } from "./parts";
+import { Banner, Loading } from "./parts";
 import { hostParams, type Target } from "./store";
 import type { CloudPreviewList, CloudPreviewService, Publication, PublicationVersion } from "./types";
 
@@ -243,7 +243,7 @@ export function Publications(props: { target?: Target }) {
         </form>
       </Show>
       <div class="ws-small ws-faint">Published links stay available when the source computer sleeps. New publications are private.</div>
-      <Show when={panel.busy() === "refresh"}><Spinner label="Loading published outputs" /></Show>
+      <Show when={panel.busy() === "refresh" && !rows().length}><Loading label="Loading published outputs" rows={3} /></Show>
       <For each={rows()}>{row => {
         const isPublic = row.visibility === "public";
         const changedBy = visibilityChangedBy(row);
