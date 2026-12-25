@@ -3,7 +3,7 @@
 //! the menu. Opening one closes the menu. Escape or a click outside
 //! cancels; Enter confirms. An action with a request already on record
 //! shows that request's state, and Check reads it again, here.
-use super::computer::{Action, allowed};
+use super::computer::{Action, allowed, unavailable};
 use super::*;
 
 /// The dialog's question.
@@ -60,7 +60,30 @@ impl CloudConversation {
     fn dialog_ready(&self, action: Action) -> bool {
         self.operation.is_none()
             && self.availability.owner()
+            && !self.earlier_request(action)
             && allowed(&self.computer.metadata, action)
+    }
+
+    /// Why the confirm button can't run, when nothing else in the dialog
+    /// says so.
+    fn dialog_blocked(&self, action: Action) -> Option<&'static str> {
+        if self.operation.is_some() || self.dialog_ready(action) {
+            None
+        } else if self.earlier_request(action) {
+            Some("An earlier request for this computer has no answer yet. Retry it from the menu.")
+        } else {
+            Some(unavailable(&self.computer.metadata))
+        }
+    }
+
+    /// The confirm button or Enter: run the action, or read again whether it
+    /// can run.
+    fn confirm_computer_dialog(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.dialog_ready(action) {
+            self.run_computer_dialog(cx);
+        } else {
+            self.refresh_computer(cx);
+        }
     }
 
     /// Keys while a dialog shows: Escape cancels, Enter confirms; other
@@ -80,11 +103,7 @@ impl CloudConversation {
         }
         match keystroke.key.as_str() {
             "escape" => self.cancel_computer_action(cx),
-            "enter" => {
-                if self.dialog_ready(action) {
-                    self.run_computer_dialog(cx);
-                }
-            }
+            "enter" => self.confirm_computer_dialog(action, cx),
             _ => {}
         }
         true
@@ -172,6 +191,16 @@ impl CloudConversation {
                     .child(error),
             );
         }
+        if let Some(why) = self.dialog_blocked(action) {
+            card = card.child(
+                div()
+                    .debug_selector(|| "computer-dialog-why".into())
+                    .mt(px(10.))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(why),
+            );
+        }
         let label = if running {
             "Working…"
         } else {
@@ -190,14 +219,15 @@ impl CloudConversation {
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_computer_action(cx))),
                 )
                 .child(
-                    confirm
-                        .id("computer-dialog-confirm")
-                        .opacity(if ready { 1. } else { 0.5 })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.dialog_ready(action) {
-                                this.run_computer_dialog(cx);
-                            }
-                        })),
+                    // Around the button, whose own hover sets its opacity.
+                    div().opacity(if ready { 1. } else { 0.5 }).child(
+                        confirm
+                            .id("computer-dialog-confirm")
+                            .debug_selector(|| "computer-dialog-confirm".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_computer_dialog(action, cx)
+                            })),
+                    ),
                 ),
         );
         Some(popover::modal(

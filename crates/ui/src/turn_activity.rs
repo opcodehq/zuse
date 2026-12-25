@@ -87,6 +87,12 @@ impl TurnActivity {
         let new_intern = state
             .coordinator_for_chat(chat)
             .is_some_and(|intern| intern.coordinator_chat_id == chat);
+        // Its opening has reached its agent: from here its own turn says what
+        // runs, and a Stop before any text leaves nothing.
+        let opened = state
+            .transcript
+            .iter()
+            .any(|entry| zuse_protocol::presentation::intern_message::is_introduction(&entry.id));
         // A first reply still streaming has not ended the start: the line
         // moves below it and stays while the agent keeps going.
         let replied = state.selected_chat.as_deref() != Some(chat)
@@ -94,7 +100,7 @@ impl TurnActivity {
                 entry.role == zuse_model::MessageRole::Assistant
                     && entry.status != Some(zuse_model::MessageStatus::Streaming)
             });
-        if quiet && new_intern && !replied {
+        if quiet && new_intern && !opened && !replied {
             self.line = Line::Working {
                 since: None,
                 notice: None,
@@ -460,6 +466,47 @@ mod tests {
             TurnActivity::local(&other, "chat", Utc::now()).line,
             Line::None
         );
+    }
+
+    /// Staging, 2026-12-25: Stop before the first word of a new Intern left
+    /// "Thinking it through" for good, with nothing to stop. The Intern is
+    /// ready, also after its computer started again and lists no session.
+    #[test]
+    fn a_new_intern_stopped_before_its_first_word_is_ready() {
+        let intern = new_intern();
+        let chat = intern.coordinator_chat_id.clone();
+        let now = Utc::now();
+        let mut state = AppState::new();
+        state.interns = vec![intern];
+        state.selected_chat = Some(chat.clone());
+        let id = zuse_protocol::presentation::intern_message::introduction_id(&chat);
+        let opening = |at: DateTime<Utc>| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "role": "user", "parts": [], "deviceId": "cloud-device",
+                "createdAt": at.timestamp_millis()}))
+            .unwrap()
+        };
+        let session = |status: &str, at: DateTime<Utc>| {
+            serde_json::from_value(serde_json::json!({
+                "chatId": chat, "deviceId": "cloud-device", "status": status,
+                "startedAt": null, "updatedAt": at}))
+            .unwrap()
+        };
+        let shown = |state: &AppState| TurnActivity::local(state, &chat, now);
+
+        // It has just reached its agent: at work, before a session says so.
+        state.apply_transcript(vec![opening(now)]);
+        assert!(shown(&state).running());
+        let asked = now - TimeDelta::seconds(3);
+        state.apply_transcript(vec![opening(asked)]);
+        state.sessions = vec![session("working", now)];
+        assert!(shown(&state).running());
+
+        state.sessions = vec![session("idle", now)];
+        assert_eq!(shown(&state), TurnActivity::default(), "stopped");
+        state.sessions.clear();
+        state.apply_transcript(vec![opening(now - TimeDelta::hours(1))]);
+        assert_eq!(shown(&state), TurnActivity::default(), "started again");
     }
 
     /// The adapter reads the app state's own clocks: a send fresh inside its

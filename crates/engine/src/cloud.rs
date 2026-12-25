@@ -3091,7 +3091,7 @@ impl CloudApi {
                             &query,
                         )
                         .await?;
-                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    let mut reply = history_base_reply(&account, &command_metadata);
                     reply["toolOutput"] = output;
                     break 'history reply;
                 }
@@ -3155,8 +3155,7 @@ impl CloudApi {
                             }
                         }
                         if viewport_has_head {
-                            let mut reply =
-                                history_base_reply(&account, &workspace, &command_metadata);
+                            let mut reply = history_base_reply(&account, &command_metadata);
                             reply["source"] = json!("postgres");
                             reply["notModified"] = json!(true);
                             reply["savedConfig"] = saved["savedConfig"].clone();
@@ -3175,8 +3174,7 @@ impl CloudApi {
                                     &saved["savedConfig"],
                                 );
                             }
-                            let mut reply =
-                                history_base_reply(&account, &workspace, &command_metadata);
+                            let mut reply = history_base_reply(&account, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
                             carry_registered(&mut reply, &saved);
@@ -3241,7 +3239,7 @@ impl CloudApi {
                                 saved["queuePaused"].as_bool().unwrap_or(false),
                             )?
                         };
-                        let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                        let mut reply = history_base_reply(&account, &command_metadata);
                         reply["head"] = serde_json::to_value(head)?;
                         reply["source"] = json!("admission");
                         reply["admission"] = saved["admission"].clone();
@@ -3260,8 +3258,7 @@ impl CloudApi {
                                 before.is_none() || params["cursor"] == json!(head.cursor),
                                 "Saved history changed. Reopen the conversation to refresh it."
                             );
-                            let mut reply =
-                                history_base_reply(&account, &workspace, &command_metadata);
+                            let mut reply = history_base_reply(&account, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
                             carry_registered(&mut reply, &saved);
@@ -3297,7 +3294,7 @@ impl CloudApi {
                         reset: page.entries.into(),
                     };
                     head.older_message_sequence = page.older_message_sequence;
-                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    let mut reply = history_base_reply(&account, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
                     carry_registered(&mut reply, &kept);
                     reply["historyPage"] = json!(true);
@@ -3305,7 +3302,7 @@ impl CloudApi {
                     break 'history reply;
                 }
                 if params["incremental"] == true {
-                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    let mut reply = history_base_reply(&account, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
                     carry_registered(&mut reply, &kept);
                     break 'history reply;
@@ -3337,7 +3334,7 @@ impl CloudApi {
                     reset: entries.into(),
                 };
                 head.older_message_sequence = None;
-                let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                let mut reply = history_base_reply(&account, &command_metadata);
                 reply["head"] = serde_json::to_value(head)?;
                 carry_registered(&mut reply, &kept);
                 reply
@@ -3699,10 +3696,12 @@ fn carry_registered(reply: &mut Value, saved: &Value) {
         reply["registeredConversations"] = value.clone();
     }
 }
-fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
+/// `command_metadata` is the computer's row as the server sent it. It goes on
+/// whole: the app replaces the row it has with this one.
+fn history_base_reply(account: &str, command_metadata: &Value) -> Value {
     let mut reply = json!({
         "accountId": account,
-        "workspace": workspace,
+        "workspace": command_metadata,
         "commandDeliveryMode": command_metadata["commandDeliveryMode"],
         "commandAdmissionVersion": command_metadata["commandAdmissionVersion"],
         "messageAttachmentLimit": command_metadata["messageAttachmentLimit"],
@@ -4403,7 +4402,9 @@ mod history_1rtt_tests {
             "commandDeliveryMode": "server-admitted-v2",
             "commandAdmissionVersion": 2,
             "messageAttachmentLimit": 10,
-            "taskCommandCanEdit": true
+            "taskCommandCanEdit": true,
+            "runtimeRepairCanEdit": true,
+            "runtimeRepairAvailable": true
         });
         let long_text = "Detailed transcript summary ".repeat(40);
         let transcript = zuse_model::TranscriptUpdate {
@@ -4629,6 +4630,19 @@ mod history_1rtt_tests {
             2,
             "legacy server without workspace should fall back to workspace GET"
         );
+
+        // Each reply's row says all the server said, also what may be done
+        // with the computer: the app keeps the last row it was given.
+        for reply in [
+            &baseline,
+            &dedup,
+            &reauthorized,
+            &full,
+            &viewport_not_modified,
+            &fallback,
+        ] {
+            assert_eq!(reply["workspace"], server.workspace);
+        }
 
         println!(
             "MEASURED_PR4 duplicate_bytes={duplicate_bytes} dedup_bytes={dedup_bytes} not_modified_bytes={not_modified_wire_bytes} rtt_open=1"
