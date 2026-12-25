@@ -1196,9 +1196,20 @@ async fn a_stop_that_names_no_message_is_for_what_runs() {
     progress(&f, "send:a", 4, E::Cancelled, None, now + 1)
         .await
         .unwrap();
+    // Nothing the server knows of runs. The computer may have a turn it
+    // started itself, an Intern's own: a Stop that names itself is for that.
     let said = stop(&f, "stop-2", "made-up-2", now + 2).await;
     assert_eq!(said["noCurrentRun"], true);
     assert_eq!(said["queuePaused"], true);
+    let binding = sealed(&f, "stop-2").await["runtimeBinding"].clone();
+    assert_eq!(binding["interruptCommandId"], "stop-2");
+    assert_eq!(binding["interruptMessageId"], "stop-2");
+    // Whatever the computer did with it, "done" is all it says, also one on
+    // software up to 0.29.4: the chat goes on.
+    execute(&f.control, "stop-1", &[E::Starting, E::Completed], now + 3).await;
+    execute(&f.control, "stop-2", &[E::Starting, E::Completed], now + 3).await;
+    submit(&f, "next", "run", fixed(), now + 4).await;
+    assert_eq!(runs_dry(&f, now + 4).await, ["next"]);
     f.close().await;
 }
 

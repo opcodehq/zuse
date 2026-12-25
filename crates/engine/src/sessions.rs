@@ -3259,6 +3259,33 @@ impl SessionsEngine {
         Ok(stopped)
     }
 
+    /// The Stop of a turn the server has no message for: an Intern's own, like
+    /// its opening. It ends whatever runs, but nothing that was sent after it.
+    pub(crate) async fn stop_running(
+        &self,
+        chat_id: &str,
+        place: Option<i64>,
+    ) -> Result<bool, EngineError> {
+        // An agent that only waits for the next message is left alone.
+        let runs = self.turn_in_flight(chat_id)
+            || self.holds_background_work(chat_id)
+            || self.holds_unread(chat_id);
+        let why = Ending::Stop(place);
+        let stopped = runs && self.end_runtime(chat_id, None, why).await?;
+        let earlier = |message: &str| self.sent_behind(chat_id, message, why) != Some(true);
+        Ok(self.end_carried_question(chat_id, |kept| earlier(&kept.message_id))? || stopped)
+    }
+
+    /// Whether the server put `message` behind the Stop `why`, if it is known.
+    fn sent_behind(&self, chat_id: &str, message: &str, why: Ending<'_>) -> Option<bool> {
+        let Ending::Stop(Some(stop)) = why else {
+            return None;
+        };
+        let chats = lock(&self.inner.places);
+        let sent = chats.get(chat_id)?.messages.get(message)?;
+        Some(*sent > stop)
+    }
+
     async fn end_runtime(
         &self,
         chat_id: &str,
@@ -3301,10 +3328,16 @@ impl SessionsEngine {
                 matches!(why, Ending::Stop(_))
                     && !shutting_down.load(std::sync::atomic::Ordering::Acquire)
             });
+            // What the server put behind this Stop is no part of what it ends,
+            // even if it got here first.
+            let behind = |id: &str| self.sent_behind(chat_id, id, why);
             let named = unread.is_some_and(|unread| message.is_none_or(|id| unread.has(id)));
             let run = runs.get(chat_id).filter(|h| {
                 if let Ending::Replace(run_id) = why {
                     return h.run_id == run_id;
+                }
+                if message.is_none() && h.active_message.as_deref().and_then(behind) == Some(true) {
+                    return false;
                 }
                 // A message another one joined is in the same turn, and so
                 // is one the runtime was given and hasn't taken up. One it
@@ -3321,16 +3354,6 @@ impl SessionsEngine {
                                     .is_some_and(|turn| turn.has(message)))
                     })
             });
-            // What the server put behind this Stop is no part of what it ends,
-            // even if it got here first.
-            let behind = |id: &str| match why {
-                Ending::Stop(Some(stop)) => {
-                    let chats = lock(&self.inner.places);
-                    let sent = chats.get(chat_id)?.messages.get(id)?;
-                    Some(*sent > stop)
-                }
-                _ => None,
-            };
             // `deliver_unread` drops each and says so.
             if let Some(unread) = unread
                 && (named || run.is_some())

@@ -292,7 +292,9 @@ impl Rig {
     async fn over(self) {
         self.core.shutdown().await;
         let facts = self.facts.lock().unwrap();
-        let messages: BTreeSet<_> = facts.iter().map(|(message, _)| message).collect();
+        // A Stop reports its own end, for no message.
+        let messages = facts.iter().map(|(message, _)| message);
+        let messages: BTreeSet<_> = messages.filter(|id| !id.is_empty()).collect();
         for message in messages {
             let ends = facts.iter().filter(|(id, state)| {
                 id == message && !matches!(state, State::Running | State::WaitingInput)
@@ -679,5 +681,139 @@ async fn a_message_unread_when_its_agent_ends_with_the_sleep_is_reported() {
     let ends = facts.iter().filter(|(id, _)| id == "message-2");
     let ends: Vec<_> = ends.map(|(_, state)| *state).collect();
     assert_eq!(ends, [LOST], "{facts:?}");
+    rig.over().await;
+}
+
+impl Rig {
+    /// A turn this computer started itself, as an Intern's opening, a report
+    /// of a local thread or a wake: the server has no message for it.
+    async fn own_turn(&self, message: &str, prompt: &str) {
+        let had = self.prompts().len();
+        self.send(message, prompt).await;
+        self.until(|rig| rig.prompts().len() > had).await;
+    }
+    async fn until(&self, there: impl Fn(&Self) -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !there(self) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("it got that far");
+    }
+    /// The Stop `stop` as the server sends it when it knows of no turn:
+    /// `aimed`, it names itself; otherwise it is for a message that is over.
+    async fn stop_of_no_message(&self, stop: &str, place: i64, aimed: bool) {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.stop_pressed_at(now, stop, place, aimed).await;
+    }
+    async fn stop_pressed_at(&self, at: i64, stop: &str, place: i64, aimed: bool) {
+        let runtime = &self.core.chat_runtime;
+        runtime.place(CHAT, stop, place).unwrap();
+        let target = aimed.then_some((stop, stop));
+        runtime.bind_interrupt(CHAT, stop, target).unwrap();
+        let entry = SessionCommandEntry {
+            id: stop.into(),
+            payload: SessionCommandPayload::Interrupt {},
+            issued_by: "cloud-mailbox:hmac-sha256:fixture".into(),
+            issued_at: at,
+            based_on: None,
+            expires_at: Some(9_007_199_254_740_991),
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+        };
+        runtime.admit(CHAT, entry, None).await.unwrap();
+        runtime.drain(CHAT).await.unwrap();
+        let commands = self.core.doc_host.open(CHAT).unwrap();
+        self.until(|_| {
+            let commands = commands.doc().read_commands().unwrap();
+            let stop = commands.iter().find(|command| command.id == stop);
+            stop.is_some_and(|stop| stop.status == SessionCommandStatus::Applied)
+        })
+        .await;
+    }
+}
+
+/// ZAP-78, staging 2026-12-24, 3 of 3: Stop did nothing in the opening
+/// conversation of a new Intern, and the whole reply ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_turn_the_server_has_no_message_for() {
+    let rig = rig(None).await;
+    rig.core.chat_runtime.require_canonical_commands();
+    rig.own_turn("own", TALKS_ON).await;
+    // One pressed for a message that is over is not for this turn.
+    rig.stop_of_no_message("late", 1, false).await;
+    assert_eq!(rig.told(), 0);
+    rig.stop_of_no_message("stop", 2, true).await;
+    assert_eq!(rig.ended("own").await, State::Cancelled);
+    assert_eq!(rig.told(), 1);
+    // What is sent next runs.
+    rig.core.chat_runtime.place(CHAT, "run-next", 3).unwrap();
+    rig.send("next", "next").await;
+    assert_eq!(rig.ended("next").await, State::Completed);
+    rig.over().await;
+}
+
+/// The same Stop, late: a message sent after it runs already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_no_message_never_hits_one_sent_after_it() {
+    let rig = rig(None).await;
+    let runtime = &rig.core.chat_runtime;
+    runtime.require_canonical_commands();
+    runtime.place(CHAT, "run-message-1", 2).unwrap();
+    rig.send("message-1", SILENT).await;
+    rig.until(|rig| !rig.prompts().is_empty()).await;
+    rig.stop_of_no_message("stop", 1, true).await;
+    assert_eq!(rig.told(), 0);
+    // One sent before it, that the server did not list as running, ends.
+    rig.stop_of_no_message("stop-2", 3, true).await;
+    assert_eq!(rig.ended("message-1").await, State::Cancelled);
+    rig.over().await;
+}
+
+/// It leaves an agent alone that only waits for the next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_no_message_leaves_a_waiting_agent_running() {
+    let rig = Rig::with_a_warm_agent().await;
+    rig.stop_of_no_message("stop", 5, true).await;
+    assert_eq!(rig.told(), 0);
+    rig.over().await;
+}
+
+/// The same Stop comes twice, as after a reconnect. It acted once: the turn
+/// that runs by then goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_no_message_acts_once_however_often_it_comes() {
+    let rig = rig(None).await;
+    rig.core.chat_runtime.require_canonical_commands();
+    let pressed = chrono::Utc::now().timestamp_millis() + 60_000;
+    rig.own_turn("opening", SILENT).await;
+    rig.stop_pressed_at(pressed, "stop", 1, true).await;
+    assert_eq!(rig.ended("opening").await, State::Cancelled);
+    rig.own_turn("wake", SILENT).await;
+    rig.stop_pressed_at(pressed, "stop", 1, true).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.told(), 1, "only the opening was stopped");
+    rig.stop_pressed_at(pressed, "stop-2", 2, true).await;
+    assert_eq!(rig.ended("wake").await, State::Cancelled);
+    rig.over().await;
+}
+
+/// The opening ends by itself while its Stop is on the way, and the computer
+/// starts its next turn, a report or an automation. The Stop is not for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_no_message_never_hits_a_turn_started_after_it() {
+    let rig = rig(None).await;
+    rig.core.chat_runtime.require_canonical_commands();
+    rig.own_turn("opening", "answer").await;
+    assert_eq!(rig.ended("opening").await, State::Completed);
+    let pressed = chrono::Utc::now().timestamp_millis();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    rig.own_turn("report", SILENT).await;
+    rig.stop_pressed_at(pressed, "stop", 1, true).await;
+    assert_eq!(rig.told(), 0);
+    // Its own Stop ends it.
+    rig.stop_of_no_message("stop-2", 2, true).await;
+    assert_eq!(rig.ended("report").await, State::Cancelled);
     rig.over().await;
 }
