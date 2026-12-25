@@ -468,6 +468,18 @@ pub(super) fn allowed(row: &Value, action: Action) -> bool {
         }
     }
 }
+/// Why the server doesn't take an action on this computer now.
+pub(super) fn unavailable(row: &Value) -> &'static str {
+    if row["runtimeRepairCanEdit"] == false {
+        "Only people who can edit this chat can do this."
+    } else if updating_step(row).is_some() {
+        "This computer is being updated. Try again when that is done."
+    } else if Lifecycle::of_row(row).sleeping() {
+        "This computer is asleep. Wake it first."
+    } else {
+        "This computer can't do this right now. Try again in a moment."
+    }
+}
 /// The repair the status line's Retry asks to confirm, when the server offers one.
 fn retry_action(row: &Value) -> Option<Action> {
     [
@@ -687,13 +699,7 @@ impl CloudConversation {
         if !self.availability.owner() || self.operation.is_some() {
             return;
         }
-        if !check
-            && self
-                .computer
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.action != action)
-        {
+        if !check && self.earlier_request(action) {
             return;
         }
         let retry = self
@@ -1196,6 +1202,11 @@ impl CloudConversation {
     pub(super) fn cancel_computer_action(&mut self, cx: &mut Context<Self>) {
         self.computer.dialog = None;
         cx.notify();
+    }
+    /// Whether an earlier, different request still waits for its answer.
+    pub(super) fn earlier_request(&self, action: Action) -> bool {
+        let pending = self.computer.pending.as_ref();
+        pending.is_some_and(|pending| pending.action != action)
     }
     /// The dialog's confirm: run its action.
     pub(super) fn run_computer_dialog(&mut self, cx: &mut Context<Self>) {

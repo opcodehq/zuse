@@ -3039,29 +3039,30 @@ mod tests {
             assert!(list.iter().all(|d| d.online && d.supported));
         });
     }
+    /// Zuse cloud that never answers.
+    struct NoAnswer;
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for NoAnswer {
+        async fn handle(
+            &self,
+            _method: &str,
+            _params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
     /// A computer action asks in a dialog over the app: the menu closes,
     /// Enter confirms only when the server allows the action, Escape cancels.
     #[gpui::test]
     fn computer_actions_confirm_in_a_dialog_outside_the_menu(cx: &mut TestAppContext) {
-        struct Pending;
-        #[async_trait::async_trait]
-        impl zuse_rpc::RpcService for Pending {
-            async fn handle(
-                &self,
-                _method: &str,
-                _params: Value,
-            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-                Ok(zuse_rpc::RpcReply::Stream(Box::pin(
-                    futures::stream::pending(),
-                )))
-            }
-        }
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         let directory = tempfile::tempdir().unwrap();
         cx.update(initialize);
         let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
-            std::sync::Arc::new(Pending),
+            std::sync::Arc::new(NoAnswer),
         ));
         let view = cx.new(|cx| {
             CloudConversation::new(
@@ -3095,7 +3096,7 @@ mod tests {
                 view.render_computer_dialog(gpui::size(px(1000.), px(800.)), cx)
                     .is_some()
             );
-            // Not allowed by the server yet: Enter does nothing.
+            // Not allowed by the server yet: Enter runs nothing.
             assert!(view.computer_dialog_key(&key("enter"), cx));
             assert!(view.operation.is_none());
             view.computer.metadata = json!({"workspaceId":"task","state":"ready",
@@ -3106,6 +3107,84 @@ mod tests {
             assert!(view.computer_dialog_key(&key("escape"), cx));
             assert_eq!(view.computer.dialog, None, "Escape cancels");
             assert!(!view.computer_dialog_key(&key("escape"), cx));
+        });
+    }
+    /// A confirm that can't run says why in the dialog, and is pale under
+    /// the pointer too; once the server takes the action, it runs.
+    #[gpui::test]
+    fn a_computer_dialog_that_cannot_run_says_why(cx: &mut TestAppContext) {
+        struct Dialog(Entity<CloudConversation>);
+        impl Render for Dialog {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let size = window.viewport_size();
+                div().size_full().children(
+                    self.0
+                        .update(cx, |view, cx| view.render_computer_dialog(size, cx)),
+                )
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(initialize);
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(NoAnswer),
+        ));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller: controller.into(),
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+        });
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Dialog(shown));
+        let ready = json!({"workspaceId":"task","state":"ready","taskCommandCanEdit":true,
+            "runtimeRepairCanEdit":true,"runtimeRepairAvailable":true,
+            "computerRecreationCanEdit":true,"computerRecreationAvailable":true});
+        let short = json!({"workspaceId":"task","state":"ready"});
+        for action in [
+            computer::Action::Restart,
+            computer::Action::Recreate,
+            computer::Action::Delete,
+            computer::Action::RetryRestart,
+            computer::Action::RetryRecreate,
+            computer::Action::RetryStart,
+            computer::Action::Continue,
+            computer::Action::Discard,
+        ] {
+            view.update(cx, |view, cx| {
+                view.computer.metadata = short.clone();
+                view.ask_computer_action(action, cx);
+            });
+            cx.run_until_parked();
+            assert!(
+                cx.debug_bounds("computer-dialog-why").is_some(),
+                "{action:?} says nothing"
+            );
+        }
+        view.update(cx, |view, cx| {
+            view.computer.metadata = ready;
+            view.ask_computer_action(computer::Action::Restart, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("computer-dialog-why").is_none());
+        let confirm = cx.debug_bounds("computer-dialog-confirm").expect("shown");
+        cx.simulate_click(confirm.center(), gpui::Modifiers::none());
+        view.update(cx, |view, _| {
+            assert!(view.operation.is_some(), "a click restarts")
         });
     }
     struct ProvisionalHistoryController {
