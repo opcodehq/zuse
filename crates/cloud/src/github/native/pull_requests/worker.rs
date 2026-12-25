@@ -158,7 +158,7 @@ impl PullRequestWorker {
         pr: Option<Value>,
     ) -> Result<(), ApiError> {
         let mut tx = self.github.pool.begin().await?;
-        let Some(row) = sqlx::query("SELECT base_ref,conflict_sha,policy FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND repository_id=$2 AND number=$3 AND conflict_due_at=$4 AND state='open' FOR UPDATE")
+        let Some(row) = sqlx::query("SELECT actor_id,base_ref,conflict_sha,policy,updated_at FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND repository_id=$2 AND number=$3 AND conflict_due_at=$4 AND state='open' FOR UPDATE")
             .bind(account).bind(repository_id).bind(number).bind(lease)
             .fetch_optional(&mut *tx).await?
         else {
@@ -191,7 +191,25 @@ impl PullRequestWorker {
                             .execute(&mut *tx).await?;
                         let policy: EventPolicy =
                             serde_json::from_value(row.try_get("policy")?).unwrap_or_default();
-                        let action = policy.action(PullRequestEventKind::Conflict, false);
+                        let mut action = policy.action(PullRequestEventKind::Conflict, false);
+                        if action == EventAction::Wake {
+                            let actor_id: String = row.try_get("actor_id")?;
+                            let updated_at: i64 = row.try_get("updated_at")?;
+                            let max_days = self
+                                .github
+                                .effective_pr_settings(account, &actor_id)
+                                .await
+                                .map(|s| s.policy.merge_conflict_max_thread_age_days)
+                                .unwrap_or(
+                                    zuse_protocol::pull_request_settings::DEFAULT_MERGE_CONFLICT_MAX_THREAD_AGE_DAYS,
+                                );
+                            if max_days > 0
+                                && now().saturating_sub(updated_at)
+                                    > (max_days as i64) * 24 * 60 * 60 * 1000
+                            {
+                                action = EventAction::Context;
+                            }
+                        }
                         if action != EventAction::Ignore {
                             let base = row
                                 .try_get::<Option<String>, _>("base_ref")?

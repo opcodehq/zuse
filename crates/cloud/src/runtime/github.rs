@@ -11,6 +11,11 @@ pub struct GitGrantRequest {
     /// A contributor's fork to push to instead of the task's repository.
     #[serde(default)]
     pub fork_repository: Option<String>,
+    /// `"app"` to mint a repository-scoped GitHub App installation token
+    /// (authorized by the initiating member); absent or `"user"` for the
+    /// member's own scoped token.
+    #[serde(default)]
+    pub identity: Option<String>,
 }
 impl RuntimeControl {
     async fn github_binding(
@@ -19,7 +24,7 @@ impl RuntimeControl {
         credential: &str,
         request: &GitGrantRequest,
         now: i64,
-    ) -> Result<((String, String, String, String, i64), Option<String>), ApiError> {
+    ) -> Result<((String, String, String, String, i64), Option<String>, Option<String>), ApiError> {
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locked_workspace(&mut tx, id).await?;
         if blocked(&row)
@@ -106,8 +111,9 @@ impl RuntimeControl {
         }
         let path = url.path().trim_start_matches('/');
         let repository = path.strip_suffix(".git").unwrap_or(path).to_owned();
+        let intern_name = intern_bot_name(&row["request_config"]);
         tx.commit().await?;
-        Ok(((owner, actor, repository, thumb, github_user_id), sender))
+        Ok(((owner, actor, repository, thumb, github_user_id), sender, intern_name))
     }
     #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="github_grant", fork=request.fork_repository.is_some()))]
     pub async fn github_grant(
@@ -141,8 +147,10 @@ impl RuntimeControl {
         {
             return Err(ApiError::bad_request("invalid_github_grant_request"));
         }
-        let (mut before, sender) = self.github_binding(id, credential, &request, now).await?;
+        let (mut before, sender, intern_name) =
+            self.github_binding(id, credential, &request, now).await?;
         let connected_actor = sender.as_deref().unwrap_or(&before.1);
+        let want_app = request.identity.as_deref() == Some("app") && request.fork_repository.is_none();
         // The runtime is authenticated by `before`. Access, identity and the
         // GitHub token are independent; a failed check discards the token
         // before it is sealed, and the `after` fence still runs last. A push to
@@ -158,10 +166,12 @@ impl RuntimeControl {
                 None => authority.scoped_git(&before.0, &before.1, &before.2).await,
             }
         };
-        let (scope, connected, grant) = tokio::join!(
+        let (scope, connected, grant, effective_settings, bot_identity) = tokio::join!(
             self.scope_access(id, sender.as_deref(), true),
             authority.connected_user_id(connected_actor),
             grant,
+            authority.effective_pr_settings(&before.0, &before.1),
+            authority.bot_identity(),
         );
         scope?;
         let connected = connected?;
@@ -169,7 +179,18 @@ impl RuntimeControl {
             return Err(ApiError::conflict("github_account_changed"));
         }
         let grant = grant?;
-        let (after, current_sender) = self
+        let effective_settings = effective_settings.unwrap_or_default();
+        let bot_identity = bot_identity.ok();
+        let app_grant = if want_app {
+            Some(
+                authority
+                    .scoped_app_git(&before.0, &before.1, &before.2)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let (after, current_sender, _) = self
             .github_binding(
                 id,
                 credential,
@@ -184,14 +205,28 @@ impl RuntimeControl {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         before.4 = connected;
+        let payload = git_grant_payload_with_settings(
+            id,
+            &request,
+            &before,
+            &grant,
+            app_grant.as_ref(),
+            &effective_settings,
+            bot_identity.as_ref(),
+            intern_name.as_deref(),
+        );
+        let (authority_expires_at, provider_expires_at) = match &app_grant {
+            Some(app) => (app.authority_expires_at, app.provider_expires_at),
+            None => (grant.authority_expires_at, grant.provider_expires_at),
+        };
         let plaintext = zeroize::Zeroizing::new(
-            serde_json::to_string(&git_grant_payload(id, &request, &before, &grant))
+            serde_json::to_string(&payload)
                 .map_err(|_| ApiError::unavailable("github_grant_unavailable"))?,
         );
         let sealed = crate::crypto::seal_runtime_secret(&request.credential_public_jwk, &plaintext)
             .map_err(|_| ApiError::unavailable("github_grant_unavailable"))?;
         Ok(
-            json!({"protocolVersion":1,"requestId":request.request_id,"runtimeGeneration":request.runtime_generation,"expiresAtMs":grant.authority_expires_at,"authorityExpiresAtMs":grant.authority_expires_at,"providerExpiresAtMs":grant.provider_expires_at,"sealedGrant":sealed}),
+            json!({"protocolVersion":1,"requestId":request.request_id,"runtimeGeneration":request.runtime_generation,"expiresAtMs":authority_expires_at,"authorityExpiresAtMs":authority_expires_at,"providerExpiresAtMs":provider_expires_at,"sealedGrant":sealed}),
         )
     }
 }
@@ -238,8 +273,31 @@ fn git_storage_prepared(row: &Value) -> bool {
         && storage["signingKeyThumbprint"] == config["runtimeSigningKeyThumbprint"]
 }
 
+/// Extract the Intern / automation display name from `request_config` so
+/// commits and co-author trailers automatically credit e.g. `Zuse SEO Bot` or
+/// `Zuse Slack Triage Bot`.
+fn intern_bot_name(config: &Value) -> Option<String> {
+    let is_intern = matches!(
+        config["computerPurpose"].as_str(),
+        Some(
+            zuse_protocol::interns::COMPUTER_PURPOSE
+                | zuse_protocol::interns::legacy::COMPUTER_PURPOSE
+                | zuse_protocol::interns::legacy::THREAD_COMPUTER_PURPOSE
+        )
+    );
+    let candidate = config["intern"]["name"]
+        .as_str()
+        .or_else(|| config["zapper"]["name"].as_str())
+        .or_else(|| config["automationName"].as_str())
+        .or_else(|| is_intern.then(|| config["title"].as_str()).flatten())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    candidate.map(str::to_owned)
+}
+
 // expiresAtMs is the v1 guest-compatible local authorization deadline, not the
 // upstream bearer expiry. Both values are authenticated inside the sealed JWE.
+#[cfg(test)]
 fn git_grant_payload(
     id: &str,
     request: &GitGrantRequest,
@@ -248,6 +306,71 @@ fn git_grant_payload(
 ) -> Value {
     let mut payload = json!({"protocolVersion":1,"requestId":request.request_id,"workspaceId":id,"ownerId":binding.0,"actorId":binding.1,"githubUserId":binding.4,"repository":binding.2,"runtimeGeneration":request.runtime_generation,"credentialKeyThumbprint":binding.3,"expiresAtMs":grant.authority_expires_at,"authorityExpiresAtMs":grant.authority_expires_at,"providerExpiresAtMs":grant.provider_expires_at,"token":grant.token.as_str(),"login":grant.login,"email":grant.email});
     // The guest binds a fork token to the fork it asked for.
+    if let Some(fork) = &request.fork_repository {
+        payload["forkRepository"] = json!(fork);
+    }
+    payload
+}
+
+#[allow(clippy::too_many_arguments)]
+fn git_grant_payload_with_settings(
+    id: &str,
+    request: &GitGrantRequest,
+    binding: &(String, String, String, String, i64),
+    grant: &crate::github::native::ScopedGitCredential,
+    app_grant: Option<&crate::github::native::ScopedAppGitCredential>,
+    settings: &zuse_protocol::pull_request_settings::EffectiveGitPrSettings,
+    bot_identity: Option<&zuse_protocol::pull_request_settings::BotIdentity>,
+    intern_name: Option<&str>,
+) -> Value {
+    let (token, login, email, auth_exp, prov_exp, identity) = match app_grant {
+        Some(app) => (
+            app.token.as_str(),
+            "x-access-token",
+            app.bot.email.as_str(),
+            app.authority_expires_at,
+            app.provider_expires_at,
+            "app",
+        ),
+        None => (
+            grant.token.as_str(),
+            grant.login.as_str(),
+            grant.email.as_str(),
+            grant.authority_expires_at,
+            grant.provider_expires_at,
+            "user",
+        ),
+    };
+    let bot_name = zuse_protocol::pull_request_settings::format_bot_coauthor_name(intern_name);
+    let mut payload = json!({
+        "protocolVersion": 1,
+        "requestId": request.request_id,
+        "workspaceId": id,
+        "ownerId": binding.0,
+        "actorId": binding.1,
+        "githubUserId": binding.4,
+        "repository": binding.2,
+        "runtimeGeneration": request.runtime_generation,
+        "credentialKeyThumbprint": binding.3,
+        "expiresAtMs": auth_exp,
+        "authorityExpiresAtMs": auth_exp,
+        "providerExpiresAtMs": prov_exp,
+        "token": token,
+        "login": login,
+        "email": email,
+        "identity": identity,
+        "commitAuthorMode": settings.git.commit_author,
+        "userLogin": grant.login,
+        "userEmail": settings.git.commit_email.as_deref().unwrap_or(grant.email.as_str()),
+        "botName": bot_name,
+        "openAs": settings.policy.open_as,
+        "openInZuseButton": settings.policy.open_in_zuse_button,
+        "branchPrefix": settings.git.branch_prefix,
+    });
+    if let Some(bot) = app_grant.map(|a| &a.bot).or(bot_identity) {
+        payload["botLogin"] = json!(bot.login);
+        payload["botEmail"] = json!(bot.email);
+    }
     if let Some(fork) = &request.fork_repository {
         payload["forkRepository"] = json!(fork);
     }
@@ -273,6 +396,7 @@ mod deadline_tests {
             runtime_generation: 7,
             credential_public_jwk: fixture["runtimePublicJwk"].to_string(),
             fork_repository: None,
+            identity: None,
         };
         let binding = (
             "organization:team".into(),
@@ -299,6 +423,7 @@ mod deadline_tests {
             request_id: "req".into(),
             runtime_generation: 7,
             credential_public_jwk: request.credential_public_jwk.clone(),
+            identity: None,
         };
         let fork_payload = git_grant_payload("task", &fork, &binding, &grant);
         assert_eq!(fork_payload["forkRepository"], "contributor/private");

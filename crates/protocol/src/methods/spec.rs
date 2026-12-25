@@ -1055,6 +1055,9 @@ pub const METHODS: &[Method] = &[
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
     m(SET_PULL_REQUEST_POLICY).device(),
+    m(GET_GIT_PR_SETTINGS).route(Cloud).read().hosted(),
+    m(SET_PERSONAL_GIT_PR_SETTINGS).route(Cloud).hosted(),
+    m(SET_ORG_GIT_PR_SETTINGS).route(Cloud).hosted(),
     m(CLOUD_TASK_COMMAND)
         .route(Cloud)
         .cloud(Native)

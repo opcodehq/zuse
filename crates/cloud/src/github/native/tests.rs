@@ -1469,6 +1469,7 @@ mod database {
             runtime_generation: 1,
             credential_public_jwk: public.clone(),
             fork_repository: None,
+            identity: None,
         };
         let sealed = runtime
             .github_grant(&authority, "task", "runtime-fixture", request(), now())
