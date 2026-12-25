@@ -1232,9 +1232,10 @@ impl Composer {
         )
     }
 
-    /// A message held for a person's own computer that is offline: it sends
-    /// when the computer is back, and Cancel leaves it as a draft. A cloud
-    /// computer never holds one ([`Self::refuse`]).
+    /// A message held for a person's own computer that is offline, or
+    /// for a thread still being restored: it sends when that is back, and
+    /// Cancel leaves it as a draft. A cloud computer that is away never holds
+    /// one ([`Self::refuse`]).
     pub(in crate::composer) fn held_send_row(
         &self,
         theme: &Theme,
@@ -1242,14 +1243,20 @@ impl Composer {
     ) -> Option<TrayPill> {
         self.pending_held_send(cx)?;
         let state = self.state.read(cx);
-        let note = held_send_note(&offline_computer_name(state));
+        let (note, glyph) = if !state.computer_offline() && state.chat_restoring(&self.current_key)
+        {
+            (RESTORING_NOTE.to_owned(), icons::REFRESH)
+        } else {
+            (
+                held_send_note(&offline_computer_name(state)),
+                icons::WIFI_OFF,
+            )
+        };
         Some(
-            TrayPill::new("tray-held-send", note)
-                .glyph(icons::WIFI_OFF)
-                .action(
-                    tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
-                ),
+            TrayPill::new("tray-held-send", note).glyph(glyph).action(
+                tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
+            ),
         )
     }
 
@@ -3742,6 +3749,9 @@ pub(crate) fn held_send_note(computer: &str) -> String {
         crate::computers::run_on::mid_sentence(computer)
     )
 }
+
+/// The row under a message held for a thread still being restored.
+pub(crate) const RESTORING_NOTE: &str = "Sends once this thread is restored";
 
 /// What an offline computer's tray row calls it: its own device name.
 pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {

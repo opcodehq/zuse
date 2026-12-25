@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Undo on an archived thread restores it even if a build tool writes to its worktree meanwhile, and a message sent before it is back waits instead of failing.
+
 ## 0.30.0 - 2026-12-25
 
 ### Added

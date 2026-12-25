@@ -8419,8 +8419,9 @@ impl EngineRpc {
             let result = this.archive_chat_inner(&chat, archived).await;
             // Retained main/shared folders have no checkpoint phase write, but
             // their viewers must still refresh read-only state after the flag changes.
-            if result.is_ok() {
-                this.archives.notify_change();
+            match &result {
+                Ok(_) => this.archives.notify_change(),
+                Err(error) => tracing::warn!(%chat, archived, %error, "chat archive change failed"),
             }
             result
         })
