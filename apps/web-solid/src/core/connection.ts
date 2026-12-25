@@ -90,8 +90,8 @@ async function loop() {
         rpc.release();
         setState(draft => {
           draft.connection = session === "signedOut"
-            ? { kind: "authRequired", message: "Open the access link printed by zuse serve." }
-            : { kind: "pairingRequired", message: "This page does not host an engine. On your computer, run zuse serve and paste its private connection link below." };
+            ? { kind: "authRequired", message: "This link has expired. Run zuse serve on your computer and paste the link it prints." }
+            : { kind: "pairingRequired", message: "Run zuse serve on your computer and paste the link it prints." };
         });
         await sleep(8000);
         continue;

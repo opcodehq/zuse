@@ -306,7 +306,7 @@ export function Files(props: { target: Target }) {
           <Show when={tree()?.dirs[""]?.error && !tree()?.dirs[""]?.entries.length}>
             <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={() => loadDirectory(chatId, "")}>Retry</Button>}>{tree()?.dirs[""]?.error}</Banner>
           </Show>
-          <Show when={tree()?.dirs[""]} fallback={<Loading label="Loading files" />}>
+          <Show when={tree()?.dirs[""] && !(tree()!.dirs[""]!.loading && !tree()!.dirs[""]!.entries.length)} fallback={<Loading label="Loading files" />}>
             <Tree
               rows={rows()}
               selected={tree()?.selected ?? null}
