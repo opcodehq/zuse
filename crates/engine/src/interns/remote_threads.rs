@@ -577,7 +577,7 @@ impl Interns {
     /// acknowledgement work as for local threads, and show the coordinator
     /// the worker's reply. Returns the turn's text, or None when `body` is
     /// not such a report.
-    fn take_remote_report(
+    pub(super) fn take_remote_report(
         &self,
         intern: &Intern,
         sender: &zuse_protocol::presentation::intern_message::InternSender,
@@ -681,6 +681,33 @@ impl Interns {
         Ok(())
     }
 
+    /// The delivery `report` names is over. Only that one: a late report cannot
+    /// release a newer follow-up's reservation, and one a person sent ahead
+    /// says nothing of those before it.
+    fn settle_reported(
+        &self,
+        intern: &Intern,
+        sender: &zuse_protocol::presentation::intern_message::InternSender,
+        thread: &CloudThread,
+        report: &Report<'_>,
+    ) -> Result<()> {
+        let db = self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Intern storage unavailable"))?;
+        if let Some(delivery) = report.delivery {
+            db.execute("UPDATE intern_outbox SET phase='settled' WHERE id=?1 AND intern=?2 AND chat=?3 AND phase='sent'",
+                params![delivery,intern.id,sender.chat_id])?;
+        } else if report.turn == Some(format!("launch:{}", thread.target.workspace).as_str()) {
+            // Old links predate initial_delivery. Only their initial launch can
+            // settle the delegate; never a newer message on the same worker.
+            db.execute("UPDATE intern_outbox SET phase='settled' WHERE intern=?1 AND chat=?2 AND phase='sent' AND json_extract(action,'$.type')='delegate'",
+                params![intern.id,sender.chat_id])?;
+        }
+        Ok(())
+    }
+
     fn apply_remote_report(
         &self,
         intern: &Intern,
@@ -715,7 +742,20 @@ impl Interns {
                 sender.name
             ));
         };
-        let summary = report.summary(&remote.transcript(thread)?)?;
+        // The message is over whether or not the reply can be read, now or
+        // ever: its place is free. A turn that waits for an answer has not
+        // finished with it yet.
+        if kind != "needsInput" {
+            self.settle_reported(intern, sender, thread, &report)?;
+        }
+        // Without a reply to read the report says it all, also when the
+        // thread's computer is gone.
+        let transcript = if report.reply.is_some() || kind == "needsInput" {
+            remote.transcript(thread)?
+        } else {
+            ThreadTranscript::default()
+        };
+        let summary = report.summary(&transcript)?;
         let id = supervision::event_id(&[&intern.id, &sender.chat_id, kind, body]);
         let event = InternEvent {
             id: id.clone(),
@@ -732,20 +772,6 @@ impl Interns {
             .map_err(|_| anyhow::anyhow!("Intern storage unavailable"))?;
         let tx = db.transaction()?;
         let inserted = Self::insert_event(&tx, &event)?;
-        // Release only this report's delivery; a late report cannot release a
-        // newer follow-up's reservation. Event and settlement commit together.
-        // A turn waiting for an answer has not finished with it yet.
-        if kind != "needsInput" {
-            if let Some(delivery) = report.delivery {
-                tx.execute("UPDATE intern_outbox SET phase='settled' WHERE id=?1 AND intern=?2 AND chat=?3 AND phase='sent'",
-                    params![delivery,intern.id,sender.chat_id])?;
-            } else if report.turn == Some(format!("launch:{}", thread.target.workspace).as_str()) {
-                // Old links predate initial_delivery. Only their initial launch can
-                // settle the delegate; never a newer message on the same worker.
-                tx.execute("UPDATE intern_outbox SET phase='settled' WHERE intern=?1 AND chat=?2 AND phase='sent' AND json_extract(action,'$.type')='delegate'",
-                    params![intern.id,sender.chat_id])?;
-            }
-        }
         if delivered {
             tx.execute(
                 "INSERT OR IGNORE INTO intern_notifications VALUES(?1)",
@@ -1243,7 +1269,8 @@ mod tests {
                 .contains("saved")
         );
         assert!(store.events("release").unwrap().is_empty());
-        assert_eq!(store.active_dispatches("release").unwrap(), 2);
+        // The reply is still to come; the thread's place is not held for it.
+        assert_eq!(store.active_dispatches("release").unwrap(), 1);
         *threads.fail_reply.lock().unwrap() = false;
         // The production supervisor calls this durable queue, rather than
         // depending on replay of the already-consumed coordinator command.

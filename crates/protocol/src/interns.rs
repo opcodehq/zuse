@@ -1357,6 +1357,12 @@ fn issue_summary(issue: &InternIssue) -> serde_json::Value {
     })
 }
 
+/// Said with every piece of work an Intern hands to a thread. The thread's
+/// report starts a turn of its own, after the one that runs: waiting for it
+/// inside that turn never ends, and each look at the thread costs a request
+/// with the whole conversation.
+const REPORT_COMES: &str = "Its report comes to you as a new message after this turn, so don't wait or check for it: do what else is left, then end your turn";
+
 /// A short result for agents: the new revision, what changed and one line
 /// saying so. The full state stays available to callers that ask for it.
 pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serde_json::Value {
@@ -1425,12 +1431,12 @@ pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serd
             // decided when the engine delivers it; the worker reports it.
             match issue_id.as_deref().and_then(issue) {
                 Some(i) => format!(
-                    "Delegated thread {} on {}; it starts when a slot is free",
+                    "Delegated thread {} on {}; it starts when a slot is free. {REPORT_COMES}",
                     w.chat_id,
                     i.code()
                 ),
                 None => format!(
-                    "Delegated thread {}; it starts when a slot is free",
+                    "Delegated thread {}; it starts when a slot is free. {REPORT_COMES}",
                     w.chat_id
                 ),
             }
@@ -1441,7 +1447,9 @@ pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serd
         }
         InternAction::MessageWorker { chat_id, .. } => {
             out["worker"] = serde_json::json!(worker(chat_id));
-            format!("Message queued for {chat_id}")
+            format!(
+                "Message accepted for {chat_id}; it goes out by itself, now or once the thread's running turn is over and a slot is free. Don't send it again. {REPORT_COMES}"
+            )
         }
         InternAction::StopWorker { chat_id } => {
             out["worker"] = serde_json::json!(worker(chat_id));
