@@ -334,10 +334,13 @@ struct RoutedSteer {
 
 /// Why a run is told to end.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Ending<'a> {
+pub(crate) enum Ending<'a> {
     /// A Stop, acting now, and its place among the commands of the server that
     /// sent it (see [`Places`]).
     Stop(Option<i64>),
+    /// Ends what a Stop ends, but nobody stopped the work: the chat moves, or
+    /// the computer needs its memory.
+    Close(Option<i64>),
     /// A Stop from before this run had its message.
     EarlierStop,
     /// Only to put another runtime in the place of this run: no Stop at all.
@@ -3142,9 +3145,16 @@ impl SessionsEngine {
     /// conversation in a fresh process. (Sending, steering and switching
     /// models never come here: they keep the runtime and its work.)
     pub async fn interrupt(&self, chat_id: &str) -> Result<bool, EngineError> {
+        self.end_chat(chat_id, Ending::Stop(None)).await
+    }
+    pub(crate) async fn end_chat(
+        &self,
+        chat_id: &str,
+        why: Ending<'_>,
+    ) -> Result<bool, EngineError> {
         self.cancel_usage_resume(chat_id)?;
         let waiting = self.holds_unread(chat_id);
-        let stopped = self.terminate(chat_id).await? || waiting;
+        let stopped = self.end_runtime(chat_id, None, why).await? || waiting;
         Ok(self.end_carried_question(chat_id, |_| true)? || stopped)
     }
 
@@ -3236,7 +3246,7 @@ impl SessionsEngine {
     /// streaming entry stamped `aborted`; this waits (bounded) for that
     /// settlement. Background work the runtime held dies with it.
     pub async fn terminate(&self, chat_id: &str) -> Result<bool, EngineError> {
-        self.end_runtime(chat_id, None, Ending::Stop(None)).await
+        self.end_runtime(chat_id, None, Ending::Close(None)).await
     }
 
     /// An authority-bound Stop cannot migrate onto a newer turn while waiting
@@ -3247,10 +3257,17 @@ impl SessionsEngine {
         message: &str,
         place: Option<i64>,
     ) -> Result<bool, EngineError> {
+        self.end_message(chat_id, message, Ending::Stop(place))
+            .await
+    }
+    pub(crate) async fn end_message(
+        &self,
+        chat_id: &str,
+        message: &str,
+        why: Ending<'_>,
+    ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
-        let stopped = self
-            .end_runtime(chat_id, Some(message), Ending::Stop(place))
-            .await?;
+        let stopped = self.end_runtime(chat_id, Some(message), why).await?;
         let stopped = self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped;
         if stopped && !self.holds_unread(chat_id) {
             // Its turn is over: nothing is on its way any more.
@@ -3264,13 +3281,12 @@ impl SessionsEngine {
     pub(crate) async fn stop_running(
         &self,
         chat_id: &str,
-        place: Option<i64>,
+        why: Ending<'_>,
     ) -> Result<bool, EngineError> {
         // An agent that only waits for the next message is left alone.
         let runs = self.turn_in_flight(chat_id)
             || self.holds_background_work(chat_id)
             || self.holds_unread(chat_id);
-        let why = Ending::Stop(place);
         let stopped = runs && self.end_runtime(chat_id, None, why).await?;
         let earlier = |message: &str| self.sent_behind(chat_id, message, why) != Some(true);
         Ok(self.end_carried_question(chat_id, |kept| earlier(&kept.message_id))? || stopped)
@@ -3278,7 +3294,7 @@ impl SessionsEngine {
 
     /// Whether the server put `message` behind the Stop `why`, if it is known.
     fn sent_behind(&self, chat_id: &str, message: &str, why: Ending<'_>) -> Option<bool> {
-        let Ending::Stop(Some(stop)) = why else {
+        let (Ending::Stop(Some(stop)) | Ending::Close(Some(stop))) = why else {
             return None;
         };
         let chats = lock(&self.inner.places);
@@ -3325,7 +3341,7 @@ impl SessionsEngine {
             // An engine that shuts down stops nothing.
             let shutting_down = &self.inner.shutting_down;
             let unread = unread.get(chat_id).filter(|_| {
-                matches!(why, Ending::Stop(_))
+                matches!(why, Ending::Stop(_) | Ending::Close(_))
                     && !shutting_down.load(std::sync::atomic::Ordering::Acquire)
             });
             // What the server put behind this Stop is no part of what it ends,
@@ -3378,6 +3394,9 @@ impl SessionsEngine {
                 h.website_turn.cancel();
                 if !replaced {
                     h.turn.cancel_steers();
+                }
+                if matches!(why, Ending::Stop(_) | Ending::EarlierStop) {
+                    h.turn.stop_by_person();
                 }
                 (
                     h.interrupt_token.clone(),

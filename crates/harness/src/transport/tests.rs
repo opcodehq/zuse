@@ -999,3 +999,73 @@ fn images_reach_a_route_without_vision_as_a_note_not_a_failure() {
     assert!(wire.contains("data:image/png;base64,aW1hZ2U="));
     assert!(!wire.contains("Image not shown"));
 }
+
+/// The note of a stopped turn keeps its place, behind the results of the calls
+/// and before the next message, and leaves the standing instructions alone.
+#[test]
+fn the_note_of_a_stopped_turn_keeps_its_place_in_every_protocol() {
+    let mut stopped = input();
+    let said = |role, part| Message {
+        role,
+        content: json!([part]).into(),
+        metadata: Default::default(),
+    };
+    Arc::make_mut(&mut stopped.messages).extend([
+        said(
+            Role::Assistant,
+            json!({"type":"tool-call","toolCallId":"call_1","toolName":"edit","input":{}}),
+        ),
+        said(
+            Role::Tool,
+            json!({"type":"tool-result","toolCallId":"call_1","toolName":"edit","output":{"type":"text","value":"the result"}}),
+        ),
+    ]);
+    let before = stopped.messages.clone();
+    Arc::make_mut(&mut stopped.messages)
+        .extend([Message::called_off(), Message::text(Role::User, "the next")]);
+    let note = Message::called_off().plain();
+    for (protocol, history, roles) in [
+        (Protocol::Responses, "input", "user - - user user"),
+        (Protocol::Messages, "messages", "user assistant user"),
+        (
+            Protocol::GenerateContent,
+            "contents",
+            "user model user user user",
+        ),
+        (
+            Protocol::ChatCompletions,
+            "messages",
+            "system user assistant tool user user",
+        ),
+    ] {
+        let mut route = Route::subscription("chatgpt").unwrap();
+        route.protocol = protocol;
+        let credential = Credential {
+            connection_id: "account".into(),
+            access_token: "unused".into(),
+            authorization_generation: 0,
+            route,
+        };
+        let body = request::body(&stopped, &credential).unwrap();
+        let sent = body[history].as_array().unwrap();
+        let sent_roles = sent.iter().map(|m| m["role"].as_str().unwrap_or("-"));
+        assert_eq!(
+            sent_roles.collect::<Vec<_>>().join(" "),
+            roles,
+            "{protocol:?}"
+        );
+        assert!(!body.to_string().contains("zuseStopped"), "{protocol:?}");
+        let wire = body[history].to_string();
+        let place = |text: &str| wire.find(text).expect(text);
+        assert!(place("the result") < place(&note), "{protocol:?}");
+        assert!(place(&note) < place("the next"), "{protocol:?}");
+        let earlier = ModelInput {
+            messages: before.clone(),
+            ..stopped.clone()
+        };
+        assert_eq!(
+            request::fingerprint(&earlier, &credential),
+            request::fingerprint(&stopped, &credential)
+        );
+    }
+}

@@ -42,7 +42,7 @@ use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
-use crate::sessions::{SessionsEngine, SteerOutcome, TurnReading};
+use crate::sessions::{Ending, SessionsEngine, SteerOutcome, TurnReading};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -4719,7 +4719,8 @@ impl DocHost {
         };
         let handle = self.open_local(chat_id)?;
         sessions.notice(chat_id, notice);
-        if self.interrupt_and_pause_queue(&sessions, &handle).await? {
+        let why = Ending::Close(None);
+        if self.end_and_pause_queue(&sessions, &handle, why).await? {
             return Ok(true);
         }
         // Parked with nothing the queue logic counts as work, yet still
@@ -4756,7 +4757,8 @@ impl DocHost {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
         handle.set_queue_paused(true);
-        sessions.interrupt(&handle.chat_id).await
+        let why = Ending::Close(None);
+        sessions.end_chat(&handle.chat_id, why).await
     }
 
     /// Put moved queue rows on a chat that has just arrived, after any it
@@ -4805,10 +4807,11 @@ impl DocHost {
     /// drains closes the race between clicking Cancel and the status watcher.
     /// A parked runtime still running background work is stopped too: the
     /// idle reaper spares it, so Stop is what ends that work.
-    async fn interrupt_and_pause_queue(
+    async fn end_and_pause_queue(
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
+        why: Ending<'_>,
     ) -> Result<bool, EngineError> {
         let _drain = handle.drain_lock.lock().await;
         if !sessions.turn_in_flight(&handle.chat_id)
@@ -4820,7 +4823,7 @@ impl DocHost {
         }
         handle.set_queue_paused(true);
         self.cancel_held_sends(handle);
-        match sessions.interrupt(&handle.chat_id).await {
+        match sessions.end_chat(&handle.chat_id, why).await {
             Ok(true) => Ok(true),
             Ok(false) => {
                 handle.set_queue_paused(false);
@@ -7044,6 +7047,15 @@ impl DocHost {
                         .map_err(|_| EngineError::Other("cloud_interrupt_target_invalid".into()))?;
                     if let Some((command, message)) = target {
                         let place = self.inner.store.cloud_command_place(chat_id, &entry.id)?;
+                        // Sent by a move of the chat, or by a released app's
+                        // Send now to let its message run: no Stop.
+                        let why = if entry.id.starts_with("handoff-interrupt-")
+                            || entry.id.starts_with("interrupt:")
+                        {
+                            Ending::Close(place)
+                        } else {
+                            Ending::Stop(place)
+                        };
                         if command == entry.id {
                             // It names itself: the server knew of no turn. One
                             // this computer started after it was pressed is
@@ -7068,13 +7080,11 @@ impl DocHost {
                                     }
                                 }
                             }
-                            if !sessions.stop_running(chat_id, place).await? {
+                            if !sessions.stop_running(chat_id, why).await? {
                                 tracing::info!(chat = %chat_id, "a Stop found nothing that runs");
                             }
                         } else {
-                            sessions
-                                .stop_admitted_message(chat_id, &message, place)
-                                .await?;
+                            sessions.end_message(chat_id, &message, why).await?;
                         }
                     }
                     return Ok(Outcome::Applied);
@@ -7103,7 +7113,8 @@ impl DocHost {
                         .collect();
                     sessions.cancel_sent_messages(&handle.chat_id, earlier);
                 }
-                self.interrupt_and_pause_queue(sessions, handle).await?;
+                self.end_and_pause_queue(sessions, handle, Ending::Stop(None))
+                    .await?;
                 Ok(Outcome::Applied)
             }
             SessionCommandPayload::ChatCommand {

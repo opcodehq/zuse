@@ -398,3 +398,42 @@ async fn a_background_event_needs_no_answer() {
     .unwrap();
     assert_eq!(f.ended(), Ok(String::new()));
 }
+
+/// What a Stop called off waits for no answer any more; a new message does.
+#[tokio::test]
+async fn a_stopped_message_is_not_missing_its_answer() {
+    let host = Scripted::new(vec![
+        silent(),
+        silent(),
+        says("The thread found it."),
+        silent(),
+        silent(),
+    ]);
+    *lock(&host.hold) = Some(1);
+    let engine = host.open().await;
+    let turn = {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.send("count".into(), vec![]).await })
+    };
+    host.held.notified().await;
+    engine.interrupt(None).await.unwrap();
+    engine.call_off().await.unwrap();
+    turn.await.unwrap().unwrap();
+    let report = host.turn(&engine, "Report: a thread is done");
+    assert_eq!(report.await, Ok(String::new()));
+    // A thread that was already running reports later, and is heard.
+    let report = host.turn(&engine, "Report: found it");
+    assert_eq!(report.await, Ok("The thread found it.".into()));
+    {
+        let requests = lock(&host.requests);
+        let (_, heard) = requests.last().unwrap();
+        let [.., note, first, second] = &heard[..] else {
+            panic!("{heard:?}");
+        };
+        assert!(note.is_called_off());
+        assert!(first.plain().starts_with("Report:"));
+        assert_eq!(second.plain(), "Report: found it");
+    }
+    let question = host.turn(&engine, "And the capital?");
+    assert_eq!(question.await, Err(EMPTY.into()));
+}
