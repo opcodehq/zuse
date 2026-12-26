@@ -641,10 +641,18 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
             says: "",
         },
     )?;
-    gate.note(format!(
+    let shown = format!(
         "reply to the image: {:?}",
         reply.chars().take(120).collect::<String>()
-    ));
+    );
+    gate.note(shown.clone());
+    gate.expect(
+        "the Intern saw the image: it names its color",
+        reply
+            .split(|c: char| !c.is_alphabetic())
+            .any(|word| word.eq_ignore_ascii_case("red")),
+        shown,
+    )?;
     drop(directory);
     Ok(())
 }
