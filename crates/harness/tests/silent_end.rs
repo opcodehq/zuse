@@ -437,3 +437,34 @@ async fn a_stopped_message_is_not_missing_its_answer() {
     let question = host.turn(&engine, "And the capital?");
     assert_eq!(question.await, Err(EMPTY.into()));
 }
+
+/// INVARIANT ZAP-87: what a person sends while the agent works comes with a
+/// note that says so, right in front of it. A report has none, and neither has
+/// a message that finds no work under way. That models then answer is measured
+/// with a real one.
+#[tokio::test]
+async fn a_message_sent_during_the_work_says_so() {
+    const NOTE: &str = "sent while you were working";
+    for (first, text, noted) in [
+        (works("a"), "And blue?", true),
+        (works("a"), "Report: ALPHA", false),
+        (silent(), "And blue?", false),
+    ] {
+        let f = Scripted::new(vec![first, says("Blue, and done.")]);
+        *lock(&f.joins) = Some(Mail {
+            id: "joins".into(),
+            text: text.into(),
+            images: vec![],
+        });
+        let e = f.open().await;
+        f.turn(&e, "Work").await.unwrap();
+        let requests = lock(&f.requests);
+        let (_, messages) = requests.last().unwrap();
+        let said = messages.iter().map(Message::plain).collect::<Vec<_>>();
+        let at = said.iter().position(|said| said == text).unwrap();
+        assert_eq!(said[at - 1].contains(NOTE), noted, "{said:?}");
+        let notes = said.iter().filter(|said| said.contains(NOTE)).count();
+        assert_eq!(notes, usize::from(noted), "{said:?}");
+        assert!(!format!("{:?}", lock(&f.events)).contains(NOTE));
+    }
+}
