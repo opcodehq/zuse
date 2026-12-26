@@ -2,11 +2,13 @@
 //! from. Everything in it can be rebuilt, so a file that is damaged or from
 //! another version is deleted rather than repaired.
 use super::text::{Columns, columns};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, params};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use zuse_doc::{MessagePart, MessageRole, SessionMessageEntry};
+use zuse_protocol::message_attachments;
 use zuse_protocol::message_search::MessageAuthor;
 
 /// Raise when the tables, the tokenizer or what is indexed changes.
@@ -22,6 +24,12 @@ const CANDIDATES: i64 = 400;
 /// Of those, the most from one chat. More than the one it shows, because a
 /// recent message can outrank a slightly better match.
 const PER_CHAT: i64 = 12;
+/// Text matches ranked from either end of the index, which hold the newest
+/// messages: the first run starts with the most recent chats, and later ones
+/// are added at the end. Only a word found in more messages than both reaches it.
+const RANKED: i64 = 5000;
+/// Pages of the word table rewritten in one step after a chat was deleted.
+const ERASE_PAGES: i64 = 500;
 
 const SCHEMA: &str = "
 CREATE TABLE chats (
@@ -39,6 +47,8 @@ CREATE TABLE passages (
     text       TEXT NOT NULL
 ) STRICT;
 CREATE INDEX passages_chat ON passages(chat_id);
+-- Holds a row while words of a deleted chat are still in the file.
+CREATE TABLE erasing (id INTEGER PRIMARY KEY) STRICT;
 CREATE VIRTUAL TABLE passage_words USING fts5(
     prose, code, inner,
     content='', contentless_delete=1, prefix='3',
@@ -70,20 +80,33 @@ fn configure(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "cache_size", -CACHE_KIB)
 }
 
+fn configure_writer(conn: &Connection) -> Result<()> {
+    configure(conn)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "journal_size_limit", 16 * 1024 * 1024)?;
+    // What a deleted chat said is overwritten, not just marked as free.
+    conn.pragma_update(None, "secure_delete", true)
+}
+
 /// The writing side. One per file, on the index's own thread.
 pub(super) struct Index {
     conn: Connection,
 }
 
 impl Index {
-    /// Open the file, or start an empty one when there is none to use.
+    /// Open the file, or start an empty one when there is none to use. Any
+    /// other error, such as a full disk, says nothing about the file: it is kept.
     pub fn open(root: &Path) -> Result<Self> {
         match Self::open_existing(root) {
-            Ok(Some(index)) => return Ok(index),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "chat search index unusable; rebuilding"),
+            Ok(Some(index)) => Ok(index),
+            Ok(None) => Self::create(root),
+            Err(error) if damaged(&error) => {
+                tracing::warn!(%error, "chat search index damaged; rebuilding");
+                Self::create(root)
+            }
+            Err(error) => Err(error),
         }
-        Self::create(root)
     }
 
     fn open_existing(root: &Path) -> Result<Option<Self>> {
@@ -92,7 +115,6 @@ impl Index {
             return Ok(None);
         }
         let conn = Connection::open(&file)?;
-        configure(&conn)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != VERSION {
             tracing::info!(
@@ -101,13 +123,7 @@ impl Index {
             );
             return Ok(None);
         }
-        let check: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-        if check != "ok" {
-            tracing::warn!(check, "chat search index damaged; rebuilding");
-            return Ok(None);
-        }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        configure_writer(&conn)?;
         Ok(Some(Self { conn }))
     }
 
@@ -124,10 +140,7 @@ impl Index {
             }
         }
         let conn = Connection::open(&file)?;
-        configure(&conn)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "journal_size_limit", 16 * 1024 * 1024)?;
+        configure_writer(&conn)?;
         // The version lands with the tables: a crash between them would
         // otherwise leave a file that opens and then fails every search.
         conn.execute_batch(&format!(
@@ -187,7 +200,7 @@ impl Index {
                 passage.text
             ])?;
             let id = tx.last_insert_rowid();
-            let Columns { prose, code, inner } = columns(passage.text);
+            let Columns { prose, code, inner } = columns(&passage.text);
             tx.prepare_cached(
                 "INSERT INTO passage_words (rowid, prose, code, inner) VALUES (?1, ?2, ?3, ?4)",
             )?
@@ -204,15 +217,44 @@ impl Index {
         tx.commit()
     }
 
-    pub fn remove(&mut self, chat: &str) -> Result<()> {
+    /// `true` when the chat had entries: [`Self::erase`] finishes the job.
+    pub fn remove(&mut self, chat: &str) -> Result<bool> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM passage_words WHERE rowid IN (SELECT id FROM passages WHERE chat_id = ?1)",
             [chat],
         )?;
-        tx.execute("DELETE FROM passages WHERE chat_id = ?1", [chat])?;
+        let removed = tx.execute("DELETE FROM passages WHERE chat_id = ?1", [chat])? > 0;
         tx.execute("DELETE FROM chats WHERE chat_id = ?1", [chat])?;
-        tx.commit()
+        if removed {
+            tx.execute("INSERT OR IGNORE INTO erasing VALUES (1)", [])?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Rewrite some of the word table without the words of deleted chats,
+    /// which it otherwise only marks as deleted. `true` while there is more.
+    pub fn erase(&mut self) -> Result<bool> {
+        let count = |sql| self.conn.query_row(sql, [], |row| row.get::<_, i64>(0));
+        if count("SELECT count(*) FROM erasing")? == 0 {
+            return Ok(false);
+        }
+        let before = count("SELECT total_changes()")?;
+        self.conn.execute(
+            "INSERT INTO passage_words (passage_words, rank) VALUES ('merge', ?1)",
+            [-ERASE_PAGES],
+        )?;
+        // The statement itself is one change; pages it wrote are more.
+        if count("SELECT total_changes()")? - before > 1 {
+            return Ok(true);
+        }
+        // The log has the old pages too. A search reading it now is soon done.
+        if count("PRAGMA wal_checkpoint(TRUNCATE)")? != 0 {
+            return Ok(true);
+        }
+        self.conn.execute("DELETE FROM erasing", [])?;
+        Ok(false)
     }
 }
 
@@ -230,15 +272,24 @@ struct Passage<'a> {
     part: &'a str,
     author: MessageAuthor,
     at: i64,
-    text: &'a str,
+    text: Cow<'a, str>,
 }
 
 impl Passage<'_> {
     fn hash(&self) -> i64 {
         let mut hasher = DefaultHasher::new();
-        (self.at, self.text).hash(&mut hasher);
+        (self.at, &self.text).hash(&mut hasher);
         hasher.finish() as i64
     }
+}
+
+/// The start of a part's text that is kept.
+fn kept(text: &str) -> &str {
+    let mut end = text.len().min(TEXT_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].trim()
 }
 
 /// The user's text and the agent's prose. Tool calls and their output,
@@ -253,18 +304,12 @@ fn passages(entry: &SessionMessageEntry) -> impl Iterator<Item = Passage<'_>> {
         let MessagePart::Text { id, text } = part else {
             return None;
         };
-        let mut text = text.as_str();
-        // The list of attached files is written after the user's own words.
-        if author == Some(MessageAuthor::User)
-            && let Some(at) = text.find("\n\nAttached images (local files")
-        {
-            text = &text[..at];
-        }
-        let mut end = text.len().min(TEXT_MAX);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        let text = text[..end].trim();
+        let text = if author == Some(MessageAuthor::User) {
+            // The list of attached files is written after the user's own words.
+            Cow::Owned(kept(&message_attachments::parse(text).text).to_owned())
+        } else {
+            Cow::Borrowed(kept(text))
+        };
         (!text.is_empty()).then_some(Passage {
             message: &entry.id,
             part: id,
@@ -302,6 +347,11 @@ impl Reader {
         Ok(Self { conn })
     }
 
+    /// Stops a search from another thread.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        self.conn.get_interrupt_handle()
+    }
+
     /// The best text matches, and their texts as they were at that moment:
     /// one read transaction, so indexing meanwhile takes nothing away.
     pub fn search(&self, expression: &str) -> Result<(Vec<Candidate>, Texts<'_>)> {
@@ -313,8 +363,15 @@ impl Reader {
             .0
             .prepare_cached(
                 "WITH hit AS MATERIALIZED (
-                     SELECT rowid AS id, bm25(passage_words, 1.0, 0.3, 0.5) AS score
-                     FROM passage_words WHERE passage_words MATCH ?1
+                     SELECT * FROM (
+                         SELECT rowid AS id, bm25(passage_words, 1.0, 0.3, 0.5) AS score
+                         FROM passage_words WHERE passage_words MATCH ?1
+                         ORDER BY rowid LIMIT ?4
+                     ) UNION SELECT * FROM (
+                         SELECT rowid AS id, bm25(passage_words, 1.0, 0.3, 0.5) AS score
+                         FROM passage_words WHERE passage_words MATCH ?1
+                         ORDER BY rowid DESC LIMIT ?4
+                     )
                  ), placed AS (
                      SELECT p.id, p.chat_id, p.message_id, p.part_id, p.author, p.at, hit.score,
                             row_number() OVER (PARTITION BY p.chat_id ORDER BY hit.score) AS place
@@ -323,7 +380,7 @@ impl Reader {
                  SELECT id, chat_id, message_id, part_id, author, at, score
                  FROM placed WHERE place <= ?2 ORDER BY score LIMIT ?3",
             )?
-            .query_map(params![expression, PER_CHAT, CANDIDATES], |row| {
+            .query_map(params![expression, PER_CHAT, CANDIDATES, RANKED], |row| {
                 Ok(Candidate {
                     id: row.get(0)?,
                     chat: row.get(1)?,

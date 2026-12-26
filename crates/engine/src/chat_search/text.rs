@@ -1,6 +1,8 @@
 //! Words, queries and snippets. The index and the snippet marker share one
 //! tokenizer, so what is marked is what matched.
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
+use zuse_protocol::message_search::stands_alone;
 
 /// Longest word kept: hashes and encoded blobs match on their start.
 const WORD_MAX: usize = 64;
@@ -8,6 +10,7 @@ const QUERY_MAX_CHARS: usize = 200;
 const CLAUSES_MAX: usize = 12;
 /// Matches looked at when picking the part of a long message to show.
 const MATCHES_MAX: usize = 400;
+/// In characters, as is the length.
 const SNIPPET_BEFORE: usize = 40;
 const SNIPPET_LEN: usize = 200;
 
@@ -16,14 +19,6 @@ pub(super) struct Word {
     pub at: Range<usize>,
     /// Lowercased, accents dropped.
     pub text: String,
-}
-
-/// Scripts written without spaces between words: each character is a word,
-/// so any run of them is found as a phrase.
-fn stands_alone(c: char) -> bool {
-    matches!(c as u32,
-        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
-        | 0xF900..=0xFAFF | 0x20000..=0x323AF)
 }
 
 /// Combining accents, as decomposed text writes them after their letter.
@@ -202,9 +197,51 @@ struct Clause {
     open: bool,
 }
 
+impl Clause {
+    /// For SQLite's full-text index. Words are letters and digits only, so
+    /// quoting them is enough.
+    fn term(&self) -> String {
+        let phrase = format!("\"{}\"", self.words.join(" "));
+        // Naming the whole word beside its prefix scores it twice, so
+        // `test` puts messages that say "test" above "testing".
+        if self.open {
+            format!("({phrase} OR {phrase} *)")
+        } else {
+            phrase
+        }
+    }
+}
+
+/// Several clauses read as one phrase.
+fn together(clauses: &[Clause]) -> Option<Clause> {
+    (clauses.len() > 1).then(|| Clause {
+        words: clauses.iter().flat_map(|c| c.words.clone()).collect(),
+        open: clauses.last().is_some_and(|c| c.open),
+    })
+}
+
+/// Messages with every clause.
+fn all(clauses: &[Clause]) -> String {
+    let terms: Vec<_> = clauses.iter().map(Clause::term).collect();
+    terms.join(" AND ")
+}
+
+/// The same messages, those with the clauses side by side first.
+fn all_ranked(clauses: &[Clause]) -> String {
+    match together(clauses) {
+        Some(together) => format!("({}) OR {}", all(clauses), together.term()),
+        None => all(clauses),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Query {
     clauses: Vec<Clause>,
+    /// A last word of one or two letters after other words, with the ones it
+    /// is written together with (`src/st`). Looking up everything that starts
+    /// with it would read much of the index, for a word that is mostly still
+    /// being typed. It ranks, and does not have to be there.
+    short: Option<Clause>,
 }
 
 impl Query {
@@ -229,7 +266,7 @@ impl Query {
                 }
             }
         }
-        let clauses: Vec<Clause> = clauses
+        let mut clauses: Vec<Clause> = clauses
             .into_iter()
             .map(|(text, open)| Clause {
                 words: words(text).into_iter().map(|word| word.text).collect(),
@@ -238,41 +275,45 @@ impl Query {
             .filter(|clause| !clause.words.is_empty())
             .take(CLAUSES_MAX)
             .collect();
-        (!clauses.is_empty()).then_some(Self { clauses })
-    }
-
-    /// The query for SQLite's full-text index. Words are letters and digits
-    /// only, so quoting them is enough.
-    pub fn expression(&self) -> String {
-        let term = |clause: &Clause| {
-            let phrase = format!("\"{}\"", clause.words.join(" "));
-            // Naming the whole word beside its prefix scores it twice, so
-            // `test` puts messages that say "test" above "testing".
-            if clause.open {
-                format!("({phrase} OR {phrase} *)")
-            } else {
-                phrase
+        let several = clauses.len() > 1;
+        let last = clauses.last_mut()?;
+        let typed = last.words.last()?;
+        let mut short = None;
+        if last.open
+            && (several || last.words.len() > 1)
+            && typed.chars().count() < 3
+            && !typed.chars().all(stands_alone)
+        {
+            short = Some(last.clone());
+            last.words.pop();
+            last.open = false;
+            if last.words.is_empty() {
+                clauses.pop();
             }
-        };
-        let all = self
-            .clauses
-            .iter()
-            .map(term)
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        match self.together() {
-            // Matches the same messages, and ranks side-by-side words first.
-            Some(together) => format!("({all}) OR {}", term(&together)),
-            None => all,
         }
+        Some(Self { clauses, short })
     }
 
-    /// Several clauses read as one phrase.
-    fn together(&self) -> Option<Clause> {
-        (self.clauses.len() > 1).then(|| Clause {
-            words: self.clauses.iter().flat_map(|c| c.words.clone()).collect(),
-            open: self.clauses.last().is_some_and(|c| c.open),
-        })
+    /// What to ask the index, in this order until something is found.
+    pub fn expressions(&self) -> Vec<String> {
+        let Some(short) = &self.short else {
+            return vec![all_ranked(&self.clauses)];
+        };
+        let whole = Clause {
+            open: false,
+            ..short.clone()
+        };
+        let mut with = self.clauses.clone();
+        if short.words.len() > 1 {
+            // `retry.rs` is mostly complete. Only when nobody wrote it is it
+            // the start of something longer.
+            with.pop();
+            with.push(whole);
+            return vec![all_ranked(&with), all_ranked(&self.clauses)];
+        }
+        let without = all(&with);
+        with.push(whole);
+        vec![format!("({without}) OR {}", all_ranked(&with))]
     }
 }
 
@@ -323,6 +364,143 @@ pub(super) struct Snippet {
     pub find: String,
 }
 
+/// A message as its reader sees it, on one line.
+#[derive(Default)]
+struct Shown {
+    /// Each character, and where in the message it comes from.
+    chars: Vec<(char, usize)>,
+    /// Where prose turns into code or back: a line that runs from one into the
+    /// other reads as noise.
+    parts: Vec<(usize, usize)>,
+    /// Links and images: where they are in the message, and their labels.
+    links: Vec<(Range<usize>, String)>,
+}
+
+impl Shown {
+    /// The formatting the transcripts know. Raw HTML is text to them, too.
+    fn new(text: &str) -> Self {
+        let options = Options::ENABLE_TABLES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_GFM;
+        let mut out = Self::default();
+        let mut label = 0;
+        for (event, at) in Parser::new_ext(text, options).into_offset_iter() {
+            match event {
+                Event::Start(Tag::Link { .. } | Tag::Image { .. }) => label = out.chars.len(),
+                Event::End(TagEnd::Link | TagEnd::Image) => {
+                    let label = out.text(&(label..out.chars.len()));
+                    out.links.push((at, label));
+                }
+                Event::Start(Tag::CodeBlock(_)) | Event::End(TagEnd::CodeBlock) => {
+                    out.space();
+                    let from = if matches!(event, Event::End(_)) {
+                        at.end
+                    } else {
+                        at.start
+                    };
+                    out.parts.push((out.chars.len(), from));
+                }
+                Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+                | Event::End(_)
+                | Event::TaskListMarker(_) => {}
+                Event::Start(_) | Event::SoftBreak | Event::HardBreak | Event::Rule => out.space(),
+                Event::Text(shown)
+                | Event::Code(shown)
+                | Event::Html(shown)
+                | Event::InlineHtml(shown)
+                | Event::InlineMath(shown)
+                | Event::DisplayMath(shown)
+                | Event::FootnoteReference(shown) => {
+                    let source = &text[at.clone()];
+                    // An entity like `&amp;` is all at its start.
+                    let offset = source.find(&*shown);
+                    for (ix, c) in shown.char_indices() {
+                        let from = offset.map_or(at.start, |offset| at.start + offset + ix);
+                        if c.is_whitespace() || c.is_control() {
+                            out.space();
+                        } else {
+                            out.chars.push((c, from));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// One space, whatever separates two words in the message.
+    fn space(&mut self) {
+        if let Some((c, from)) = self.chars.last()
+            && *c != ' '
+        {
+            self.chars.push((' ', from + c.len_utf8()));
+        }
+    }
+
+    /// Where a stretch of the message is shown. Empty when it is not.
+    fn place(&self, at: &Range<usize>) -> Range<usize> {
+        let start = self.chars.partition_point(|(_, from)| *from < at.start);
+        let end = self.chars.partition_point(|(_, from)| *from < at.end);
+        start..end.max(start)
+    }
+
+    fn text(&self, at: &Range<usize>) -> String {
+        self.chars[at.clone()].iter().map(|(c, _)| c).collect()
+    }
+
+    /// Show the address or name around `at`, which formatting hides: the match
+    /// is only there.
+    fn unhide(&mut self, text: &str, at: &Range<usize>) {
+        let ix = self.place(at).start;
+        let before = match ix.checked_sub(1).map(|ix| self.chars[ix]) {
+            Some((c, from)) => char_floor(text, from + c.len_utf8()).min(at.start),
+            None => 0,
+        };
+        let after = self.chars.get(ix).map_or(text.len(), |(_, from)| *from);
+        let edge = |c: char| c.is_whitespace() || "()<>[]\"`|".contains(c);
+        let lead = text[before..at.start].rsplit(edge).next().unwrap_or("");
+        let rest = text[at.end..after.max(at.end)].split(edge).next();
+        let (start, end) = (at.start - lead.len(), at.end + rest.unwrap_or("").len());
+        let mut hidden: Vec<_> = text[start..end]
+            .char_indices()
+            .map(|(ix, c)| (if c.is_whitespace() { ' ' } else { c }, start + ix))
+            .collect();
+        let is_part = |part: &(usize, usize)| part.0 == ix && part.1 <= start;
+        if ix > 0 && self.chars[ix - 1].0 != ' ' {
+            hidden.insert(0, (' ', start));
+        }
+        if self.chars.get(ix).is_some_and(|(c, _)| c.is_alphanumeric()) {
+            hidden.push((' ', end));
+        }
+        let first = self.parts.iter().position(is_part);
+        for (part, (from, _)) in self.parts.iter_mut().enumerate() {
+            if *from > ix || (*from == ix && first != Some(part)) {
+                *from += hidden.len();
+            }
+        }
+        self.chars.splice(ix..ix, hidden);
+    }
+
+    /// Up to [`SNIPPET_BEFORE`] characters before `start`, not cutting a word.
+    fn word_before(&self, start: usize) -> usize {
+        let from = start.saturating_sub(SNIPPET_BEFORE);
+        let mut before = self.chars[from..start].iter();
+        match before.position(|(c, _)| *c == ' ') {
+            Some(space) if from > 0 => from + space + 1,
+            _ => from,
+        }
+    }
+
+    /// The code block or the stretch of prose that `ix` is in.
+    fn part(&self, ix: usize) -> Range<usize> {
+        let starts = self.parts.iter().map(|(start, _)| *start);
+        let start = starts.clone().filter(|start| *start <= ix).max();
+        let end = starts.filter(|start| *start > ix).min();
+        start.unwrap_or(0)..end.unwrap_or(self.chars.len())
+    }
+}
+
 /// One line around the best match: the words side by side when they are,
 /// else the stretch holding the most of them.
 pub(super) fn snippet(text: &str, query: &Query) -> Snippet {
@@ -337,43 +515,114 @@ pub(super) fn snippet(text: &str, query: &Query) -> Snippet {
             inner.get_or_insert_with(|| words.iter().flat_map(|w| inner_words(text, w)).collect());
         clause.matches(text, inner)
     };
-    let mut matches: Vec<(usize, Range<usize>)> = query
-        .clauses
+    let mut clauses = query.clauses.clone();
+    match &query.short {
+        Some(short) if short.words.len() > 1 => {
+            if !find(short).is_empty() {
+                clauses.pop();
+                clauses.push(short.clone());
+            }
+        }
+        // The first letter of every other word would be marked.
+        Some(short) => clauses.push(Clause {
+            open: false,
+            ..short.clone()
+        }),
+        None => {}
+    }
+
+    let mut shown = Shown::new(text);
+    let found: Vec<Vec<Range<usize>>> = clauses.iter().map(&mut find).collect();
+    let mut hidden = Vec::new();
+    for found in &found {
+        // Words that are only in an address, say. One place is enough.
+        if let Some(first) = found.first()
+            && found.iter().all(|at| shown.place(at).is_empty())
+        {
+            shown.unhide(text, first);
+            hidden.push(first);
+        }
+    }
+    let mut matches: Vec<(usize, Range<usize>)> = found
         .iter()
         .enumerate()
-        .flat_map(|(ix, clause)| find(clause).into_iter().map(move |at| (ix, at)))
+        .flat_map(|(clause, found)| found.iter().map(move |at| (clause, at)))
+        .map(|(clause, at)| (clause, shown.place(at)))
+        .filter(|(_, at)| !at.is_empty())
         .collect();
     matches.sort_by_key(|(_, at)| (at.start, at.end));
-    let together = query.together().and_then(|c| find(&c).into_iter().next());
-    let start = match &together {
+    let side_by_side = together(&clauses)
+        .into_iter()
+        .flat_map(|clause| find(&clause))
+        .map(|at| shown.place(&at))
+        .find(|at| !at.is_empty());
+    let start = match &side_by_side {
         Some(at) => at.start,
         None => densest(&matches),
     };
 
-    let block = block_around(text, start);
-    let from = boundary_before(text, start).max(block.start);
-    let to = char_floor(text, from + SNIPPET_LEN).min(block.end);
-    let shown: Vec<Range<usize>> = matches
+    let part = shown.part(start);
+    let from = shown.word_before(start).max(part.start);
+    let mut to = (from + SNIPPET_LEN).min(part.end);
+    let more = to < shown.chars.len();
+    let whole_part = to == part.end;
+    while to > from && shown.chars[to - 1].0 == ' ' {
+        to -= 1;
+    }
+    let marks: Vec<Range<usize>> = matches
         .into_iter()
         .map(|(_, at)| at)
         .filter(|at| at.start < to && at.end > from)
         .collect();
-    let find = together
+    let source = |at: &Range<usize>| shown.chars[at.start].1;
+    let (in_address, in_chat): (Vec<_>, Vec<_>) = side_by_side
         .iter()
-        .chain(&shown)
-        .map(|at| &text[at.clone()])
-        // Markup between two words is not in the text the reader sees.
-        .filter(|found| !found.contains(['\n', '*', '`', '[', ']']))
-        .max_by_key(|found| found.len())
+        .chain(&marks)
+        .partition(|at| hidden.iter().any(|hidden| hidden.contains(&source(at))));
+    let find = in_chat
+        .iter()
+        .map(|at| shown.text(at))
+        // Formatting or a line end between two words separates them in the chat.
+        .filter(|found| text.contains(found.as_str()))
+        .max_by_key(String::len)
         .or_else(|| {
-            let phrase = shown.first()?;
-            let word = words.iter().find(|word| phrase.contains(&word.at.start))?;
-            Some(&text[word.at.clone()])
+            let phrase = shown.text(in_chat.first()?);
+            Some(phrase.split(' ').next()?.to_owned())
         })
-        .unwrap_or_default()
-        .to_owned();
-    let (text, ranges) = one_line(text, from..to, &shown);
-    Snippet { text, ranges, find }
+        // The chat shows a link's label where its address matched.
+        .or_else(|| {
+            let at = source(in_address.first()?);
+            let (_, label) = shown.links.iter().find(|(link, _)| link.contains(&at))?;
+            Some(label.clone())
+        })
+        .unwrap_or_default();
+
+    let mut line = String::new();
+    if from > 0 {
+        line.push('…');
+    }
+    let mut ranges = Vec::new();
+    let mut open = None;
+    for (ix, (c, _)) in shown.chars[..to].iter().enumerate().skip(from) {
+        if marks.iter().any(|mark| mark.contains(&ix)) {
+            open.get_or_insert(line.len() as u32);
+        } else if let Some(start) = open.take() {
+            ranges.push((start, line.len() as u32));
+        }
+        line.push(*c);
+    }
+    if let Some(start) = open {
+        ranges.push((start, line.len() as u32));
+    }
+    // Prose that ended its sentence before a code block needs no more dots.
+    if more && !(whole_part && line.ends_with(['.', '!', '?'])) {
+        line.push('…');
+    }
+    Snippet {
+        text: line,
+        ranges,
+        find,
+    }
 }
 
 /// Start of the match that opens the stretch with the most clauses in it.
@@ -396,101 +645,10 @@ fn densest(matches: &[(usize, Range<usize>)]) -> usize {
     best.1
 }
 
-/// The code block holding `at`, or the prose between two of them: a line of
-/// prose that runs into code reads as noise.
-fn block_around(text: &str, at: usize) -> Range<usize> {
-    let mut start = 0;
-    for code in code_blocks(text) {
-        if at < code.start {
-            return start..code.start;
-        }
-        if at < code.end {
-            return code;
-        }
-        start = code.end;
-    }
-    start..text.len()
-}
-
 fn char_floor(text: &str, mut ix: usize) -> usize {
     ix = ix.min(text.len());
     while !text.is_char_boundary(ix) {
         ix -= 1;
     }
     ix
-}
-
-/// Up to [`SNIPPET_BEFORE`] bytes before `start`, not cutting a word.
-fn boundary_before(text: &str, start: usize) -> usize {
-    let from = char_floor(text, start.saturating_sub(SNIPPET_BEFORE));
-    if from == 0 {
-        return 0;
-    }
-    text[from..start]
-        .find(char::is_whitespace)
-        .map_or(from, |space| from + space)
-}
-
-/// `text[span]` on one line without heading, emphasis and code marks, and
-/// where `marks` land in it.
-fn one_line(text: &str, span: Range<usize>, marks: &[Range<usize>]) -> (String, Vec<(u32, u32)>) {
-    let mut out = String::new();
-    if span.start > 0 {
-        out.push('…');
-    }
-    let lead = out.len();
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
-    let mut open = None;
-    let mut space = false;
-    let mut line_start = span.start == 0 || text[..span.start].ends_with('\n');
-    let mut chars = text[span.clone()].char_indices().peekable();
-    while let Some((ix, c)) = chars.next() {
-        let at = span.start + ix;
-        let marked = marks.iter().any(|mark| mark.contains(&at));
-        // A code block's opening line names a language, which is not text.
-        if c == '`' && line_start && text[at..].starts_with("```") {
-            let end = text[at..].find('\n').map_or(text.len(), |ix| at + ix);
-            let marked = marks.iter().any(|mark| mark.start < end && mark.end > at);
-            if !marked && !text[at + 3..end].contains('`') {
-                while chars.next_if(|(ix, _)| span.start + ix < end).is_some() {}
-                continue;
-            }
-        }
-        let double = matches!(chars.peek(), Some((_, next)) if *next == c);
-        let markup = c == '`' || (c == '*' && double) || (c == '#' && line_start);
-        if c == '*' && double {
-            chars.next();
-        }
-        if c == '\n' {
-            line_start = true;
-        } else if !c.is_whitespace() && c != '#' {
-            line_start = false;
-        }
-        if markup {
-            continue;
-        }
-        if !marked && let Some(start) = open.take() {
-            ranges.push((start, out.len() as u32));
-        }
-        if c.is_whitespace() || c.is_control() {
-            space = out.len() > lead;
-            continue;
-        }
-        if std::mem::take(&mut space) {
-            out.push(' ');
-        }
-        if marked && open.is_none() {
-            open = Some(out.len() as u32);
-        }
-        out.push(c);
-    }
-    if let Some(start) = open {
-        ranges.push((start, out.len() as u32));
-    }
-    // Prose that ended its sentence before a code block needs no more dots.
-    let over = text[..span.end].ends_with('\n') && out.ends_with(['.', '!', '?']);
-    if span.end < text.trim_end().len() && !over {
-        out.push('…');
-    }
-    (out, ranges)
 }

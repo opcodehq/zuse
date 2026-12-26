@@ -9,6 +9,7 @@ const FAST: Pace = Pace {
     chat_rest: 0,
     catch_up_rest: 0,
     compare: Duration::ZERO,
+    retry: Duration::from_millis(400),
 };
 
 struct Fixture {
@@ -71,13 +72,17 @@ fn start(store: &Arc<DocsStore>, root: &Path, chats: &watch::Sender<Vec<Chat>>) 
 
 /// An engine's worth of chats: `(id, messages)`, saved before the index starts.
 fn fixture(saved: &[(&str, Vec<SessionMessageEntry>)]) -> Fixture {
+    fixture_at(FAST, saved)
+}
+
+fn fixture_at(pace: Pace, saved: &[(&str, Vec<SessionMessageEntry>)]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(DocsStore::open(dir.path()).unwrap());
     for (id, messages) in saved {
         save(&store, id, messages);
     }
     let (chats, _) = watch::channel(saved.iter().map(|(id, _)| chat(id)).collect());
-    let search = start(&store, dir.path(), &chats);
+    let search = ChatSearch::start_at(&store, dir.path(), chats.subscribe(), DEVICE, pace);
     Fixture {
         dir,
         store,
@@ -111,7 +116,7 @@ impl Fixture {
             query: query.into(),
             limit: None,
         };
-        self.search.search(&request, |_| true)
+        self.search.search(&request, |_| true, &Arc::default())
     }
 
     fn hits(&self, query: &str) -> Vec<MessageHit> {
@@ -143,9 +148,18 @@ impl Fixture {
         }
     }
 
+    fn chats_read(&self) -> usize {
+        let read = &self.search.inner.shared.chats_read;
+        read.load(Ordering::Relaxed)
+    }
+
+    /// The index, as another program sees it.
+    fn file(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(index::path(self.dir.path())).unwrap()
+    }
+
     fn indexed_version(&self, chat: &str) -> Option<i64> {
-        rusqlite::Connection::open(index::path(self.dir.path()))
-            .unwrap()
+        self.file()
             .query_row(
                 "SELECT version FROM chats WHERE chat_id = ?1",
                 [chat],
@@ -153,6 +167,13 @@ impl Fixture {
             )
             .ok()
     }
+}
+
+/// What the row shows for a query, with its marked pieces.
+fn line(text: &str, query: &str) -> (String, Vec<String>) {
+    let found = snippet(text, &Query::parse(query).unwrap());
+    let marked = marked(&found.text, &found.ranges);
+    (found.text, marked)
 }
 
 /// The marked pieces of a snippet.
@@ -244,6 +265,27 @@ fn the_last_word_matches_while_it_is_typed_and_earlier_words_whole() {
     assert!(fixture.messages("renam migration").is_empty());
     // The whole word ranks above a longer one that starts with it.
     assert_eq!(fixture.messages("mig"), ["two", "one"]);
+}
+
+#[test]
+fn a_letter_or_two_after_other_words_rank_but_do_not_filter() {
+    let fixture = one_each(vec![
+        user("first", "Release train ready, take 1"),
+        user("third", "Take 3 of the train is ready"),
+        user("other", "Not it. 3"),
+    ]);
+    assert_eq!(fixture.messages("ready 3"), ["third", "first"]);
+    let hit = &fixture.hits("ready 3")[0];
+    assert_eq!(marked(&hit.snippet, &hit.ranges), ["3", "ready"]);
+    // Still being typed, and no word of its own.
+    assert_eq!(fixture.messages("ready ta").len(), 2);
+    // Written together they are a name. Unknown so far, it is the start of one.
+    let fixture = one_each(vec![
+        agent("rust", "The wait is in src/retry.rs"),
+        agent("prose", "It will retry"),
+    ]);
+    assert_eq!(fixture.messages("retry.rs"), ["rust"]);
+    assert_eq!(fixture.messages("retry.r").len(), 2);
 }
 
 #[test]
@@ -398,7 +440,8 @@ fn another_devices_chats_workers_and_hidden_chats_are_left_out() {
         query: "shared".into(),
         limit: None,
     };
-    assert!(fixture.search.search(&request, |_| false).hits.is_empty());
+    let hidden = fixture.search.search(&request, |_| false, &Arc::default());
+    assert!(hidden.hits.is_empty());
 }
 
 #[test]
@@ -426,6 +469,19 @@ fn deleting_a_chat_removes_its_entries() {
         )
         .unwrap();
     assert_eq!(left, 0);
+    until("the words to be erased", || {
+        fixture
+            .file()
+            .query_row("SELECT count(*) = 0 FROM erasing", [], |r| r.get(0))
+            .unwrap()
+    });
+    for suffix in ["", "-wal"] {
+        let mut file = index::path(fixture.dir.path()).into_os_string();
+        file.push(suffix);
+        let bytes = std::fs::read(file).unwrap();
+        assert!(!bytes.windows(6).any(|at| at == b"secret"), "{suffix}");
+    }
+    assert_eq!(fixture.messages("public"), ["b"]);
     // A run that outlives its deleted chat may still save it once more.
     save(&fixture.store, "gone", &[user("a", "secret plan")]);
     save(&fixture.store, "kept", &[user("b", "public plan, revised")]);
@@ -493,6 +549,146 @@ fn a_damaged_or_older_file_is_rebuilt() {
         .unwrap();
     assert!(fixture.result("still").indexing);
     assert_eq!(fixture.messages("still"), ["a"]);
+}
+
+#[test]
+fn a_chat_that_cannot_be_read_does_not_stop_the_others() {
+    let fixture = fixture(&[("good", vec![user("a", "still found")])]);
+    fixture.hits("found");
+    fixture.chats.send_modify(|chats| chats.push(chat("bad")));
+    fixture.store.save_snapshot("bad", b"not a chat").unwrap();
+    until("the bad chat", || fixture.indexed_version("bad").is_some());
+    // It is not tried again until it is saved again.
+    let read = fixture.chats_read();
+    save(
+        &fixture.store,
+        "good",
+        &[user("a", "still found, and more")],
+    );
+    assert_eq!(fixture.messages("found"), ["a"]);
+    until("the later save", || fixture.messages("more") == ["a"]);
+    assert_eq!(fixture.chats_read(), read + 1);
+    save(&fixture.store, "bad", &[user("b", "repaired")]);
+    until("the repaired chat", || {
+        fixture.messages("repaired") == ["b"]
+    });
+}
+
+#[test]
+fn a_running_chat_is_read_now_and_then_not_on_every_save() {
+    let pace = Pace {
+        settle: Duration::from_millis(300),
+        ..FAST
+    };
+    let fixture = fixture_at(pace, &[("chat", vec![user("a", "start")])]);
+    fixture.hits("start");
+    let read = fixture.chats_read();
+    for ix in 0..30 {
+        save(&fixture.store, "chat", &[user("a", &format!("word{ix}"))]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    until("the last save", || fixture.messages("word29") == ["a"]);
+    let more = fixture.chats_read() - read;
+    assert!((1..=5).contains(&more), "{more} reads for 30 saves");
+}
+
+#[test]
+fn a_failing_write_pauses_everything_and_is_tried_again() {
+    let names: Vec<_> = (0..20).map(|ix| format!("chat{ix}")).collect();
+    let saved: Vec<_> = names
+        .iter()
+        .map(|id| (id.as_str(), vec![user(id, "some words")]))
+        .collect();
+    let mut fixture = fixture(&saved);
+    fixture.hits("words");
+    fixture
+        .file()
+        .execute_batch(
+            "DELETE FROM chats; DELETE FROM passages;
+             CREATE TRIGGER full BEFORE INSERT ON passages
+             BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+        )
+        .unwrap();
+    // Twenty chats are behind, and one goes on running.
+    fixture = fixture.restart();
+    until("the first try", || fixture.chats_read() > 0);
+    for _ in 0..20 {
+        save(&fixture.store, "chat0", &[user("chat0", "some words")]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fixture.chats_read(), 1);
+    assert!(!fixture.result("words").indexing, "nothing is under way");
+    fixture.file().execute_batch("DROP TRIGGER full;").unwrap();
+    until("the next try", || fixture.messages("words").len() == 20);
+}
+
+#[test]
+fn a_whole_index_survives_a_start_that_cannot_open_it() {
+    let mut fixture = fixture(&[("chat", vec![user("a", "still here")])]);
+    fixture.hits("still");
+    fixture.search.shutdown();
+    fixture
+        .file()
+        .execute("UPDATE passages SET part_id = 'untouched'", [])
+        .unwrap();
+    // A folder in the place of the log: the file is fine, opening it fails.
+    let mut log = index::path(fixture.dir.path()).into_os_string();
+    log.push("-wal");
+    let _ = std::fs::remove_file(&log);
+    std::fs::create_dir(&log).unwrap();
+    fixture = fixture.restart();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(fixture.hits("still").is_empty());
+    std::fs::remove_dir(&log).unwrap();
+    until("the next try", || !fixture.result("still").hits.is_empty());
+    assert_eq!(fixture.hits("still")[0].part_id, "untouched");
+}
+
+#[tokio::test]
+async fn searches_wait_their_turn_and_stop_with_their_caller() {
+    let fixture = fixture(&[("chat", vec![user("a", "still here")])]);
+    fixture.hits("still");
+    let ask = |search: ChatSearch| async move {
+        let request = SearchMessagesRequest {
+            query: "still".into(),
+            limit: None,
+        };
+        search.answer(request, || |_: &Chat| true).await.unwrap()
+    };
+    // Someone else is searching. A caller who gives up leaves the queue.
+    let turn = fixture.search.inner.turn.clone().acquire_owned().await;
+    let waiting = tokio::spawn(ask(fixture.search.clone()));
+    let left = tokio::spawn(ask(fixture.search.clone()));
+    tokio::task::yield_now().await;
+    left.abort();
+    assert!(left.await.unwrap_err().is_cancelled());
+    drop(turn);
+    assert_eq!(waiting.await.unwrap().hits.len(), 1);
+    // One whose caller is gone finds nothing, and the next is not affected.
+    let gone = Arc::new(AtomicBool::new(true));
+    let request = SearchMessagesRequest {
+        query: "still".into(),
+        limit: None,
+    };
+    let stopped = fixture.search.search(&request, |_| true, &gone);
+    assert!(stopped.hits.is_empty());
+    assert_eq!(ask(fixture.search.clone()).await.hits.len(), 1);
+}
+
+#[test]
+fn attached_files_are_not_what_was_said() {
+    let list = "\n\nAttached images (local files — open them to view):\n- /tmp/shot.png";
+    let fixture = one_each(vec![
+        user("image", &format!("See the attached image(s).{list}")),
+        user("both", &format!("The sidebar jumps{list}")),
+        user(
+            "quoted",
+            &format!("Why does it say this?{list}\nThe rest is mine"),
+        ),
+    ]);
+    assert_eq!(fixture.messages("sidebar"), ["both"]);
+    assert_eq!(fixture.messages("attached"), ["quoted"]);
+    assert_eq!(fixture.messages("rest"), ["quoted"]);
 }
 
 #[test]
@@ -568,6 +764,62 @@ fn snippets_are_one_line_around_the_match() {
 }
 
 #[test]
+fn snippets_read_like_the_chat() {
+    let table = "It waits.\n\n| Region | Deploy |\n| :--- | :---: |\n| `eu` | **fine** |\n\nDone.";
+    assert_eq!(
+        line(table, "fine"),
+        (
+            "It waits. Region Deploy eu fine Done.".into(),
+            vec!["fine".into()]
+        )
+    );
+    assert_eq!(line(table, "\"region deploy\"").1, ["Region Deploy"]);
+
+    let link = "I moved the check into [retry.rs](/home/me/atlas/src/retry.rs#L1) and kept it.";
+    assert_eq!(
+        line(link, "check").0,
+        "I moved the check into retry.rs and kept it."
+    );
+    assert_eq!(line(link, "retry").1, ["retry"]);
+    // Only the address has it.
+    assert_eq!(
+        line(link, "atlas"),
+        (
+            "…moved the check into retry.rs /home/me/atlas/src/retry.rs#L1 and kept it.".into(),
+            vec!["atlas".into()]
+        )
+    );
+    let find = |query| snippet(link, &Query::parse(query).unwrap()).find;
+    assert_eq!(find("atlas"), "retry.rs");
+    assert_eq!(find("atlas check"), "check");
+    let image = "Before:\n\n![the old page](https://example.com/a/b/rotation.png)";
+    assert_eq!(line(image, "page").0, "Before: the old page");
+    assert_eq!(line(image, "rotation").1, ["rotation"]);
+
+    let list = "Left:\n\n- [ ] rotate the key\n- [x] tell the team\n\n1. first\n2. second";
+    assert_eq!(
+        line(list, "team"),
+        (
+            "Left: rotate the key tell the team first second".into(),
+            vec!["team".into()]
+        )
+    );
+    let quote = "> Rotate it\n> **today**\n\nI did &amp; checked";
+    assert_eq!(line(quote, "today").0, "Rotate it today I did & checked");
+    assert_eq!(
+        line("Set `a_b*c` to Vec<T> of `$HOME`", "set").0,
+        "Set a_b*c to Vec<T> of $HOME"
+    );
+    // Marks count bytes, also after what was left out.
+    assert_eq!(line("**Größe** — [über](x) größer", "über").1, ["über"]);
+    assert_eq!(
+        line("```sh\nls\n```", "ls"),
+        ("ls".into(), vec!["ls".into()])
+    );
+    assert_eq!(line("Run:\n```sql\nselect\n```", "sql").1, ["sql"]);
+}
+
+#[test]
 fn text_is_split_into_prose_code_and_inner_words() {
     let found = columns("Use fooBar:\n```rust\nlet snake_case = 1;\n```\nDone");
     assert_eq!(found.prose, "use foobar done");
@@ -582,7 +834,7 @@ fn text_is_split_into_prose_code_and_inner_words() {
     assert_eq!(Query::parse("  \"\" -> "), None);
 }
 
-/// `cargo test -p zuse-engine --lib chat_search::tests::measure -- --ignored --nocapture`
+/// `CHATS=200 cargo test -p zuse-engine --lib chat_search::tests::measure -- --ignored --nocapture`
 #[test]
 #[ignore = "prints timings"]
 fn measure() {
@@ -637,11 +889,12 @@ fn measure() {
             .wrapping_add(1442695040888963407);
         (seed >> 33) as usize % below
     };
+    let chats: usize = std::env::var("CHATS").map_or(200, |n| n.parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(DocsStore::open(dir.path()).unwrap());
     let mut rows = Vec::new();
     let (mut messages, mut bytes) = (0, 0);
-    for c in 0..200 {
+    for c in 0..chats {
         let id = format!("chat-{c}");
         let entries: Vec<_> = (0..30)
             .map(|m| {
@@ -672,7 +925,9 @@ fn measure() {
         chats,
         search,
     };
-    until("the index", || !fixture.result("x").indexing);
+    while fixture.result("x").indexing {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let file = std::fs::metadata(index::path(fixture.dir.path()))
         .unwrap()
         .len();
@@ -686,6 +941,8 @@ fn measure() {
         "session token",
         "\"session token\"",
         "session token ret",
+        "session t",
+        "the a",
         "src/module_12/file",
         "nothinglikeit",
     ] {

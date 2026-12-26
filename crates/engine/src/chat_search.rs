@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use zuse_protocol::Chat;
 use zuse_protocol::message_search::{
     MessageAuthor, MessageHit, SearchMessagesRequest, SearchMessagesResult, long_enough,
@@ -44,6 +44,8 @@ struct Pace {
     catch_up_rest: u32,
     /// Shortest time between two comparisons with the chat list.
     compare: Duration,
+    /// Wait after a failed write; it doubles while writing keeps failing.
+    retry: Duration,
 }
 
 const PACE: Pace = Pace {
@@ -52,6 +54,7 @@ const PACE: Pace = Pace {
     chat_rest: 20,
     catch_up_rest: 3,
     compare: Duration::from_secs(5),
+    retry: Duration::from_secs(60),
 };
 
 enum Job {
@@ -72,6 +75,8 @@ struct Inner {
     shared: Arc<Shared>,
     chats: watch::Receiver<Vec<Chat>>,
     device_id: String,
+    /// Searches run one at a time, on one connection.
+    turn: Arc<Semaphore>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -86,10 +91,14 @@ impl Drop for Inner {
 struct Shared {
     /// `None` until the file is open, and while it is being replaced.
     reader: Mutex<Option<Reader>>,
+    /// The search under way: who asked for it, and what stops it.
+    running: Mutex<Option<(Arc<AtomicBool>, rusqlite::InterruptHandle)>>,
     caught_up: AtomicBool,
     /// Nothing is being indexed: the file cannot be opened or written.
     /// Asking again soon would find nothing new.
     stalled: AtomicBool,
+    #[cfg(test)]
+    chats_read: std::sync::atomic::AtomicUsize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,6 +149,9 @@ impl ChatSearch {
             next_read: HashMap::new(),
             behind: VecDeque::new(),
             compare_at: None,
+            erasing: false,
+            paused: false,
+            retry: pace.retry,
         };
         let flags = shared.clone();
         let thread = std::thread::Builder::new()
@@ -156,6 +168,7 @@ impl ChatSearch {
                 shared,
                 chats,
                 device_id: device_id.to_owned(),
+                turn: Arc::new(Semaphore::new(1)),
                 thread: Mutex::new(thread),
             }),
         }
@@ -170,11 +183,35 @@ impl ChatSearch {
         lock(&self.inner.shared.reader).take();
     }
 
-    /// Blocking. `shown` drops chats the caller's lists leave out.
-    pub(crate) fn search(
+    /// `shown` runs on the searching thread and drops chats the caller's lists
+    /// leave out.
+    pub(crate) async fn answer<F: Fn(&Chat) -> bool>(
+        &self,
+        request: SearchMessagesRequest,
+        shown: impl FnOnce() -> F + Send + 'static,
+    ) -> Result<SearchMessagesResult, tokio::task::JoinError> {
+        // Wait here and not on a blocking thread: those are few, and the whole
+        // engine shares them.
+        let turn = self.inner.turn.clone().acquire_owned().await;
+        let caller = Caller {
+            shared: self.inner.shared.clone(),
+            gone: Arc::default(),
+        };
+        let gone = caller.gone.clone();
+        let search = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            search.search(&request, shown(), &gone)
+        })
+        .await
+    }
+
+    /// Blocking. One at a time: see [`Self::answer`].
+    fn search(
         &self,
         request: &SearchMessagesRequest,
         shown: impl Fn(&Chat) -> bool,
+        gone: &Arc<AtomicBool>,
     ) -> SearchMessagesResult {
         let shared = &self.inner.shared;
         let mut result = SearchMessagesResult {
@@ -204,25 +241,13 @@ impl ChatSearch {
         let Some(open) = reader.as_ref() else {
             return result;
         };
-        let found = open.search(&query.expression()).and_then(|(found, texts)| {
-            rank(found, &chats, chrono::Utc::now().timestamp_millis(), limit)
-                .into_iter()
-                .map(|hit| {
-                    let text::Snippet { text, ranges, find } =
-                        text::snippet(&texts.get(&hit)?, &query);
-                    Ok(MessageHit {
-                        chat_id: hit.chat,
-                        message_id: hit.message,
-                        part_id: hit.part,
-                        author: hit.author,
-                        at: chrono::DateTime::from_timestamp_millis(hit.at).unwrap_or_default(),
-                        snippet: text,
-                        ranges,
-                        find,
-                    })
-                })
-                .collect()
-        });
+        *lock(&shared.running) = Some((gone.clone(), open.interrupt_handle()));
+        let found = if gone.load(Ordering::Acquire) {
+            Ok(Vec::new())
+        } else {
+            find(open, &query, &chats, limit)
+        };
+        lock(&shared.running).take();
         match found {
             Ok(hits) => result.hits = hits,
             Err(error) if index::damaged(&error) => {
@@ -232,10 +257,62 @@ impl ChatSearch {
                 let _ = self.inner.jobs.send(Job::Rebuild);
                 result.indexing = true;
             }
+            Err(_) if gone.load(Ordering::Acquire) => {}
             Err(error) => tracing::warn!(%error, "chat search failed"),
         }
         result
     }
+}
+
+/// Whoever waits for a search. Its request is dropped when a newer one takes
+/// its place or the client leaves, and the search stops with it.
+struct Caller {
+    shared: Arc<Shared>,
+    gone: Arc<AtomicBool>,
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::Release);
+        if let Some((caller, running)) = lock(&self.shared.running).as_ref()
+            && Arc::ptr_eq(caller, &self.gone)
+        {
+            running.interrupt();
+        }
+    }
+}
+
+fn find(
+    reader: &Reader,
+    query: &text::Query,
+    chats: &HashMap<String, bool>,
+    limit: usize,
+) -> index::Result<Vec<MessageHit>> {
+    let now = chrono::Utc::now().timestamp_millis();
+    for expression in query.expressions() {
+        let (found, texts) = reader.search(&expression)?;
+        let found = rank(found, chats, now, limit);
+        if found.is_empty() {
+            continue;
+        }
+        return found
+            .into_iter()
+            .map(|hit| {
+                let text::Snippet { text, ranges, find } = text::snippet(&texts.get(&hit)?, query);
+                Ok(MessageHit {
+                    chat_id: hit.chat,
+                    message_id: hit.message,
+                    part_id: hit.part,
+                    author: hit.author,
+                    at: chrono::DateTime::from_timestamp_millis(hit.at).unwrap_or_default(),
+                    snippet: text,
+                    ranges,
+                    find,
+                })
+            })
+            .collect();
+    }
+    Ok(Vec::new())
 }
 
 /// Order text matches the way people look for them: what they wrote
@@ -285,33 +362,34 @@ struct Worker {
     /// Chats found out of date by a comparison, most recent first.
     behind: VecDeque<String>,
     compare_at: Option<Instant>,
+    /// Words of deleted chats may still be in the file.
+    erasing: bool,
+    /// Writing failed. The next comparison goes on.
+    paused: bool,
+    /// How long the next pause is.
+    retry: Duration,
+}
+
+/// Let `time` pass. `false` when the index is to stop.
+fn wait(inbox: &mpsc::Receiver<Job>, time: Duration) -> bool {
+    let until = Instant::now() + time;
+    loop {
+        match inbox.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(Job::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            Err(mpsc::RecvTimeoutError::Timeout) => return true,
+            Ok(_) => {}
+        }
+    }
 }
 
 impl Worker {
     fn run(mut self, inbox: mpsc::Receiver<Job>) {
-        // Changes queue up in the channel meanwhile. Stopping still works.
-        let mut early = Vec::new();
-        let start = Instant::now() + self.pace.start;
-        loop {
-            match inbox.recv_timeout(start.saturating_duration_since(Instant::now())) {
-                Ok(Job::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Ok(job) => early.push(job),
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
-            }
+        if !wait(&inbox, self.pace.start) {
+            return;
         }
-        let mut index = match Index::open(&self.root) {
-            Ok(index) => index,
-            Err(error) => {
-                tracing::warn!(%error, "chat search unavailable");
-                self.shared.stalled.store(true, Ordering::Release);
-                return;
-            }
+        let Some(mut index) = self.open(&inbox, Index::open) else {
+            return;
         };
-        self.open_reader();
-        self.compare_at = Some(Instant::now());
-        // The first comparison covers every early change.
-        drop(early);
-
         let mut rest_until = Instant::now();
         loop {
             let now = Instant::now();
@@ -320,7 +398,7 @@ impl Worker {
                 .values()
                 .copied()
                 .chain(self.compare_at)
-                .chain((!self.behind.is_empty()).then_some(rest_until))
+                .chain(self.unfinished().then_some(rest_until))
                 .min();
             let job = match next {
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(now)),
@@ -350,11 +428,10 @@ impl Worker {
             let Err(error) = worked else { continue };
             match error {
                 Some(error) if !index::damaged(&error) => {
-                    // Disk full, or a lock held too long. Chats that were
-                    // not written stay out of date and are found again.
+                    // Disk full, or a lock held too long. The comparison after
+                    // the pause finds every chat that was not written.
                     tracing::warn!(%error, "chat search index not updated");
-                    self.shared.stalled.store(true, Ordering::Release);
-                    self.compare_soon(Duration::from_secs(60));
+                    self.compare_at = Some(Instant::now() + self.pause());
                     continue;
                 }
                 _ => {}
@@ -363,28 +440,63 @@ impl Worker {
             self.shared.caught_up.store(false, Ordering::Release);
             // Close the damaged file before it is deleted.
             drop(index);
-            index = match Index::create(&self.root) {
-                Ok(index) => index,
-                Err(error) => {
-                    tracing::warn!(%error, "chat search unavailable");
-                    self.shared.stalled.store(true, Ordering::Release);
-                    return;
-                }
+            let Some(fresh) = self.open(&inbox, Index::create) else {
+                return;
             };
-            self.open_reader();
-            self.behind.clear();
-            self.compare_at = Some(Instant::now());
+            index = fresh;
         }
     }
 
-    fn open_reader(&self) {
+    /// Open the index for writing and searching, trying again for as long as
+    /// that fails. `None` when stopped meanwhile.
+    fn open(
+        &mut self,
+        inbox: &mpsc::Receiver<Job>,
+        open: fn(&Path) -> index::Result<Index>,
+    ) -> Option<Index> {
+        let index = loop {
+            match open(&self.root) {
+                Ok(index) => break index,
+                Err(error) => {
+                    tracing::warn!(%error, "chat search unavailable");
+                    if !wait(inbox, self.pause()) {
+                        return None;
+                    }
+                }
+            }
+        };
         match Reader::open(&self.root) {
             Ok(reader) => *lock(&self.shared.reader) = Some(reader),
             Err(error) => tracing::warn!(%error, "chat search index not readable"),
         }
+        // A deletion may have been interrupted.
+        self.erasing = true;
+        // Covers every change until now.
+        self.compare_at = Some(Instant::now());
+        Some(index)
+    }
+
+    /// Stop working after a failure, and say for how long. A full disk stays
+    /// full for a while, and every try costs the reading of a chat, so the
+    /// pause doubles until something is written again.
+    fn pause(&mut self) -> Duration {
+        self.shared.stalled.store(true, Ordering::Release);
+        self.paused = true;
+        self.due.clear();
+        self.behind.clear();
+        let pause = self.retry;
+        self.retry = (pause * 2).min(self.pace.retry * 16);
+        pause
+    }
+
+    fn unfinished(&self) -> bool {
+        !self.paused && (self.erasing || !self.behind.is_empty())
     }
 
     fn changed(&mut self, doc: String) {
+        if self.paused {
+            return;
+        }
         // Chat rows and anything else that is not a chat: the list may have
         // gained, lost or moved one.
         if !self.chats.borrow().iter().any(|chat| chat.id == doc) {
@@ -400,7 +512,7 @@ impl Worker {
             .get_or_insert_with(|| Instant::now() + after);
     }
 
-    /// Do what is due. `Ok(true)` after reading a chat that was behind.
+    /// Do what is due. `Ok(true)` after work that is followed by a rest.
     fn work(&mut self, index: &mut Index, catch_up: bool) -> index::Result<bool> {
         let Some(store) = self.store.upgrade() else {
             return Ok(false);
@@ -426,6 +538,9 @@ impl Worker {
         if catch_up && let Some(chat) = self.behind.pop_front() {
             self.read(index, &store, &chat)?;
             worked = true;
+        } else if catch_up && self.unfinished() {
+            self.erasing = index.erase()?;
+            worked = true;
         }
         if self.behind.is_empty()
             && self.compare_at.is_none()
@@ -439,13 +554,14 @@ impl Worker {
     /// Find chats whose snapshot moved on without us, and entries of chats
     /// that are gone. Reads ids and counters, no messages.
     fn compare(&mut self, index: &mut Index, store: &DocsStore) -> index::Result<()> {
+        self.paused = false;
         let mut known = index.chats()?;
         let versions: HashMap<String, i64> = match store.snapshot_versions() {
             Ok(versions) => versions.into_iter().collect(),
             Err(error) => {
                 tracing::warn!(%error, "chat search could not list chats");
                 self.shared.stalled.store(true, Ordering::Release);
-                self.compare_soon(Duration::from_secs(60));
+                self.compare_soon(self.pace.retry);
                 return Ok(());
             }
         };
@@ -469,9 +585,11 @@ impl Worker {
             .filter(|chat| !self.due.contains_key(chat))
             .collect();
         for gone in known.into_keys() {
-            index.remove(&gone)?;
+            self.erasing |= index.remove(&gone)?;
         }
-        self.shared.stalled.store(false, Ordering::Release);
+        if self.behind.is_empty() {
+            self.shared.stalled.store(false, Ordering::Release);
+        }
         Ok(())
     }
 
@@ -482,12 +600,18 @@ impl Worker {
             .iter()
             .any(|row| row.id == chat && indexed(row, &self.device_id));
         if !wanted {
-            return index.remove(chat);
+            self.erasing |= index.remove(chat)?;
+            return Ok(());
         }
+        #[cfg(test)]
+        self.shared.chats_read.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
         let (bytes, version) = match store.load_versioned_snapshot(chat) {
             Ok(Some(snapshot)) => snapshot,
-            Ok(None) => return index.remove(chat),
+            Ok(None) => {
+                self.erasing |= index.remove(chat)?;
+                return Ok(());
+            }
             Err(error) => {
                 tracing::warn!(%chat, %error, "chat search could not read a chat");
                 return Ok(());
@@ -510,10 +634,13 @@ impl Worker {
         drop(bytes);
         // Hits name entries the way transcripts show them: a reply that
         // continues an earlier one is part of it.
-        index.update(chat, version, &zuse_doc::join_continuation_entries(entries))?;
+        let written = index.update(chat, version, &zuse_doc::join_continuation_entries(entries));
         let rest = (started.elapsed() * self.pace.chat_rest).max(self.pace.settle);
         self.next_read
             .insert(chat.to_owned(), Instant::now() + rest);
+        written?;
+        self.retry = self.pace.retry;
+        self.shared.stalled.store(false, Ordering::Release);
         Ok(())
     }
 }
