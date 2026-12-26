@@ -302,20 +302,25 @@ async fn a_stop_closes_the_card_and_ends_the_turn_once() {
 async fn a_dismissed_question_ends_the_turn_and_the_next_message_says_so() {
     for (scenario, codex) in [
         ("ends", "its turn is over"),
+        ("ends", "a message closed it"),
         ("twice", "its turn is over"),
         ("sleeps", "its turn was ended"),
         ("sleeps", "its turn is being ended"),
         ("lingers", "works on and ends its turn later"),
     ] {
         let mut chat = Chat::start(scenario).await;
-        let (_, reply) = chat.card().await;
+        let (questions, reply) = chat.card().await;
         match codex {
             "its turn is being ended" => chat.interrupted().await,
             "works on and ends its turn later" => {}
             _ => chat.quiet().await,
         }
         let before = chat.sent();
-        reply.send(Vec::new()).unwrap();
+        let closed = match codex {
+            "a message closed it" => UserInputAnswer::unanswered(&questions),
+            _ => Vec::new(),
+        };
+        reply.send(closed).unwrap();
         assert_eq!(chat.end().await, DoneStatus::Completed, "{codex}");
         tokio::time::sleep(QUIET).await;
         assert_eq!(chat.sent(), before, "{codex}");
