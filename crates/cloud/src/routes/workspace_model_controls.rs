@@ -350,10 +350,10 @@ pub(crate) async fn require_raw_grant_policy(
     {
         return Err(ApiError::forbidden("workspace_model_proxy_required"));
     }
-    let installed: bool = sqlx::query_scalar(
+    let installed: bool = crate::db::schema::present(
+        pool,
         "SELECT to_regclass('zuse_workspace_model_connection_preferences') IS NOT NULL",
     )
-    .fetch_one(pool)
     .await?;
     if installed {
         let restricted:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_workspace_model_connection_preferences WHERE owner_id=$1 AND connection_id=$2 AND (endpoint IS NOT NULL OR allowed_models<>'[]'::jsonb))").bind(owner).bind(connection).fetch_one(pool).await?;

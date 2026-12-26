@@ -3,17 +3,33 @@
 use crate::error::ApiError;
 use zuse_protocol::cloud_billing::plans::{BOUNDLESS_ADDON_KIND, PlanId};
 
+/// Which optional tables this database has, asked once per check.
+struct Tables {
+    personal_moves: bool,
+    billing: bool,
+    agreements: bool,
+}
+impl Tables {
+    async fn read(connection: &mut sqlx::PgConnection) -> Result<Self, ApiError> {
+        let (personal_moves, billing, agreements) = sqlx::query_as("SELECT to_regclass('zuse_personal_workspace_migrations') IS NOT NULL,to_regclass('api_entitlements') IS NOT NULL AND to_regclass('api_cloud_billing_periods') IS NOT NULL,to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
+            .fetch_one(connection)
+            .await?;
+        Ok(Self {
+            personal_moves,
+            billing,
+            agreements,
+        })
+    }
+}
+
 async fn active_plan_in(
     connection: &mut sqlx::PgConnection,
+    tables: &Tables,
     owner: &str,
     now: i64,
     plans: &[&str],
 ) -> Result<Option<PlanId>, ApiError> {
-    let agreements: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
-            .fetch_one(&mut *connection)
-            .await?;
-    let ended_agreement = if agreements {
+    let ended_agreement = if tables.agreements {
         " AND NOT EXISTS(SELECT 1 FROM (SELECT plan_id,ends_at FROM zuse_brokeboy_workspace_agreements
              WHERE account_id=$1 AND effective_at<=$2 ORDER BY effective_at DESC LIMIT 1) a
              WHERE a.plan_id=e.offer_id AND a.ends_at IS NOT NULL AND a.ends_at<=$2)"
@@ -45,13 +61,17 @@ pub(crate) async fn active_plan(
     owner: &str,
     now: i64,
 ) -> Result<Option<PlanId>, ApiError> {
-    let plans: Vec<&str> = PlanId::ALL.into_iter().map(PlanId::as_str).collect();
-    active_plan_in(connection, owner, now, &plans).await
+    let tables = Tables::read(&mut *connection).await?;
+    active_plan_in(connection, &tables, owner, now, &all_plans()).await
+}
+fn all_plans() -> Vec<&'static str> {
+    PlanId::ALL.into_iter().map(PlanId::as_str).collect()
 }
 
 /// Whether `owner` pays for a non-trial workspace plan.
-pub(crate) async fn paid_subscription(
+async fn paid_subscription_in(
     connection: &mut sqlx::PgConnection,
+    tables: &Tables,
     owner: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
@@ -60,9 +80,19 @@ pub(crate) async fn paid_subscription(
         .filter(|plan| *plan != PlanId::CloudTrial)
         .map(PlanId::as_str)
         .collect();
-    Ok(active_plan_in(connection, owner, now, &plans)
+    Ok(active_plan_in(connection, tables, owner, now, &plans)
         .await?
         .is_some())
+}
+
+#[cfg(test)]
+pub(crate) async fn paid_subscription(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    let tables = Tables::read(&mut *connection).await?;
+    paid_subscription_in(connection, &tables, owner, now).await
 }
 
 /// Whether `owner` may use credit models (any active plan period, trials included).
@@ -117,31 +147,34 @@ pub(crate) async fn billing_required(
     owner: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
+    if !owner.starts_with("organization:") {
+        return Ok(false);
+    }
+    let tables = Tables::read(&mut *connection).await?;
+    billing_required_in(connection, &tables, owner, now).await
+}
+
+async fn billing_required_in(
+    connection: &mut sqlx::PgConnection,
+    tables: &Tables,
+    owner: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
     let Some(org) = owner.strip_prefix("organization:") else {
         return Ok(false);
     };
     // A migrated personal space remains personal even though its owner is an organization.
-    let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_personal_workspace_migrations') IS NOT NULL")
-            .fetch_one(&mut *connection)
-            .await?;
-    if installed {
+    if tables.personal_moves {
         let personal: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_personal_workspace_migrations WHERE organization_id=$1 AND state='migrated')")
             .bind(org).fetch_one(&mut *connection).await?;
         if personal {
             return Ok(false);
         }
     }
-    let billing_installed: bool = sqlx::query_scalar("SELECT to_regclass('api_entitlements') IS NOT NULL AND to_regclass('api_cloud_billing_periods') IS NOT NULL")
-        .fetch_one(&mut *connection).await?;
-    if !billing_installed {
+    if !tables.billing {
         return Ok(true);
     }
-    let agreements: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
-            .fetch_one(&mut *connection)
-            .await?;
-    if agreements {
+    if tables.agreements {
         // Match the existing platform subscription rule for negotiated plans.
         let paid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM (SELECT plan_id,ends_at FROM zuse_brokeboy_workspace_agreements WHERE account_id=$1 AND effective_at<=$2 ORDER BY effective_at DESC LIMIT 1) a JOIN api_entitlements e ON e.account_id=$1 AND e.offer_id=a.plan_id WHERE (a.ends_at IS NULL OR a.ends_at>$2) AND e.status IN ('active','ended') AND e.paid_through>$2)")
             .bind(owner).bind(now).fetch_one(&mut *connection).await?;
@@ -149,7 +182,7 @@ pub(crate) async fn billing_required(
             return Ok(false);
         }
     }
-    Ok(!paid_subscription(connection, owner, now).await?)
+    Ok(!paid_subscription_in(connection, tables, owner, now).await?)
 }
 
 /// Unified workspace entitlement view separating UI subscription visibility
@@ -168,16 +201,14 @@ pub(crate) async fn entitlement(
     owner: &str,
     now: i64,
 ) -> Result<WorkspaceEntitlement, ApiError> {
-    let blocked = billing_required(connection, owner, now).await?;
+    let tables = Tables::read(&mut *connection).await?;
+    let blocked = billing_required_in(connection, &tables, owner, now).await?;
     // Credit eligibility reads plan periods; a deployment without the billing
     // tables has no plan, so it never grants credits (and never errors).
-    let billing_installed: bool = sqlx::query_scalar(
-        "SELECT to_regclass('api_entitlements') IS NOT NULL AND to_regclass('api_cloud_billing_periods') IS NOT NULL",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    let can_use_credits =
-        billing_installed && credit_eligible(&mut *connection, owner, now).await?;
+    let can_use_credits = tables.billing
+        && active_plan_in(&mut *connection, &tables, owner, now, &all_plans())
+            .await?
+            .is_some();
     // Same rule the subscription badge always used: a settling checkout shows
     // as subscribed, an ended plan only until its paid period runs out.
     let subscription_visible: bool = sqlx::query_scalar(

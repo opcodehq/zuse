@@ -325,10 +325,10 @@ impl Store {
             return Ok(true);
         }
         // Deployments without embedded billing tables never held one there.
-        if !sqlx::query_scalar::<_, bool>(
+        if !crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_brokeboy_model_requests') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?
         {
             return Ok(false);

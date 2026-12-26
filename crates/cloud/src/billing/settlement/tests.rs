@@ -14,6 +14,8 @@ struct Fixture {
     start: i64,
     end: i64,
     calls: Arc<Mutex<Vec<(String, i64, i64)>>>,
+    /// Days the provider was asked about.
+    days: Arc<Mutex<Vec<i64>>>,
 }
 fn frame(bytes: &[u8]) -> Vec<u8> {
     let mut r = vec![0];
@@ -60,7 +62,21 @@ async fn rpc(
     if method == "GetOrgUsage" {
         let r = wire::OrgUsageRequest::decode(&body[5..]).unwrap();
         assert_eq!(r.org, "fixture-org");
-        assert_eq!((r.since, r.until), (f.start / 1000, f.end / 1000));
+        f.days.lock().unwrap().push(r.since * 1000);
+        if r.since != f.start / 1000 {
+            // Later days: a machine whose account has no billing period then.
+            return reply(wire::OrgUsageResponse {
+                org_id: "org".into(),
+                org: "fixture-org".into(),
+                period_start: r.since,
+                period_end: r.until,
+                currency: "usd".into(),
+                total_cost_micro: 1,
+                complete: true,
+                vms: vec![usage("build-machine", 1, true)],
+            });
+        }
+        assert_eq!(r.until, f.end / 1000);
         reply(wire::OrgUsageResponse {
             org_id: "org".into(),
             org: "fixture-org".into(),
@@ -123,42 +139,19 @@ async fn rpc(
     }
 }
 #[test]
-fn rotating_closed_windows_and_original_financial_policy() {
+fn closed_windows_and_original_financial_policy() {
     let start = 1700006400000;
-    // Hourly passes visit every closed day while there are few enough.
-    let w = windows(start, start + 30 * DAY + 3600000, 7).unwrap();
+    let w = windows(start, start + 30 * DAY + 3600000).unwrap();
     assert_eq!(w.len(), 30);
     assert_eq!(w[0], (start, start + DAY));
     assert_eq!(w.last().unwrap().1, start + 30 * DAY);
     assert!(w.windows(2).all(|p| p[0].1 == p[1].0));
-    assert!(windows(start, start + 20 * 60_000, 0).unwrap().is_empty());
+    assert!(windows(start, start + 20 * 60_000).unwrap().is_empty());
     // A partial first day starts at the cutover.
     let mid = start + 3 * 3_600_000;
     assert_eq!(
-        windows(mid, start + DAY + 3600000, 0).unwrap(),
+        windows(mid, start + DAY + 3600000).unwrap(),
         [(mid, start + DAY)]
-    );
-    // Many days: consecutive passes visit consecutive batches and always the
-    // newest day, so every window is visited within ceil(n / batch) passes.
-    let days = 2 * WINDOWS_PER_PASS + 5;
-    let now = start + days as i64 * DAY + 3600000;
-    let batches = days.div_ceil(WINDOWS_PER_PASS) as u64;
-    let mut seen = std::collections::BTreeSet::new();
-    for pass in 0..batches {
-        let w = windows(start, now, pass).unwrap();
-        assert!(w.len() <= WINDOWS_PER_PASS + 1);
-        assert_eq!(w.last().unwrap().1, start + days as i64 * DAY);
-        seen.extend(w);
-    }
-    assert_eq!(seen.len(), days);
-    // Pass numbers wrap around without skipping a batch.
-    assert_eq!(
-        windows(start, now, batches).unwrap(),
-        windows(start, now, 0).unwrap()
-    );
-    assert_eq!(
-        windows(start, now, u64::MAX).unwrap(),
-        windows(start, now, u64::MAX % batches).unwrap()
     );
     let p = json!({"included_provider_cost_micros":35_000_000,"markup_basis_points":500,"overage_cap_micros":25_000_000,"status":"active"});
     let d = deltas(&p, 30_000_000, 0, 10_000_000).unwrap();
@@ -272,6 +265,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
         start,
         end,
         calls: Arc::new(Mutex::new(Vec::new())),
+        days: Arc::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -296,7 +290,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
         cutover_at_ms: start,
     };
     let first = control
-        .settle_boxd_once(&provider, config, now, 0)
+        .settle_boxd_once(&provider, config, now, false)
         .await
         .unwrap();
     assert_eq!((first.settled, first.deferred), (6, 1));
@@ -312,8 +306,8 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
         .await
         .unwrap();
     let (a, b) = tokio::join!(
-        control.settle_boxd_once(&provider, config, now, 0),
-        control.settle_boxd_once(&provider, config, now, 0)
+        control.settle_boxd_once(&provider, config, now, false),
+        control.settle_boxd_once(&provider, config, now, false)
     );
     assert_eq!(a.unwrap().settled + b.unwrap().settled, 1);
     let costs:(i64,i64)=sqlx::query_as("SELECT (SELECT SUM(amount_micros)::bigint FROM api_cloud_billing_ledger WHERE period_id='p-first' AND kind='provider-cost'),(SELECT SUM(amount_cents)::bigint FROM api_cloud_billing_outbox WHERE period_id='p-first')").fetch_one(&pool).await.unwrap();
@@ -358,7 +352,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
     );
     let calls = fixture.calls.lock().unwrap().len();
     let again = control
-        .settle_boxd_once(&provider, config, now, 0)
+        .settle_boxd_once(&provider, config, now, false)
         .await
         .unwrap();
     assert_eq!((again.settled, again.deferred), (0, 0));
@@ -371,6 +365,32 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
             .iter()
             .any(|(id, a, _)| id == "machine-alice" && *a == start / 1000)
     );
+    // A day is asked about when it closes and once more when the next one
+    // closes, then never again. One that no billing period covers stays open
+    // for a month, without quick retries (EGRESS-12).
+    let asked = |days: &Fixture| std::mem::take(&mut *days.days.lock().unwrap());
+    asked(&fixture);
+    let pass =
+        |now: i64, newest_only: bool| control.settle_boxd_once(&provider, config, now, newest_only);
+    // The first day still has a report the provider has not completed.
+    let next = pass(now + DAY, false).await.unwrap();
+    assert_eq!(asked(&fixture), [start, end]);
+    assert_eq!((next.settled, next.deferred), (0, 1));
+    assert!(!next.latest_pending, "no period is no reason to ask again");
+    assert!(next.errors[0].ends_with(NO_PERIOD));
+    pass(now + DAY, true).await.unwrap();
+    assert_eq!(
+        asked(&fixture),
+        [end],
+        "a retry asks about the newest day only"
+    );
+    // A month later both are given up; only the newer days are left.
+    pass(now + 32 * DAY, false).await.unwrap();
+    assert_eq!(asked(&fixture).len(), 33);
+    pass(now + 32 * DAY, false).await.unwrap();
+    let left = asked(&fixture);
+    assert!(!left.contains(&start) && !left.contains(&end));
+    assert_eq!(left.len(), 30);
     let original: String = sqlx::query_scalar(
         "SELECT provider_subscription_id FROM api_cloud_billing_periods WHERE period_id='p-first'",
     )

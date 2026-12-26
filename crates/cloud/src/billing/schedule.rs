@@ -30,6 +30,11 @@ pub fn next_day_settleable(now: i64) -> i64 {
         .saturating_add(SETTLE_DELAY_MS)
 }
 
+/// The end of the newest day that is settleable at `now`.
+pub fn closed_until(now: i64) -> i64 {
+    now.saturating_sub(SETTLE_DELAY_MS).div_euclid(DAY_MS) * DAY_MS
+}
+
 /// Retry delay for the newest closed day while its provider report is
 /// unavailable or incomplete: 1, 2, 4, ... minutes, never more than an hour.
 pub fn settlement_retry_ms(attempt: u32) -> i64 {
@@ -81,6 +86,11 @@ mod tests {
             next_settlement(late, None),
             DAY_START + DAY_MS + SETTLE_DELAY_MS
         );
+        // The newest day changes exactly when the next one becomes settleable.
+        let closes = next_day_settleable(now);
+        assert_eq!(closed_until(now), DAY_START);
+        assert_eq!(closed_until(closes - 1), DAY_START);
+        assert_eq!(closed_until(closes), DAY_START + DAY_MS);
         assert_eq!(next_settlement(now, Some(0)), now + 60_000);
         assert_eq!(next_settlement(now, Some(3)), now + 8 * 60_000);
         assert_eq!(next_settlement(now, Some(10)), now + HOUR_MS);

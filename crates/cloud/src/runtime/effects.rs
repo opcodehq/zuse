@@ -276,10 +276,11 @@ pub(super) async fn created_identity(
     operation: &str,
     name: &str,
 ) -> Result<Option<String>, ApiError> {
-    let ready: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_rust_provider_creates') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let ready: bool = crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_rust_provider_creates') IS NOT NULL",
+    )
+    .await?;
     if !ready {
         return Ok(None);
     }
@@ -307,10 +308,11 @@ pub(super) async fn creating(
     operation: &str,
     name: &str,
 ) -> Result<(), ApiError> {
-    let ready: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_rust_provider_creates') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let ready: bool = crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_rust_provider_creates') IS NOT NULL",
+    )
+    .await?;
     if ready {
         // Callers have just reconciled the exact name and found nothing. A
         // definite rejection, or an uncertain create older than the
@@ -330,10 +332,11 @@ pub(super) async fn created(
     operation: &str,
     result: &Result<crate::providers::Machine, crate::providers::ProviderError>,
 ) -> Result<(), ApiError> {
-    let ready: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_rust_provider_creates') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let ready: bool = crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_rust_provider_creates') IS NOT NULL",
+    )
+    .await?;
     if ready {
         write_created_result(pool, operation, result).await?;
     }
