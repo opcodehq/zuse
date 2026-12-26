@@ -179,13 +179,9 @@ try {
   await capture("short-query-titles-only");
 
   await type("upload");
-  await found("Large upload");
+  await found("upload is still running");
+  assert.equal(await E(`document.querySelectorAll("#x-palette-list [aria-label=Messages] [role=option]").length`), 3, "a chat is listed once");
   await capture("message-results");
-  await page.key("2", "Digit2", 50, 2);
-  await page.waitFor(`document.querySelectorAll("#x-palette-list [aria-label=Messages] [role=option]").length > 5`);
-  await E(`(() => { const list = document.querySelector("#x-palette-list"); list.scrollTop = list.scrollHeight; return true })()`);
-  await capture("threads-tab-more-messages");
-  await page.key("1", "Digit1", 49, 2);
 
   await type('"rate limiter"');
   await found("rate limiter");
@@ -207,9 +203,7 @@ try {
 
   await open();
   await type("thundering herd");
-  await found("Archived");
-  const badge = await E(`(() => { const row = document.querySelector("#x-palette-list .x-badge").closest(".x-row"); return row.querySelector(".x-badge").getBoundingClientRect().right <= row.querySelector(".x-row-meta").getBoundingClientRect().left })()`);
-  assert.ok(badge, "a long title leaves the archived label in view");
+  await found("thundering herd");
   await capture("archived-chat");
   const theme = await E(`document.documentElement.dataset.theme`);
   const scheme = (value) => page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });

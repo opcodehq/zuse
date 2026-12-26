@@ -44,7 +44,6 @@ pub struct MessageHit {
     pub part_id: String,
     pub author: MessageAuthor,
     pub at: DateTime<Utc>,
-    pub archived: bool,
     /// One line of the message around the match.
     pub snippet: String,
     /// `[start, end)` byte ranges of the matches within `snippet`.
@@ -57,7 +56,7 @@ pub struct MessageHit {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchMessagesResult {
-    /// Best match first.
+    /// Best match first, one for each chat.
     pub hits: Vec<MessageHit>,
     /// Older chats are still being added; more hits may follow.
     pub indexing: bool,

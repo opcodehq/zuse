@@ -19,8 +19,8 @@ const TEXT_MAX: usize = 64 * 1024;
 const CACHE_KIB: i64 = 4096;
 /// Best text matches considered before recency and archiving reorder them.
 const CANDIDATES: i64 = 400;
-/// Of those, the most from one chat. More than a chat may show, because its
-/// recent messages can outrank a slightly better match.
+/// Of those, the most from one chat. More than the one it shows, because a
+/// recent message can outrank a slightly better match.
 const PER_CHAT: i64 = 12;
 
 const SCHEMA: &str = "

@@ -886,6 +886,49 @@ mod tests {
         assert!(!store.mark_processed("cmd-1").unwrap());
     }
 
+    /// Released versions keep their place in the list: a store from 0.30.0 has
+    /// run the first nine and gets the rest here.
+    #[test]
+    fn a_store_from_0_30_0_gains_snapshot_versions() {
+        const RELEASED: usize = 9;
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("docs.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT",
+            )
+            .unwrap();
+            for (index, sql) in MIGRATIONS[..RELEASED].iter().enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_migrations VALUES (?1, 0)",
+                    [index as i64 + 1],
+                )
+                .unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO snapshots (doc_id, bytes, saved_at) VALUES ('kept', x'01', 0);
+                 INSERT INTO message_outbox (message_id, body) VALUES ('waiting', '{}');",
+            )
+            .unwrap();
+            assert!(
+                conn.prepare("SELECT * FROM snapshot_versions").is_err(),
+                "0.30.0 does not count snapshots"
+            );
+        }
+        let store = DocsStore::open(dir.path()).unwrap();
+        // Saved before counting began: version 0, then counted from 1.
+        assert_eq!(store.snapshot_versions().unwrap(), [("kept".into(), 0)]);
+        store.save_snapshot("kept", b"again").unwrap();
+        assert_eq!(store.snapshot_versions().unwrap(), [("kept".into(), 1)]);
+        let waiting: i64 = store
+            .conn()
+            .query_row("SELECT count(*) FROM message_outbox", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(waiting, 1);
+    }
+
     #[test]
     fn snapshot_versions_count_every_save_and_tell_the_listener() {
         let dir = tempfile::tempdir().unwrap();

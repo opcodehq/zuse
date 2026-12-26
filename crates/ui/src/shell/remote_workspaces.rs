@@ -5530,6 +5530,106 @@ mod tests {
         (requests, reply)
     }
 
+    /// The palette asks every connected computer what was said there and lists
+    /// the answers together. An offline, older or slow computer is left out.
+    #[gpui::test]
+    fn message_search_covers_the_connected_computers(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let macbook = remote_state(&root, "macbook", cx);
+        let (mut on_local, local_replies) = hold_root_engine(&root, cx);
+        let (mut on_server, server_replies) = hold_engine(&server, cx);
+        let (mut on_macbook, _unanswered) = hold_engine(&macbook, cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                runtime.block_on(tokio::time::sleep(Duration::from_millis(5)));
+                settings_redraw(cx);
+            }
+        };
+        let asked = |requests: &mut tokio::sync::mpsc::Receiver<String>| -> Vec<_> {
+            drain(requests)
+                .into_iter()
+                .filter(|frame| frame["method"] == "SearchMessages")
+                .map(|frame| frame["id"].clone())
+                .collect()
+        };
+        let hits = |id: &serde_json::Value, chat: &str| {
+            serde_json::json!({"id": id, "ok": {"indexing": false, "hits": [{
+                "chatId": chat, "messageId": "m", "partId": "p", "author": "agent",
+                "at": Utc::now(), "snippet": "the backoff", "ranges": [[4, 11]],
+                "find": "backoff",
+            }]}})
+            .to_string()
+        };
+        let found = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, cx| root.palette_messages(cx))
+        };
+
+        // The MacBook is offline and the server too old to search.
+        macbook.update(cx, |state, _| state.remote_reconnecting = true);
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| root.toggle_command_palette(window, cx));
+        });
+        settle(cx);
+        cx.simulate_input("backof");
+        cx.executor().advance_clock(Duration::from_millis(80));
+        settle(cx);
+        let [here]: [_; 1] = asked(&mut on_local).try_into().unwrap();
+        let [there]: [_; 1] = asked(&mut on_server).try_into().unwrap();
+        assert!(asked(&mut on_macbook).is_empty(), "offline is not asked");
+        local_replies.try_send(hits(&here, "local-chat")).unwrap();
+        server_replies
+            .try_send(
+                serde_json::json!({"id": there, "err": "unknown method: SearchMessages"})
+                    .to_string(),
+            )
+            .unwrap();
+        settle(cx);
+        assert_eq!(found(cx), [ChatRef::new("local", "local-chat")]);
+
+        // The MacBook is back but does not answer in time.
+        macbook.update(cx, |state, _| state.remote_reconnecting = false);
+        cx.simulate_input("f");
+        cx.executor().advance_clock(Duration::from_millis(80));
+        settle(cx);
+        let [here]: [_; 1] = asked(&mut on_local).try_into().unwrap();
+        let [there]: [_; 1] = asked(&mut on_server).try_into().unwrap();
+        assert_eq!(asked(&mut on_macbook).len(), 1);
+        local_replies.try_send(hits(&here, "local-chat")).unwrap();
+        server_replies
+            .try_send(hits(&there, "server-chat"))
+            .unwrap();
+        settle(cx);
+        assert_eq!(found(cx).len(), 1, "one change, once all have answered");
+        cx.executor().advance_clock(Duration::from_millis(600));
+        settle(cx);
+        let mut both = found(cx);
+        both.sort_by_key(|chat| chat.computer.clone());
+        assert_eq!(
+            both,
+            [
+                ChatRef::new("local", "local-chat"),
+                ChatRef::new("server", "server-chat"),
+            ]
+        );
+
+        // Choosing the server's opens it there.
+        if found(cx)[0].computer == "local" {
+            cx.simulate_keystrokes("down");
+        }
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new("server", "server-chat"))
+        );
+    }
+
     fn remote_source(
         root: &Entity<Shell>,
         key: &str,

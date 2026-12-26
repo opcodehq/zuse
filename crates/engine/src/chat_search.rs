@@ -28,8 +28,6 @@ use zuse_sync::DocsStore;
 
 const LIMIT_DEFAULT: usize = 20;
 const LIMIT_MAX: usize = 100;
-/// So one long conversation cannot fill the list; find-in-chat has the rest.
-const HITS_PER_CHAT: usize = 3;
 const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 
 /// How hard the background thread may work.
@@ -213,7 +211,6 @@ impl ChatSearch {
                     let text::Snippet { text, ranges, find } =
                         text::snippet(&texts.get(&hit)?, &query);
                     Ok(MessageHit {
-                        archived: chats.get(&hit.chat).copied().unwrap_or(false),
                         chat_id: hit.chat,
                         message_id: hit.message,
                         part_id: hit.part,
@@ -242,8 +239,8 @@ impl ChatSearch {
 }
 
 /// Order text matches the way people look for them: what they wrote
-/// themselves first, recent before old, archived last. A message counts once
-/// and a chat at most [`HITS_PER_CHAT`] times.
+/// themselves first, recent before old, archived last. A chat is listed once,
+/// with its best match; find in chat has the others.
 fn rank(
     mut found: Vec<Candidate>,
     chats: &HashMap<String, bool>,
@@ -266,16 +263,8 @@ fn rank(
         true
     });
     found.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.at.cmp(&a.at)));
-    let mut messages = HashSet::new();
-    let mut per_chat: HashMap<String, usize> = HashMap::new();
-    found.retain(|hit| {
-        if !messages.insert((hit.chat.clone(), hit.message.clone())) {
-            return false;
-        }
-        let count = per_chat.entry(hit.chat.clone()).or_default();
-        *count += 1;
-        *count <= HITS_PER_CHAT
-    });
+    let mut listed = HashSet::new();
+    found.retain(|hit| listed.insert(hit.chat.clone()));
     found.truncate(limit);
     found
 }

@@ -1,8 +1,8 @@
 # Message search
 
-The palette finds chats by what was said in them. The engine keeps a full-text
-index of the messages on this computer; both clients ask it with one request
-and draw what comes back.
+The palette finds chats by what was said in them. Each engine keeps a full-text
+index of the messages on its computer; both clients ask with one request and
+draw what comes back.
 
 - Engine: `crates/engine/src/chat_search.rs` (service and ranking),
   `chat_search/index.rs` (the file), `chat_search/text.rs` (words, queries,
@@ -47,8 +47,9 @@ written without spaces are a word each.
   too, only to save a request.
 
 The best 400 text matches, at most twelve from one chat, are then reordered: the user's own messages count
-1.2 times, age takes away up to half, an archived chat counts half. One message
-is one hit, and one chat gives at most three; find in chat has the rest.
+1.2 times, age takes away up to half, an archived chat counts half. A chat is
+listed once, with its best match. Its other matches are the next ones in find
+in chat, which opens with the result.
 
 The engine also cuts the snippet, which never runs from prose into a code block
 or back, marks the matches in it as byte ranges, and
@@ -105,6 +106,32 @@ indexed in 1.7 s without the rests), 40 runs each:
 
 The palette waits 80 ms after the last keystroke before it asks.
 
+## Other computers
+
+The desktop asks this computer's engine and that of every connected computer in
+the sidebar, each over its own connection (`Shell::search_palette_messages`).
+Scores of two indexes do not compare, so the lists take turns: the best of each
+computer, the newest first, then the second of each. The palette waits 600 ms
+for the others. One that is offline, slower, or from before message search is
+left out without a message.
+
+The web app talks to one engine and searches that one. `SearchMessages` takes a
+`targetDeviceId` like other device requests, but no running engine has the
+links to forward it (`EngineCore::set_links` is only called in tests).
+
+## The list while typing
+
+Messages come 80 ms or more after the names of threads, commands and files, so
+they are listed below those. So that nothing moves twice:
+
+- In Files, the one section below them, keeps its rows until the messages are
+  there, and both change at once;
+- the palette keeps its top edge and only grows downward;
+- Files and Messages show no "Searching…" there;
+- "No results" waits for the messages and for a pause in typing. Its place stays
+  empty until then, except after a query that no message matched: adding letters
+  to it cannot find one.
+
 ## Opening a result
 
 Choosing a row opens the chat, opens find in chat on the matched text, and moves
@@ -114,7 +141,6 @@ desktop loads back to it first.
 
 ## Not covered
 
-- **Chats on cloud computers and on other devices.** This computer does not
-  hold their messages, and a cloud computer does not run the index. Covering
-  them needs an index on the cloud side, not a bigger one here.
+- **Chats on cloud computers.** They hold no index, and one that sleeps would
+  have to be woken to search. Covering them needs an index on the cloud side.
 - The hosted web app has no computer of its own, so it does not ask.

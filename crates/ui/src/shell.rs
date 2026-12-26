@@ -14091,7 +14091,11 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape" && self.chat(cx).transcript().read(cx).find_open() {
+        // The palette opens over the find bar and closes first.
+        if event.keystroke.key == "escape"
+            && self.command_palette.is_none()
+            && self.chat(cx).transcript().read(cx).find_open()
+        {
             self.chat(cx)
                 .transcript()
                 .clone()

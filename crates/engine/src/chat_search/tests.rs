@@ -86,6 +86,17 @@ fn fixture(saved: &[(&str, Vec<SessionMessageEntry>)]) -> Fixture {
     }
 }
 
+/// Each message in a chat of its own, named after it.
+fn one_each(messages: Vec<SessionMessageEntry>) -> Fixture {
+    let ids: Vec<_> = messages.iter().map(|m| m.id.clone()).collect();
+    let saved: Vec<_> = ids
+        .iter()
+        .map(String::as_str)
+        .zip(messages.into_iter().map(|m| vec![m]))
+        .collect();
+    fixture(&saved)
+}
+
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !done() {
@@ -224,13 +235,10 @@ fn a_reply_continued_after_an_interruption_is_one_message() {
 
 #[test]
 fn the_last_word_matches_while_it_is_typed_and_earlier_words_whole() {
-    let fixture = fixture(&[(
-        "chat",
-        vec![
-            user("one", "Rename the migration helper"),
-            user("two", "Mig welding"),
-        ],
-    )]);
+    let fixture = one_each(vec![
+        user("one", "Rename the migration helper"),
+        user("two", "Mig welding"),
+    ]);
     assert_eq!(fixture.messages("migrat"), ["one"]);
     assert_eq!(fixture.messages("rename mig"), ["one"]);
     assert!(fixture.messages("renam migration").is_empty());
@@ -240,13 +248,10 @@ fn the_last_word_matches_while_it_is_typed_and_earlier_words_whole() {
 
 #[test]
 fn quotes_ask_for_the_words_together() {
-    let fixture = fixture(&[(
-        "chat",
-        vec![
-            user("apart", "The token for this session expired"),
-            user("together", "Refresh the session token before it expires"),
-        ],
-    )]);
+    let fixture = one_each(vec![
+        user("apart", "The token for this session expired"),
+        user("together", "Refresh the session token before it expires"),
+    ]);
     assert_eq!(fixture.messages("\"session token\""), ["together"]);
     // Still open while typing, so the last word is a prefix.
     assert_eq!(fixture.messages("\"session tok"), ["together"]);
@@ -257,14 +262,11 @@ fn quotes_ask_for_the_words_together() {
 
 #[test]
 fn paths_and_identifiers_are_found_by_any_of_their_parts() {
-    let fixture = fixture(&[(
-        "chat",
-        vec![
-            agent("path", "Fixed in `crates/engine/src/chat_store.rs`."),
-            agent("camel", "Call parseHTTPReply from the client."),
-            agent("other", "The store has a chat about engines."),
-        ],
-    )]);
+    let fixture = one_each(vec![
+        agent("path", "Fixed in `crates/engine/src/chat_store.rs`."),
+        agent("camel", "Call parseHTTPReply from the client."),
+        agent("other", "The store has a chat about engines."),
+    ]);
     for query in [
         "crates/engine/src/chat_store.rs",
         "chat_store.rs",
@@ -320,23 +322,22 @@ fn prose_ranks_above_code_recent_above_old_and_archived_last() {
     let order: Vec<_> = hits.iter().map(|h| h.chat_id.as_str()).collect();
     assert_eq!(order[0], "new");
     assert_eq!(order.len(), 4);
-    assert!(hits.iter().all(|h| h.archived == (h.chat_id == "archived")));
     let place = |id| order.iter().position(|o| *o == id).unwrap();
     assert!(place("old") < place("archived"));
     assert!(place("new") < place("code"));
 }
 
 #[test]
-fn one_chat_cannot_fill_the_list_and_a_message_counts_once() {
-    let many = (0..10)
-        .map(|ix| user(&format!("m{ix}"), "flaky test again"))
-        .collect();
+fn a_chat_is_listed_once_with_its_best_match() {
+    let mut old = user("old", "flaky test");
+    old.created_at -= 400 * DAY_MS as i64;
+    let mut busy = vec![old];
+    busy.extend((0..10).map(|ix| agent(&format!("reply{ix}"), "It is a flaky test, run it again")));
+    busy.push(user("best", "flaky test"));
     let mut twice = agent("twice", "");
     twice.parts = vec![text_part("a", "flaky here"), text_part("b", "flaky there")];
-    let fixture = fixture(&[("busy", many), ("other", vec![twice])]);
-    let hits = fixture.hits("flaky");
-    let count = |chat| hits.iter().filter(|h| h.chat_id == chat).count();
-    assert_eq!((count("busy"), count("other")), (HITS_PER_CHAT, 1));
+    let fixture = fixture(&[("busy", busy), ("other", vec![twice])]);
+    assert_eq!(fixture.messages("flaky"), ["best", "twice"]);
 }
 
 #[test]
