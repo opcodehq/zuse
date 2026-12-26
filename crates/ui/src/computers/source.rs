@@ -101,6 +101,9 @@ impl RemoteComputerSource {
                 }));
             }
         });
+        // Its forwarded ports hold its connection: let both go with it.
+        cx.on_release(|this, cx| crate::port_forward::forget(&this.client, cx))
+            .detach();
         Self {
             key,
             last_revision: None,
@@ -307,6 +310,50 @@ mod tests {
     use super::*;
     use gpui::{AppContext, TestAppContext};
     use std::time::Duration;
+
+    fn engine() -> EngineHandle {
+        let (send, _requests) = tokio::sync::mpsc::channel(1);
+        let (_reply, receive) = tokio::sync::mpsc::channel(1);
+        EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive))
+    }
+
+    #[gpui::test]
+    fn forwards_follow_a_fresh_engine_and_end_with_their_computer(cx: &mut TestAppContext) {
+        use crate::port_forward::{forwards_of, hold, listening};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let client = cx.new(|_| AppState::new());
+        client.update(cx, |state, _| state.set_test_engine(engine()));
+        let controller = client.read_with(cx, |state, _| state.controller().unwrap());
+        let source = cx.new(|cx| RemoteComputerSource::new("peer".into(), client.clone(), cx));
+        let forward = runtime.block_on(listening(&controller, 3000));
+        let local = forward.local_port();
+        cx.update(|cx| hold(&controller, 3000, forward, cx));
+
+        let fresh = engine();
+        client.update(cx, |state, cx| {
+            state.set_test_engine(fresh.clone());
+            cx.notify();
+        });
+        assert!(controller.engine().same_engine(&fresh));
+        assert_eq!(cx.update(|cx| forwards_of(&fresh, cx).len()), 1);
+
+        // Entities are released when an update ends.
+        cx.update(|_| drop(source));
+        assert!(cx.update(|cx| forwards_of(&fresh, cx).is_empty()));
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while tokio::net::TcpListener::bind(("127.0.0.1", local))
+                    .await
+                    .is_err()
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the port stayed taken")
+        });
+    }
 
     #[gpui::test]
     fn stream_refresh_has_a_deadline_and_selection_loss_flushes_it(cx: &mut TestAppContext) {

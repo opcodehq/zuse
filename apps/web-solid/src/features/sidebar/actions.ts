@@ -47,8 +47,10 @@ createRoot(() => {
 });
 
 export function newChat(projectKey?: string) {
-  if (projectKey) {
-    const space = projectMembers(projectKey)[0];
+  // As on desktop, a new thread starts in the project already on screen.
+  const open = view.selectedChatId ? state.chats[view.selectedChatId]?.spaceId : null;
+  const space = projectKey ? projectMembers(projectKey)[0] : open ? state.spaces[open] : undefined;
+  if (projectKey || space) {
     setView(draft => { Object.assign(draft, { selectedChatId: null, route: { kind: "chat" }, draftProjectPath: space?.path ?? null }); });
   } else openChat(null);
 }
@@ -163,10 +165,3 @@ export function removeProject(spaceId: string) {
 export function openProjectArchive(projectKey: string) {
   navigate({ kind: "archive", projectKey });
 }
-
-export function toggleRightPanel(panel: "git") {
-  const open = (view.route.kind === "chat" || view.route.kind === "interns") && view.rightPanel === panel;
-  navigate({ kind: "chat" });
-  setView(draft => { draft.rightPanel = open ? null : panel; });
-}
-

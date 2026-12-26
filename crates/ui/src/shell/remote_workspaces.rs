@@ -7,12 +7,9 @@ use crate::computers::{ComputerSource, Recipe, RemoteComputer};
 mod registry;
 
 pub(crate) fn shared_project_key(space: &zuse_protocol::Space) -> String {
-    if let Some(repository) = &space.repository_id {
-        format!("repo:{repository}")
-    } else if let Some(remote) = &space.remote_repository {
-        format!("remote:{remote}")
-    } else {
-        format!("device:{}:space:{}", space.device_id, space.id)
+    match zuse_protocol::view::project_repository(space) {
+        Some(repository) => format!("repo:{repository}"),
+        None => format!("device:{}:space:{}", space.device_id, space.id),
     }
 }
 
@@ -330,7 +327,7 @@ impl Shell {
             .read(cx)
             .pickers()
             .read(cx)
-            .last_computer_for(&project);
+            .last_computer_for(&space);
         let candidates: Vec<_> = holders.iter().map(|(c, _)| c.clone()).collect();
         let destination = crate::computers::run_on::default_for(&candidates, last.as_deref())
             .and_then(|run_on| {
@@ -4652,6 +4649,13 @@ mod tests {
         let other = space("desk", "c", None);
         assert_eq!(shared_project_key(&here), shared_project_key(&there));
         assert_ne!(shared_project_key(&here), shared_project_key(&other));
+
+        // One computer's clone is shallow, so only the remote matches.
+        let mut full = space("laptop", "a", Some("commit:abc"));
+        let mut shallow = space("desk", "b", Some("github.com/acme/app"));
+        full.remote_repository = Some("github.com/Acme/app".into());
+        shallow.remote_repository = Some("github.com/acme/app".into());
+        assert_eq!(shared_project_key(&full), shared_project_key(&shallow));
     }
 
     /// A cloud project whose repository is only checked out on a remote
@@ -4704,7 +4708,7 @@ mod tests {
         let remote_group = zuse_protocol::view::project_key(&remote_space);
         let remote_key =
             merged_project_key_with(&remote_state, &remote_group, &catalog, &all_spaces);
-        assert_eq!(cloud_key, "repo:commit:abc123");
+        assert_eq!(cloud_key, "repo:github.com/opcodehq/delulu");
         assert_eq!(cloud_key, remote_key);
 
         // Unmatched cloud projects keep their cloud-project key.
@@ -5880,7 +5884,8 @@ mod tests {
         }
         // An existing remote picker can remember an older choice from
         // before the local picker explicitly switches this project to it.
-        let project = server.read_with(cx, |state, _| shared_project_key(&state.spaces[0]));
+        let space = server.read_with(cx, |state, _| state.spaces[0].clone());
+        let project = shared_project_key(&space);
         crate::settings::composer::ComposerDefaults {
             computer_by_project: [(project.clone(), "local".into())].into(),
             ..Default::default()
@@ -5893,7 +5898,7 @@ mod tests {
                 assert!(root.front_computer("server", cx));
                 let pickers = root.chat(cx).composer().read(cx).pickers().clone();
                 assert_eq!(
-                    pickers.read(cx).last_computer_for(&project).as_deref(),
+                    pickers.read(cx).last_computer_for(&space).as_deref(),
                     Some("local")
                 );
                 assert!(root.front_computer("local", cx));

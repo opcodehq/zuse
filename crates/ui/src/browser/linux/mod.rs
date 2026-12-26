@@ -555,6 +555,8 @@ impl super::BrowserSurface {
                         .page
                         .url
                         .as_deref()
+                        // An address still being forwarded loads itself.
+                        .filter(|_| !this.ports.waiting())
                         .map_or(Ok(()), |url| native.load(url));
                     this.native = Some(native);
                     result
@@ -593,6 +595,7 @@ impl super::BrowserSurface {
             NativeEvent::ControlError(error) => crate::toast::error(cx, error),
             NativeEvent::NewTab(url) => {
                 if self.presentation == Presentation::Live {
+                    let url = self.ports.linked(&url);
                     cx.emit(super::BrowserEvent::NewTab(Some(url)));
                 }
             }
@@ -614,6 +617,8 @@ impl super::BrowserSurface {
             NativeEvent::Clipboard(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
+            // From the page before the one being opened.
+            NativeEvent::Frame | NativeEvent::Changed if self.ports.waiting() => {}
             NativeEvent::Frame | NativeEvent::Changed => {
                 let mut page = native.state();
                 if page.url.is_none() {
@@ -636,7 +641,8 @@ impl super::BrowserSurface {
                     && (self.page.loading || page.url != self.page.url)
                 {
                     if let Some(url) = &page.url {
-                        self.context.recent.borrow_mut().record(url, &page.title);
+                        let url = self.ports.linked(url);
+                        self.context.recent.borrow_mut().record(&url, &page.title);
                     }
                 }
                 if self.selecting_element

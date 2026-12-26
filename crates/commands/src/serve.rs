@@ -382,12 +382,15 @@ pub(crate) async fn bind_ipc(
     default: u16,
 ) -> std::io::Result<tokio::net::TcpListener> {
     let address = std::net::Ipv4Addr::LOCALHOST;
-    match tokio::net::TcpListener::bind((address, requested.unwrap_or(default))).await {
-        Err(error) if requested.is_none() && error.kind() == std::io::ErrorKind::AddrInUse => {
-            tokio::net::TcpListener::bind((address, 0)).await
-        }
-        result => result,
-    }
+    let listener =
+        match tokio::net::TcpListener::bind((address, requested.unwrap_or(default))).await {
+            Err(error) if requested.is_none() && error.kind() == std::io::ErrorKind::AddrInUse => {
+                tokio::net::TcpListener::bind((address, 0)).await
+            }
+            result => result,
+        }?;
+    zuse_engine::reserve_local_port(listener.local_addr()?.port());
+    Ok(listener)
 }
 
 /// Connect to the engine on `port`, which must be the one running `profile`.
@@ -463,4 +466,37 @@ async fn reuse_engine(
         "Using the running Zuse engine on port {port}. Browser access stays available while that app or service is running."
     );
     remote::invite(&client, None, false, false, l10n).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zuse_rpc::{RpcReply, RpcService as _, methods};
+
+    /// `zuse serve` and the WSL host both serve local RPC on what this binds.
+    #[tokio::test]
+    async fn a_connected_computer_cannot_reach_the_local_rpc_port() {
+        let root = tempfile::tempdir().unwrap();
+        let core = zuse_engine::EngineCore::assemble(
+            root.path(),
+            std::sync::Arc::new(zuse_engine::default_registry()),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let open = |port: u16| rpc.handle(methods::OPEN_PORT_TUNNEL, json!({ "port": port }));
+
+        let dev_server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = dev_server.local_addr().unwrap().port();
+        assert!(matches!(open(port).await, Ok(RpcReply::Stream(_))));
+
+        // The port asked for, and the free one taken when the default is busy.
+        for (requested, default) in [(Some(0), 0), (None, port)] {
+            let ipc = bind_ipc(requested, default).await.unwrap();
+            let own = ipc.local_addr().unwrap().port();
+            let refused = open(own).await.err().unwrap().to_string();
+            assert!(refused.contains("belongs to Zuse"), "{refused}");
+        }
+    }
 }

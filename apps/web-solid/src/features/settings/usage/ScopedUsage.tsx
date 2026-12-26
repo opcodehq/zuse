@@ -1,3 +1,4 @@
+import "./usage.css";
 import { Popover } from "@kobalte/core/popover";
 import { createEffect, createSignal, For, onCleanup, Show, type Accessor } from "solid-js";
 import { rpc } from "@/core/connection";

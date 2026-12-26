@@ -1,57 +1,38 @@
-// Desktop file identity icons (crates/ui/assets/file-icons) resolved like crates/ui/src/file_icons.rs:
-// exact basename first, then the longest compound extension, then the generic document.
+// File identity icons, resolved like crates/ui/src/file_icons.rs: the tree icon set (crates/icons) names most files,
+// and the complete theme (crates/ui/assets/file-icons) covers what the tree set only knows as a generic page.
 import { createSignal } from "solid-js";
+import { type IconSets, parseTreeIcons, resolveIcon, type ThemeManifest } from "./file-icon-names";
 
-const urls = import.meta.glob("../../../../../crates/ui/assets/file-icons/files/*.svg", {
-  query: "?no-inline",
-  import: "default",
-  eager: true,
-}) as Record<string, string>;
+const byName = (urls: Record<string, string>) =>
+  new Map(Object.entries(urls).map(([path, url]) => [path.slice(path.lastIndexOf("/") + 1, -4), url]));
 
-const byIcon = new Map(Object.entries(urls).map(([path, url]) => [path.slice(path.lastIndexOf("/") + 1, -4), url]));
+const treeUrls = byName(import.meta.glob("../../../../../crates/icons/assets/files/*.svg", { query: "?no-inline", import: "default", eager: true }) as Record<string, string>);
+const themeUrls = byName(import.meta.glob("../../../../../crates/ui/assets/file-icons/files/*.svg", { query: "?no-inline", import: "default", eager: true }) as Record<string, string>);
 
-interface Mapping {
-  iconDefinitions: Record<string, { iconPath: string }>;
-  fileExtensions: Record<string, string>;
-  fileNames: Record<string, string>;
-}
-
-const [mapping, setMapping] = createSignal<Mapping | null>(null);
+const [sets, setSets] = createSignal<IconSets | null>(null);
 let loading = false;
 
-function ensureMapping() {
+function ensureSets() {
   if (loading) return;
   loading = true;
-  // The theme file is JSONC; a separate chunk keeps it off the first paint.
-  void import("../../../../../crates/ui/src/file-icons.json?raw").then((module: { default: string }) => {
-    const json = module.default.replace(/,(\s*[}\]])/g, "$1");
-    try {
-      setMapping(JSON.parse(json) as Mapping);
-    } catch {
-      // Generic icons remain.
-    }
+  // Desktop's own tables, in chunks of their own to stay off the first paint.
+  void Promise.all([
+    import("../../../../../crates/icons/src/files.rs?raw") as Promise<{ default: string }>,
+    import("../../../../../crates/ui/src/file-icons.json?raw") as Promise<{ default: string }>,
+  ]).then(([tree, theme]) => {
+    // The theme file is JSONC.
+    setSets({ tree: parseTreeIcons(tree.default), theme: JSON.parse(theme.default.replace(/,(\s*[}\]])/g, "$1")) as ThemeManifest });
+  }).catch(() => {
+    // Generic icons remain.
   });
 }
 
-function definitionUrl(map: Mapping, id: string | undefined) {
-  if (!id) return undefined;
-  const path = map.iconDefinitions[id]?.iconPath;
-  return path ? byIcon.get(path.slice(path.lastIndexOf("/") + 1, -4)) : undefined;
-}
-
-/** URL of a file's identity icon, reactive to the mapping arriving. */
+/** URL of a file's identity icon, reactive to the tables arriving. */
 export function fileIconUrl(name: string): string | undefined {
-  ensureMapping();
-  const map = mapping();
-  const fallback = byIcon.get("document");
-  if (!map) return fallback;
-  const lower = name.toLowerCase();
-  const exact = definitionUrl(map, map.fileNames[lower] ?? map.fileNames[name]);
-  if (exact) return exact;
-  const parts = lower.split(".");
-  for (let i = 1; i < parts.length; i++) {
-    const url = definitionUrl(map, map.fileExtensions[parts.slice(i).join(".")]);
-    if (url) return url;
-  }
-  return fallback;
+  ensureSets();
+  const generic = treeUrls.get("default");
+  const loaded = sets();
+  if (!loaded) return generic;
+  const icon = resolveIcon(name, loaded);
+  return (icon.set === "tree" ? treeUrls : themeUrls).get(icon.name) ?? generic;
 }

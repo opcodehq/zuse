@@ -20,7 +20,7 @@ Area exports, mounted by `src/shell/App.tsx`:
 | `workspace` | `TopBar`, `RightPanel` | Above the chat; right column when `view.rightPanel` is set |
 | `transcript` | `Transcript` | Chat body (fills, scrolls) |
 | `composer` | `Composer` | Below the transcript. Also renders the landing heading when no chat is selected. |
-| `interns` | `InternPage`, `ConfigPage`, `InternSidebar` | Dedicated coordinator/worker route, inspector and sidebar group |
+| `interns` | `InternPage`, `InternSidebar`, `NewInternDialog` | The Intern route (conversation and panel), its sidebar group, and the New Intern dialog over any page |
 | `projects` | `NewProject`, `ProjectArchive` | Routes `newProject`, `archive` |
 | `settings` | `Settings`, `Usage` | Routes `settings`, `usage` |
 | `plugins-cloud` | `Plugins` | Route `plugins` |
@@ -38,6 +38,8 @@ Area exports, mounted by `src/shell/App.tsx`:
 - `state` (`core/store.ts`) holds normalized data: `chats`, `sessions` (keyed by chat id), `spaces`, `devices` (records by id), `repos`, `harnesses`, `transcript`, `queue`, `account`, `connection`, `epoch`. Snapshots are merged with `reconcile` so unchanged rows keep identity.
 - `view` (`core/view.ts`) holds what is open: `route`, `selectedChatId`, `draftProjectPath`, `rightPanel`, and persisted `preferences`. Use `openChat(id)` and `navigate(route)`. The open chat, draft project and right panel survive a reload (per tab, `sessionStorage`); a restored chat that no longer exists is dropped once the chat list arrives, and an open chat deleted elsewhere moves the view to its project's new-chat canvas (the composer carries the draft over).
 - At 800 px and below (`narrowLayout()`) the sidebar is a drawer (`view.drawerOpen`, closed by any navigation) and the right panel fills the window. Show or hide the sidebar with `sidebarVisible()` / `setSidebarVisible()`, never by writing `preferences.sidebarOpen` directly.
+- The right panel keeps its own width (516 px by default) when the sidebar or window changes. Source control has no tab: it opens inside Diff, and `openPanel("git")` shows Diff with it open. File icons come from desktop's own tables (`workspace/file-icon-names.ts`), and code colours pass through `transcript/token-color.ts` so replies and diffs read like desktop's.
+- The desktop app (`crates/ui`) is the reference for layout, spacing and wording. The sidebar opens on Threads with two-line rows; `density` in `features/sidebar/prefs.ts` switches to one line. `desktopSidebar` in the saved preferences marks that a browser has been moved to that default once, so a later choice of Projects sticks.
 - `core/chat.ts` keeps `state.transcript` in sync for `view.selectedChatId` via `WatchDocMessages` (reset plus deltas, with append length and count tripwires that trigger a resubscribe). Text appends mutate a single part, so render parts by key and never rebuild the list on a token.
 - Chat-scoped requests use `chatRequest(chatId, params)`, which adds `targetDeviceId`.
 - Add a domain to the store when an area needs shared data; keep area-only data in a module-level store inside the area.
@@ -80,9 +82,9 @@ Kobalte is pinned to `2.0.0-alpha.4`, its published Solid 2 line. Its peer range
 
 ## Interns
 
-`WatchInterns` is a standing connection watch. `core/interns.ts` determines ownership, including previous coordinators and thread descendants. Owned threads are excluded from ordinary sidebar and search results; `openChat` routes them into the Intern conversation and inspector. The regular list waits for the first ownership snapshot to avoid briefly leaking Intern threads. Released workers return to their projects; archived workers remain accessible from the archive.
+`WatchInterns` is a standing connection watch. `core/interns.ts` determines ownership, including previous coordinators and thread descendants. Owned threads are excluded from ordinary sidebar and search results; `openChat` opens them as a tab in the Intern's panel while its own conversation stays in front. The regular list waits for the first ownership snapshot to avoid briefly leaking Intern threads. Released workers return to their projects; archived workers remain accessible from the archive.
 
-The inspector mirrors desktop Overview, Issues, Threads and Drive, with History and detail surfaces in closable tabs. Commands carry an expected revision and stable command ID. A lost response preserves the exact command for an explicit idempotent retry. Delegated chat IDs derive from that command ID. Document edits/restores carry an expected file version. Display attribution parses the engine envelope without modifying the stored or submitted prompt. Mascots port the Rust engine in `crates/protocol/src/presentation/intern_mascots`, whose tests write `mascots.ts` and `mascot-parity.json`; `node scripts/build-mascot-page.mjs` bundles the same motion for the browser result pages.
+The panel mirrors desktop Overview, Work, Threads and Drive, with History and detail pages in closable tabs. It starts closed; the Intern's name above the conversation opens and folds it, and its settings open inside it. Commands carry an expected revision and stable command ID. A lost response preserves the exact command for an explicit idempotent retry. Delegated chat IDs derive from that command ID. Document edits/restores carry an expected file version. Display attribution parses the engine envelope without modifying the stored or submitted prompt. Mascots port the Rust engine in `crates/protocol/src/presentation/intern_mascots`, whose tests write `mascots.ts` and `mascot-parity.json`; `node scripts/build-mascot-page.mjs` bundles the same motion for the browser result pages.
 
 Intern inspector tabs follow the desktop icon/label strip. Resource reads coalesce bursts of watch updates into one active request and a trailing refresh; late responses from another Intern are ignored. Reconnect epochs refresh the inspector even when revisions do not change. Server snapshots reconcile into existing rows, and document drafts retain their DOM identity through updates. Composer and Intern surfaces use spacing and background tones instead of decorative borders; the composer editor overrides the global focus ring while controls retain keyboard focus indicators.
 
@@ -160,12 +162,14 @@ the Workspace page.
 Intern forms use execution-device model catalogs through `interns/Controls.tsx`;
 worker/coordinator models are selected from the same provider menu as Cloud.
 Issues open in closable panel pages; editing stays in the page and retains drafts across tab switches.
+The hosted app shows a cloud Intern in a frame styled by `plugins-cloud/cloud/cloud-task.css`, which hides
+a page until it has both `data-shown` and `data-loaded`; its text is readable while hidden, so tests check visibility.
 
 Default model
 selection is shared with Settings and independent of the current chat's model.
 
 The current Intern inspector mirrors `presentation::InternPanelTabs`: Overview,
-Issues, Threads and a conditional Drive section, followed by closable issue,
+Work, Threads and Drive, followed by closable issue,
 document, History, subagent, PR and diff pages. History opens from the overflow
 menu. Each Intern keeps its own navigation trail; open issue/document pages stay
 mounted across tab switches to retain drafts. Linked PRs reuse the workspace

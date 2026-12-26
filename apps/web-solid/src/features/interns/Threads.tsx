@@ -4,199 +4,135 @@ import { InternModelPicker, InternSelect } from "./Controls";
 import { ACCOUNT_OPTION } from "@/features/composer/catalog";
 import { without } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createMemo, createSignal, For, lazy, Show, untrack } from "solid-js";
 import { state } from "@/core/store";
-import { openChat } from "@/core/view";
+import { openChat, view } from "@/core/view";
 import { isInternChat } from "@/core/interns";
-import type { Intern } from "@/core/intern-types";
-import { Button, Dialog, Menu } from "@/ui/primitives";
+import type { Intern, InternWorker } from "@/core/intern-types";
+import { Button, Dialog, IconButton } from "@/ui/primitives";
 import {
   act,
   command,
   commandState,
-  threadTitle,
+  openThread,
   workerLabel,
   workerMark,
   workerVisible,
 } from "./state";
 import { ThreadMarkIcon } from "./ThreadMark";
+import { THREAD_LOOKS } from "./thread-model";
+import type { UsageGroup } from "@/features/settings/usage/state";
 
+function Thread(props: { intern: Intern; id: string; status: string; usage?: UsageGroup; children?: JSX.Element }) {
+  const name = () => workerLabel(props.intern, props.id);
+  return (
+    <div class="zp-thread" data-thread={props.id}>
+      <button type="button" class="zp-thread-open" onClick={() => openThread(props.intern, props.id)}>
+        <ThreadMarkIcon mark={workerMark(props.intern, props.id)} />
+        <span class="zp-thread-lines"><span title={name()}>{name()}</span><small>{props.status}</small></span>
+      </button>
+      <WorkerUsage summary={props.usage} />
+      {props.children}
+    </div>
+  );
+}
+
+/** The Threads tab: what this Intern runs, what it has finished, and its earlier conversations. */
 export function Threads(props: { intern: Intern }) {
   const usage = useReport(() => ({ internId: props.intern.id, targetDeviceId: props.intern.config.homeDeviceId }), () => props.intern.activityRevision);
-  const [finishedOpen,setFinishedOpen]=createSignal(false);
-  const [mode, setMode] = createSignal<"delegate" | "adopt" | null>(null);
+  const cost = (id: string) => usage.result()?.byChat.find(row => row.key === id);
+  const [finishedOpen, setFinishedOpen] = createSignal(false);
+  const [starting, setStarting] = createSignal(false);
   const [message, setMessage] = createSignal<string | null>(null);
   const [text, setText] = createSignal("");
-  const sendMessage = async () => {
+  const workers = createMemo(() => props.intern.workers.filter(w => workerVisible(w.chatId))
+    .sort((a, b) => workerRank(a) - workerRank(b) || (a.queuePosition ?? 0) - (b.queuePosition ?? 0) || a.chatId.localeCompare(b.chatId)));
+  const finished = createMemo(() => finishedThreads(props.intern));
+  const status = (worker: InternWorker) => (worker.queuePosition !== undefined ? workerStatus(worker) : THREAD_LOOKS[workerMark(props.intern, worker.chatId)].label);
+  const issueCode = (id: string) => { const issue = props.intern.issues.find(i => i.threads.includes(id)); return issue ? `ZAP-${issue.number}` : "Finished"; };
+  const run = (type: "stopWorker" | "releaseWorker" | "archiveWorker", chatId: string) => act(props.intern.id, { type, chatId });
+  const send = async (event: SubmitEvent) => {
+    event.preventDefault();
+    if (!text().trim()) return;
     try {
-      await command(props.intern.id, {
-        type: "messageWorker",
-        chatId: message()!,
-        text: text().trim(),
-        automatic: false,
-      });
+      await command(props.intern.id, { type: "messageWorker", chatId: message()!, text: text().trim(), automatic: false });
       setMessage(null);
     } catch {
       /* shared alert */
     }
   };
   return (
-    <>
-      <div class="zp-section-heading">
-        <h3>Worker threads</h3>
-        <div>
-          <Button size="sm" onClick={() => setMode("adopt")}>
-            Adopt thread
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => setMode("delegate")}
-          >
-            Delegate
-          </Button>
-        </div>
-      </div>
-      <For
-        each={props.intern.workers.filter((w) => workerVisible(w.chatId)).sort((a,b)=>workerRank(a)-workerRank(b)||(a.queuePosition ?? 0)-(b.queuePosition ?? 0)||a.chatId.localeCompare(b.chatId))}
-        fallback={
-          <p class="zp-muted">
-            Delegate a task or adopt an existing project conversation.
-          </p>
-        }
-      >
-        {(worker) => (
-          <div class="zp-card zp-thread">
-            <div class="zp-section-heading">
-              <button class="zp-link zp-issue-thread" onClick={() => openChat(worker.chatId)}>
-                <ThreadMarkIcon mark={workerMark(props.intern, worker.chatId)} />
-                {workerLabel(props.intern, worker.chatId)}
-              </button>
-              <WorkerUsage summary={usage.result()?.byChat.find(row => row.key === worker.chatId)} />
-              <Menu
-                trigger={(attrs) => (
-                  <Button
-                    {...attrs}
-                    size="sm"
-                    aria-label={`Thread actions for ${workerLabel(props.intern, worker.chatId)}`}
-                  >
-                    <Icon name="more-horizontal" size={14} />
-                  </Button>
-                )}
-                items={[
-                  {
-                    label: "Message thread",
-                    onSelect: () => {
-                      setText("");
-                      setMessage(worker.chatId);
-                    },
-                  },
-                  {
-                    label: "Stop thread",
-                    onSelect: () =>
-                      act(props.intern.id, {
-                        type: "stopWorker",
-                        chatId: worker.chatId,
-                      }),
-                  },
-                  {
-                    label: "Archive thread",
-                    onSelect: () =>
-                      act(props.intern.id, {
-                        type: "archiveWorker",
-                        chatId: worker.chatId,
-                      }),
-                  },
-                  {
-                    label: "Release to project",
-                    onSelect: () =>
-                      act(props.intern.id, {
-                        type: "releaseWorker",
-                        chatId: worker.chatId,
-                      }),
-                  },
-                ]}
-              />
-            </div>
-            <p>{worker.objective}</p>
-            <small class="zp-muted">
-              {workerStatus(worker)} ·{" "}
-              {state.spaces[worker.spaceId]?.name ||
-                state.spaces[worker.spaceId]?.path ||
-                "Repository"}{" "}
-              · {worker.followups} follow-ups
-            </small>
-          </div>
-        )}
-      </For>
-      <Show when={finishedThreads(props.intern).length}><button type="button" class="zp-finished-toggle" aria-expanded={finishedOpen()?"true":"false"} onClick={()=>setFinishedOpen(value=>!value)}>Finished · {finishedThreads(props.intern).length}<Icon name={finishedOpen()?"alt-arrow-down":"alt-arrow-right"} size={12} /></button><Show when={finishedOpen()}><For each={finishedThreads(props.intern)}>{id=><button type="button" class="zp-history-row" onClick={()=>openChat(id)}>{workerLabel(props.intern,id)}<WorkerUsage summary={usage.result()?.byChat.find(row => row.key === id)} /><span class="zp-muted">{props.intern.issues.find(issue=>issue.threads.includes(id))?.number ? `ZAP-${props.intern.issues.find(issue=>issue.threads.includes(id))!.number}` : "Finished"}</span></button>}</For></Show></Show>
-      <h3>Coordinator conversations</h3>
-      <For
-        each={[
-          props.intern.coordinatorChatId,
-          ...props.intern.previousCoordinatorChats,
-        ]}
-      >
-        {(id) => (
-          <button class="zp-history-row" onClick={() => openChat(id)}>
-            {threadTitle(
-              id,
-              id === props.intern.coordinatorChatId
-                ? "Current coordinator"
-                : "Previous coordinator",
-            )}
-            <span class="zp-muted">
-              {id === props.intern.coordinatorChatId ? "Current" : "Previous"}
+    <div class="zp-threads">
+      <div class="zp-list-head"><h3>Threads · {workers().length}</h3><button type="button" class="zp-ov-action" data-strong="true" onClick={() => setStarting(true)}>New thread</button></div>
+      <For each={workers()} fallback={<p class="zp-ov-empty">Threads this Intern starts or adopts appear here.</p>}>
+        {worker => (
+          <Thread intern={props.intern} id={worker.chatId} status={status(worker)} usage={cost(worker.chatId)}>
+            <span class="zp-thread-actions">
+              <IconButton size="sm" icon="chat-round-line" iconSize={13} label="Send a message" onClick={() => { setText(""); setMessage(worker.chatId); }} />
+              <IconButton size="sm" icon="stop" iconSize={13} label="Stop" onClick={() => run("stopWorker", worker.chatId)} />
+              <IconButton size="sm" icon="arrow-up-right" iconSize={13} label="Release from Intern" onClick={() => run("releaseWorker", worker.chatId)} />
+              <IconButton size="sm" icon="archive-minimalistic" iconSize={13} label="Archive" onClick={() => run("archiveWorker", worker.chatId)} />
             </span>
-          </button>
+          </Thread>
         )}
       </For>
-      <Show when={mode()}>
-        {(value) => (
-          <WorkerDialog
-            intern={props.intern}
-            mode={value()}
-            close={() => setMode(null)}
-          />
-        )}
+      <Show when={finished().length}>
+        <button type="button" class="zp-disclosure" aria-expanded={finishedOpen() ? "true" : "false"} onClick={() => setFinishedOpen(open => !open)}>Finished · {finished().length}<Icon name={finishedOpen() ? "alt-arrow-down" : "alt-arrow-right"} size={11} /></button>
+        <Show when={finishedOpen()}><For each={finished()}>{id => <Thread intern={props.intern} id={id} status={issueCode(id)} usage={cost(id)} />}</For></Show>
       </Show>
-      <Dialog
-        open={!!message()}
-        onOpenChange={(open) => {
-          if (!open) setMessage(null);
-        }}
-        title="Message worker"
-        footer={
-          <Button
-            disabled={commandState.busy || !text().trim()}
-            onClick={() => void sendMessage()}
-          >
-            Send
-          </Button>
-        }
-      >
-        <Show when={commandState.error}>
-          <p class="zp-error" role="alert">
-            {commandState.error}
-          </p>
-        </Show>
-        <label class="zp-form">
-          Message
-          <textarea
-            value={text()}
-            onInput={(e) => setText(e.currentTarget.value)}
-          />
-        </label>
+      {/* The current conversation is already open beside this panel. */}
+      <Show when={props.intern.previousCoordinatorChats.length}>
+        <div class="zp-list-head"><h3>Conversations</h3></div>
+        <For each={[props.intern.coordinatorChatId, ...props.intern.previousCoordinatorChats]}>
+          {(id, index) => (
+            <button type="button" class="zp-line" aria-current={view.selectedChatId === id ? "page" : undefined} onClick={() => openChat(id)}>
+              <Icon name="chat-round-line" size={13} /><span class="zp-line-title">{index() ? `Conversation ${index()}` : "Current conversation"}</span>
+            </button>
+          )}
+        </For>
+      </Show>
+      <Show when={starting()}><WorkerDialog intern={props.intern} mode="delegate" close={() => setStarting(false)} /></Show>
+      <Dialog open={!!message()} onOpenChange={open => { if (!open) setMessage(null); }} title="Send a message">
+        <form class="zp-form" onSubmit={event => void send(event)}>
+          <Show when={commandState.error}><p class="zp-error" role="alert">{commandState.error}</p></Show>
+          <label>Message<textarea required value={text()} onInput={e => setText(e.currentTarget.value)} /></label>
+          <div class="zp-form-actions"><Button type="button" onClick={() => setMessage(null)}>Cancel</Button><Button type="submit" variant="primary" disabled={commandState.busy || !text().trim()}>Send</Button></div>
+        </form>
       </Dialog>
-    </>
+    </div>
   );
 }
+
+const Agents = lazy(() => import("@/features/workspace/AgentsPanel").then(module => ({ default: module.Agents })));
+
+/** A thread's transcript, read beside the conversation that started it. */
+export function ThreadPage(props: { intern: Intern; chatId: string; active: boolean }) {
+  const waiting = () => {
+    const worker = props.intern.workers.find(w => w.chatId === props.chatId);
+    return worker && (worker.queuePosition !== undefined || !state.chats[props.chatId]) ? worker : undefined;
+  };
+  return (
+    <Show when={waiting()} fallback={<Agents chatId={props.chatId} docId={props.chatId} active={props.active} alone />}>
+      {worker => (
+        <div class="zp-thread-placeholder" role="status">
+          <Icon name="clock-circle" size={24} />
+          <h2>{worker().queuePosition !== undefined ? workerStatus(worker()) : "Thread is starting…"}</h2>
+          <p>{worker().objective}</p>
+          <Show when={worker().queuePosition !== undefined}><span>It starts by itself when one of this Intern’s threads finishes.</span></Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
 export function WorkerDialog(props: {
   intern: Intern;
   mode: "delegate" | "adopt";
   close: () => void;
   issueId?: string;
 }) {
+  const [mode, setMode] = createSignal(untrack(() => props.mode));
   const [repo, setRepo] = createSignal(0);
   const [objective, setObjective] = createSignal(() =>
     untrack(() =>
@@ -225,9 +161,9 @@ export function WorkerDialog(props: {
   const save = async (event: SubmitEvent) => {
     event.preventDefault();
     const r = repository();
-    if (!r || !objective().trim() || (props.mode === "adopt" && !chat())) return;
+    if (!r || !objective().trim() || (mode() === "adopt" && !chat())) return;
     const worker = {
-      chatId: props.mode === "adopt" ? chat() : "",
+      chatId: mode() === "adopt" ? chat() : "",
       deviceId: r.deviceId,
       spaceId: r.spaceId,
       objective: objective().trim(),
@@ -236,7 +172,7 @@ export function WorkerDialog(props: {
     try {
       const result = await command(
         props.intern.id,
-        props.mode === "adopt"
+        mode() === "adopt"
           ? { type: "adoptWorker", worker }
           : {
               type: "delegate",
@@ -252,7 +188,7 @@ export function WorkerDialog(props: {
         const added = result.workers.find(
           (w) =>
             w.objective === worker.objective &&
-            (props.mode !== "adopt" || w.chatId === chat()),
+            (mode() !== "adopt" || w.chatId === chat()),
         );
         if (added) openChat(added.chatId);
       }
@@ -266,7 +202,7 @@ export function WorkerDialog(props: {
       onOpenChange={(open) => {
         if (!open) props.close();
       }}
-      title={props.mode === "adopt" ? "Adopt a thread" : "Delegate a task"}
+      title={mode() === "adopt" ? "Adopt a thread" : "New thread"}
     >
       <form class="zp-form" onSubmit={save}>
         <label>
@@ -276,9 +212,9 @@ export function WorkerDialog(props: {
             onChange={value => { setRepo(Number(value)); setChat(""); }} />
         </label>
         <Show when={!props.intern.config.repositories.length}>
-          <p>Add a repository in Intern settings before delegating work.</p>
+          <p>Add a repository to this Intern first, in its settings.</p>
         </Show>
-        <Show when={props.mode === "adopt"}>
+        <Show when={mode() === "adopt"}>
           <label>
             Existing thread
             <InternSelect label="Existing thread" value={chat()}
@@ -287,14 +223,14 @@ export function WorkerDialog(props: {
           </label>
         </Show>
         <label>
-          Objective
+          {mode() === "adopt" ? "Objective" : "What should this thread do?"}
           <textarea
             required
             value={objective()}
             onInput={(e) => setObjective(e.currentTarget.value)}
           />
         </label>
-        <Show when={props.mode === "delegate"}>
+        <Show when={mode() === "delegate"}>
           <label>Agent and model<InternModelPicker label="Worker model" deviceId={repository()?.deviceId ?? props.intern.config.workerDeviceId} value={model()} onChange={setModel} /></label>
           <label>
             Base branch or commit
@@ -311,13 +247,16 @@ export function WorkerDialog(props: {
           </p>
         </Show>
         <div class="zp-form-actions">
-          <Button onClick={props.close}>Cancel</Button>
+          <Show when={!props.issueId}>
+            <button type="button" class="zp-link zp-form-other" onClick={() => setMode(m => (m === "adopt" ? "delegate" : "adopt"))}>{mode() === "adopt" ? "Start a new one instead" : "Adopt an existing thread"}</button>
+          </Show>
+          <Button type="button" onClick={props.close}>Cancel</Button>
           <Button
             type="submit"
             variant="primary"
             disabled={commandState.busy || !repository()}
           >
-            {props.mode === "adopt" ? "Adopt thread" : "Delegate task"}
+            {mode() === "adopt" ? "Adopt thread" : "Start thread"}
           </Button>
         </div>
       </form>

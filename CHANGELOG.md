@@ -2,10 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
+
 ### Changed
 
 - On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.
 - The desktop app's setup checklist, Intern list and computer panel update when something changes instead of asking every few seconds.
+
+### Fixed
+
+- A repository checked out on several computers shows once in the sidebar, matched by its remote URL, even when one of the clones is shallow.
+- Steering a queued message in a long chat no longer throws the view to the top and back down.
 
 ## 0.30.0 - 2026-12-26
 

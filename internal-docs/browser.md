@@ -6,7 +6,7 @@ The browser frontend's right sidebar has a Browser pane with an address field, r
 
 The iframe requires the browser's credentialless capability. This creates an ephemeral browsing context without application cookies/storage and permits embedding beneath the application's cross-origin isolation policy. It is sandboxed without parent navigation, and its referrer and camera/microphone/location access are disabled. Addresses accept HTTP(S), reject embedded credentials and reject the application origin. Unsupported browsers retain an external-tab action. See [credentialless iframe behavior](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/IFrame_credentialless).
 
-Project proxy URLs resolve on the viewing engine's computer. Automatic preview buttons are therefore available only to a direct loopback browser client. Paired and LAN clients can enter a published project URL; a preview tunnel through the paired encrypted connection remains unfinished. Native desktop webviews continue to use their existing platform implementation.
+Project proxy URLs resolve on the viewing engine's computer. Automatic preview buttons are therefore available only to a direct loopback browser client. Paired and LAN web clients can enter a published project URL, because a web page cannot listen on a port. The desktop app opens another computer's local pages through [forwarded ports](remote.md#forwarded-ports).
 
 Sites may refuse embedding through their own CSP or frame policy. Cross-origin pages own their navigation and storage; the address field tracks requested URLs, not a fabricated readable browser history. Open-in-new-tab is available for those pages.
 

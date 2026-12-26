@@ -9,15 +9,13 @@
 //! login, expire with the login, and are removed the moment it ends; A's
 //! forwarder is dropped at the same points. A port already taken on A fails
 //! the login up front with a clear message rather than racing the browser.
-use crate::mux::BoxIo;
+use crate::{forward, mux::BoxIo};
 use futures::future::BoxFuture;
 use std::{
     collections::HashMap,
-    net::{Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 /// Mux service ids of sign-in callbacks: the prefix, then the login id.
@@ -81,13 +79,7 @@ impl CallbackRoutes {
 
     /// Dial a login's loopback callback. CLIs bind either loopback family.
     pub(crate) async fn connect(port: u16) -> anyhow::Result<BoxIo> {
-        match tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
-            Ok(socket) => Ok(Box::new(socket)),
-            Err(v4) => match tokio::net::TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await {
-                Ok(socket) => Ok(Box::new(socket)),
-                Err(_) => Err(v4.into()),
-            },
-        }
+        Ok(Box::new(crate::tunnel::connect_loopback(port).await?))
     }
 }
 
@@ -120,64 +112,32 @@ impl CallbackForwarder {
                  here. Quit whatever is using it and try again."
             )
         };
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        let (port, listeners) = forward::bind_loopback(port)
             .await
             .map_err(|error| match error.kind() {
                 std::io::ErrorKind::AddrInUse => in_use(port),
                 _ => anyhow::anyhow!("Could not listen on port {port} for the sign-in: {error}"),
             })?;
-        let port = v4.local_addr()?.port();
-        let mut listeners = vec![v4];
-        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
-            Ok(v6) => listeners.push(v6),
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-                return Err(in_use(port));
-            }
-            // No IPv6 loopback on this host: `localhost` can't resolve there.
-            Err(_) => {}
-        }
         let stop = CancellationToken::new();
-        let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
-        for listener in listeners {
-            let stop = stop.clone();
+        let carry: forward::Carry = Arc::new(move |mut browser| {
             let open = open.clone();
-            let slots = slots.clone();
-            tokio::spawn(async move {
-                let serve = async {
-                    loop {
-                        let Ok((mut browser, _)) = listener.accept().await else {
-                            break;
-                        };
-                        let Ok(permit) = slots.clone().try_acquire_owned() else {
-                            continue;
-                        };
-                        let open = open.clone();
-                        let stop = stop.clone();
-                        tokio::spawn(async move {
-                            let _permit = permit;
-                            tokio::select! {
-                                _ = stop.cancelled() => {}
-                                _ = async {
-                                    match open().await {
-                                        Ok(mut remote) => {
-                                            let _ = tokio::io::copy_bidirectional(&mut browser, &mut remote).await;
-                                        }
-                                        Err(error) => tracing::debug!(%error, "sign-in callback forward refused"),
-                                    }
-                                } => {}
-                            }
-                        });
+            Box::pin(async move {
+                match open().await {
+                    Ok(mut remote) => {
+                        let _ = tokio::io::copy_bidirectional(&mut browser, &mut remote).await;
                     }
-                };
-                tokio::select! {
-                    _ = stop.cancelled() => {}
-                    _ = tokio::time::sleep(lifetime) => {
-                        stop.cancel();
-                    }
-                    _ = serve => {}
+                    Err(error) => tracing::debug!(%error, "sign-in callback forward refused"),
                 }
-            });
-        }
+            })
+        });
+        forward::serve(listeners, MAX_CONNECTIONS, stop.clone(), carry);
+        let expiry = stop.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = expiry.cancelled() => {}
+                _ = tokio::time::sleep(lifetime) => expiry.cancel(),
+            }
+        });
         Ok(Self { port, stop })
     }
 
@@ -212,7 +172,9 @@ impl CallbackTunnels {
 mod tests {
     use super::*;
     use crate::mux::{Connector, Mux, PeerScoped, SocketTransport};
+    use std::net::Ipv4Addr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     /// The running device's connector, reduced to its sign-in routes.
     struct Routes(CallbackRoutes);

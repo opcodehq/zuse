@@ -364,6 +364,7 @@ impl NativeRuntimeHost {
     async fn serve_profile(runtime: EngineRuntime) -> anyhow::Result<Profile> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
+        crate::rpc::port_tunnels::reserve(port);
         let runtime = Arc::new(runtime);
         runtime.core.sessions.set_ipc_port(port);
         let actor_lifetime = runtime.core.account.session_cancellation();

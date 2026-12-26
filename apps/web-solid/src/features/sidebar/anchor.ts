@@ -16,10 +16,16 @@ export function offsetOf<T extends Sized>(items: readonly T[], match: (item: T) 
   return null;
 }
 
+/** Where the item itself starts, below its own top gap: the first row's gap changes as sections come and go. */
+const startOf = <T extends Sized & { top?: number }>(items: readonly T[], match: (item: T) => boolean) => {
+  const offset = offsetOf(items, match);
+  return offset === null ? null : offset + (items.find(match)?.top ?? 0);
+};
+
 /** How far the item that `match` finds moved down from `before` to `after`, or 0 when it is not in both. */
-export function anchorShift<T extends Sized>(before: readonly T[], after: readonly T[], match: (item: T) => boolean): number {
-  const from = offsetOf(before, match);
-  const to = offsetOf(after, match);
+export function anchorShift<T extends Sized & { top?: number }>(before: readonly T[], after: readonly T[], match: (item: T) => boolean): number {
+  const from = startOf(before, match);
+  const to = startOf(after, match);
   return from === null || to === null ? 0 : to - from;
 }
 

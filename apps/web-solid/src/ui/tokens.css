@@ -36,6 +36,7 @@
   --code-bg: #1a1a1a;
   --shadow: none;
   --popup-bg: color-mix(in srgb, var(--raised) 92%, transparent);
+  --popup-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 10px 28px -10px rgb(0 0 0 / 0.5);
   --popup-border: rgb(255 255 255 / 0.075);
   /* Shared by several areas: settings frames, floating palettes and menus, tooltips. */
   --border-alpha: rgb(255 255 255 / 0.10);
@@ -72,6 +73,7 @@
   --code-bg: #f6f6f6;
   --shadow: none;
   --popup-bg: color-mix(in srgb, var(--card) 92%, transparent);
+  --popup-shadow: inset 0 1px 0 rgb(255 255 255 / 0.8), 0 10px 28px -10px rgb(0 0 0 / 0.14);
   --popup-border: rgb(0 0 0 / 0.09);
   --border-alpha: rgb(0 0 0 / 0.12);
   --card-border: var(--border);
@@ -94,6 +96,10 @@
   --radius: 8px;
   --radius-lg: 12px;
   --radius-xl: 16px;
+  /* The window's cards (crates/viewport/src/workspace_style.rs RADIUS), and popovers with their rows (popover.rs). */
+  --radius-pane: 18px;
+  --radius-popup: 14px;
+  --radius-popup-item: 9px;
   --gutter: 4px;
 }
 
