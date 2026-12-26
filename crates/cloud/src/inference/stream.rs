@@ -8,7 +8,6 @@ pub(super) struct Accounting {
     pending: Vec<u8>,
     line: Vec<u8>,
     skip_lf: bool,
-    reconcile_text: bool,
     streamed_text: String,
     item_text_start: usize,
     streamed_text_overflow: bool,
@@ -16,59 +15,9 @@ pub(super) struct Accounting {
     pub terminal: bool,
 }
 impl Accounting {
-    pub(super) fn new(reconcile_text: bool) -> Self {
-        Self {
-            reconcile_text,
-            ..Default::default()
-        }
-    }
-
-    pub(super) fn push_chunk(
-        &mut self,
-        chunk: axum::body::Bytes,
-    ) -> Result<axum::body::Bytes, ApiError> {
-        if !self.reconcile_text {
-            let end = self.push(&chunk)?;
-            return Ok(chunk.slice(..end));
-        }
-        let out = self.push_reconciled(&chunk)?;
-        Ok(axum::body::Bytes::from(out))
-    }
-
-    /// Number of wire bytes through the first terminal frame (or the whole chunk).
-    pub fn push(&mut self, bytes: &[u8]) -> Result<usize, ApiError> {
-        if self.terminal {
-            return Ok(0);
-        }
-        for (index, &byte) in bytes.iter().enumerate() {
-            if self.skip_lf && byte == b'\n' {
-                self.skip_lf = false;
-                continue;
-            }
-            self.skip_lf = byte == b'\r';
-            if byte == b'\r' || byte == b'\n' {
-                if self.line.is_empty() {
-                    self.event()?;
-                    if self.terminal {
-                        let crlf = byte == b'\r' && bytes.get(index + 1) == Some(&b'\n');
-                        return Ok(index + 1 + usize::from(crlf));
-                    }
-                } else {
-                    self.pending.extend_from_slice(&self.line);
-                    self.pending.push(b'\n');
-                    self.line.clear();
-                }
-            } else {
-                self.line.push(byte);
-            }
-            if self.pending.len() + self.line.len() > 2 * 1024 * 1024 {
-                return Err(ApiError::unavailable("inference_event_too_large"));
-            }
-        }
-        Ok(bytes.len())
-    }
-
-    fn push_reconciled(&mut self, bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
+    /// What to pass on for these bytes: whole events, up to and including the
+    /// first terminal one.
+    pub(super) fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
         if self.terminal {
             return Ok(Vec::new());
         }
@@ -81,7 +30,7 @@ impl Accounting {
             self.skip_lf = byte == b'\r';
             if byte == b'\r' || byte == b'\n' {
                 if self.line.is_empty() {
-                    self.event_reconciled(&mut out)?;
+                    self.event(&mut out)?;
                     if self.terminal {
                         break;
                     }
@@ -119,29 +68,11 @@ impl Accounting {
         }
     }
 
-    fn event(&mut self) -> Result<(), ApiError> {
-        let event = std::mem::take(&mut self.pending);
-        let text = std::str::from_utf8(&event)
-            .map_err(|_| ApiError::unavailable("invalid_inference_stream"))?;
-        let data = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if data.is_empty() || data == "[DONE]" {
-            return Ok(());
-        }
-        let value: Value = serde_json::from_str(&data)
-            .map_err(|_| ApiError::unavailable("invalid_inference_stream"))?;
-        self.record_terminal(&value);
-        Ok(())
-    }
-
     /// Reconcile upstream Responses SSE streams whose final `output_text`
     /// diverges from the `response.output_text.delta` stream (for example,
-    /// dropped leading tokens or unstreamed trailing text on plan upstreams),
+    /// dropped leading tokens or unstreamed trailing text),
     /// so strict downstream harnesses do not fail the completed turn.
-    fn event_reconciled(&mut self, out: &mut Vec<u8>) -> Result<(), ApiError> {
+    fn event(&mut self, out: &mut Vec<u8>) -> Result<(), ApiError> {
         let event = std::mem::take(&mut self.pending);
         if event.is_empty() {
             return Ok(());
@@ -201,7 +132,7 @@ impl Accounting {
                             event = "response.output_item.done",
                             streamed_len = item_streamed.len(),
                             final_len = item_text.len(),
-                            "Reconciled mismatched plan stream text"
+                            "Reconciled mismatched stream text"
                         );
                         let replacement = item_streamed.to_owned();
                         replace_message_text(&mut value["item"], &replacement);
@@ -240,7 +171,7 @@ impl Accounting {
                             event = "response.completed",
                             streamed_len = self.streamed_text.len(),
                             final_len = final_text.len(),
-                            "Reconciled mismatched plan stream text"
+                            "Reconciled mismatched stream text"
                         );
                         let replacement = self.streamed_text.clone();
                         if let Some(output) = value["response"]["output"].as_array_mut() {

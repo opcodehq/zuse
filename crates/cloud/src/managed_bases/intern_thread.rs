@@ -28,6 +28,7 @@ const ACQUIRE: Duration = Duration::from_secs(5);
 fn model(id: &str, plan_only: bool) -> Model {
     Model {
         id: id.into(),
+        upstream: None,
         label: "Fixture".into(),
         context_window_tokens: 10_000,
         max_output_tokens: 100,

@@ -690,10 +690,17 @@ pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
         .find(|(_, selected)| *selected)
         .map(|(id, _)| id.clone())
         .unwrap_or_default();
-    let next = rows
+    let next = super::intern::CHEAP_CREDIT_MODELS
         .iter()
-        .filter(|(_, selected)| !*selected)
-        .find(|(id, _)| credit(id) == credit(&current))
+        .filter(|_| credit(&current))
+        .find_map(|cheap| {
+            rows.iter()
+                .find(|(id, selected)| !*selected && id.ends_with(cheap))
+        })
+        .or_else(|| {
+            rows.iter()
+                .find(|(id, selected)| !*selected && credit(id) == credit(&current))
+        })
         .or_else(|| rows.iter().find(|(_, selected)| !*selected))
         .map(|(id, _)| id.clone())
         .unwrap_or_default();
