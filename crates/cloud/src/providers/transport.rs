@@ -99,6 +99,68 @@ impl Rest {
         idempotency: Option<&str>,
         delete_confirmation: Option<&str>,
     ) -> Result<Value, ProviderError> {
+        let mut headers = Vec::new();
+        if let Some(key) = idempotency {
+            headers.push(("Idempotency-Key", key));
+        }
+        if let Some(id) = delete_confirmation {
+            headers.push(("X-Ascii-Confirm-Delete", id));
+        }
+        self.request_headers(method, url, body, &headers).await
+    }
+    pub async fn request_headers(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&Value>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Value, ProviderError> {
+        self.request_within(method, url, body, extra_headers, None)
+            .await
+    }
+    /// [`Self::request_headers`] with its own time limit, for a call that
+    /// answers only once a command has run.
+    pub async fn request_within(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&Value>,
+        extra_headers: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> Result<Value, ProviderError> {
+        let mutation = method != Method::GET;
+        let bytes = self.send(method, url, body, extra_headers, timeout).await?;
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| unreadable(mutation))
+    }
+    /// A request answered with one JSON value per line, read to its end.
+    pub async fn request_lines(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&Value>,
+        extra_headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<Vec<Value>, ProviderError> {
+        let mutation = method != Method::GET;
+        self.send(method, url, body, extra_headers, Some(timeout))
+            .await?
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.trim_ascii().is_empty())
+            .map(|line| serde_json::from_slice(line).map_err(|_| unreadable(mutation)))
+            .collect()
+    }
+    /// The body of a successful answer; empty when it has none.
+    async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&Value>,
+        extra_headers: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> Result<Vec<u8>, ProviderError> {
         // Only the configured control-plane origin receives infrastructure keys.
         if url.origin() != self.base.origin() {
             return Err(ProviderError::Rejected);
@@ -116,11 +178,11 @@ impl Rest {
         if let Some(body) = body {
             request = request.json(body);
         }
-        if let Some(key) = idempotency {
-            request = request.header("Idempotency-Key", key);
+        for (name, value) in extra_headers {
+            request = request.header(*name, *value);
         }
-        if let Some(id) = delete_confirmation {
-            request = request.header("X-Ascii-Confirm-Delete", id);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
         }
         let response = request.send().await.map_err(|_| {
             if mutation {
@@ -145,29 +207,27 @@ impl Rest {
             });
         }
         if status.as_u16() == 204 {
-            return Ok(Value::Null);
+            return Ok(vec![]);
         }
-        let bytes = read(response, 8 * 1024 * 1024).await.map_err(|error| {
+        read(response, 8 * 1024 * 1024).await.map_err(|error| {
             if mutation {
                 ProviderError::OutcomeUnknown
             } else {
                 error
-            }
-        })?;
-        if bytes.is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_slice(&bytes).map_err(|_| {
-            if mutation {
-                ProviderError::OutcomeUnknown
-            } else {
-                ProviderError::InvalidResponse
             }
         })
     }
     #[cfg(test)]
     pub fn test_endpoint(&mut self, base: String) {
         self.base = Url::parse(&base).unwrap();
+    }
+}
+/// A successful answer that does not parse: a mutation may have happened.
+fn unreadable(mutation: bool) -> ProviderError {
+    if mutation {
+        ProviderError::OutcomeUnknown
+    } else {
+        ProviderError::InvalidResponse
     }
 }
 /// The start of an answer that is only logged.

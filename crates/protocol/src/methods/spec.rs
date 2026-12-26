@@ -1048,6 +1048,23 @@ pub const METHODS: &[Method] = &[
     m(CLOUD_IMAGE).route(Cloud).hosted().beta(),
     m(CLOUD_IMAGE_BUILD).route(Cloud).hosted().beta(),
     m(CLOUD_IMAGE_DELETE).route(Cloud).hosted().beta(),
+    m(CLOUD_PROVIDER_CONNECTIONS)
+        .route(Cloud)
+        .read()
+        .hosted()
+        .beta(),
+    m(CLOUD_PROVIDER_CONNECTION_CREATE)
+        .route(Cloud)
+        .hosted()
+        .beta(),
+    m(CLOUD_PROVIDER_CONNECTION_ROTATE)
+        .route(Cloud)
+        .hosted()
+        .beta(),
+    m(CLOUD_PROVIDER_CONNECTION_DELETE)
+        .route(Cloud)
+        .hosted()
+        .beta(),
     // Pull requests. Ownership is kept by the engine hosting the chat.
     m(OBSERVE_PR_WATCH).device(),
     m(SET_PR_WATCH)

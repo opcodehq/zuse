@@ -11,7 +11,10 @@ from urllib.parse import urlsplit, unquote, parse_qs
 HERE = Path(__file__).resolve().parent
 ENVIRONMENTS = ("staging", "production")
 # Worker-only cloud-computer provider keys; mirrors ProviderId::api_key_env.
-PROVIDER_KEYS = ("BOXD_API_KEY", "BOAT_API_KEY", "E2B_API_KEY", "DAYTONA_API_KEY", "PRIZED_API_KEY")
+PROVIDER_KEYS = (
+    "BOXD_API_KEY", "BOAT_API_KEY", "E2B_API_KEY", "DAYTONA_API_KEY", "PRIZED_API_KEY",
+    "INSTABOX_API_KEY", "BLAXEL_API_KEY", "MORPH_API_KEY", "SPRITES_TOKEN", "VERCEL_SANDBOX_TOKEN",
+)
 # What decides whether a message on one of the service's own models may run.
 # Any process may be the one that takes a message, so these stand in
 # runtime.env, the one file every process reads, and nowhere else.

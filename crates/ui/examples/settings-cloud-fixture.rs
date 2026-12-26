@@ -14,7 +14,8 @@
 //! (`2` adds a second checkout of it on this computer).
 //! `FIXTURE_ACCOUNT=signed-out` starts signed out. `FIXTURE_ARCHIVED=1`
 //! archives the first chat. `FIXTURE_CLICKS="x,y;x,y"` clicks those window
-//! points (via XTest, under Xvfb) before the capture, and
+//! points (via XTest, under Xvfb) before the capture (`x,y,5` scrolls down
+//! there instead), and
 //! `FIXTURE_TYPE=text` then types into the focused field, and
 //! `FIXTURE_KEYS=Down,space` then presses those X keysyms.
 //! `FIXTURE_NEW_INSTALL=1` adds the organization's repositories on the
@@ -556,6 +557,13 @@ impl RpcService for Controller {
                 ]));
             }
             ("CloudComputerControl", _) => return RpcReply::value(&Value::Null),
+            (
+                methods::CLOUD_PROVIDER_CONNECTIONS
+                | methods::CLOUD_PROVIDER_CONNECTION_CREATE
+                | methods::CLOUD_PROVIDER_CONNECTION_ROTATE
+                | methods::CLOUD_PROVIDER_CONNECTION_DELETE,
+                _,
+            ) => return bound(connected_clouds(method, &_params)),
             _ => {}
         }
         match method {
@@ -926,6 +934,72 @@ fn main() {
     });
 }
 
+/// Connected clouds, kept for the run. `FIXTURE_CLOUDS=none` starts empty. A
+/// new or replaced key is "checked" for one read, and "bad" is refused.
+fn connected_clouds(method: &str, params: &Value) -> Value {
+    static ROWS: std::sync::Mutex<Option<Vec<Value>>> = std::sync::Mutex::new(None);
+    let mut rows = ROWS.lock().unwrap();
+    let rows = rows.get_or_insert_with(|| {
+        if std::env::var("FIXTURE_CLOUDS").as_deref() == Ok("none") {
+            return vec![];
+        }
+        vec![
+            json!({"connectionId":"pconn_1","provider":"instabox","label":"Instabox","status":"ready"}),
+            json!({"connectionId":"pconn_2","provider":"e2b","label":"Team sandboxes","status":"ready"}),
+        ]
+    });
+    let checking = |key: &Value| {
+        if key == "bad" {
+            "will-fail"
+        } else {
+            "will-pass"
+        }
+    };
+    let id = params["connectionId"].clone();
+    match method {
+        methods::CLOUD_PROVIDER_CONNECTION_CREATE => {
+            let row = json!({"connectionId":format!("pconn_{}", rows.len() + 10),"provider":params["provider"],
+                "label":params["label"],"status":"verifying","next":checking(&params["fields"]["api_key"])});
+            rows.push(row.clone());
+            row
+        }
+        methods::CLOUD_PROVIDER_CONNECTION_ROTATE => {
+            for row in rows.iter_mut().filter(|row| row["connectionId"] == id) {
+                row["status"] = json!("verifying");
+                row["next"] = json!(checking(&params["fields"]["api_key"]));
+            }
+            json!({"connectionId":id})
+        }
+        methods::CLOUD_PROVIDER_CONNECTION_DELETE => {
+            rows.retain(|row| row["connectionId"] != id);
+            json!({"ok":true})
+        }
+        _ => {
+            let answer = json!({"connections":rows.clone(),"providers":[
+                {"id":"boxd","label":"Boxd","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"API key","secret":true,"required":true},{"name":"organization","label":"Organization","secret":false,"required":false},{"name":"base_url","label":"API address","secret":false,"required":false},{"name":"sleep_mode","label":"Sleep mode","secret":false,"required":false}]},
+                {"id":"boat","label":"Boat","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"API key","secret":true,"required":true}]},
+                {"id":"e2b","label":"E2B","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"API key","secret":true,"required":true},{"name":"max_timeout_seconds","label":"Longest run, in seconds","secret":false,"required":false}]},
+                {"id":"daytona","label":"Daytona","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"API key","secret":true,"required":true},{"name":"sandbox_class","label":"Sandbox class","secret":false,"required":false},{"name":"target","label":"Region","secret":false,"required":false}]},
+                {"id":"prized","label":"Prized","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"API key","secret":true,"required":true}]},
+                {"id":"instabox","label":"Instabox","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"API key","secret":true,"required":true}]},
+                {"id":"blaxel","label":"Blaxel","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"API key","secret":true,"required":true},{"name":"workspace","label":"Workspace","secret":false,"required":true},{"name":"region","label":"Region","secret":false,"required":false}]},
+                {"id":"morph","label":"Morph","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"API key","secret":true,"required":true}]},
+                {"id":"sprites","label":"Sprites","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"Token","secret":true,"required":true}]},
+                {"id":"vercel","label":"Vercel Sandbox","keysUrl":"https://example.com/keys","fields":[{"name":"api_key","label":"Access token","secret":true,"required":true},{"name":"project","label":"Project ID","secret":false,"required":true},{"name":"team","label":"Team ID","secret":false,"required":false}]},
+            ]});
+            for row in rows.iter_mut().filter(|row| row["status"] == "verifying") {
+                if row["next"] == "will-fail" {
+                    row["status"] = json!("failed");
+                    row["failureCode"] = json!("provider_credentials_rejected");
+                } else {
+                    row["status"] = json!("ready");
+                }
+            }
+            answer
+        }
+    }
+}
+
 /// Clicks a point or types text into the focused field through XTest.
 const XTEST: &str = r#"
 import ctypes as c,sys,time
@@ -936,9 +1010,9 @@ x.XStringToKeysym.argtypes=[c.c_char_p];x.XStringToKeysym.restype=c.c_ulong
 x.XKeysymToKeycode.argtypes=[c.c_void_p,c.c_ulong];x.XKeysymToKeycode.restype=c.c_uint
 t.XTestFakeKeyEvent.argtypes=[c.c_void_p,c.c_uint,c.c_int,c.c_ulong]
 if sys.argv[1]=='click':
-    a,b=map(int,sys.argv[2].split(','))
+    a,b,n=map(int,(sys.argv[2]+',1').split(',')[:3])
     t.XTestFakeMotionEvent(d,-1,a,b,0);x.XFlush(d);time.sleep(.3)
-    t.XTestFakeButtonEvent(d,1,1,0);t.XTestFakeButtonEvent(d,1,0,0);x.XFlush(d)
+    [t.XTestFakeButtonEvent(d,n,down,0) for _ in range(8 if n>3 else 1) for down in (1,0)];x.XFlush(d)
 elif sys.argv[1]=='key':
     code=x.XKeysymToKeycode(d,x.XStringToKeysym(sys.argv[2].encode()));assert code
     t.XTestFakeKeyEvent(d,code,1,0);t.XTestFakeKeyEvent(d,code,0,0);x.XFlush(d)

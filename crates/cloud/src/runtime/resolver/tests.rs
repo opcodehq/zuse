@@ -3,9 +3,7 @@ use crate::provider_connections::{
     RotateConnection,
     tests::{Db, FAKE_PLUGINS, connect, connects},
 };
-use crate::providers::{
-    boat::Boat, boxd::Boxd, daytona::Daytona, e2b::E2b, manifest::API_KEY, prized::Prized,
-};
+use crate::providers::manifest::API_KEY;
 use serde_json::json;
 
 /// The eligibility predicates [`Controller`] replaced, kept verbatim so the
@@ -152,21 +150,13 @@ fn controller_names_the_path() {
 }
 
 fn adapter(id: ProviderId) -> Arc<dyn Provider> {
-    let key = || "resolver-test-key".to_owned();
-    match id {
-        ProviderId::Boxd => Arc::new(Boxd::new(key(), None).unwrap()),
-        ProviderId::Boat => Arc::new(Boat::new(key()).unwrap()),
-        ProviderId::E2b => Arc::new(E2b::new(key()).unwrap()),
-        ProviderId::Daytona => Arc::new(
-            Daytona::new(
-                key(),
-                crate::providers::daytona::SandboxClass::Container,
-                None,
-            )
-            .unwrap(),
-        ),
-        ProviderId::Prized => Arc::new(Prized::new(key()).unwrap()),
-    }
+    let plugin = crate::providers::plugin::plugin(id);
+    let config = crate::providers::plugin::ProviderConfig::from_env(plugin.manifest(), |env| {
+        let field = plugin.manifest().config.iter().find(|f| f.env == env)?;
+        field.required.then(|| "resolver-test-key".to_owned())
+    })
+    .unwrap();
+    plugin.connect(&config).unwrap()
 }
 
 #[test]

@@ -323,7 +323,11 @@ impl AssetSource for Assets {
         if let Some(asset) = ControlAssets.load(path)? {
             return Ok(Some(asset));
         }
-        crate::file_icons::Assets.load(path)
+        if let Some(asset) = crate::file_icons::Assets.load(path)? {
+            return Ok(Some(asset));
+        }
+        // Icons only the shared panels use are listed there alone.
+        zuse_viewport::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -553,4 +557,13 @@ pub fn corner_card_glyph(size: f32, color: Hsla) -> Div {
         .size(px(size))
         .child(base)
         .child(card)
+}
+
+#[cfg(test)]
+#[test]
+fn every_cloud_provider_has_a_mark() {
+    for provider in zuse_protocol::cloud_computers::ProviderId::ALL {
+        let path = format!("icons/cloud-{}.svg", provider.as_str());
+        assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+    }
 }

@@ -551,6 +551,11 @@ pub const CLOUD_PROJECT_SECRET_REVOKE: &str = "CloudProjectSecretRevoke";
 pub const CLOUD_IMAGE: &str = "CloudImage";
 pub const CLOUD_IMAGE_BUILD: &str = "CloudImageBuild";
 pub const CLOUD_IMAGE_DELETE: &str = "CloudImageDelete";
+/// Account-owned cloud sandbox provider connections (BYO cloud drivers).
+pub const CLOUD_PROVIDER_CONNECTIONS: &str = "CloudProviderConnections";
+pub const CLOUD_PROVIDER_CONNECTION_CREATE: &str = "CloudProviderConnectionCreate";
+pub const CLOUD_PROVIDER_CONNECTION_ROTATE: &str = "CloudProviderConnectionRotate";
+pub const CLOUD_PROVIDER_CONNECTION_DELETE: &str = "CloudProviderConnectionDelete";
 
 /// Ensure observation without changing an existing watch or repair permission.
 pub const OBSERVE_PR_WATCH: &str = "ObservePrWatch";

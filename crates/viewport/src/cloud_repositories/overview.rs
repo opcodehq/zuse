@@ -186,12 +186,12 @@ impl RepositoryPanel {
             s::row(true)
                 .flex_nowrap()
                 .child(kit::icon_tile("cloud", 28.))
-                .child(row().flex_1().min_w_0().items_center().child(if ready {
+                .child(s::details("Cloud computer", DEFAULT_MACHINE))
+                .child(if ready {
                     kit::pill("Ready", Tone::Ready)
                 } else {
                     kit::pill("Setup isn't finished", Tone::Attention)
-                }))
-                .child(kit::spec_chip(DEFAULT_MACHINE))
+                })
                 .children(action),
         );
         // The image builds by itself; its progress sits with the computer.

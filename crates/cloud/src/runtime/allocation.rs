@@ -255,7 +255,13 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("invalid_prepared_image"));
         }
         let (row, generation, epoch) = locked_workspace(tx, id).await?;
-        if super::resolver::Controller::of(&row).managed().is_none()
+        let controller = super::resolver::Controller::of(&row);
+        let supported = match controller {
+            super::resolver::Controller::Managed(_) => true,
+            super::resolver::Controller::Connection { .. } => self.provider_connections.is_some(),
+            super::resolver::Controller::Legacy => false,
+        };
+        if !supported
             || !super::scope::native_organization_task(&row)
             || blocked(&row)
             || row["desired_state"] != "ready"

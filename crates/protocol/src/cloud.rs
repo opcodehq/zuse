@@ -392,6 +392,8 @@ pub struct CloudWorkspaceCreateRequest {
     pub pending_attachments: Vec<crate::cloud_assets::PendingAsset>,
     pub project_id: String,
     pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_connection_id: Option<String>,
     pub base_ref: String,
     pub agent: String,
     pub model: String,

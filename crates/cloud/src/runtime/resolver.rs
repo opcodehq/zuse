@@ -39,8 +39,9 @@ pub fn connection_id(settings: &Value) -> Option<&str> {
 pub enum Controller<'a> {
     /// On the controller, through our own provider account.
     Managed(ProviderId),
-    /// On the controller, naming the account's own provider connection. The
-    /// controller does not yet allocate or delete these; callers refuse them.
+    /// On the controller, naming the account's own provider connection.
+    /// Accepted for allocation and deletion when provider connections are
+    /// enabled; refused otherwise.
     Connection {
         provider: ProviderId,
         connection_id: &'a str,

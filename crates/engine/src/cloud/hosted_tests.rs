@@ -407,6 +407,30 @@ mod hosted_controller_tests {
             ),
             (m::CLOUD_MACHINE, json!({}), "GET", "/v1/cloud/machine"),
             (
+                m::CLOUD_PROVIDER_CONNECTIONS,
+                json!({}),
+                "GET",
+                "/v1/cloud/provider-connections",
+            ),
+            (
+                m::CLOUD_PROVIDER_CONNECTION_CREATE,
+                json!({"provider":"instabox","label":"My Instabox","fields":{"api_key":"k"}}),
+                "POST",
+                "/v1/cloud/provider-connections",
+            ),
+            (
+                m::CLOUD_PROVIDER_CONNECTION_ROTATE,
+                json!({"connectionId":"pconn_1","fields":{"api_key":"k2"}}),
+                "POST",
+                "/v1/cloud/provider-connections/pconn_1/rotate",
+            ),
+            (
+                m::CLOUD_PROVIDER_CONNECTION_DELETE,
+                json!({"connectionId":"pconn_1"}),
+                "DELETE",
+                "/v1/cloud/provider-connections/pconn_1",
+            ),
+            (
                 m::CLOUD_MACHINE_REBUILD,
                 json!({}),
                 "POST",

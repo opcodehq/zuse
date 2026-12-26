@@ -541,6 +541,10 @@ impl RepositoryPanel {
                     cx.notify();
                     return;
                 }
+                if pending.kind.starts_with("driver-") {
+                    self.clouds_failed(pending.kind, e, cx);
+                    return;
+                }
                 if pending.kind.starts_with("machine") {
                     self.machine.error = Some(e);
                     cx.notify();
@@ -590,6 +594,10 @@ impl RepositoryPanel {
                     cx,
                 );
             }
+            return;
+        }
+        if pending.kind.starts_with("driver-") {
+            self.receive_clouds(pending.kind, data, cx);
             return;
         }
         if pending.kind.starts_with("machine") {

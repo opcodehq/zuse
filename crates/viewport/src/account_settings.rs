@@ -470,7 +470,7 @@ impl Render for AccountCard {
                     .child(error),
             );
         }
-        s::frame().bg(c.frame).text_color(c.text).child(s::header(tr(cx, msg::settings::settings_page_account),tr(cx, msg::settings::settings_page_sign_in_to_sync_your_account_across_devices_and_soon_drive_remote_agen)))
+        s::frame().text_color(c.text).child(s::header(tr(cx, msg::settings::settings_page_account),tr(cx, msg::settings::settings_page_sign_in_to_sync_your_account_across_devices_and_soon_drive_remote_agen)))
             .child(card).when_some(self.menu.as_ref(),|view,menu|view.child(edit_menu::render(menu,cx)))
     }
 }
