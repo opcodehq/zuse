@@ -2362,6 +2362,9 @@ async fn a_question_of_a_joined_turn_is_kept_for_each_of_its_messages() {
 struct CardHarness {
     card: zuse_protocol::UserInputQuestion,
     ask: Arc<tokio::sync::Notify>,
+    /// Not before a message is in its mailbox. The transcript has a message
+    /// a moment earlier.
+    after_message: bool,
     /// The answer, then the message.
     heard: Arc<Mutex<Vec<String>>>,
 }
@@ -2392,6 +2395,7 @@ impl Harness for CardHarness {
         mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let (card, ask, heard) = (self.card.clone(), self.ask.clone(), self.heard.clone());
+        let after_message = self.after_message;
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
         tokio::spawn(async move {
             let _ = tx
@@ -2405,6 +2409,9 @@ impl Harness for CardHarness {
                 }))
                 .await;
             ask.notified().await;
+            while after_message && controls.steering.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             let answers = (controls.request_input)(vec![card]).await;
             let label = |answer: zuse_protocol::UserInputAnswer| answer.labels.join(", ");
             let answer = answers.unwrap_or_default().pop().map(label);
@@ -2452,12 +2459,17 @@ struct CardRig {
 
 impl CardRig {
     /// A turn that runs and has not asked yet.
-    async fn start(path: &Path, card: zuse_protocol::UserInputQuestion) -> Self {
+    async fn start(
+        path: &Path,
+        card: zuse_protocol::UserInputQuestion,
+        after_message: bool,
+    ) -> Self {
         let ask = Arc::new(tokio::sync::Notify::new());
         let heard = Arc::new(Mutex::new(Vec::new()));
         let agent = CardHarness {
             card,
             ask: ask.clone(),
+            after_message,
             heard: heard.clone(),
         };
         let core = core_with(path, false, agent).await;
@@ -2473,7 +2485,6 @@ impl CardRig {
         let handle = self.core.chat_runtime.reopen(CHAT).unwrap();
         handle.doc().read_entries().unwrap()
     }
-    /// A message that is with the agent once this returns.
     async fn send(&self, message: &str, prompt: &str) {
         let steer = SessionCommandPayload::Steer {
             prompt: prompt.into(),
@@ -2508,7 +2519,7 @@ impl CardRig {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_message_closes_an_open_question() {
     let dir = tempfile::tempdir().unwrap();
-    let rig = CardRig::start(dir.path(), question("q1", "Where?")).await;
+    let rig = CardRig::start(dir.path(), question("q1", "Where?"), false).await;
     rig.card().await;
     rig.send(SECOND, "something else").await;
     rig.read_the_message("something else").await;
@@ -2519,7 +2530,7 @@ async fn a_persons_message_closes_an_open_question() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_asked_before_a_persons_message_was_read_opens_no_card() {
     let dir = tempfile::tempdir().unwrap();
-    let rig = CardRig::start(dir.path(), question("q1", "Where?")).await;
+    let rig = CardRig::start(dir.path(), question("q1", "Where?"), true).await;
     rig.send(SECOND, "something else").await;
     rig.ask.notify_one();
     wait_for(|| rig.heard().len() == 2, "the message to be read").await;
@@ -2550,7 +2561,7 @@ async fn a_report_or_a_permission_waits_for_the_answer() {
         (permission, (SECOND, "something else"), false),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let rig = CardRig::start(dir.path(), card).await;
+        let rig = CardRig::start(dir.path(), card, !asks_first).await;
         let request = if asks_first {
             let request = rig.card().await;
             rig.send(message, prompt).await;
