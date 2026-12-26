@@ -106,10 +106,11 @@ pub(crate) async fn require_workspace_seat(
     membership: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let installed: bool = crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL",
+    )
+    .await?;
     if !installed {
         return Ok(());
     }
@@ -137,7 +138,7 @@ impl crate::store::Store {
         ) else {
             return Ok(0);
         };
-        let installed:bool=sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL AND to_regclass('zuse_workspace_seat_grants') IS NOT NULL").fetch_one(pool).await?;
+        let installed:bool=crate::db::schema::present(pool, "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL AND to_regclass('zuse_workspace_seat_grants') IS NOT NULL").await?;
         if !installed {
             return Ok(0);
         }

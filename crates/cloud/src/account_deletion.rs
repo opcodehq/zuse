@@ -272,9 +272,11 @@ impl AccountDeletions {
         runtime: Option<&crate::runtime::RuntimeControl>,
     ) -> Result<(), ApiError> {
         if !runtime.is_some_and(crate::runtime::RuntimeControl::supports_drive_cleanup)
-            && sqlx::query_scalar::<_, bool>("SELECT to_regclass('zuse_drive_items') IS NOT NULL")
-                .fetch_one(&self.pool)
-                .await?
+            && crate::db::schema::present(
+                &self.pool,
+                "SELECT to_regclass('zuse_drive_items') IS NOT NULL",
+            )
+            .await?
         {
             return Err(ApiError::unavailable("drive_storage_unconfigured"));
         }

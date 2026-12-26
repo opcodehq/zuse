@@ -242,6 +242,8 @@ impl Gate<'_> {
     pub(super) fn replied(&mut self, expected: &str, wanted: Reply) -> Result<String, String> {
         let mut last_note = Instant::now();
         self.wait_clean(expected, Duration::from_secs(420), |gate| {
+            // A slow start brings the card only after everything was sent.
+            allow_permission(gate);
             let reply = gate.reply_to(wanted);
             if let Err(seen) = &reply
                 && last_note.elapsed() > Duration::from_secs(60)

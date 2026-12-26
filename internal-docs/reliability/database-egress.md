@@ -18,6 +18,8 @@ changed, never how long apps stay open or how many computers an account has.
 | 2026-12-26 | The billing worker read 428 usage reports with their billing periods again in every pass, about 3 MB each time, and never finished one. | See the free-plan row in [machine-cost.md](machine-cost.md): work that can never succeed was put back as "try again soon". | The periods are accepted, so each report is settled once. |
 | 2026-12-26 | Each list of a person's workspaces asked the database about 120 questions: for some 60 tables, whether it exists and whether the account has a row in it. | A loop over the tables of the old personal space, one statement each. | Two statements for all tables. |
 | 2026-12-26 | One open desktop app made about three requests a second with nothing happening. | Its setup checklist asked every 10 s until it was finished, its Intern list every 15 s and its computer panel every 2.5 to 15 s, each beside an account feed that names those changes. | They wait on the feed (`ui::state::change_feed`); a timer runs only while it is down, or once a minute where not every change is an event. Needs a desktop release. |
+| 2026-12-26 | With large reads gone, thousands of tiny answers were most of the traffic: about 40 statements a second for one person with two apps open. | Every request for a team workspace asked again whether tables exist before asking about its deletion, membership, seat and plan. | The answer "this table exists" is remembered (`db::schema::present`); the plan check asks about all its tables in one statement. |
+| 2026-12-26 | The billing worker sent about 3,700 questions in every hourly pass, about 1.2 MB, to settle nothing. | It asked about each machine and day of the last 41 days on its own. | One statement per day; a machine that is not ours is looked up once per pass. |
 
 ## Invariants
 
@@ -31,11 +33,14 @@ changed, never how long apps stay open or how many computers an account has.
 | EGRESS-7 | A chat's row is sent once per version, and the answer is always what the database has, inside a transaction, after one that was given up, and after waiting for a lock. | `db::chat_row::tests` (one Postgres, ignored by default; one source check that nothing reads the row past it) | ADDED |
 | EGRESS-8 | Opening a chat sends only the messages this server neither wrote nor read; which messages a page has is always the database's answer. | `db::chat_messages::tests::only_messages_that_changed_are_sent_again` (Postgres, ignored by default) | ADDED |
 | EGRESS-9 | Whether an account still has an old personal space takes two statements, however many tables there are. | `personal_migration::tests::concurrent_calls_make_one_organization_and_move_every_listed_table` checks the answers (Postgres, ignored by default); the number of statements is not asserted | ADDED |
+| EGRESS-10 | A settlement pass asks once per day of reports which are still open. | `billing::settlement::tests` settle through it; the number of statements is not asserted | ADDED |
 | EGRESS-11 | A desktop reader with a feed event for its data waits for the event; it asks on a short timer only while the feed is down. | `state::change_feed::tests::only_a_change_it_waits_for_or_a_gap_wakes_a_reader` | ADDED |
+| EGRESS-12 | A closed day is settled when it closes and once more when the next one closes, then no pass asks about it again. Before, every pass asked about every day since billing began (41 on 2026-12-26), and a machine without a plan made it repeat every few minutes. | `billing::settlement::tests::boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries`, last part (Postgres, ignored by default) | ADDED |
 | EGRESS-3 | An idle open app costs the database almost nothing. Spec: hold two event connections open for a minute on an account with 200 computers and assert the bytes the server's connections received stay under 100 KB. | none | MISSING |
 
 ## Before you write a query, read this
 
 1. Never select `to_jsonb(w)` or `request_config` for more than one computer. Lists and checks over an account's computers use `AccountComputers::rows`; permission checks in SQL use `access::PERMISSION_CONFIG`. One chat's row is read with `db::chat_row`.
-2. Anything on a timer or per open connection: ask what it costs per app per day. 5 MB every 10 s is 45 GB a day.
-3. Measure on the server, not by guessing: `ss -ti` inside the API container shows `bytes_received` per database connection; two samples a minute apart name the busy one.
+2. Whether a table exists is asked with `db::schema::present`, never with a statement of its own on a pool.
+3. Anything on a timer or per open connection: ask what it costs per app per day. 5 MB every 10 s is 45 GB a day.
+4. Measure on the server, not by guessing: `ss -ti` inside the API container shows `bytes_received` per database connection; two samples a minute apart name the busy one.

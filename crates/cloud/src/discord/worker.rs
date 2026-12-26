@@ -831,10 +831,11 @@ pub(crate) async fn queue_worker_reply(
     master: &MasterKey,
     origin: &crate::runtime::intern_threads::WorkerReportOrigin,
 ) -> Result<(), ApiError> {
-    let ready: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_rust_discord_jobs') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let ready: bool = crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_rust_discord_jobs') IS NOT NULL",
+    )
+    .await?;
     if !ready {
         return Ok(());
     }

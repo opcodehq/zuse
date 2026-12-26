@@ -1,8 +1,8 @@
 //! Cached catalog probes for hot paths.
 //!
 //! Request handlers and worker ticks used to ask PostgreSQL "does this table
-//! exist?" on every call. Migrations only ever add these objects, so a probe
-//! that once saw them present is cached for the life of the pool. An absent
+//! exist?" on every call. A table is dropped only once no running server names
+//! it, so a probe that once saw it present is cached for the life of the pool. An absent
 //! answer (an optional migration not installed yet) is re-checked at most
 //! once per [`ABSENT_RECHECK`], so installing it later still takes effect
 //! without a restart. Startup readiness checks keep querying directly.
