@@ -5,6 +5,7 @@ import type { Shelf } from "@/core/activity-model";
 import { SHELVES } from "@/core/activity-model";
 import { createSignal } from "solid-js";
 import type { Chat, Space, Session } from "@/core/protocol";
+import { projectRepository } from "@/core/repository";
 export type Recipe = { kind: "owner" } | { kind: "paired"; pairId: string } | { kind: "account"; target: { environmentId: string; expectedSubject: string; label: string }; controller: Recipe };
 export interface ActivityRow { id: string; shelf: Shelf; rank: number; status: Indicator; until?: number }
 export interface Snapshot {
@@ -117,7 +118,8 @@ export function stagePairing(pairId: string, link: string) { try { sessionStorag
 export function savedPrimaryRecipe(): Recipe | null { return computers().find(value => value.id === "primary")?.recipe ?? null; }
 export function frameRecipe(id: string): Recipe | null { return computers().find(value => value.id === id)?.recipe ?? null; }
 export function projectKey(space: Space, computer: string): string {
-  return space.repositoryId ? `repo:${space.repositoryId}` : space.remoteRepository ? `remote:${space.remoteRepository}` : `computer:${computer}:project:${space.id}`;
+  const repository = projectRepository(space);
+  return repository ? `repo:${repository}` : `computer:${computer}:project:${space.id}`;
 }
 export interface ThreadTarget { computer: string; chat: string }
 export function nextThread(order: ThreadTarget[], current: ThreadTarget | null, forward: boolean): ThreadTarget | undefined {

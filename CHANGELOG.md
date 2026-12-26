@@ -10,6 +10,10 @@
 
 - On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.
 
+### Fixed
+
+- A repository checked out on several computers shows once in the sidebar, matched by its remote URL, even when one of the clones is shallow.
+
 ## 0.30.0 - 2026-12-26
 
 ### Added

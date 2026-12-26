@@ -192,12 +192,11 @@ pub fn repository_checkout<'a>(
 /// A space below its repository's top level: its identity carries the
 /// in-repository path (`commit:<sha>:apps/web`, `host/owner/repo:apps/web`).
 fn in_repository_subfolder(space: &Space) -> bool {
-    space.repository_id.as_deref().is_some_and(|id| {
-        id.strip_prefix("commit:")
-            .or_else(|| id.strip_prefix("local:"))
-            .unwrap_or(id)
-            .contains(':')
-    })
+    space
+        .repository_id
+        .as_deref()
+        .and_then(crate::view::repository_subfolder)
+        .is_some()
 }
 
 /// The one local repository project named like the cloud project when no

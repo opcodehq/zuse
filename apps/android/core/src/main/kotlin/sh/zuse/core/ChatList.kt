@@ -46,8 +46,8 @@ data class ChatRow(
     val activityAt: Long? = null,
     val archived: Boolean = false,
     /**
-     * The engine's repository identity for the chat's project (`Space.repositoryId`): every clone
-     * and worktree of one repository shares it, so their chats list as one project.
+     * The engine's repository identity for the chat's project (`Space.repositoryId`). Projects
+     * group by [repository] first ([RepositorySpelling.project]).
      */
     val repositoryId: String? = null,
     /** The repository the project is a checkout of, in any spelling, for naming it. */
@@ -165,6 +165,18 @@ object RepositorySpelling {
         return host + "/" + parts.joinToString("/")
     }
 
+    /**
+     * The repository a folder is a checkout of: its remote, with the in-repository path for a
+     * subfolder. Clones share the remote, while the engine's `repositoryId` changes form with a
+     * shallow clone, so the id only stands in without one.
+     */
+    fun project(id: String?, remote: String?): String? {
+        // Callers without a remote may pass the id as the repository's spelling.
+        val repository = remote?.takeIf { it != id }?.let(::key) ?: return id
+        val base = id.orEmpty().removePrefix("commit:").removePrefix("local:")
+        return if (':' in base) repository + ":" + base.substringAfter(':') else repository
+    }
+
     /** `owner/repo` for a repository spelling, in its own case. Null when it isn't a repository. */
     fun ownerAndName(spelling: String): String? {
         if (key(spelling) == null) return null
@@ -212,7 +224,8 @@ object ChatList {
         val severalPlaces = computers.map { it.placeKey }.distinct().size > 1
         // Clones and worktrees of one repository fold into one project on each computer.
         fun computerKey(row: ChatRow) =
-            row.repositoryId?.takeIf { row.projectKey != CanonicalWorkspace.PROJECTLESS }
+            RepositorySpelling.project(row.repositoryId, row.repository)
+                ?.takeIf { row.projectKey != CanonicalWorkspace.PROJECTLESS }
                 ?.let { "${row.placeKey}|repo:$it" } ?: "${row.placeKey}|${row.projectKey}"
         val groupOfRepository = HashMap<String, String>()
         computers.forEach { row ->
@@ -226,6 +239,10 @@ object ChatList {
         fun key(row: ChatRow): String {
             if (row.placeKey != CLOUD_PLACE) return computerKey(row)
             val wanted = row.repository?.let(RepositorySpelling::key)
+            // A subfolder project carries the same remote; the repository's root comes first.
+            wanted
+                ?.let { repo -> computers.firstOrNull { RepositorySpelling.project(it.repositoryId, it.repository) == repo } }
+                ?.let { return computerKey(it) }
             wanted?.let(groupOfRepository::get)?.let { return it }
             return "$CLOUD_PLACE|" + (wanted ?: (row.projectName ?: CloudChat.UNKNOWN_REPOSITORY).lowercase())
         }

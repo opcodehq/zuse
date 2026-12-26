@@ -3,6 +3,7 @@
 import { cloudActivityEntries, type CloudActivityEntry } from "./cloud-activity";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import type { Chat, Session, Space } from "@/core/protocol";
+import { projectKey } from "@/core/repository";
 import { state } from "@/core/store";
 import { isArchived, titleOf } from "./overlay";
 import { onScopeSwitch, pinnedIds, sections, threadGroups, type SidebarSection } from "./pins";
@@ -75,15 +76,15 @@ export function workingThreads(at: number) {
 
 // ---- spaces and projects ----
 
-export const projectKey = (space: Space) => (space.repositoryId ? `repo:${space.repositoryId}` : space.id);
+export { projectKey };
 export const spaceName = (space: Space) => space.name?.trim() || basename(space.path);
 
 /** The oldest member speaks for a repository's project, so it looks alike on every device. */
 export function representative(space: Space) {
-  if (!space.repositoryId) return space;
+  const key = projectKey(space);
   let best = space;
   for (const other of Object.values(state.spaces)) {
-    if (other.repositoryId !== space.repositoryId) continue;
+    if (projectKey(other) !== key) continue;
     const a = time(other.createdAt);
     const b = time(best.createdAt);
     if (a < b || (a === b && other.id < best.id)) best = other;
@@ -555,7 +556,7 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
     });
   const filter = option("spaceFilter");
   const space = filter ? state.spaces[filter] : undefined;
-  const filterKey = space ? space.repositoryId ? `repo:${space.repositoryId}` : space.remoteRepository ? `remote:${space.remoteRepository}` : `project:${space.id}` : filter?.startsWith("cloud-project:") ? filter : null;
+  const filterKey = space ? projectKey(space) : filter?.startsWith("cloud-project:") ? filter : null;
   const clouds = cloudActivityEntries(at).filter(row => !filter || (!!filterKey && row.projectKey === filterKey));
 
   // Build per-shelf member lists, promoting grouped Active members into Pinned when any member is Pinned.

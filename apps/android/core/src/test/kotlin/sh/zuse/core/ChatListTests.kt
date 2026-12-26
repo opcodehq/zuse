@@ -85,6 +85,9 @@ class ChatListTests {
         assertEquals(1, joined.size)
         assertEquals("zuse", joined[0].title)
         assertEquals(listOf("e5", "a1"), joined[0].rows.map { it.chatId })
+        // A full and a shallow clone have different ids but the same remote.
+        val full = repoRow("a1", "space-1", "zuse", "commit:abc").copy(repository = "github.com/opcodehq/zuse")
+        assertEquals(1, ChatList.groups(listOf(full, repoRow("b2", "space-2", "zuse", "github.com/opcodehq/zuse"))).size)
         // Sharing only a name is not the same repository.
         val namesake = row("f6", "zuse", at("2026-12-09T11:00:00Z"), place = "cloud").copy(repository = "github.com/other/zuse")
         assertEquals(2, ChatList.groups(listOf(repoRow("a1", "space-1", "zuse", "github.com/opcodehq/zuse"), namesake)).size)
