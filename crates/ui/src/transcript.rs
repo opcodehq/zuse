@@ -63,6 +63,7 @@ use zuse_syntax::LanguageId as Lang;
 mod annotation;
 mod entrance;
 mod find;
+pub(crate) use find::MessageTarget;
 mod image_generation;
 mod inline_images;
 mod row_model;
@@ -4474,6 +4475,8 @@ pub struct Transcript {
     bulk_tool_details: Option<bool>,
     /// The find-in-chat bar, while open.
     find: Option<find::FindBar>,
+    /// A search result still waiting for its message to load.
+    landing: Option<find::Landing>,
     /// Expand/collapse state for user bubbles past [`USER_COLLAPSED_LINES`],
     /// keyed by row id. Render-local like `folds` — never part of the row
     /// fingerprint, so toggling one costs a repaint, not a rebuild.
@@ -5206,6 +5209,7 @@ impl Transcript {
             tool_details: HashMap::new(),
             bulk_tool_details: None,
             find: None,
+            landing: None,
             user_folds: HashMap::new(),
             intern_prompts_open: HashSet::new(),
             user_heights: HashMap::new(),
@@ -5619,11 +5623,12 @@ impl Transcript {
     /// for the titlebar, so an override instance keeps the ordinary gap.
     fn row_top_gap(&self, ix: usize, row: &Row) -> f32 {
         if ix == 0 {
-            if self.doc_override.is_some() {
+            let gap = if self.doc_override.is_some() {
                 Theme::SPACE_LG
             } else {
                 FIRST_ROW_TOP_GAP_PX + self.intern_top_clearance()
-            }
+            };
+            gap + self.find_bar_room()
         } else {
             top_gap_for(
                 ix.checked_sub(1).and_then(|i| self.row_model.rows().get(i)),
@@ -6790,6 +6795,7 @@ impl Transcript {
             self.html_visuals.clear();
             self.clear_strip_images(cx);
             self.chat_id = selected;
+            self.leave_search_result(cx);
             self.recent_pdf = None;
             self.row_model = RowModel::default();
             self.tool_images.clear(cx);
@@ -13205,6 +13211,7 @@ fn user_bubble_text(
         })
         .collect();
     let sel_key: std::sync::Arc<str> = format!("{row_id}:u").into();
+    let active_match = render::active_match_overlay(&layout);
     let sel_theme = theme.clone();
     let underlay = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
@@ -13258,6 +13265,7 @@ fn user_bubble_text(
     let text = render::selectable_text_wrap()
         .child(underlay)
         .child(styled)
+        .children(active_match)
         .into_any_element();
     if overlays.is_empty() {
         return text;
@@ -16155,7 +16163,10 @@ mod tests {
 
     /// A cloud chat's state as its conversation view builds it: the engine
     /// runs on the computer and reports the computer's device id.
-    fn cloud_chat_state(cx: &mut gpui::TestAppContext, device: &str) -> Entity<AppState> {
+    pub(super) fn cloud_chat_state(
+        cx: &mut gpui::TestAppContext,
+        device: &str,
+    ) -> Entity<AppState> {
         let chat: zuse_protocol::Chat = serde_json::from_value(serde_json::json!({
             "id": "cloud-chat",
             "deviceId": device,

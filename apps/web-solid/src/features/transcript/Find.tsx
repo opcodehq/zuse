@@ -3,12 +3,15 @@
 import { internMessage } from "@/features/interns/messages";
 import { shownReport } from "@/features/interns/state";
 import { registerShortcut } from "@/core/keys";
+import { type MessageTarget, messageTarget, setMessageTarget } from "@/core/messageTarget";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
-import { parseAttachments, userRawText } from "./model";
+import { foldedText } from "./layout";
+import { parseAttachments, userNeedsCollapse, userRawText } from "./model";
+import { setOpenKey } from "./resources";
 
 /** Desktop chat_find QUERY_MAX_CHARS. */
 const QUERY_MAX = 256;
@@ -27,6 +30,9 @@ interface Match {
   index: number;
   id: string;
   ordinal: number;
+  /** The assistant text part holding it and its place there; a user's message is one text. */
+  part: string | null;
+  partOrdinal: number;
 }
 
 export const normalizeQuery = (query: string) => query.trim().slice(0, QUERY_MAX).toLowerCase();
@@ -85,23 +91,25 @@ export function FindBar(props: { host: FindHost }) {
     const list = props.host.messages();
     for (let index = 0; index < list.length; index++) {
       const entry = list[index]!;
-      let n = 0;
+      let ordinal = 0;
+      const add = (part: string | null, n: number) => {
+        for (let partOrdinal = 0; partOrdinal < n; partOrdinal++) out.push({ index, id: entry.id, ordinal: ordinal++, part, partOrdinal });
+      };
       if (entry.role === "user") {
         const written = userRawText(entry);
         const message = internMessage(written);
         const report = message?.sender.activity ? shownReport(message.sender, message.text) : null;
         const raw = report ? `${report.name} ${report.what}` : message?.text ?? written;
-        n = partCount(entry.id, raw, () => parseAttachments(raw).text, q);
+        add(null, partCount(entry.id, raw, () => parseAttachments(raw).text, q));
         next.set(entry.id, counts.get(entry.id)!);
       } else {
         for (const part of entry.parts) {
           if (part.kind !== "text") continue;
           const key = `${entry.id}#${part.id}`;
-          n += partCount(key, (part as TextPart).text, () => plain((part as TextPart).text), q);
+          add(part.id, partCount(key, (part as TextPart).text, () => plain((part as TextPart).text), q));
           next.set(key, counts.get(key)!);
         }
       }
-      for (let ordinal = 0; ordinal < n; ordinal++) out.push({ index, id: entry.id, ordinal });
     }
     counts = next;
     return out;
@@ -132,6 +140,8 @@ export function FindBar(props: { host: FindHost }) {
 
   // A new query lands on the first match at or below what the reader is looking at.
   createEffect(needle, () => {
+    // A search result says where to land.
+    if (landing) return;
     const list = matches();
     if (!list.length) return void (setActive(null));
     const from = props.host.topIndex();
@@ -151,6 +161,35 @@ export function FindBar(props: { host: FindHost }) {
     });
   };
   createEffect(requests, openBar, { defer: true });
+
+  // --- Opened from a search result -------------------------------------------
+  let landing: MessageTarget | null = null;
+  const land = () => {
+    const target = landing;
+    if (!target) return;
+    landing = null;
+    const list = matches();
+    const inMessage = list.findIndex((m) => m.id === target.messageId);
+    const inPart = list.findIndex((m) => m.id === target.messageId && m.part === target.partId);
+    if (inMessage >= 0) return select(inPart >= 0 ? inPart : inMessage);
+    // Its text reads differently once rendered: still open at the message.
+    const index = props.host.messages().findIndex((entry) => entry.id === target.messageId);
+    if (index >= 0) props.host.reveal(index);
+  };
+  createEffect(() => {
+    const target = messageTarget();
+    return target && target.chatId === state.transcript?.chatId && state.transcript.ready ? target : null;
+  }, (target) => {
+    if (!target) return;
+    setMessageTarget(null);
+    landing = target;
+    // The next frame has the new query's matches, and the palette has given focus back.
+    requestAnimationFrame(() => {
+      openBar();
+      setQuery(target.find);
+      requestAnimationFrame(land);
+    });
+  });
 
   const close = () => {
     clear();
@@ -216,10 +255,12 @@ export function FindBar(props: { host: FindHost }) {
     let current: Range | undefined;
     const hit = matches()[activeIndex()];
     for (const row of props.host.inner().querySelectorAll<HTMLElement>(".t-row[data-entry]")) {
-      const roots = row.querySelectorAll(".t-bubble-text, .t-report > span, .t-item[data-kind='text'] .md");
-      const ranges = Array.from(roots).flatMap((root) => rangesIn(root, q));
-      if (hit && row.dataset.entry === hit.id) current = ranges[Math.min(hit.ordinal, ranges.length - 1)];
-      all.push(...ranges);
+      for (const root of row.querySelectorAll<HTMLElement>(".t-bubble-text, .t-report > span, .t-item[data-part] .md")) {
+        const ranges = rangesIn(root, q);
+        const part = root.closest<HTMLElement>(".t-item")?.dataset.part ?? null;
+        if (hit && row.dataset.entry === hit.id && part === hit.part) current = ranges[Math.min(hit.partOrdinal, ranges.length - 1)];
+        all.push(...ranges);
+      }
     }
     CSS.highlights.set("t-find", new Highlight(...all.filter((r) => r !== current)));
     if (current) CSS.highlights.set("t-find-active", new Highlight(current));
@@ -234,8 +275,17 @@ export function FindBar(props: { host: FindHost }) {
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(paint);
   };
+  /** Show a match inside a turn's folded work or a clipped prompt. */
+  const unfold = (match: Match) => {
+    const entry = props.host.messages()[match.index];
+    if (!entry) return;
+    if (match.part === null) {
+      if (userNeedsCollapse(parseAttachments(userRawText(entry)).text)) setOpenKey(`${entry.id}#user`, true);
+    } else if (foldedText(entry, match.part)) setOpenKey(`${entry.id}#work`, true);
+  };
   const reveal = (match: Match) => {
     follow = true;
+    unfold(match);
     props.host.reveal(match.index);
     // The row mounts over the next frames; paint once it is there.
     requestAnimationFrame(() => requestAnimationFrame(schedule));

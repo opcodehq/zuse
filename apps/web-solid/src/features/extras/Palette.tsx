@@ -6,6 +6,7 @@ import { chatRequest } from "@/core/chat";
 import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { formatKeys, listShortcuts } from "@/core/keys";
+import { setMessageTarget } from "@/core/messageTarget";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { navigate, openChat, setView, view } from "@/core/view";
@@ -26,11 +27,15 @@ import { endVoice, startVoice, voiceCall } from "./voice";
 
 const ALL_TAB_LIMIT = 5;
 const THREADS_TAB_LIMIT = 50;
+const MESSAGES_TAB_LIMIT = 50;
 const FILES_TAB_LIMIT = 50;
 const CONTENT_TAB_LIMIT = 100;
 const CONTENT_MATCHES_PER_FILE = 3;
 const MIN_WORKSPACE_QUERY_CHARS = 2;
-const CONTENT_DEBOUNCE = 80;
+/** Message and content search wait for typing to pause; name search does not. */
+const SEARCH_DEBOUNCE = 80;
+/** "No results" waits for a pause in typing: the first letters match little, and messages are searched from the third on. */
+const NO_RESULTS_PAUSE = 300;
 const INDEX_RETRY = 500;
 const INDEX_RETRY_MAX = 2000;
 
@@ -42,12 +47,13 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "files", label: "Files" },
 ];
 
-type SectionId = "recentFiles" | "quickActions" | "recentThreads" | "threads" | "commands" | "files" | "inFiles";
+type SectionId = "recentFiles" | "quickActions" | "recentThreads" | "threads" | "messages" | "commands" | "files" | "inFiles";
 const SECTION_TITLES: Record<SectionId, string> = {
   recentFiles: "Recent Files",
   quickActions: "Quick Actions",
   recentThreads: "Recent Threads",
   threads: "Threads",
+  messages: "Messages",
   commands: "Commands",
   files: "Files",
   inFiles: "In Files",
@@ -76,12 +82,23 @@ interface ContentMatch {
   preview: string;
   ranges: [number, number][];
 }
+/** `MessageHit` (crates/protocol/src/message_search.rs), ranked and marked by the engine. */
+interface MessageHit {
+  chatId: string;
+  messageId: string;
+  partId: string;
+  at: string;
+  snippet: string;
+  ranges: [number, number][];
+  find: string;
+}
 
 type Row =
   | { key: string; kind: "command"; command: Command }
   | { key: string; kind: "chat"; id: string }
   | { key: string; kind: "file"; path: string; isDir: boolean }
-  | { key: string; kind: "content"; match: ContentMatch };
+  | { key: string; kind: "content"; match: ContentMatch }
+  | { key: string; kind: "message"; hit: MessageHit };
 
 interface Section {
   id: SectionId;
@@ -106,6 +123,14 @@ function searchError(error: unknown, what: "file" | "content") {
     return `The session's device runs an older zuse — update it to search its ${what === "content" ? "file contents" : "files"}`;
   return "Search failed";
 }
+
+/** `message_search::long_enough`, which the engine applies as well: here it only saves the request. */
+function longEnough(query: string) {
+  const start = (query.match(/[\p{Alphabetic}\p{N}]/gu) ?? []).slice(0, 3);
+  return start.length === 3 || (start.length === 2 && start.every((c) => STANDS_ALONE.test(c)));
+}
+/** Chinese, Japanese and Korean characters, each a word of its own. */
+const STANDS_ALONE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\u{20000}-\u{323af}]/u;
 
 /** Desktop's thread_search: every word must hit a field; title outranks metadata; word starts earn half again. */
 function scoreThread(fields: { title: string; project: string; branch: string; device: string; archived: boolean }, terms: string[]) {
@@ -140,18 +165,34 @@ export function Palette() {
   const [activeIndex, setActiveIndex] = createSignal(0);
   const [files, setFiles] = createStore<Query<FileMatch>>(idle<FileMatch>());
   const [content, setContent] = createStore<Query<ContentMatch>>(idle<ContentMatch>());
+  const [messages, setMessages] = createStore<Query<MessageHit>>(idle<MessageHit>());
   let input!: HTMLInputElement;
   let list!: HTMLDivElement;
   let disposed = false;
   let filesGeneration = 0;
   let contentGeneration = 0;
+  let messagesGeneration = 0;
+  /** In Files as last shown under All. It stays until the messages above it are there, so its rows are never pushed down. */
+  let belowMessages: Section = { id: "inFiles", rows: [], status: null };
+  /** A query no message matched. Adding to it matches none either, so "No results" can stay up instead of blinking. */
+  const [nothingFor, setNothingFor] = createSignal<string | null>(null);
+  const [typing, setTyping] = createSignal(false);
+  let typingTimer: ReturnType<typeof setTimeout> | undefined;
   let filesReadyFor: string | null = null;
   let enterDown = false;
+  /** Enter was pressed before the rows for the text it follows were there. */
+  const [enterWaits, setEnterWaits] = createSignal(false);
   onCleanup(() => {
     disposed = true;
+    clearTimeout(typingTimer);
     filesGeneration++;
     contentGeneration++;
+    messagesGeneration++;
   });
+
+  // The hosted app has no computer, and cloud chats are not indexed.
+  const messagesSearched = !hostedBrowser();
+  const searchLabel = `Search threads,${messagesSearched ? " messages," : ""} commands and files`;
 
   const trimmed = () => query().trim().toLowerCase();
   const isDark = () => resolvedTheme() === "dark";
@@ -226,6 +267,7 @@ export function Palette() {
   const same = (a: Row, b: Row) => {
     if (a.kind === "command" && b.kind === "command") return a.command.label === b.command.label && a.command.icon === b.command.icon;
     if (a.kind === "content" && b.kind === "content") return a.match.preview === b.match.preview && JSON.stringify(a.match.ranges) === JSON.stringify(b.match.ranges);
+    if (a.kind === "message" && b.kind === "message") return a.hit.snippet === b.hit.snippet && a.hit.messageId === b.hit.messageId && a.hit.partId === b.hit.partId && a.hit.find === b.hit.find && JSON.stringify(a.hit.ranges) === JSON.stringify(b.hit.ranges);
     return a.kind === b.kind;
   };
   const keep = (row: Row): Row => {
@@ -236,6 +278,8 @@ export function Palette() {
   };
   const progress = (q: Query<unknown>) => (q.indexing ? "Indexing…" : q.loading ? "Searching…" : null);
   const status = (q: Query<unknown>) => progress(q) ?? q.error;
+  /** Without "Searching…", which comes and goes with every letter and would push the sections below it around. */
+  const lastingStatus = (q: Query<unknown>) => (q.indexing ? "Indexing…" : q.error);
 
   const sections = createMemo<Section[]>(() => {
     const empty = trimmed() === "";
@@ -248,29 +292,47 @@ export function Palette() {
         .slice(0, limit)
         .map((found): Row => ({ key: `file:${found.path}`, kind: "file", path: found.path, isDir: found.kind === "directory" }));
     const recentFiles = (limit: number) => section("recentFiles", fileRows(limit, true), progress(files));
-    const fileSection = (limit: number) => section("files", fileRows(limit, false), status(files));
+    const fileSection = (limit: number, sectionStatus: string | null) => section("files", fileRows(limit, false), sectionStatus);
     const inFiles = (limit: number) =>
       section(
         "inFiles",
         content.results.slice(0, limit).map((match): Row => ({ key: `content:${match.path}:${match.line}:${match.column}`, kind: "content", match })),
         status(content),
       );
+    const messageSection = (limit: number) =>
+      section(
+        "messages",
+        messages.results
+          .filter((hit) => state.chats[hit.chatId])
+          .slice(0, limit)
+          .map((hit): Row => ({ key: `message:${hit.chatId}`, kind: "message", hit })),
+        lastingStatus(messages),
+      );
+    const contents = (): Section => {
+      if (messages.loading) return belowMessages;
+      const found = inFiles(ALL_TAB_LIMIT);
+      belowMessages = { ...found, status: null };
+      return found;
+    };
     const out: Section[] = (() => {
       switch (tab()) {
         case "all":
           return empty
             ? [recentFiles(ALL_TAB_LIMIT), commandSection("quickActions"), chats("recentThreads", recentThreads(ALL_TAB_LIMIT))]
-            : [chats("threads", threadMatches(ALL_TAB_LIMIT)), commandSection("commands"), fileSection(ALL_TAB_LIMIT), inFiles(ALL_TAB_LIMIT)];
+            : [chats("threads", threadMatches(ALL_TAB_LIMIT)), commandSection("commands"), fileSection(ALL_TAB_LIMIT, lastingStatus(files)), messageSection(ALL_TAB_LIMIT), contents()];
         case "threads":
-          return [empty ? chats("recentThreads", recentThreads(THREADS_TAB_LIMIT)) : chats("threads", threadMatches(THREADS_TAB_LIMIT))];
+          return empty ? [chats("recentThreads", recentThreads(THREADS_TAB_LIMIT))] : [chats("threads", threadMatches(THREADS_TAB_LIMIT)), messageSection(MESSAGES_TAB_LIMIT)];
         case "commands":
           return [commandSection(empty ? "quickActions" : "commands")];
         case "files":
-          return empty ? [recentFiles(FILES_TAB_LIMIT)] : [fileSection(FILES_TAB_LIMIT), inFiles(CONTENT_TAB_LIMIT)];
+          return empty ? [recentFiles(FILES_TAB_LIMIT)] : [fileSection(FILES_TAB_LIMIT, status(files)), inFiles(CONTENT_TAB_LIMIT)];
       }
     })();
     return out.filter((s) => s.rows.length || s.status);
   });
+
+  /** Whether there are results is not known yet. */
+  const unknown = () => (messages.loading || typing() || (tab() === "all" && files.loading)) && (tab() === "all" || tab() === "threads") && !(nothingFor() !== null && query().trimStart().startsWith(nothingFor()!));
 
   const flat = createMemo(() => sections().flatMap((s) => s.rows));
   const active = createMemo(() => {
@@ -286,6 +348,7 @@ export function Palette() {
     (() => {
       setActiveKey(null);
       setActiveIndex(0);
+      setEnterWaits(false);
     })();
     if (list) list.scrollTop = 0;
   };
@@ -360,7 +423,7 @@ export function Palette() {
 
   async function searchContent(chatId: string, text: string, generation: number) {
     setContent(draft => { Object.assign(draft, { loading: true }); });
-    await sleep(CONTENT_DEBOUNCE);
+    await sleep(SEARCH_DEBOUNCE);
     // Without a content index every refresh is a full grep, so retries back off.
     for (let delay = INDEX_RETRY; ; delay = Math.min(delay * 2, INDEX_RETRY_MAX)) {
       if (disposed || generation !== contentGeneration) return;
@@ -381,13 +444,47 @@ export function Palette() {
     }
   }
 
+  async function searchMessages() {
+    const text = query().trim();
+    const generation = ++messagesGeneration;
+    if (!messagesSearched || !longEnough(text)) {
+      setMessages(draft => { Object.assign(draft, idle()); });
+      return;
+    }
+    setMessages(draft => { Object.assign(draft, { loading: true }); });
+    await sleep(SEARCH_DEBOUNCE);
+    for (let delay = INDEX_RETRY; ; delay = Math.min(delay * 2, INDEX_RETRY_MAX)) {
+      if (disposed || generation !== messagesGeneration) return;
+      try {
+        const found = await rpc.call<{ hits?: MessageHit[]; indexing?: boolean }>(M.SEARCH_MESSAGES, { query: text, limit: MESSAGES_TAB_LIMIT });
+        if (disposed || generation !== messagesGeneration) return;
+        setMessages(draft => { Object.assign(draft, { loading: false, indexing: !!found?.indexing, error: null, results: found?.hits ?? [] }); });
+        if (!found?.indexing) {
+          if (!found?.hits?.length) setNothingFor(text);
+          return;
+        }
+      } catch (error) {
+        if (disposed || generation !== messagesGeneration) return;
+        // An engine from before message search simply has no such group.
+        const old = error instanceof Error && error.message.toLowerCase().includes("unknown method");
+        setMessages(draft => { Object.assign(draft, { ...idle(), error: old ? null : "Search failed" }); });
+        return;
+      }
+      await sleep(delay);
+    }
+  }
+
   onSettled(() => {
     input.focus();
     searchWorkspace();
   });
   createEffect(query, () => {
     resetActive();
+    setTyping(true);
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => setTyping(false), NO_RESULTS_PAUSE);
     searchWorkspace();
+    void searchMessages();
   }, { defer: true });
 
   function selectTab(next: Tab) {
@@ -420,8 +517,27 @@ export function Palette() {
         // The Files panel has no line positioning yet; the file opens at its top.
         openWorkspacePath(row.match.path);
         break;
+      case "message":
+        setMessageTarget({ chatId: row.hit.chatId, messageId: row.hit.messageId, partId: row.hit.partId, find: row.hit.find });
+        openChat(row.hit.chatId);
+        break;
     }
   }
+
+  /** Whether the highlighted row is left from the text before, or is missing because nothing has answered yet. */
+  const outdated = (row: Row | undefined) => {
+    if (!row) return messages.loading || files.loading || content.loading;
+    if (row.kind === "message") return messages.loading;
+    // Under All they wait for the messages above them.
+    return row.kind === "content" && (content.loading || (messages.loading && tab() === "all"));
+  };
+  createEffect(() => enterWaits() && !outdated(activeRow()), (answered) => {
+    if (!answered) return;
+    setEnterWaits(false);
+    const row = activeRow();
+    // A row chosen by hand may be gone: then none is.
+    if (row && (activeKey() === null || activeKey() === row.key)) activate(row);
+  });
 
   const mod = (event: KeyboardEvent) => (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey);
 
@@ -430,12 +546,14 @@ export function Palette() {
     if (mod(event) && /^[1-4]$/.test(event.key)) {
       selectTab(TABS[Number(event.key) - 1]!.id);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      setEnterWaits(false);
       if (count) setActive(event.key === "ArrowDown" ? (active() + 1) % count : (active() + count - 1) % count, true);
     } else if (event.key === "Enter") {
       // Held keys repeat; one press opens one row.
       if (enterDown || event.repeat || event.isComposing) return event.preventDefault();
       enterDown = true;
-      activate(activeRow());
+      if (outdated(activeRow())) setEnterWaits(true);
+      else activate(activeRow());
     } else if (event.key === "Tab") {
       const index = TABS.findIndex((t) => t.id === tab());
       selectTab(TABS[(index + (event.shiftKey ? TABS.length - 1 : 1)) % TABS.length]!.id);
@@ -475,8 +593,8 @@ export function Palette() {
             aria-controls="x-palette-list"
             aria-autocomplete="list"
             aria-activedescendant={activeRow() ? rowId(activeRow()!) : undefined}
-            aria-label="Search threads, commands and files"
-            placeholder="Search threads, commands and files…"
+            aria-label={searchLabel}
+            placeholder={`${searchLabel}…`}
             spellcheck="false"
             autocomplete="off"
             value={query()}
@@ -507,10 +625,10 @@ export function Palette() {
               )}
             </For>
           </div>
-          <div ref={list} id="x-palette-list" class="x-palette-list" role="listbox" aria-label="Results">
+          <div ref={list} id="x-palette-list" class="x-palette-list" data-unknown={unknown() ? "" : undefined} role="listbox" aria-label="Results">
             <Show
               when={sections().length}
-              fallback={<EmptyState title="No results" hint="Try a command, chat title, project, or device." />}
+              fallback={<EmptyState title="No results" hint={`Try a command, chat title,${messagesSearched ? " message," : ""} project, or device.`} />}
             >
               <For keyed={false} each={sections()}>
                 {(section, sectionIndex) => (
@@ -590,11 +708,13 @@ function PaletteRow(props: { row: Row; query: string; shortcut: string | null })
           </>
         )}
       </Match>
+      <Match when={props.row.kind === "message" && props.row}>{(row) => <ChatRow id={row().hit.chatId} query={props.query} hit={row().hit} />}</Match>
     </Switch>
   );
 }
 
-function ChatRow(props: { id: string; query: string }) {
+/** A thread; for a message, with what was said there as its second line. */
+function ChatRow(props: { id: string; query: string; hit?: MessageHit }) {
   const chat = () => state.chats[props.id];
   const indicator = () => effectiveIndicator(props.id);
   return (
@@ -608,13 +728,22 @@ function ChatRow(props: { id: string; query: string }) {
             <TerminalSpinner size={11} label="Working" class="x-status-working" />
           </Show>
           <span class="x-row-main">
-            <span class="x-row-title"><Highlight text={chatTitle(c())} ranges={matchRanges(chatTitle(c()), props.query)} /></span>
+            <span class="x-row-title"><Highlight text={chatTitle(c())} ranges={props.hit ? [] : matchRanges(chatTitle(c()), props.query)} /></span>
             <span class="x-row-sub">
-              {[chatLocation(c()), c().branch?.trim()].filter(Boolean).join(" · ")}
-              <Show when={c().archived}><span class="x-badge">Archived</span></Show>
+              <Show
+                when={props.hit}
+                fallback={
+                  <>
+                    {[chatLocation(c()), c().branch?.trim()].filter(Boolean).join(" · ")}
+                    <Show when={c().archived}><span class="x-badge">Archived</span></Show>
+                  </>
+                }
+              >
+                {(hit) => <Highlight text={hit().snippet} ranges={byteRangesToChars(hit().snippet, hit().ranges)} />}
+              </Show>
             </span>
           </span>
-          <span class="x-row-meta">{timeAgo(activityAt(c()))}</span>
+          <span class="x-row-meta">{timeAgo(props.hit ? Date.parse(props.hit.at) : activityAt(c()))}</span>
         </>
       )}
     </Show>

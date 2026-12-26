@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- The palette also finds chats by what was said in them. Choose a message to open its chat at that place. It covers chats on this computer and on connected ones, archived chats too.
+
 ### Changed
 
 - On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.

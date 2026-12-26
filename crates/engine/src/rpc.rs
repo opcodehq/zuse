@@ -67,6 +67,7 @@ pub mod handoff;
 mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
+mod message_search;
 mod simulators;
 mod t3_import;
 #[cfg(unix)]
@@ -822,6 +823,7 @@ pub struct EngineRpc {
     direct_access: Option<crate::direct_access::DirectAccess>,
     tailscale_access: Option<crate::tailscale_access::TailscaleAccess>,
     interns: Option<crate::interns::Interns>,
+    chat_search: Option<crate::chat_search::ChatSearch>,
     mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
@@ -912,6 +914,7 @@ impl EngineRpc {
             direct_access: None,
             tailscale_access: None,
             interns: None,
+            chat_search: None,
             mcp_access: None,
             slack_links: None,
             pull_request_links: None,
@@ -991,6 +994,11 @@ impl EngineRpc {
 
     pub(crate) fn with_visuals(mut self, visuals: crate::visuals::Visuals) -> Self {
         self.visuals = visuals;
+        self
+    }
+
+    pub(crate) fn with_chat_search(mut self, search: crate::chat_search::ChatSearch) -> Self {
+        self.chat_search = Some(search);
         self
     }
 
@@ -7054,6 +7062,7 @@ impl EngineRpc {
                 .map_err(RpcError::from)?;
                 RpcReply::value(&result)
             }
+            methods::SEARCH_MESSAGES => self.search_messages(parse_params(params)?).await,
             methods::WARM_WORKSPACE_SEARCH => {
                 let request: zuse_protocol::WarmWorkspaceSearchRequest = parse_params(params)?;
                 let result = tokio::time::timeout(
