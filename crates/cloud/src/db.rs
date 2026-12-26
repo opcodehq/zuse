@@ -39,6 +39,7 @@ use sqlx::{
 };
 use std::{str::FromStr, task::Poll, time::Duration};
 
+pub(crate) mod held;
 pub mod schema;
 #[cfg(test)]
 mod scope_lint;

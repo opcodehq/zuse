@@ -2,33 +2,20 @@
 
 ## Unreleased
 
-### Added
-
-- Import from T3 Code: bring your projects and threads over from any of your connected computers, WSL included, in Settings → General. Settled, snoozed and archived threads stay that way, and T3 Code itself is not changed.
-
 ### Changed
 
-- On the web, the Computers button above a cloud chat's message box is gone. A command for your own computer still asks there, and has Stop while it runs.
 - On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.
-- On the web, your chats are there as soon as the page opens, a cloud chat shows its messages without waiting for its computer, and going back to a recent chat is instant.
-- On the web, the sign-in page shows at once instead of a "Connecting to your environment" card, and panels show the shape of what is loading instead of a spinner.
 
-### Fixed
-
-- On the web, an open cloud chat connects to its computer again, so replies, cost and files update while you watch.
-- On the web, a cloud chat's model list no longer waits for its computer, and says so with Retry if it can't load.
-- On the web, a chat no longer stays stuck when the connection drops while its computer wakes, and a reload no longer sends a finished account back to Connect GitHub.
-- On the web, a cloud chat no longer shows a second, empty tab with the same name.
-- Undo on an archived thread restores it even if a build tool writes to its worktree meanwhile, and a message sent before it is back waits instead of failing.
-- New Intern and Settings stay on screen when the chat you came from is deleted.
-
-## 0.30.0 - 2026-12-25
+## 0.30.0 - 2026-12-26
 
 ### Added
 
 - Pick the model when you create an Intern.
 - Zuse for Windows can run in WSL. Turn it on in Settings → Remote access, and agents, terminals and git for your WSL projects run inside Linux. If you only work there, turn on WSL only and nothing but the window runs on Windows.
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Settings → Git & pull requests: choose who commits are from, how branches are named and how pull requests open.
+- In New project, pick a connected computer and create folders on it.
+- Import from T3 Code: bring your projects and threads over from any of your connected computers, WSL included, in Settings → General. Settled, snoozed and archived threads stay that way, and T3 Code itself is not changed.
 
 ### Changed
 
@@ -37,9 +24,13 @@
 - An Intern picks the model of each thread it starts, and exactly that model runs.
 - The model picker lists the current Claude and GPT models. Older ones are off, and you can turn them on in Settings → Providers → Models. Chats already on one keep working.
 - OpenCode hides Claude, GPT and other paid models unless you have an OpenCode subscription. You can turn them on in the same place.
+- On the web, the Computers button above a cloud chat's message box is gone. A command for your own computer still asks there, and has Stop while it runs.
+- On the web, your chats are there as soon as the page opens, a cloud chat shows its messages without waiting for its computer, and going back to a recent chat is instant.
+- On the web, the sign-in page shows at once instead of a "Connecting to your environment" card, and panels show the shape of what is loading instead of a spinner.
 
 ### Fixed
 
+- Chat lists and live updates no longer load every cloud computer's full settings from the database again and again, only what changed.
 - A message to an Intern shows the moment you send it, and stays on screen while the Intern wakes.
 - Interns no longer load again when you switch workspaces.
 - Work you stopped stays stopped, and a stopped message stays in the chat with Retry.
@@ -47,6 +38,14 @@
 - The first New thread after a start in a cloud chat opens empty.
 - Questions and cards stay in the order the agent wrote them.
 - Pull requests in a GitHub stack can be merged from Zuse. If others below it are still open, Zuse names them instead of merging them too.
+- Zuse no longer closes by itself on macOS and Linux when a background process ends at the wrong moment.
+- The Files pane keeps following changes after a reconnect, and Refresh now always refreshes.
+- On the web, an open cloud chat connects to its computer again, so replies, cost and files update while you watch.
+- On the web, a cloud chat's model list no longer waits for its computer, and says so with Retry if it can't load.
+- On the web, a chat no longer stays stuck when the connection drops while its computer wakes, and a reload no longer sends a finished account back to Connect GitHub.
+- On the web, a cloud chat no longer shows a second, empty tab with the same name.
+- Undo on an archived thread restores it even if a build tool writes to its worktree meanwhile, and a message sent before it is back waits instead of failing.
+- New Intern and Settings stay on screen when the chat you came from is deleted.
 
 ## 0.29.4 - 2026-12-23
 

@@ -80,7 +80,9 @@ Configure these environment variables through the deployment's secret manager.
 On a single host they stand in the environment's `runtime.env`, the one file
 every process reads, and in no other file:
 
-- `EXPLABS_API_KEY` is the confidential upstream key. Missing or empty disables inference.
+- `BOUNDLESS_INFERENCE_KEY` is the confidential upstream key (the team's own,
+  `sk-…`, on prepaid credits). Missing or empty disables inference. Requests go
+  to `BOUNDLESS_INFERENCE_URL`, for credits and for the Unlimited add-on alike.
 - `ZUSE_INFERENCE_MODELS` is the JSON array of approved model capabilities and prices.
 - `ZUSE_INFERENCE_ACCOUNTS` is an optional operator restriction. Unset allows
   all otherwise eligible paid owners. A comma-separated value restricts access
@@ -91,7 +93,8 @@ Example catalog entry. Replace these limits and rates before enabling:
 
 ```json
 [{
-  "id": "YOUR_MODEL_SLUG",
+  "id": "claude-opus-5.6",
+  "upstream": "anthropic/claude-opus-5.6",
   "label": "Managed coding model",
   "contextWindowTokens": 128000,
   "maxOutputTokens": 8192,
@@ -102,8 +105,12 @@ Example catalog entry. Replace these limits and rates before enabling:
 }]
 ```
 
-Only publish slugs verified by `GET https://api.experientiallabs.ai/v1/models`
-with the real key. Declare reasoning efforts only after checking their support.
+`upstream` is the provider's name, sent in place of `id`; without it `id` is
+sent. A server from before 2026-12-26 refuses to start with it, so deploy the
+server first, and put the old list back before going back to an older server.
+Write the list with `infra/cloud/credit_models.py`, which takes only models
+the real key can use. A chat on a model that is no longer listed is refused
+with `inference_model_unavailable`; it never runs on another one. Declare reasoning efforts only after checking their support.
 Rates above are customer prices in USD micros per million tokens: `1000000`
 means $1 per million. Cached input is billed at the configured input rate.
 The picker displays these prices and only the configured reasoning choices.
@@ -126,7 +133,7 @@ stops between moving the lines and deploying:
 
 1. Keep a private copy of `runtime.env` and `api.env`.
 2. Move the lines with these names, unchanged, from `api.env` to the end of
-   `runtime.env`: `EXPLABS_API_KEY`, `ZUSE_INFERENCE_MODELS`,
+   `runtime.env`: `ZUSE_INFERENCE_MODELS`,
    `ZUSE_INFERENCE_ACCOUNTS`, `BOUNDLESS_PROVISIONING_KEY`,
    `BOUNDLESS_INFERENCE_KEY`, `BOUNDLESS_API_URL`, `BOUNDLESS_INFERENCE_URL`,
    `BOUNDLESS_UNLIMITED_MODELS`, `ZUSE_BOUNDLESS_PLAN_MAP`. Leave out a name
@@ -141,7 +148,7 @@ stops between moving the lines and deploying:
 
    ```sh
    environment=staging
-   names='EXPLABS_API_KEY|BOUNDLESS_[A-Z_]+|ZUSE_INFERENCE_[A-Z_]+|ZUSE_BOUNDLESS_PLAN_MAP'
+   names='BOUNDLESS_[A-Z_]+|ZUSE_INFERENCE_[A-Z_]+|ZUSE_BOUNDLESS_PLAN_MAP'
    for service in api worker automation-worker; do
      id=$(docker ps -q --filter "label=com.docker.compose.project=zuse-$environment" \
        --filter "label=com.docker.compose.service=$service")
@@ -280,7 +287,7 @@ Before enabling accounts, validate the real key, choose entitled slugs and verif
 streaming Responses compatibility with all configured function schemas.
 Run an actual file-read/tool-result continuation and a tiny final response through
 the managed model. Compare terminal token usage, the Zuse ledger and upstream
-records at `https://platform.experientiallabs.ai/observability/requests`.
+records (`GET $BOUNDLESS_API_URL/v1/requests`; `/v1/credits` has the balance).
 A mock pass does not establish upstream compatibility or production readiness.
 
 Disable new managed traffic by setting `ZUSE_INFERENCE_ACCOUNTS` to an explicitly empty value. Retain the
@@ -298,7 +305,7 @@ above.
 
 ```
 request(owner, model) ── Inference::route ──┬─ covered model AND live add-on ─▶ Boundless (plan key), plan_covered=true, charge 0
-                                            └─ anything else ─────────────────▶ credits upstream (EXPLABS_API_KEY), held + charged
+                                            └─ anything else ─────────────────▶ credits (BOUNDLESS_INFERENCE_KEY), held + charged
 ```
 
 - One resolver: `Inference::route` (`crates/cloud/src/inference/route.rs`)
@@ -368,10 +375,11 @@ chats keep the full credit list with the Unlimited marks.
   their engines refuse `managed/` turns locally, so they never reach credits
   from a device; the cloud computer route refuses member sessions.
 
-Configuration (all optional; with no Boundless key set, nothing changes):
+Configuration:
 
 - `BOUNDLESS_PROVISIONING_KEY` (`sk-prov-…`): per-account virtual users and keys.
-- `BOUNDLESS_INFERENCE_KEY` (team `sk-…`): reads the live model list. Without
+- `BOUNDLESS_INFERENCE_KEY` (team `sk-…`): runs the credit models and reads the
+  live model list. Without
   a provisioning key it also serves subscribed accounts' covered models
   ("team key mode", `user` set to the billing owner). Per-account keys take
   over once a provisioning key is configured.
