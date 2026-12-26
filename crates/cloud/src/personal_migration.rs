@@ -387,28 +387,38 @@ impl Survey {
 /// The account still owns rows under its legacy personal owner that a move
 /// would carry, so its personal space is a workspace worth listing. A brand
 /// new account, or one already moved, owns none and names a workspace instead.
+/// Asked with every workspace list, so it is two statements whatever the number
+/// of tables (EGRESS-9).
 pub async fn has_legacy_data(pool: &sqlx::PgPool, account: &str) -> Result<bool, ApiError> {
+    let columns: Vec<&OwnerColumn> = OWNER_COLUMNS
+        .iter()
+        .filter(|column| !matches!(column.treatment, Stays(_)))
+        .collect();
     let mut tx = pool.begin().await?;
-    for column in OWNER_COLUMNS {
-        if matches!(column.treatment, Stays(_))
-            || !present(&mut tx, column.table, column.column).await?
-        {
-            continue;
-        }
-        let sql = format!(
-            "SELECT EXISTS(SELECT 1 FROM {} WHERE {}=$1)",
+    let present: Vec<i64> = sqlx::query_scalar("SELECT COALESCE(array_agg(u.place),'{}') FROM unnest($1::text[],$2::text[]) WITH ORDINALITY u(tab,col,place) JOIN pg_attribute a ON a.attrelid=to_regclass(u.tab) AND a.attname=u.col::name AND NOT a.attisdropped")
+        .bind(columns.iter().map(|c| c.table).collect::<Vec<_>>())
+        .bind(columns.iter().map(|c| c.column).collect::<Vec<_>>())
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut sql = "SELECT $1::text IS NULL OR $2::text IS NULL".to_owned();
+    for place in present {
+        let column = columns[place as usize - 1];
+        sql += &format!(
+            " OR EXISTS(SELECT 1 FROM {} WHERE {}={})",
             identifier(column.table)?,
-            identifier(column.column)?
+            identifier(column.column)?,
+            match column.form {
+                Form::Account => "$1",
+                Form::Tenant => "$2",
+            }
         );
-        let found: bool = sqlx::query_scalar(&sql)
-            .bind(column.form.legacy(account))
-            .fetch_one(&mut *tx)
-            .await?;
-        if found {
-            return Ok(true);
-        }
     }
-    Ok(false)
+    sqlx::query_scalar(&sql)
+        .bind(Form::Account.legacy(account))
+        .bind(Form::Tenant.legacy(account))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(Into::into)
 }
 
 /// Count every legacy owner row of `account` and find what blocks its move.
