@@ -969,7 +969,6 @@ impl Engine {
                         ));
                     }
                 }
-                working = true;
                 continue;
             }
             {
@@ -1082,6 +1081,7 @@ impl Engine {
             check(cancel)?;
             let has_calls = !response.calls.is_empty();
             let silent = !has_calls && response.text.trim().is_empty();
+            working = has_calls;
             {
                 let mut state = self.0.state.lock().await;
                 let mut ids = std::collections::BTreeSet::new();
