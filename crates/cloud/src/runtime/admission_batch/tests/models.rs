@@ -63,6 +63,7 @@ async fn on_credits() -> Fixture {
 fn models() -> Models {
     let model = Model {
         id: "fixture".into(),
+        upstream: None,
         label: "Fixture".into(),
         context_window_tokens: 10_000,
         max_output_tokens: 100,

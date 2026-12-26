@@ -18,6 +18,11 @@
 				"icon": "sparkle",
 				"title": "Pick your Intern's model",
 				"body": "Choose the model when you create an Intern, in a wider and shorter dialog."
+			},
+			{
+				"icon": "settings",
+				"title": "Git & pull requests, your way",
+				"body": "Choose who commits are from, how branches are named and how pull requests open."
 			}
 		]
 	},

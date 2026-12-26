@@ -29,6 +29,15 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
 
   const account = () => (world.signedIn ? { user: { id: ACCOUNT, name: "Ada Lovelace", email: "ada@acme.dev" }, orgId: ORG } : { user: null });
   const records = [];
+  let revision = 1;
+  let changed = () => {};
+  /** An awake computer runs what was sent to its chat, and the account's feed says so. */
+  const run = n => {
+    const due = records.filter(row => row.sessionId === `s${n}` && row.state === "accepted");
+    if (!world.awake.has(n) || !due.length) return;
+    for (const row of due) Object.assign(row, { state: "finished", startedAt: Date.now(), revision: ++revision });
+    changed("task-command-queue");
+  };
   /** One of the computer's own methods, as the gateway carries it. */
   const computer = (n, method) => {
     switch (method) {
@@ -41,6 +50,8 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
       case "WatchDocMessages": return { item: { reset: messages(n), contextUsage: null } };
       case "WatchQueue": return { item: { items: [], paused: false } };
       case "ListHarnesses": case "ListRepos": return { ok: [] };
+      // Told when there is something to tell, and there never is.
+      case "WatchCheckoutDiffs": case "WatchPullRequestLinks": case "WatchProjectCreations": return null;
       default: return { err: `${method} is not part of this stand-in` };
     }
   };
@@ -55,6 +66,11 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
         world.signedIn = true;
         for (const watcher of socket.accounts) later(world.latency, () => socket.reply({ id: watcher, item: account() }));
         return { ok: account() };
+      // The account's change feed: only a subscription that says whose it is gets one.
+      case "CloudEvents":
+        if (params?.expectedAccountId !== ACCOUNT || params?.expectedOrganizationId !== ORG) return { err: "Which account?" };
+        socket.feeds.push(id);
+        return { item: bound({ data: { type: "connected" } }) };
       case "CloudWorkspaceList": return { ok: bound({ data: { workspaces: [{ id: ORG, name: "Acme", role: "owner" }], available: true } }) };
       case "CloudWorkspaceInvitationsReceived": return { ok: bound({ data: { invitations: [] } }) };
       case "CloudWorkspaceTeam": return { ok: bound({ data: { role: "owner", members: [{ id: "m1", membershipId: "m1", userId: ACCOUNT, displayName: "Ada Lovelace", email: "ada@acme.dev", role: "owner", status: "active" }], invitations: [], defaults: { newChatSharing: "private", revision: 1 } } }) };
@@ -62,24 +78,28 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
       case "CloudWorkspace": return { ok: bound({ workspace: rows[n - 1] }) };
       case "CloudContext": return { ok: bound({ projects: [project("p-storefront", "acme/storefront"), project("p-api", "acme/api")], agentCatalog: { providers: [] }, providerOffers: {}, computerCapabilities: { defaultProvider: "boxd", providers: [], computerSizes: [] }, ...(params?.workspaceId ? { taskWorkspaceId: params.workspaceId, taskOffers: world.offers } : {}) }) };
       case "CloudHistory": return { ok: bound({ workspace: rows[n - 1], head: { workspaceId: `ws${n}`, sessionId: `s${n}`, chat: chatOf(n), conversations: [chatOf(n)], transcript: { reset: messages(n) }, queue: [], queuePaused: false, runtimeGeneration: 1, cursor: { epoch: "e", version: 1 } } }) };
-      case "ReadMessages": return { ok: { records: records.filter(row => row.sessionId === params.sessionId && row.revision > Number(params.since ?? -1)), revision: records.length + 1, more: false, settings: { sessionId: params.sessionId, revision: 1, settings: { ...config, plan: false } } } };
+      case "ReadMessages": return { ok: { records: records.filter(row => row.sessionId === params.sessionId && row.revision > Number(params.since ?? -1)), revision, more: false, settings: { sessionId: params.sessionId, revision: 1, settings: { ...config, plan: false } } } };
       case "SubmitMessage": {
         const { messageId, content } = params.submit;
-        const row = { messageId, sessionId: params.sessionId, state: "accepted", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: Date.now(), origin: "app", intent: "run", input: content, revision: records.length + 2 };
+        const row = { messageId, sessionId: params.sessionId, state: "accepted", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: Date.now(), origin: "app", intent: "run", input: content, revision: ++revision };
         records.push(row);
+        later(3000, () => run(n));
         return { ok: { receipt: { messageId, state: row.state, attempt: 1, revision: row.revision } } };
       }
       case "CloudEnvironment": {
         world.environments++;
         socket.environments.set(id, n);
         if (world.awake.has(n)) return { item: { state: "ready", message: "" } };
-        later(world.wake, () => { world.awake.add(n); socket.reply({ id, item: { state: "ready", message: "" } }); });
+        later(world.wake, () => { world.awake.add(n); later(1000, () => run(n)); socket.reply({ id, item: { state: "ready", message: "" } }); });
         return { item: { state: "reconnecting", message: "" } };
       }
-      case "CloudRpc": return { item: { id: params.requestId, ...computer(n, params.method) } };
+      case "CloudRpc": { const reply = computer(n, params.method); return reply && { item: { id: params.requestId, ...reply } }; }
       case "WatchChats": case "WatchSessions": case "WatchSpaces": case "WatchDevices": return { item: [] };
       case "ListRepos": case "ListHarnesses": return { ok: [] };
       case "AuthStatus": return { ok: {} };
+      case "ResolveAvatar": return { ok: null };
+      case "WatchCheckoutDiffs": case "WatchPullRequestLinks": case "WatchProjectCreations":
+        return { err: "This controller supports cloud conversations only. Choose a cloud project; local files, terminals and local agent commands are unavailable." };
       default: return { err: `${method} is not part of this stand-in` };
     }
   };
@@ -98,20 +118,24 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
     world.sockets++;
     client.environments = new Map();
     client.accounts = [];
+    client.feeds = [];
     client.reply = frame => { if (client.readyState === 1) client.send(JSON.stringify(frame)); };
     client.on("message", raw => {
       const frame = JSON.parse(String(raw));
       if (frame.cancel) { client.environments.delete(frame.id); return; }
       world.requests.push({ at: Date.now(), method: frame.method, params: frame.params });
       const reply = answer(frame.method, frame.params, client, frame.id);
-      later(world.latency, () => client.reply({ id: frame.id, ...reply }));
+      if (reply) later(world.latency, () => client.reply({ id: frame.id, ...reply }));
     });
   })));
+  changed = kind => { for (const client of sockets.clients) for (const id of client.feeds) client.reply({ id, item: bound({ data: { type: "events", events: [{ kind }], live: true, revokedWorkspaceIds: [] } }) }); };
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   return {
     origin: `http://127.0.0.1:${server.address().port}`, world, rows,
     /** The network goes away for a moment. */
     drop: () => { for (const client of sockets.clients) client.terminate(); },
+    /** Something of this kind changed in the account. */
+    changed,
     /** The computers a page keeps awake right now. */
     watched: () => [...sockets.clients].flatMap(client => [...client.environments.values()]),
     close: () => { for (const client of sockets.clients) client.terminate(); return new Promise(done => server.close(done)); },

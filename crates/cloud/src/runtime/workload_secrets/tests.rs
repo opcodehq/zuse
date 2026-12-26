@@ -503,6 +503,7 @@ async fn exercise_inference_grant(
     inference::tests::fixture_subscription(pool, "owner", "cloud", now - 600_000).await;
     let model = inference::Model {
         id: "fixture/model".into(),
+        upstream: None,
         label: "Fixture".into(),
         context_window_tokens: 1000,
         max_output_tokens: 100,

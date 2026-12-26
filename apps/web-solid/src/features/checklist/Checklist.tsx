@@ -6,6 +6,7 @@ import { state } from "@/core/store";
 import { navigate } from "@/core/view";
 import { draftCloudChat } from "@/features/composer/cloud";
 import { owner, ownerKey, signedIn } from "@/features/plugins-cloud/account";
+import { followChanges } from "@/features/plugins-cloud/changes";
 import { loadMachine, machine, setupChatPrompt } from "@/features/plugins-cloud/cloud/machine";
 import { onboardingFinished } from "@/features/plugins-cloud/cloud/onboarding";
 import { cloud, loadRepositories, loadSubscription, loadWorkspaces } from "@/features/plugins-cloud/cloud/state";
@@ -209,10 +210,7 @@ export function SetupChecklist() {
     () => shown() && cloud.billing.subscribed === true && baseComputer() === false && !baseComputerBuilding(machine.value),
     watch => {
       if (!watch) return;
-      const timer = setInterval(() => {
-        if (!document.hidden) void loadMachine();
-      }, MACHINE_POLL_MS);
-      return () => clearInterval(timer);
+      return followChanges(["machine-image"], () => void loadMachine(), MACHINE_POLL_MS);
     },
   );
 
