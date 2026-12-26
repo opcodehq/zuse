@@ -101,6 +101,13 @@ impl RemoteComputerSource {
                 }));
             }
         });
+        // Its forwarded ports hold its connection: let both go with it.
+        cx.on_release(|this, cx| {
+            if let Some(engine) = this.engine(cx) {
+                crate::port_forward::forget(&engine, cx);
+            }
+        })
+        .detach();
         Self {
             key,
             last_revision: None,

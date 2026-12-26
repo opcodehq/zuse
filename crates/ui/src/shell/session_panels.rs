@@ -139,7 +139,7 @@ impl ChatSurface {
                                 .browsers
                                 .get(&id)
                                 .map(|browser| PersistedRightTab::Browser {
-                                    url: browser.read(cx).page.url.clone(),
+                                    url: browser.read(cx).saved_url(cx),
                                 })
                         }
                         RightSurface::Picker

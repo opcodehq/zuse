@@ -5511,6 +5511,14 @@ impl ChatSurface {
             self.set_surfaces_open(true, cx);
             self.add_browser_surface(activation.target.navigation.clone().ok(), window, cx);
         }
+        // The system browser reaches another computer's localhost only
+        // through a forward.
+        if let LinkOutcome::External(url) = &outcome {
+            let engine = self.conversation_state(cx).read(cx).engine().cloned();
+            if crate::port_forward::open_in_system_browser(engine.as_ref(), &source, url, cx) {
+                return LinkOutcome::Internal;
+            }
+        }
         outcome
     }
 

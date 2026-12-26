@@ -1587,6 +1587,7 @@ pub async fn serve_ipc(
     service: std::sync::Arc<dyn zuse_rpc::RpcService>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    rpc::port_tunnels::reserve(listener.local_addr()?.port());
     tracing::info!(port, "IPC server listening");
     Ok(tokio::spawn(zuse_rpc::serve_ws_listener(listener, service)))
 }

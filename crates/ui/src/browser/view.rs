@@ -1,4 +1,4 @@
-use super::{BrowserEvent, BrowserSurface};
+use super::{BrowserEvent, BrowserSurface, ForwardEdit};
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use crate::{icons, surface_chrome, theme::Theme};
@@ -7,6 +7,67 @@ use gpui::{
     prelude::*, px,
 };
 use zuse_i18n::messages as msg;
+
+const PORT_ROW_HEIGHT: f32 = 52.0;
+
+/// A plain icon button inside a port row.
+fn port_icon(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static str,
+    label: &'static str,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size(px(26.0))
+        .flex_none()
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|style| style.bg(crate::theme::wash(0.12)))
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .tooltip(zuse_viewport::tooltip::text_tooltip(label))
+        .child(
+            icons::icon(glyph)
+                .size(px(14.0))
+                .text_color(theme.text_muted),
+        )
+}
+
+fn port_field(
+    input: &gpui::Entity<crate::composer::ComposerInput>,
+    theme: &Theme,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
+    let focus = input.focus_handle(cx);
+    div()
+        .id(("port-field", input.entity_id()))
+        .w(px(62.0))
+        .h(px(crate::card::SMALL_PILL_HEIGHT))
+        .px(px(8.0))
+        .flex_none()
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .flex()
+        .items_center()
+        .cursor_text()
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            window.focus(&focus, cx);
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(16.0))
+                .overflow_hidden()
+                .child(input.clone()),
+        )
+}
 
 fn button(
     id: &'static str,
@@ -262,12 +323,15 @@ impl BrowserSurface {
     fn preview_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = &self.previews;
         let available = snapshot.error.is_none();
-        let subtitle = if snapshot.services.iter().any(|s| s.url.is_some()) {
-            "Running in the cloud"
+        let other_computer = self.forwards_from().map(crate::port_forward::computer_name);
+        let subtitle = if let Some(name) = &other_computer {
+            format!("Running on {name}")
+        } else if snapshot.services.iter().any(|s| s.url.is_some()) {
+            "Running in the cloud".to_owned()
         } else if snapshot.remote {
-            "Running on your device"
+            "Running on your device".to_owned()
         } else {
-            "Running locally"
+            "Running locally".to_owned()
         };
         let mut content = div()
             .w_full()
@@ -299,7 +363,13 @@ impl BrowserSurface {
                     .text_color(theme.text_muted)
                     .child(subtitle),
             );
-        for service in &snapshot.services {
+        // Another computer's servers are listed with the ports they get here.
+        let listed = if other_computer.is_some() {
+            &[][..]
+        } else {
+            &snapshot.services[..]
+        };
+        for service in listed {
             let available = available || service.url.is_some();
             let url = service.url(snapshot.proxy_port);
             let row_url = url.clone();
@@ -414,7 +484,7 @@ impl BrowserSurface {
                     ),
             );
         }
-        if snapshot.services.is_empty() {
+        if snapshot.services.is_empty() && other_computer.is_none() {
             let message = if self.previews_loading {
                 "Looking for dev servers…"
             } else if snapshot.remote {
@@ -434,7 +504,10 @@ impl BrowserSurface {
                     .child(message),
             );
         }
-        if let Some(error) = &snapshot.error {
+        if let Some(name) = &other_computer {
+            content = content.child(self.port_card(name, theme, cx));
+        }
+        if let Some(error) = snapshot.error.as_ref().filter(|_| other_computer.is_none()) {
             content = content.child(
                 div()
                     .text_size(crate::typography::text_xs())
@@ -594,6 +667,316 @@ impl BrowserSurface {
             .into_any_element()
     }
 
+    /// Every port of the other computer that matters here, in one card: the
+    /// project's running servers and anything forwarded by hand. The right
+    /// side of a row is the port here; clicking it changes that port.
+    fn port_card(&self, name: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let forwards = self
+            .forwards_from()
+            .map(|engine| crate::port_forward::forwards_of(engine, cx))
+            .unwrap_or_default();
+        let mut ports: Vec<(String, u16)> = self
+            .previews
+            .services
+            .iter()
+            .filter(|service| service.url.is_none())
+            .map(|service| (service.name.clone(), service.port))
+            .collect();
+        for forward in &forwards {
+            if !ports.iter().any(|(_, port)| *port == forward.remote) {
+                ports.push((format!("Port {}", forward.remote), forward.remote));
+            }
+        }
+        let mut card = crate::card::card_base(theme).w_full();
+        if ports.is_empty() {
+            card = card
+                .child(
+                    div()
+                        .px(px(14.0))
+                        .py(px(14.0))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(if self.previews_loading {
+                            "Looking for dev servers…"
+                        } else {
+                            "Start a dev server in this project and it will appear here."
+                        }),
+                )
+                .child(crate::card::card_divider(14.0, theme));
+        }
+        for (label, port) in ports {
+            let local = forwards
+                .iter()
+                .find(|forward| forward.remote == port)
+                .map(|forward| forward.local);
+            card = card
+                .child(self.port_row(label, port, local, name, theme, cx))
+                .child(crate::card::card_divider(14.0, theme));
+        }
+        card.child(self.new_port_row(name, theme, cx))
+            .children(crate::card::card_corners(theme))
+            .into_any_element()
+    }
+
+    fn port_row(
+        &self,
+        label: String,
+        port: u16,
+        local: Option<u16>,
+        name: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editing = self.forward_edit == Some(ForwardEdit::Port(port));
+        // Named as the other computer does: that number decides what opens.
+        let url = format!("http://localhost:{port}");
+        let row = div()
+            .id(("port-row", usize::from(port)))
+            .w_full()
+            .h(px(PORT_ROW_HEIGHT))
+            .pl(px(14.0))
+            .pr(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .when(!editing, |row| {
+                row.cursor_pointer()
+                    .hover(|style| style.bg(crate::theme::ink(0.04)))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Open {label}"))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.navigate(&url, window, cx)),
+                    )
+            })
+            .child(
+                div()
+                    .size(px(6.0))
+                    .mr(px(6.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(if local.is_some() {
+                        theme.success
+                    } else {
+                        crate::theme::ink(0.18)
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(crate::typography::text_sm())
+                            .line_height(px(18.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_strong)
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(crate::typography::text_xs())
+                            .line_height(px(16.0))
+                            .text_color(theme.text_muted)
+                            .child(format!("{port} on {name}")),
+                    ),
+            );
+        let row = if editing {
+            row.children(self.port_editor(theme, cx))
+        } else {
+            let (text, about) = match local {
+                Some(local) => (
+                    format!("localhost:{local}"),
+                    format!("Change the port {label} has on this computer"),
+                ),
+                None => (
+                    "Forward".to_owned(),
+                    format!("Forward {label} to this computer"),
+                ),
+            };
+            row.child(
+                // Plainly rounded: carved squircle corners take the card's
+                // color and would show on a hovered row.
+                div()
+                    .id(("port-local", usize::from(port)))
+                    .h(px(crate::card::SMALL_PILL_HEIGHT))
+                    .px(px(12.0))
+                    .flex_none()
+                    .rounded(px(7.0))
+                    .bg(theme.pill_bg())
+                    .hover(|style| style.bg(crate::theme::wash(0.14)))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .role(gpui::Role::Button)
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text)
+                    .aria_label(about)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.edit_forward(ForwardEdit::Port(port), local, window, cx);
+                    }))
+                    .child(text),
+            )
+            .when_some(local, |row, local| {
+                row.child(
+                    port_icon(
+                        ("port-copy", usize::from(port)),
+                        icons::COPY,
+                        "Copy address",
+                        theme,
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
+                            "http://localhost:{local}"
+                        )));
+                        crate::toast::success(cx, "Address copied");
+                    }),
+                )
+                .child(
+                    port_icon(
+                        ("port-stop", usize::from(port)),
+                        icons::CLOSE,
+                        "Stop forwarding",
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(engine) = this.forwards_from().cloned() {
+                            crate::port_forward::stop(&engine, port, cx);
+                        }
+                    })),
+                )
+            })
+        };
+        div()
+            .w_full()
+            .child(row)
+            .when(editing, |el| el.children(self.port_error(theme)))
+            .into_any_element()
+    }
+
+    /// The card's last row: forward a port that was not detected.
+    fn new_port_row(&self, name: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let row = div()
+            .id("port-new")
+            .w_full()
+            .h(px(PORT_ROW_HEIGHT - 8.0))
+            .pl(px(14.0))
+            .pr(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(crate::typography::text_xs())
+            .text_color(theme.text_muted);
+        if self.forward_edit != Some(ForwardEdit::New) {
+            return row
+                .cursor_pointer()
+                .hover(|style| style.bg(crate::theme::ink(0.04)))
+                .role(gpui::Role::Button)
+                .aria_label("Forward another port")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.edit_forward(ForwardEdit::New, None, window, cx);
+                }))
+                .child(
+                    icons::icon(icons::PLUS)
+                        .size(px(12.0))
+                        .text_color(theme.text_muted),
+                )
+                .child("Forward another port")
+                .into_any_element();
+        }
+        div()
+            .w_full()
+            .child(
+                row.on_key_down(cx.listener(Self::on_forward_key))
+                    .child(port_field(&self.forward_remote, theme, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("on {name}")),
+                    )
+                    .children(self.port_editor(theme, cx)),
+            )
+            .children(self.port_error(theme))
+            .into_any_element()
+    }
+
+    /// `localhost:[port]` with its confirm and cancel buttons.
+    fn port_editor(&self, theme: &Theme, cx: &mut Context<Self>) -> [AnyElement; 4] {
+        let busy = self.forward_task.is_some();
+        [
+            div()
+                .flex_none()
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.text_muted)
+                .child("localhost:")
+                .into_any_element(),
+            div()
+                .flex_none()
+                .on_key_down(cx.listener(Self::on_forward_key))
+                .child(port_field(&self.forward_local, theme, cx))
+                .into_any_element(),
+            port_icon("port-save", icons::CHECK, "Forward", theme)
+                .when(busy, |el| el.opacity(0.4))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.submit_forward(cx);
+                }))
+                .into_any_element(),
+            port_icon("port-cancel", icons::CLOSE, "Cancel", theme)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.cancel_forward(cx);
+                }))
+                .into_any_element(),
+        ]
+    }
+
+    fn port_error(&self, theme: &Theme) -> Option<AnyElement> {
+        self.forward_error.clone().map(|error| {
+            div()
+                .px(px(14.0))
+                .pb(px(10.0))
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.danger)
+                .child(error)
+                .into_any_element()
+        })
+    }
+
+    fn on_forward_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "enter" => self.submit_forward(cx),
+            "escape" => {
+                self.cancel_forward(cx);
+                window.focus(&self.focus, cx);
+            }
+            "tab" if self.forward_edit == Some(ForwardEdit::New) => {
+                let next = if self.forward_remote.focus_handle(cx).is_focused(window) {
+                    &self.forward_local
+                } else {
+                    &self.forward_remote
+                };
+                window.focus(&next.focus_handle(cx), cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     fn empty_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if self.page.url.is_none() && self.previews_task.is_some() {
             return self.preview_body(theme, cx);
@@ -693,7 +1076,7 @@ impl BrowserSurface {
                             .text_color(theme.text)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if has_error {
-                                    this.reload(cx);
+                                    this.reload(window, cx);
                                 } else {
                                     this.focus_address(window, cx);
                                 }
@@ -913,7 +1296,7 @@ impl Render for BrowserSurface {
             cx,
         )
         .when(has_page, |el| {
-            el.on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+            el.on_click(cx.listener(|this, _, window, cx| this.reload(window, cx)))
         });
         let address = surface_chrome::input()
             .id("browser-address")
@@ -1442,6 +1825,7 @@ impl Render for BrowserSurface {
         };
 
         let remote_loopback = self.remote
+            && self.forwards_from().is_none()
             && self
                 .page
                 .url
@@ -1458,7 +1842,7 @@ impl Render for BrowserSurface {
                 #[cfg(not(target_os = "linux"))]
                 let _=(this,event,w,cx);
             }))
-            .on_action(cx.listener(|this, _: &super::Reload, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &super::Reload, w, cx| this.reload(w, cx)))
             .on_action(cx.listener(|this, _: &super::FocusAddress, w, cx| this.focus_address(w, cx)))
             .on_action(cx.listener(|_, _: &super::NewTab, _, cx| cx.emit(BrowserEvent::NewTab(None))))
             .on_action(cx.listener(|_, _: &super::CloseTab, _, cx| cx.emit(BrowserEvent::Close)))

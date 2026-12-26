@@ -5,6 +5,7 @@
 ### Added
 
 - Import from T3 Code: bring your projects and threads over from any of your connected computers, WSL included, in Settings → General. Settled, snoozed and archived threads stay that way, and T3 Code itself is not changed.
+- Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
 
 ### Changed
 

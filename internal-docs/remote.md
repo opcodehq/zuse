@@ -115,7 +115,7 @@ Application traffic should use the selected environment endpoint, with the accou
 
 Clients need one saved environment entry per verified execution-host identity, with ordered route metadata separate from private grants. Adding a reachable address must not duplicate the machine; losing an account route must not erase another authorized route. Existing conversations stay attached to their execution host. Connection status must distinguish configured intent, connector transport and confirmed host responsiveness.
 
-A remotely displayed browser must operate on the execution computer so its local addresses, files and agent tabs remain host-owned. The current isolated iframe can show a direct-local or published URL; it does not provide host browser streaming or a paired preview tunnel. Those remain explicit implementation requirements.
+A remotely displayed browser must operate on the execution computer so its local addresses, files and agent tabs remain host-owned. The current isolated iframe can show a direct-local or published URL; it does not provide host browser streaming. The desktop app opens the other computer's local pages through forwarded ports (below); the web app cannot listen on a port, so it still needs a published URL.
 
 ## Native paired recovery
 
@@ -132,6 +132,20 @@ A paired host can be reached many ways, and the choice is automatic. `Link` and 
 Hosts report their reachable addresses in the attach reply and whenever they change. Learned routes replace earlier learned routes, invitation addresses stay, and they are saved without secrets for the next launch. Settings → Devices → Direct connections, or `zuse serve --lan`, starts a listener serving only paired RPC to private peers. Tailscale HTTPS is an option because it is the one direct route an HTTPS page can open. A shared-address-space IPv4 address is advertised as a tailnet only with Tailscale evidence, and cloud machines offer only their tailnet.
 
 Connecting starts this network's last winner and adds other routes every 200 ms; the first through Noise wins. A connected client measures other routes with a real handshake and encrypted heartbeat. It moves when a route is at least 30% and 15 ms faster on two consecutive probes, or at equal speed when the route is a better class (LAN, then tailnet, direct, relay). It then rests for 30 seconds. A route that passes probes but fails to take over cools down for five minutes. Probing stops on LAN and only looks at better classes when the current route is already under the margin.
+
+## Forwarded ports
+
+In a chat on another computer, `localhost` means that computer. The desktop app makes such an address work here by listening on this computer's loopback and carrying each connection over the computer's own connection. `crates/ui/src/port_forward.rs` owns the forwards; browser tabs, links in replies and detected previews all go through its `local_address`.
+
+- **Transport.** `OpenPortTunnel {port}` dials the port on the host and streams its bytes; `WritePortTunnel` carries the other direction (`zuse_preview::tunnel`). The bytes are raw TCP, so WebSockets, live reload, server-sent events and TLS work unchanged, over any route the connection uses. They use a separate socket (`media_client`), so page traffic does not delay chat.
+- **Flow control.** The host stops reading a port after 64 unacknowledged 32 KiB chunks. The limit is per tunnel, so one stalled page does not stop another.
+- **Port numbers.** The forward keeps the remote port's number when it is free here. Otherwise it takes any free port and the address is rewritten; the Browser tab shows both. Clicking the port there changes it (`forward_to`), and its last row forwards any other port; a taken number is then an error rather than swapped. The project's other detected servers are forwarded at the same time, because a page often calls an API on a second port. If that API's number is taken here, a page with the number written into it reaches this computer's server instead.
+- **Same machine.** A computer can share this one's loopback (WSL with mirrored networking). The first forward asks the host to dial a port only this process listens on; if a nonce comes back, addresses open directly and nothing is forwarded.
+- **Access.** Any connection that may call these methods can already open a terminal on the host. The host refuses its own unauthenticated RPC ports. On this side the port is on loopback only, but every user of this computer can connect to it, as with `ssh -L`.
+- **Lifetime.** Forwards belong to the app, not a tab, so a page stays open in the system browser. They end with Stop in the Browser tab, when the computer is removed, or when the app quits. A lost connection is dialed again on the next request.
+- **Not covered.** Cloud computers refuse both methods and use private preview links. Older hosts answer with an unknown method, shown as a request to update them.
+
+Tests: `crates/preview/tests/tunnel.rs`, `rpc::port_tunnels` in the engine, `port_forward::tests`, and `a_paired_computers_port_opens_here_and_survives_a_reconnect`, which runs over a real encrypted socket.
 
 ## Resumable sessions
 

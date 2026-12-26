@@ -308,3 +308,99 @@ async fn reattaching_paired_link_surfaces_reconnecting_after_grace_and_returns_r
     assert!(engine.same_connection(&initial_connection));
     engine.shutdown().await;
 }
+
+/// Another computer's dev server, opened here over the same encrypted
+/// connection its chats use.
+#[tokio::test]
+async fn a_paired_computers_port_opens_here_and_survives_a_reconnect() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct Ports(EngineInfo, zuse_preview::tunnel::Tunnels);
+    #[async_trait]
+    impl RpcService for Ports {
+        async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+            match method {
+                methods::ENGINE_INFO => RpcReply::value(&self.0),
+                methods::OPEN_PORT_TUNNEL => self.1.open(zuse_rpc::parse_params(params)?).await,
+                methods::WRITE_PORT_TUNNEL => {
+                    self.1.write(zuse_rpc::parse_params(params)?).await?;
+                    RpcReply::value(&true)
+                }
+                _ => Err(RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+    let service = Arc::new(Ports(
+        EngineInfo {
+            profile_id: None,
+            device_id: "paired-host".into(),
+            device_name: None,
+            workspace_scope: WorkspaceScope::Local,
+            cursor_sdk_version: None,
+            capabilities: vec![],
+        },
+        Default::default(),
+    ));
+    let root = tempfile::tempdir().unwrap();
+    let authority = zuse_remote::authority::Authority::open(root.path()).unwrap();
+    let (_, invitation) = authority.create("Viewer").unwrap();
+    let host = |listener| {
+        let stop = CancellationToken::new();
+        let server = zuse_serve::BrowserServer::new(service.clone(), "x".repeat(64), None)
+            .unwrap()
+            .with_pairings(authority.clone(), "paired-host");
+        let task = tokio::spawn(server.serve_with_shutdown(
+            listener,
+            root.path().into(),
+            None,
+            stop.clone().cancelled_owned(),
+        ));
+        (stop, task)
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let target = zuse_remote::PairedTarget::new(&format!("http://{address}"), invitation).unwrap();
+    let (stop, task) = host(listener);
+    let engine = bounded(paired(target, &std::env::temp_dir()))
+        .await
+        .unwrap();
+    assert!(crate::port_forward::applies(&engine));
+
+    let page = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = page.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = page.accept().await {
+            let mut request = [0; 4];
+            // A check whether the port is in use connects and sends nothing.
+            if socket.read_exact(&mut request).await.is_err() {
+                continue;
+            }
+            let _ = socket.write_all(&[b"page:", &request[..]].concat()).await;
+        }
+    });
+    let link = crate::port_forward::Link::new(engine.clone());
+    // Both ends are this machine, which is exactly what the check is for.
+    assert!(bounded(link.shares_loopback()).await.unwrap());
+    let forward = bounded(link.forward(port)).await.unwrap();
+    let visit = || async {
+        let mut browser =
+            tokio::net::TcpStream::connect(("127.0.0.1", forward.local_port())).await?;
+        browser.write_all(b"GET ").await?;
+        let mut reply = String::new();
+        browser.read_to_string(&mut reply).await?;
+        Ok::<_, std::io::Error>(reply)
+    };
+    assert_eq!(bounded(visit()).await.unwrap(), "page:GET ");
+
+    stop.cancel();
+    bounded(task).await.unwrap().unwrap();
+    let (stop, task) = host(tokio::net::TcpListener::bind(address).await.unwrap());
+    bounded(async {
+        while visit().await.ok().as_deref() != Some("page:GET ") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    engine.shutdown().await;
+    stop.cancel();
+    bounded(task).await.unwrap().unwrap();
+}

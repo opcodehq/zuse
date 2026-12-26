@@ -21,6 +21,9 @@ pub const REPORT_VOICE_MEDIA_V2: &str = "ReportVoiceMediaV2";
 pub const STOP_VOICE_V2: &str = "StopVoiceV2";
 pub const CANCEL_VOICE_ATTEMPT_V2: &str = "CancelVoiceAttemptV2";
 pub const WATCH_PREVIEWS: &str = "WatchPreviews";
+/// Reach a loopback port of the connected computer.
+pub const OPEN_PORT_TUNNEL: &str = "OpenPortTunnel";
+pub const WRITE_PORT_TUNNEL: &str = "WritePortTunnel";
 pub const LIST_HARNESSES: &str = "ListHarnesses";
 pub const CANCEL_INSTALL: &str = "CancelInstall";
 pub const INSTALL_HARNESS: &str = "InstallHarness";
