@@ -1,5 +1,5 @@
 // The environment summary card: where the chat runs, what it changed, its pull request, background work and the
-// project's actions. Mirrors crates/ui/src/shell/session_info.rs: 288px card, 28px rows with a 16px icon slot and 12px
+// project's actions. Mirrors crates/ui/src/shell/session_info.rs: 264px card, 32px rows with a 16px icon slot and 12px
 // labels, no dividers but a fading rule between the workspace rows and the session's activity.
 import { chatRequest } from "@/core/chat";
 import { rpc } from "@/core/connection";

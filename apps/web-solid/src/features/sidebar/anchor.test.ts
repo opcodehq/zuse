@@ -30,3 +30,9 @@ test("a row missing from one list gives no shift", () => {
   assert.equal(anchorShift(before, after, is("a")), 0);
   assert.equal(anchorShift(after, before, is("a")), 0);
 });
+
+test("a first row's own gap counts: it grows once a section appears above it", () => {
+  const before = [{ size: 50, top: 0, id: "a" }];
+  const after = [{ size: 28, top: 0, id: "pinned" }, { size: 60, top: 10, id: "a" }];
+  assert.equal(anchorShift(before, after, (item) => item.id === "a"), 38);
+});

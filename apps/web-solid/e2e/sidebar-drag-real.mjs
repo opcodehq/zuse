@@ -11,7 +11,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pages = [];
 
 try {
-  const page = await openBrowser(engine.url, { width: 1280, height: 640 });
+  const page = await openBrowser(engine.url, { width: 1280, height: 900 });
   pages.push(page);
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.localDeviceId`);
   const deviceId = await page.eval(`window.__zuse.state.localDeviceId`);

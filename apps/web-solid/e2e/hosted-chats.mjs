@@ -27,7 +27,7 @@ const frame = "[...document.querySelectorAll('iframe')].find(item => item.checkV
 const inFrame = expression => `(() => { const view = ${frame}?.contentDocument; return !!view?.body && (${expression}); })()`;
 const reads = text => inFrame(`view.body.innerText.includes(${JSON.stringify(text)})`);
 const listed = "document.querySelector('.app-sidebar')?.innerText.includes('Chat number 1')";
-const open = n => page.eval(`[...document.querySelectorAll('.sb-row-open')].find(item => item.innerText.trim() === 'Chat number ${n}').click()`);
+const open = n => page.eval(`[...document.querySelectorAll('.sb-row-open')].find(item => item.querySelector('.sb-row-title')?.innerText.trim() === 'Chat number ${n}').click()`);
 /** Waits for `expression` and fails when it took longer than `most` ms. */
 const within = async (most, expression, what) => {
   const from = Date.now();
@@ -157,7 +157,7 @@ try {
   });
   await step("a new thread is ready to write at once", async () => {
     hosted.world.latency = 1500;
-    await page.eval("[...document.querySelectorAll('button')].find(item => item.innerText.trim() === 'New thread').click()");
+    await page.eval("[...document.querySelectorAll('button')].find(item => item.innerText.trim().startsWith('New thread')).click()");
     await reload();
     await within(1400, fresh("document.querySelector('.app-chat')?.innerText.includes('What should we build') && !document.querySelector('.app-chat').innerText.includes('Loading')"), "the new thread");
     await shot("04-new-thread");

@@ -4,6 +4,7 @@ import { hostedBrowser } from "@/core/auth";
 import { internsEnabled } from "@/core/experiments";
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
+import { openNewIntern } from "@/features/interns/state";
 import { draftCloudChat } from "@/features/composer/cloud";
 import { owner, ownerKey, signedIn } from "@/features/plugins-cloud/account";
 import { followChanges } from "@/features/plugins-cloud/changes";
@@ -133,7 +134,7 @@ function runTask(id: SetupTaskId) {
       newChat();
       return;
     case "intern":
-      if (internsEnabled()) navigate({ kind: "newIntern" });
+      openNewIntern();
       return;
     case "invite":
       navigate({ kind: "settings", section: "workspace" });

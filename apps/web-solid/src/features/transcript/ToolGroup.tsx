@@ -8,7 +8,8 @@ import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { diffFile, type FileDiff } from "./diff";
 import { frameThrottled } from "./frame";
 import { Markdown } from "./Markdown";
-import { agentStatus, callBlock, callOf, chipDiffStats, chipLabel, fileBadgeName, fileIcon, filePathOf, formatKb, FULL_OUTPUT_MAX_LINES, groupCollapses, isAgentItem, outputDetail, type OutputDetail, protocolGroupSummary, type ReasoningPart, type TextPart, type TodoItem, type ToolDiff, type ToolDiffStat, toolGroupSummary, toolIcon, type ToolItem, type ToolPart, turnSummary, } from "./model";
+import { agentStatus, callBlock, callOf, chipDiffStats, chipLabel, fileBadgeName, filePathOf, formatKb, FULL_OUTPUT_MAX_LINES, groupCollapses, isAgentItem, outputDetail, type OutputDetail, protocolGroupSummary, type ReasoningPart, type TextPart, type TodoItem, type ToolDiff, type ToolDiffStat, toolGroupSummary, toolIcon, type ToolItem, type ToolPart, turnSummary, } from "./model";
+import { FileIcon } from "@/features/workspace/parts";
 import { blobState, fetchBlob, isOpen, toggleOpen } from "./resources";
 import { internResults } from "./model";
 
@@ -246,6 +247,15 @@ function ToolRow(props: {
   );
 }
 
+function Stats(props: { stats: readonly [number, number] }) {
+  return (
+    <span class="chip-stats">
+      <Show when={props.stats[0] > 0}><span class="add">+{props.stats[0]}</span></Show>
+      <Show when={props.stats[1] > 0}><span class="del">−{props.stats[1]}</span></Show>
+    </span>
+  );
+}
+
 function ChipHeader(props: { item: ToolItem; text: () => string; live: boolean; flat: boolean; open: boolean; trail: boolean }) {
   const part = () => (props.item.kind === "call" ? (props.item.part as ToolPart) : null);
   const label = createMemo(() => chipLabel(props.item, props.text));
@@ -272,8 +282,9 @@ function ChipHeader(props: { item: ToolItem; text: () => string; live: boolean; 
         <Match when={path()}>
           {(p) => (
             <span class="chip-file" title={p()}>
-              <Icon name={fileIcon(p())} size={14} />
+              <FileIcon name={p()} />
               <span class="truncate">{fileBadgeName(p())}</span>
+              <Show when={stats()}>{(s) => <Stats stats={s()} />}</Show>
             </span>
           )}
         </Match>
@@ -281,14 +292,7 @@ function ChipHeader(props: { item: ToolItem; text: () => string; live: boolean; 
           <span class="chip-code">{label()[1]}</span>
         </Match>
       </Switch>
-      <Show when={stats()}>
-        {(s) => (
-          <span class="chip-stats">
-            <Show when={s()[0] > 0}><span class="add">+{s()[0]}</span></Show>
-            <Show when={s()[1] > 0}><span class="del">−{s()[1]}</span></Show>
-          </span>
-        )}
-      </Show>
+      <Show when={!path() && stats()}>{(s) => <Stats stats={s()} />}</Show>
       <Show when={props.trail}>
         <span class="chip-trail" data-open={props.open ? "true" : undefined} aria-hidden="true">
           <Icon name={props.open ? "alt-arrow-down" : "alt-arrow-right"} size={12} />
@@ -340,7 +344,7 @@ function DetailBody(props: { detail: Detail; text: () => string; live: boolean }
             <For each={d().stats}>
               {(stat) => (
                 <li>
-                  <Icon name={fileIcon(stat.path)} size={14} />
+                  <FileIcon name={stat.path} />
                   <span class="truncate path">{stat.path}</span>
                   <span class="add">+{stat.additions}</span>
                   <span class="del">−{stat.deletions}</span>

@@ -5,7 +5,10 @@ import { threadGroupCollapsed, toggleThreadGroupCollapse } from "@/core/thread-g
 
 export interface SidebarOptions {
   sort: "updated" | "created";
+  /** One-line rows in Pinned and custom sections. */
   compact: boolean;
+  /** Rows under a project or device heading. */
+  density: "compact" | "detailed";
   showBranch: boolean;
   showHarness: boolean;
   showProjectIcon: boolean;
@@ -29,6 +32,7 @@ export interface SidebarOptions {
 const defaults: SidebarOptions = {
   sort: "updated",
   compact: true,
+  density: "detailed",
   showBranch: true,
   showHarness: true,
   showProjectIcon: true,

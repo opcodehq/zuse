@@ -71,9 +71,6 @@ export function BranchPicker(props: { target: Target; branch: string }) {
       <Popover.Trigger class="ws-summary-row ws-summary-action" aria-label={`Switch branch, current ${props.branch}`} title={props.branch}>
         <span class="ws-summary-icon"><Icon name="git-branch" size={16} /></span>
         <span class="ws-truncate ws-grow">{props.branch}</span>
-        <Show when={dirty() > 0}>
-          <span class="ws-muted">· {dirty()}</span>
-        </Show>
         <Icon name="alt-arrow-down" size={12} class="ws-muted" />
       </Popover.Trigger>
       <Popover.Portal>

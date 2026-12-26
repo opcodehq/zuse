@@ -1,7 +1,7 @@
 import { conversationUsage, UsageButton } from "@/features/settings/usage/ScopedUsage";
 import { state } from "@/core/store";
 // The desktop titlebar: conversation tabs, then usage, the environment summary and pane controls.
-import { narrowLayout, setSidebarVisible, sidebarVisible, view } from "@/core/view";
+import { narrowLayout, sidebarVisible, view } from "@/core/view";
 import { SidebarGlyph } from "@/ui/SidebarGlyph";
 import { Icon } from "@/ui/Icon";
 import { IconButton } from "@/ui/primitives";
@@ -11,6 +11,7 @@ import { quietLabel, reopenChat } from "@/features/sidebar/attention";
 import { SessionInfo } from "./SessionInfo";
 import { selectedTarget, setWorkspace, targetMemoOptions, toggleTerminal, toggleRightPanel, workspace } from "./store";
 import { ConversationTabs } from "@/features/transcript/Tabs";
+import { WindowControls } from "./WindowControls";
 
 export function TopBar(props: { sidebarButton?: boolean; usage?: boolean } = {}) {
   const target = createMemo(selectedTarget, targetMemoOptions);
@@ -19,7 +20,7 @@ export function TopBar(props: { sidebarButton?: boolean; usage?: boolean } = {})
       {/* A hidden sidebar comes back from here as well as with its shortcut. The drawer covers it on narrow
           windows, where it stays mounted so closing the drawer can hand focus back. */}
       <Show when={props.sidebarButton !== false && (!sidebarVisible() || narrowLayout())}>
-        <IconButton icon="split-columns" label="Show sidebar" size="sm" iconSize={14} onClick={() => setSidebarVisible(true)} />
+        <WindowControls />
       </Show>
       <div class="ws-topbar-conversations"><ConversationTabs /></div>
       {/* Settling or snoozing never closes the open conversation; viewing it never reopens it. */}
@@ -50,15 +51,12 @@ export function TopBar(props: { sidebarButton?: boolean; usage?: boolean } = {})
             aria-pressed={(workspace.bottomTerminalOpen) ? "true" : "false"}
             onClick={toggleTerminal}
           />
-          <button
-            type="button" class="icon-btn" data-size="sm"
-            aria-label={view.rightPanel ? "Hide panel" : "Show panel"}
-            title={view.rightPanel ? "Hide panel" : "Show panel"}
-            aria-pressed={view.rightPanel ? "true" : "false"}
-            onClick={toggleRightPanel}
-          >
-            <SidebarGlyph open={!!view.rightPanel} />
-          </button>
+          {/* While the panel is open its own strip holds the toggle, at the window's edge. */}
+          <Show when={!view.rightPanel}>
+            <button type="button" class="icon-btn" data-size="sm" aria-label="Show panel" title="Show panel" aria-pressed="false" onClick={toggleRightPanel}>
+              <SidebarGlyph open={false} />
+            </button>
+          </Show>
         </div>
       </Show>
     </header>
@@ -67,7 +65,9 @@ export function TopBar(props: { sidebarButton?: boolean; usage?: boolean } = {})
 
 function SessionInfoToggle() {
   return (
-    <Popover open={workspace.sessionInfoOpen} onOpenChange={(next) => setWorkspace(draft => { draft["sessionInfoOpen"] = next; })} placement="bottom-end" gutter={6}>
+    <Popover open={workspace.sessionInfoOpen} onOpenChange={(next) => setWorkspace(draft => { draft["sessionInfoOpen"] = next; })} placement="bottom-end" gutter={8}>
+      {/* Desktop's card hangs from the conversation's right edge, not from its button. */}
+      <Popover.Anchor class="ws-session-anchor" />
       <Popover.Trigger
         class="icon-btn"
         data-size="sm"

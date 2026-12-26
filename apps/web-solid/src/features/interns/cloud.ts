@@ -5,7 +5,7 @@ import { hostedBrowser } from "@/core/auth";
 import { onConnected, rpc } from "@/core/connection";
 import { internsEnabled } from "@/core/experiments";
 import { M } from "@/core/methods";
-import { navigate, setView } from "@/core/view";
+import { navigate, openChat, setView } from "@/core/view";
 import type { InternConfig } from "@/core/intern-types";
 import { bound, boundReply, errorText, owner, ownerKey, type Owner } from "@/features/plugins-cloud/account";
 import { offersIn, selectProvider, type LaunchContext, type Offer } from "@/features/composer/cloudLaunch";
@@ -15,12 +15,12 @@ import { loadWorkspaces } from "@/features/plugins-cloud/cloud/state";
 import type { CloudContextProject } from "@/features/plugins-cloud/cloud/types";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot, createStore, reconcile, snapshot } from "solid-js";
+import { CHANNELS, inCloudComputer, tellHost, type HostMessage } from "./host";
 import { computerStatus, computersFromWire, createBody, launchFromWire, mergeInterns, snapshotsFromWire, type CloudIntern, type ComputerRow, type ComputerStatus, type LaunchModel } from "./cloud-model";
 
 const POLL = 15_000;
 /** Their computers are told as changes; only what an Intern does on one still has to be asked for. */
 const POLL_LIVE = 60_000;
-export const inCloudComputer = () => location.hash.startsWith("#cloud=");
 /** The hosted app itself, not a computer it shows in a frame. Only cloud Interns exist there. */
 export const hostedInterns = () => hostedBrowser() && !inCloudComputer();
 
@@ -37,7 +37,7 @@ const initial = () => ({
   launch: { loaded: false, loading: false, error: null as string | null, projects: [] as CloudContextProject[], offers: [] as Offer[], provider: null as string | null, /** Why no computer can start now. */ unavailable: null as string | null },
 });
 const [cloudInterns, setCloudInterns] = createStore(initial());
-export { cloudInterns };
+export { cloudInterns, inCloudComputer, tellHost };
 
 let generation = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -195,14 +195,6 @@ export async function openCloudThread(internId: string, chatId: string) {
 }
 
 // ── A computer's frame and the app around it ─────────────────────────────
-type HostMessage = { kind: "deleted"; internId: string } | { kind: "thread"; internId: string; chatId: string };
-// The pre-rename channel and id field (`zapperId`), sent beside the current one: a frame and the app
-// around it may come from builds on either side of the rename.
-const CHANNEL = "zuse.cloud-zapper";
-const CHANNELS = [CHANNEL, "zuse.cloud-intern"];
-export function tellHost(message: HostMessage) {
-  if (inCloudComputer() && window.parent !== window) window.parent.postMessage({ channel: CHANNEL, ...message, zapperId: message.internId }, location.origin);
-}
 if (typeof window !== "undefined") window.addEventListener("message", event => {
   const raw = event.data as (Partial<HostMessage> & { channel?: string; zapperId?: string }) | null;
   const internId = raw?.internId ?? raw?.zapperId;
@@ -212,7 +204,7 @@ if (typeof window !== "undefined") window.addEventListener("message", event => {
   if (message.kind === "thread" && typeof message.chatId === "string") void openCloudThread(message.internId, message.chatId);
   if (message.kind === "deleted") {
     forget(message.internId);
-    navigate({ kind: "interns", internId: "" });
+    openChat(null);
   }
 });
 

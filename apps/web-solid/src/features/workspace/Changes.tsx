@@ -5,21 +5,33 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { Button, Dialog, IconButton, Menu, toast } from "@/ui/primitives";
-import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
-import { parsePatch } from "./diff";
+import { createEffect, createMemo, createSignal, createStore, lazy, Loading as Suspense, onCleanup, Show } from "solid-js";
+import { fileFingerprint, parsePatch, type FileDiff } from "./diff";
 import { DiffView } from "./DiffView";
 import { openFileInPanel } from "./files/model";
-import { Banner, DiffStat, Empty, Loading } from "./parts";
-import { diffStatFor, errorText, openPanel, readErrorText, type Target } from "./store";
+import { Banner, Empty, Loading } from "./parts";
+import { diffStatFor, errorText, openPanel, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import type { CheckoutDiff } from "./types";
 import { copyText, plural } from "./util";
 
+const GitPanel = lazy(() => import("./Git").then((m) => ({ default: m.GitPanel })));
+
 type Scope = "workingTree" | "branch" | "turn" | "commit";
-const SCOPES: { value: Exclude<Scope, "commit">; label: string }[] = [
-  { value: "workingTree", label: "Working tree" },
-  { value: "branch", label: "Branch changes" },
-  { value: "turn", label: "Latest turn" },
+const SCOPES: { value: Exclude<Scope, "commit">; label: string; icon: string }[] = [
+  { value: "workingTree", label: "Working tree", icon: "diff-plus-minus" },
+  { value: "branch", label: "Branch changes", icon: "git-branch" },
+  { value: "turn", label: "Latest turn", icon: "diff-turn" },
 ];
+
+const SPLIT = "zuse.web.splitDiffs.v1";
+const [split, setSplit] = createSignal((() => { try { return localStorage.getItem(SPLIT) === "1"; } catch { return false; } })());
+function chooseSplit(next: boolean) {
+  setSplit(next);
+  try { localStorage.setItem(SPLIT, next ? "1" : "0"); } catch { /* Private windows may refuse storage. */ }
+}
+
+/** Files marked viewed, by what they contained, for as long as the page lives. */
+const [viewed, setViewed] = createSignal<ReadonlySet<string>>(new Set());
 
 interface ReviewScope {
   scope: Scope;
@@ -59,6 +71,34 @@ export function Changes(props: { target: Target }) {
   let request = 0;
 
   const files = createMemo(() => parsePatch(diff()?.patch ?? ""));
+  // A review starts as a list of files; a commit from History opens with its files showing.
+  const [flipped, setFlipped] = createSignal<ReadonlySet<string>>(new Set());
+  const collapsed = (path: string) => (scope() !== "commit") !== flipped().has(path);
+  const toggleFile = (path: string) => setFlipped((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(path)) next.add(path);
+    return next;
+  });
+  const allCollapsed = () => files().every((file) => collapsed(file.path));
+  const foldAll = () => {
+    const fold = !allCollapsed();
+    setFlipped(new Set(files().map((file) => file.path).filter(() => (scope() !== "commit") !== fold)));
+  };
+  const prints = createMemo(() => new Map(files().map((file) => [file, `${chatId}\0${fileFingerprint(file)}`])));
+  const isViewed = (file: FileDiff) => viewed().has(prints().get(file) ?? "");
+  const viewedCount = () => files().filter(isViewed).length;
+  const toggleViewed = (file: FileDiff) => {
+    const print = prints().get(file);
+    if (!print) return;
+    const marking = !viewed().has(print);
+    setViewed((prev) => {
+      const next = new Set(prev);
+      if (marking) next.add(print);
+      else next.delete(print);
+      return next;
+    });
+    if (marking && !collapsed(file.path)) toggleFile(file.path);
+  };
   const connected = () => state.connection.kind === "connected";
   const checksum = () => diffStatFor(props.target.chatId)?.checksum ?? null;
 
@@ -107,7 +147,7 @@ export function Changes(props: { target: Target }) {
   };
 
   // A different scope is a different diff: never show the previous one under the new label.
-  createEffect(() => [(scope)(), (() => commit()?.sha)(), (base)()] as const, () => { void ((setDiff(null), setError(null))); }, { defer: true });
+  createEffect(() => [(scope)(), (() => commit()?.sha)(), (base)()] as const, () => { void ((setDiff(null), setError(null), setFlipped(new Set<string>()))); }, { defer: true });
   // Re-read when the scope, base or the checkout's checksum changes, and after reconnects.
   let timer: ReturnType<typeof setTimeout> | undefined;
   createEffect(() => [(scope)(), (() => commit()?.sha)(), (base)(), (checksum)(), (() => state.epoch)(), (connected)()] as const, () => {
@@ -161,22 +201,46 @@ export function Changes(props: { target: Target }) {
 
   return (
     <div class="ws-surface-col">
-      <div class="ws-panel-header">
+      <div class="ws-panel-header ws-diff-bar">
         <Menu
           trigger={(p) => (
-            <button {...p} type="button" class="ws-select" aria-label={`Diff scope: ${scopeLabel()}`} title={commit()?.subject}>
-              {scopeLabel()}
+            <button {...p} type="button" class="ws-diff-scope" aria-label={`Diff scope: ${scopeLabel()}`} title={commit()?.subject}>
+              <Show when={!commit()} fallback={<><span class="ws-diff-sha">{commit()?.sha.slice(0, 7)}</span><span class="ws-truncate">{commit()?.subject}</span></>}>
+                <Icon name={SCOPES.find((s) => s.value === scope())?.icon ?? "diff-plus-minus"} size={14} class="ws-muted" />
+                <span class="ws-diff-scope-name">{scopeLabel()}</span>
+                <Show when={diff()}>
+                  {(current) => (
+                    <>
+                      <span class="ws-diff-badge">{files().length}</span>
+                      <span class="ws-diff-totals"><span class="ws-add">+{current().additions}</span><span class="ws-del">−{current().deletions}</span></span>
+                    </>
+                  )}
+                </Show>
+              </Show>
               <Icon name="alt-arrow-down" size={12} class="ws-muted" />
             </button>
           )}
-          items={SCOPES.map((s) => ({ label: s.label, icon: s.value === scope() ? "check" : undefined, onSelect: () => setScope(s.value) }))}
+          items={[
+            ...SCOPES.map((s) => ({ label: s.label, icon: s.icon, note: s.value === scope() ? "✓" : undefined, onSelect: () => setScope(s.value) })),
+            { label: "", separator: true },
+            { label: "Refresh", icon: "refresh", disabled: loading(), onSelect: refresh },
+            ...(scope() === "workingTree" && !props.target.archived
+              ? [{ label: "Discard all changes…", icon: "restore", danger: true, disabled: !files().length || discarding(), onSelect: () => setConfirmDiscard(true) }]
+              : []),
+          ]}
         />
+        <Show when={!commit() && diff()}>
+          <span class="ws-diff-progress" data-done={files().length && viewedCount() === files().length ? "" : undefined}>
+            <span aria-hidden="true"><span style={{ width: `${files().length ? (viewedCount() / files().length) * 100 : 0}%` }} /></span>
+            <span>{viewedCount()}/{files().length} viewed</span>
+          </span>
+        </Show>
         <Show when={scope() === "branch"}>
           <Menu
             trigger={(p) => (
               <button {...p} type="button" class="ws-select" aria-label={`Compare with ${base() ?? "branch"}`}>
-                <Icon name="git-branch" size={12} class="ws-muted" />
-                {base() ?? "Choose base"}
+                <span class="ws-faint" aria-hidden="true">→</span>
+                <span class="ws-truncate">{base() ?? "Choose base"}</span>
                 <Icon name="alt-arrow-down" size={12} class="ws-muted" />
               </button>
             )}
@@ -188,23 +252,25 @@ export function Changes(props: { target: Target }) {
           />
         </Show>
         <div class="ws-grow" />
-        <Show when={diff() && (diff()!.additions || diff()!.deletions)}>
-          <DiffStat additions={diff()!.additions} deletions={diff()!.deletions} />
-        </Show>
-        <IconButton
-          icon="copy"
-          label="Copy all patches"
-          size="sm"
-          iconSize={14}
-          disabled={!diff()?.patch}
-          onClick={() => void copyText(diff()?.patch ?? "", "Patch copied")}
-        />
-        <IconButton icon="wrap-text" label="Wrap long lines" size="sm" iconSize={14} active={wrap()} aria-pressed={(wrap()) ? "true" : "false"} onClick={() => setWrap(!wrap())} />
-        <IconButton icon="refresh" label="Refresh" size="sm" iconSize={14} disabled={loading()} onClick={refresh} />
-        <Show when={scope() === "workingTree" && !props.target.archived}>
-          <IconButton icon="restore" label="Discard all changes" size="sm" iconSize={14} disabled={!files().length || discarding()} onClick={() => setConfirmDiscard(true)} />
-        </Show>
+        <div class="ws-control-group" role="toolbar" aria-label="Diff view">
+          <Show when={!commit() && !props.target.archived}>
+            <IconButton icon="git-branch" label="Source control and commit" size="sm" iconSize={14} active={workspace.gitControlsOpen} aria-pressed={workspace.gitControlsOpen ? "true" : "false"}
+              onClick={() => setWorkspace((draft) => { draft.gitControlsOpen = !draft.gitControlsOpen; })} />
+          </Show>
+          <IconButton icon="diff-stacked" label="Stacked view" size="sm" iconSize={14} active={!split()} aria-pressed={split() ? "false" : "true"} onClick={() => chooseSplit(false)} />
+          <IconButton icon="diff-split" label="Split view" size="sm" iconSize={14} active={split()} aria-pressed={split() ? "true" : "false"} onClick={() => chooseSplit(true)} />
+          <span class="ws-control-rule" aria-hidden="true" />
+          {/* Side by side, each half is too narrow to scroll on its own, so its lines always wrap. */}
+          <IconButton icon="diff-wrap" label={split() ? "Split view always wraps long lines" : "Wrap long lines"} size="sm" iconSize={14} disabled={split()} active={wrap()} aria-pressed={wrap() ? "true" : "false"} onClick={() => setWrap(!wrap())} />
+          <Show when={!commit()}>
+            <IconButton icon="diff-copy" label="Copy all patches" size="sm" iconSize={14} disabled={!diff()?.patch} onClick={() => void copyText(diff()?.patch ?? "", "Patch copied")} />
+          </Show>
+          <IconButton icon={allCollapsed() ? "diff-expand-all" : "diff-collapse-all"} label={allCollapsed() ? "Expand all files" : "Collapse all files"} size="sm" iconSize={14} disabled={!files().length} onClick={foldAll} />
+        </div>
       </div>
+      <Show when={workspace.gitControlsOpen && !commit() && !props.target.archived}>
+        <div class="ws-git-inline"><Suspense><GitPanel target={props.target} /></Suspense></div>
+      </Show>
       <Show when={error() && !quietNotice()}>
         <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={refresh}>Retry</Button>}>{error()}</Banner>
       </Show>
@@ -215,8 +281,17 @@ export function Changes(props: { target: Target }) {
       <Show when={props.target.cwd} fallback={<Empty icon="git-compare" title="No checkout" detail="This conversation has no Git checkout." />}>
         <Show when={!quietNotice() && diff()} fallback={<Show when={!error()}><Loading label="Preparing diff…" /></Show>}>
           <Show when={files().length} fallback={<Empty icon="check-circle" title={clean()} />}>
-            <ChangedFiles files={files()} />
-            <DiffView files={files()} wrap={wrap()} label={label()} onOpenFile={(path) => openFileInPanel(path)} />
+            <DiffView
+              files={files()}
+              label={label()}
+              wrap={wrap()}
+              split={split()}
+              collapsed={collapsed}
+              onToggle={toggleFile}
+              viewed={isViewed}
+              onViewed={commit() ? undefined : toggleViewed}
+              onOpenFile={(path) => openFileInPanel(path)}
+            />
           </Show>
         </Show>
       </Show>
@@ -232,32 +307,6 @@ export function Changes(props: { target: Target }) {
           </>
         }
       />
-    </div>
-  );
-}
-
-function ChangedFiles(props: { files: ReturnType<typeof parsePatch> }) {
-  const [open, setOpen] = createSignal(false);
-  return (
-    <div class="ws-changed-files">
-      <button type="button" class="ws-changed-toggle" aria-expanded={(open()) ? "true" : "false"} onClick={() => setOpen(!open())}>
-        <Icon name={open() ? "alt-arrow-down" : "alt-arrow-right"} size={11} class="ws-faint" />
-        <span>{plural(props.files.length, "file")}</span>
-      </button>
-      <Show when={open()}>
-        <ul class="ws-changed-list">
-          <For each={props.files}>
-            {(file) => (
-              <li>
-                <button type="button" class="ws-changed-row" onClick={() => openFileInPanel(file.path)} disabled={file.status === "deleted"}>
-                  <span class="ws-truncate ws-grow">{file.path}</span>
-                  <DiffStat additions={file.additions} deletions={file.deletions} />
-                </button>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
     </div>
   );
 }

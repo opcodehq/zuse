@@ -13,7 +13,7 @@ import { type JSX } from "@solidjs/web";
 import { For, Match, Show, Switch, untrack } from "solid-js";
 import { forkChat, openProjectArchive, setArchived } from "./actions";
 import { projectKey } from "./model";
-import { isArchived, setDialog, setRenaming } from "./overlay";
+import { isArchived, setDialog, setRenaming, setSearchOpen } from "./overlay";
 import { changeSection, changeThreadGroup, pinnedIds, sections, setPinned, threadGroupFor, threadGroups } from "./pins";
 import { option, organization, setOption, setOrganization, setSidebarLayout, sidebarLayout } from "./prefs";
 import { newThreadInGroup, pinThreadGroup, settleThreadGroup, snoozeThreadGroup, wakeThreadGroup } from "./thread-group-actions";
@@ -21,8 +21,8 @@ import type { Shelf } from "@/core/activity-model";
 import { copyText, now } from "./util";
 
 export type Entry =
-  | { kind: "item"; label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; keepOpen?: boolean; onSelect: () => void }
-  | { kind: "sub"; label: string; icon?: string; entries: () => Entry[] }
+  | { kind: "item"; label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; /** Show `checked` as a switch instead of a check mark. */ toggle?: boolean; keepOpen?: boolean; onSelect: () => void }
+  | { kind: "sub"; label: string; icon?: string; /** The current choice, shown before the arrow. */ value?: string; entries: () => Entry[] }
   | { kind: "custom"; label: string; icon?: string; meta?: string; visible?: boolean; content: () => JSX.Element }
   | { kind: "separator" }
   | { kind: "heading"; label: string };
@@ -56,6 +56,7 @@ export function MenuEntries(props: { entries: Entry[] }) {
             {(item) => (
               <DropdownMenu.CheckboxItem
                 class="menu-item"
+                data-current={item().checked && !item().toggle && !item().keepOpen ? "true" : undefined}
                 checked={!!item().checked}
                 disabled={item().disabled}
                 closeOnSelect={!item().keepOpen}
@@ -63,9 +64,11 @@ export function MenuEntries(props: { entries: Entry[] }) {
               >
                 <Show when={item().icon}>{(name) => <Icon name={name()} size={14} />}</Show>
                 <span>{item().label}</span>
-                <DropdownMenu.ItemIndicator class="sb-menu-check">
-                  <Icon name="check" size={14} />
-                </DropdownMenu.ItemIndicator>
+                <Show when={!item().toggle} fallback={<span class="toggle sb-menu-toggle" aria-hidden="true" data-on={item().checked ? "true" : undefined} />}>
+                  <DropdownMenu.ItemIndicator class="sb-menu-check">
+                    <Icon name="check" size={14} />
+                  </DropdownMenu.ItemIndicator>
+                </Show>
               </DropdownMenu.CheckboxItem>
             )}
           </Match>
@@ -75,6 +78,7 @@ export function MenuEntries(props: { entries: Entry[] }) {
                 <DropdownMenu.SubTrigger class="menu-item">
                   <Show when={sub().icon}>{(name) => <Icon name={name()} size={14} />}</Show>
                   <span>{sub().label}</span>
+                  <Show when={sub().value}>{(value) => <span class="sb-menu-value">{value()}</span>}</Show>
                   <span class="sb-menu-sub"><Icon name="alt-arrow-right" size={14} /></span>
                 </DropdownMenu.SubTrigger>
                 <DropdownMenu.Portal>
@@ -335,16 +339,19 @@ export function viewEntries(): Entry[] {
     { kind: "item", label: "Standard", icon: "folder-tree", get checked() { return sidebarLayout() === "standard"; }, onSelect: () => setSidebarLayout("standard") },
     { kind: "item", label: "Activity", icon: "checklist", get checked() { return sidebarLayout() === "activity"; }, onSelect: () => setSidebarLayout("activity") },
   ];
-  if (sidebarLayout() === "activity") return [...layout, { kind: "separator" }, toggle("Working section", "terminal", "showWorking")];
-  return [...layout,
-    { kind: "separator" },
+  const search: Entry = { kind: "item", label: "Search threads", icon: "magnifer", onSelect: () => setTimeout(() => setSearchOpen(true)) };
+  if (sidebarLayout() === "activity") return [...layout, { kind: "separator" }, toggle("Working section", "terminal", "showWorking"), { kind: "separator" }, search];
+  return [
     { kind: "heading", label: "View" },
     { kind: "item", label: "Projects", icon: "folder", get checked() { return organization() === "projects"; }, onSelect: () => setOrganization("projects") },
     { kind: "item", label: "Threads", icon: "list", get checked() { return organization() === "threads"; }, onSelect: () => setOrganization("threads") },
+    { kind: "separator" },
+    ...layout,
+    { kind: "separator" },
     {
       kind: "sub",
       label: "Sort",
-      icon: "sort-vertical",
+      get value() { return option("sort") === "created" ? "Created" : "Last updated"; },
       entries: () => [
         { kind: "item", label: "Last updated", icon: "clock-circle", get checked() { return option("sort") === "updated"; }, onSelect: () => setOption("sort", "updated") },
         { kind: "item", label: "Created", icon: "calendar", get checked() { return option("sort") === "created"; }, onSelect: () => setOption("sort", "created") },
@@ -353,7 +360,6 @@ export function viewEntries(): Entry[] {
     {
       kind: "sub",
       label: "Show",
-      icon: "eye",
       entries: () => [
         toggle("Branch", "git-branch", "showBranch"),
         toggle("Harness", "bot", "showHarness"),
@@ -362,18 +368,31 @@ export function viewEntries(): Entry[] {
         toggle("Project filter", "folder", "showProjectFilter"),
       ],
     },
+    { kind: "separator" },
     {
       kind: "item",
       label: "Group by device",
-      icon: "monitor",
+      toggle: true,
       get checked() {
         return organization() === "devices";
       },
-      keepOpen: true,
+      // Leaving Threads swaps Compact for Density, which an open menu cannot do.
+      keepOpen: organization() !== "threads",
       onSelect: () => (organization() === "devices" ? setOption("byDevice", false) : setOrganization("devices")),
     },
-    { kind: "item", label: "Compact", icon: "fold-vertical", get checked() { return option("compact"); }, keepOpen: true, onSelect: () => setOption("compact", !option("compact")) },
+    organization() === "threads"
+      ? { kind: "item", label: "Compact", toggle: true, get checked() { return option("compact"); }, keepOpen: true, onSelect: () => setOption("compact", !option("compact")) }
+      : {
+          kind: "sub",
+          label: "Density",
+          get value() { return option("density") === "compact" ? "Compact" : "Detailed"; },
+          entries: () => [
+            { kind: "item", label: "Compact", icon: "list", get checked() { return option("density") === "compact"; }, onSelect: () => setOption("density", "compact") },
+            { kind: "item", label: "Detailed", icon: "checklist", get checked() { return option("density") === "detailed"; }, onSelect: () => setOption("density", "detailed") },
+          ],
+        },
     { kind: "separator" },
-    { kind: "item", label: "Create section", icon: "plus", onSelect: () => setDialog({ kind: "section", sectionId: null }) },
+    search,
+    { kind: "item", label: "Create Section", icon: "plus", onSelect: () => setDialog({ kind: "section", sectionId: null }) },
   ];
 }

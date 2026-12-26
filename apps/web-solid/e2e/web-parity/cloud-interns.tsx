@@ -39,9 +39,9 @@ const offers = [
 world.extra[M.CLOUD_INTERN_COMPUTERS] = () => ({ ...bound, internComputers: structuredClone(computers) });
 world.extra[M.CLOUD_INTERNS] = (p: Record<string, unknown>) => ({ accountId: bound.accountId, interns: p.workspaceId === "w1" ? [{ intern: structuredClone(intern), files: [], events: [], threads: { worker: { workspaceId: "w9", sessionId: "s9" } } }] : [] });
 world.extra[M.CLOUD_INTERN_COMPUTER_DELETE] = (p: Record<string, unknown>) => { computers = computers.filter(row => row.internId !== p.internId); return { ...bound, deleted: true }; };
-world.extra[M.CLOUD_CREATE] = (p: { intern?: { internId: string } }) => {
+world.extra[M.CLOUD_CREATE] = (p: { zapper: { zapperId: string } }) => {
   const workspace = { workspaceId: `w-${computers.length + 1}`, state: "allocating", desiredState: "running" };
-  computers = [...computers, { internId: p.intern!.internId, workspace, launch: p.intern }];
+  computers = [...computers, { internId: p.zapper.zapperId, workspace, launch: { ...p.zapper, internId: p.zapper.zapperId } }];
   return { ...bound, workspace };
 };
 world.extra[M.CLOUD_CONTEXT] = () => ({ ...bound, projects: ["acme/storefront", "acme/api"].map(slug => ({ projectId: slug, repositoryIdentity: `github.com/${slug}`, displayName: slug, providerId: "boxd", defaultBranch: "main" })),
@@ -65,6 +65,7 @@ const engine = async (method: string, raw: unknown): Promise<unknown> => {
     return p.action === "list" ? structuredClone(automations) : null;
   }
   if (method === M.SET_INTERN_REACTION) return null;
+  if (method === M.INTERN_USAGE_SUMMARY) return { generatedAt: new Date().toISOString(), summary: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 1.25, runs: 1 }, partial: false, byDay: [], byModel: [], byMachine: [], byChat: [], chatMachines: {}, compute: null };
   return [];
 };
 const text = (id: string, role: string, body: string, source?: unknown) => ({ id, role, deviceId: "cloud", createdAt: Date.now(), status: "complete", parts: [{ kind: "text", id: "t", text: body }, ...(source ? [{ kind: "messageSource", id: "source", source }] : [])] });

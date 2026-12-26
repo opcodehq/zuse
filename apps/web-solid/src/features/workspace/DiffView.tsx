@@ -1,28 +1,50 @@
-// A virtualized unified diff: file headers, notices, hunks and numbered lines.
-// Only the visible rows exist in the DOM, so a large patch costs what fits on screen.
+// A virtualized diff, stacked or side by side: file headers, notices, hunks and numbered, coloured lines.
+// Only the visible rows exist in the DOM, so a large patch costs what fits on screen. Rows and sizes follow
+// crates/ui/src/changes.rs.
 import { Icon } from "@/ui/Icon";
 import { providerMarkdownHtml } from "@/ui/markdown";
 import { IconButton } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { diffRows, lineSegments, splitSegments, type DiffRow, type FileDiff, type Seg } from "./diff";
-import { DiffStat, FileIcon, statusTone } from "./parts";
+import { diffRows, hunkParts, lineSegments, textRuns, type DiffLine, type DiffRow, type FileDiff, type LinePair, type TextRun, type Token } from "./diff";
+import { fileColors } from "./diff-colors";
 import { cleanBody } from "./feedback";
-import { covers, startsAt, threadIndex, type DiffFocus, type DiffThread, type LineNumbers } from "./placement";
+import { FileIcon } from "./parts";
+import { covers, startsAt, threadIndex, type DiffFocus, type DiffThread } from "./placement";
 import { basename, dirname, timeAgo } from "./util";
 
-/** Leading indentation and the code after it, so wrapped lines continue under the code, not at the margin. */
-function splitIndent(text: string): [string, string] {
-  const indent = /^[ \t]*/.exec(text)?.[0] ?? "";
-  return indent.length === text.length ? ["", text] : [indent, text.slice(indent.length)];
+const ROW_SIZE: Record<DiffRow["kind"], number> = { file: 38, notice: 24, hunk: 28, line: 21, pair: 21, end: 8 };
+
+export interface DiffViewProps {
+  files: FileDiff[];
+  label: string;
+  threads?: DiffThread[] | null;
+  focus?: DiffFocus | null;
+  wrap?: boolean;
+  split?: boolean;
+  /** Mark the words that changed inside a line. */
+  words?: boolean;
+  /** Folding held by the owner, so its toolbar can fold every file. Left out, files start open and fold here. */
+  collapsed?: (path: string) => boolean;
+  onToggle?: (path: string) => void;
+  /** Review marks: a status glyph and a "Viewed" box on each file. */
+  viewed?: (file: FileDiff) => boolean;
+  onViewed?: (file: FileDiff) => void;
+  onOpenFile?: (path: string) => void;
 }
 
-const FILE_ROW = 34;
-const LINE_ROW = 20;
-
-export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | null; focus?: DiffFocus | null; wrap?: boolean; onOpenFile?: (path: string) => void; label: string }) {
-  const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set());
-  const rows = createMemo(() => diffRows(props.files, collapsed()));
+export function DiffView(props: DiffViewProps) {
+  const [folded, setFolded] = createSignal<ReadonlySet<string>>(new Set());
+  const collapsed = (path: string) => props.collapsed?.(path) ?? folded().has(path);
+  const toggle = (path: string) => {
+    if (props.onToggle) return props.onToggle(path);
+    setFolded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+  };
+  const rows = createMemo(() => diffRows(props.files, collapsed, props.split));
   const threadsAt = createMemo(() => threadIndex(props.threads));
   let scroller!: HTMLDivElement;
 
@@ -31,28 +53,39 @@ export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | nu
       return rows().length;
     },
     getScrollElement: () => scroller,
-    estimateSize: (index) => (rows()[index]?.kind === "file" ? FILE_ROW : LINE_ROW),
+    estimateSize: (index) => ROW_SIZE[rows()[index]?.kind ?? "line"],
     overscan: 12,
     getItemKey: (index) => {
       const row = rows()[index];
-      return row?.kind === "file" ? `f:${props.files[row.file]?.path}` : index;
+      return row?.kind === "file" ? `f:${props.files[row.file]?.path}` : `${props.split ? "s" : "u"}:${index}`;
     },
   });
 
-  const toggle = (path: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+  // Colour a file when it first opens. A line keeps its colours for as long as it exists.
+  const painted = new WeakSet<FileDiff>();
+  const colors = new WeakMap<DiffLine, Token[]>();
+  const [paint, setPaint] = createSignal(0);
+  createEffect(
+    () => props.files.filter((file) => !collapsed(file.path)),
+    (open) => {
+      for (const file of open) {
+        if (painted.has(file)) continue;
+        painted.add(file);
+        void fileColors(file).then((lines) => {
+          for (const [line, tokens] of lines) colors.set(line, tokens);
+          if (lines.size) setPaint((n) => n + 1);
+        });
+      }
+    },
+  );
+  const tokensOf = (line: DiffLine) => (paint(), colors.get(line) ?? null);
 
   // Jump to a focused line, expanding its file first.
   createEffect(
     () => props.focus,
     (focus) => {
       if (!focus) return;
-      if (untrack(collapsed).has(focus.path)) toggle(focus.path);
+      if (untrack(() => collapsed(focus.path))) toggle(focus.path);
       queueMicrotask(() => {
         const index = rows().findIndex((r) => r.kind === "line" && startsAt(focus, props.files[r.file]?.path ?? "", r.line));
         const fallback = rows().findIndex((r) => r.kind === "file" && props.files[r.file]?.path === focus.path);
@@ -62,41 +95,53 @@ export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | nu
     },
   );
 
-  const allCollapsed = () => props.files.length > 0 && props.files.every((f) => collapsed().has(f.path));
+  // While a file's lines pass under the top edge its header stays there.
+  const [top, setTop] = createSignal(0);
+  const stuck = createMemo(() => {
+    const item = virtualizer.getVirtualItems().find((entry) => entry.start <= top() && top() < entry.start + entry.size);
+    const row = item && top() > 0 ? rows()[item.index] : undefined;
+    return row && row.kind !== "end" && (row.kind !== "file" || !collapsed(props.files[row.file]!.path)) ? props.files[row.file] : undefined;
+  });
+
+  const header = (file: () => FileDiff) => (
+    <FileHeader
+      file={file()}
+      collapsed={collapsed(file().path)}
+      onToggle={() => toggle(file().path)}
+      viewed={props.viewed?.(file())}
+      onViewed={props.onViewed && (() => props.onViewed!(file()))}
+      onOpen={props.onOpenFile && file().status !== "deleted" ? () => props.onOpenFile!(file().path) : undefined}
+    />
+  );
 
   return (
     <div class="ws-diff">
-      <div class="ws-diff-tools">
-        <span class="ws-muted ws-grow">{props.label}</span>
-        <IconButton
-          icon="fold-vertical"
-          active={allCollapsed()}
-          label={allCollapsed() ? "Expand all files" : "Collapse all files"}
-          size="sm"
-          iconSize={14}
-          onClick={() => setCollapsed(allCollapsed() ? new Set<string>() : new Set(props.files.map((f) => f.path)))}
-        />
-      </div>
-      <div class="ws-diff-scroll" ref={scroller} data-wrap={props.wrap ? "true" : undefined} tabindex={0} aria-label={props.label}>
+      <div
+        class="ws-diff-scroll"
+        ref={scroller}
+        data-wrap={props.wrap || props.split ? "true" : undefined}
+        tabindex={0}
+        role="region"
+        aria-label={props.label}
+        onScroll={(event) => setTop(event.currentTarget.scrollTop)}
+      >
+        <Show when={stuck()}>{(file) => <div class="ws-diff-stuck">{header(file)}</div>}</Show>
         <div class="ws-diff-sizer" style={{ height: `${virtualizer.getTotalSize()}px` }}>
           <For each={virtualizer.getVirtualItems()}>
-            {(item) => {
-              const row = () => rows()[item.index];
-              return (
-                <Show when={row()}>
-                  {(r) => (
-                    <div
-                      class="ws-diff-row"
-                      data-index={item.index}
-                      ref={(el) => queueMicrotask(() => el.isConnected && virtualizer.measureElement(el))}
-                      style={{ transform: `translateY(${item.start}px)` }}
-                    >
-                      <Row row={r()} files={props.files} collapsed={collapsed()} onToggle={toggle} onOpenFile={props.onOpenFile} threadsAt={threadsAt()} focus={props.focus} />
-                    </div>
-                  )}
-                </Show>
-              );
-            }}
+            {(item) => (
+              <Show when={rows()[item.index]}>
+                {(row) => (
+                  <div
+                    class="ws-diff-row"
+                    data-index={item.index}
+                    ref={(el) => queueMicrotask(() => el.isConnected && virtualizer.measureElement(el))}
+                    style={{ transform: `translateY(${item.start}px)` }}
+                  >
+                    <Row row={row()} file={props.files[row().file]!} header={header} tokensOf={tokensOf} words={props.words} threadsAt={threadsAt()} focus={props.focus} />
+                  </div>
+                )}
+              </Show>
+            )}
           </For>
         </div>
       </div>
@@ -104,59 +149,110 @@ export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | nu
   );
 }
 
-function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<string>; onToggle: (path: string) => void; onOpenFile?: (path: string) => void; threadsAt: (path: string, line: LineNumbers) => DiffThread[]; focus?: DiffFocus | null }) {
-  const file = () => props.files[props.row.file]!;
+const STATUS = { added: "Added", modified: "Modified", deleted: "Deleted", renamed: "Renamed" } as const;
+
+function FileHeader(props: { file: FileDiff; collapsed: boolean; viewed?: boolean; onToggle: () => void; onViewed?: () => void; onOpen?: () => void }) {
+  return (
+    <div class="ws-diff-file" data-collapsed={props.collapsed ? "" : undefined}>
+      <button
+        type="button"
+        class="ws-diff-file-toggle"
+        aria-expanded={props.collapsed ? "false" : "true"}
+        aria-label={`${props.file.path}, ${props.collapsed ? "expand" : "collapse"}`}
+        title={props.file.path}
+        onClick={() => props.onToggle()}
+      >
+        <Icon name={props.collapsed ? "alt-arrow-right" : "alt-arrow-down"} size={13} class="ws-diff-caret" />
+        <Show
+          when={props.onViewed}
+          fallback={
+            <>
+              <FileIcon name={basename(props.file.path)} />
+              <span class="ws-diff-file-name">{basename(props.file.path)}</span>
+              <span class="ws-truncate ws-faint">{dirname(props.file.path)}</span>
+            </>
+          }
+        >
+          <span class="ws-diff-status" data-status={props.file.status} role="img" aria-label={STATUS[props.file.status]} title={STATUS[props.file.status]}>
+            <Show when={props.file.status === "added" || props.file.status === "renamed"}>
+              <Icon name={props.file.status === "added" ? "plus" : "arrow-right"} size={10} />
+            </Show>
+          </span>
+          {/* Long paths lose their start, never the file's name. */}
+          <span class="ws-diff-path" data-viewed={props.viewed ? "" : undefined}><bdi>{props.file.path}</bdi></span>
+        </Show>
+      </button>
+      <Show when={props.file.binary}><span class="ws-diff-binary">BIN</span></Show>
+      <span class="ws-diff-counts" aria-label={`${props.file.additions} additions, ${props.file.deletions} deletions`}>
+        <Show when={props.file.additions}><span class="ws-add">+{props.file.additions}</span></Show>
+        <Show when={props.file.deletions}><span class="ws-del">−{props.file.deletions}</span></Show>
+      </span>
+      <Show when={props.onViewed}>
+        <button type="button" role="checkbox" class="ws-diff-viewed" aria-checked={props.viewed ? "true" : "false"} aria-label={`Mark ${props.file.path} as viewed`} onClick={() => props.onViewed?.()}>
+          <span><Show when={props.viewed}><Icon name="check" size={12} /></Show></span>
+          Viewed
+        </button>
+      </Show>
+      <Show when={props.onOpen && !props.collapsed}>
+        <IconButton icon="document" label={`Open ${basename(props.file.path)}`} size="sm" iconSize={14} onClick={() => props.onOpen?.()} />
+      </Show>
+    </div>
+  );
+}
+
+function Row(props: {
+  row: DiffRow;
+  file: FileDiff;
+  header: (file: () => FileDiff) => unknown;
+  tokensOf: (line: DiffLine) => Token[] | null;
+  words?: boolean;
+  threadsAt: (path: string, line: { oldNo: number | null; newNo: number | null }) => DiffThread[];
+  focus?: DiffFocus | null;
+}) {
+  const text = () => (props.row.kind === "hunk" || props.row.kind === "notice" ? props.row.text : "");
+  const code = (line: () => DiffLine) => <Code runs={textRuns(line().text, props.words ? lineSegments(line()) : null, props.tokensOf(line()))} />;
+  const threads = (line: () => DiffLine) => (
+    <For each={props.threadsAt(props.file.path, line())}>{(thread) => <InlineThread thread={thread} />}</For>
+  );
   return (
     <>
-      <Show when={props.row.kind === "file"}>
-        <div class="ws-diff-file">
-          <button
-            type="button"
-            class="ws-diff-file-toggle"
-            aria-expanded={(!props.collapsed.has(file().path)) ? "true" : "false"}
-            aria-label={`${file().path}, ${props.collapsed.has(file().path) ? "expand" : "collapse"}`}
-            onClick={() => props.onToggle(file().path)}
-          >
-            <Icon name={props.collapsed.has(file().path) ? "alt-arrow-right" : "alt-arrow-down"} size={11} class="ws-faint" />
-            <FileIcon name={basename(file().path)} />
-            <span class="ws-diff-file-name" data-tone={statusTone(file().status)}>{basename(file().path)}</span>
-            <span class="ws-truncate ws-faint">{dirname(file().path)}</span>
-          </button>
-          <DiffStat additions={file().additions} deletions={file().deletions} />
-          <Show when={props.onOpenFile && file().status !== "deleted"}>
-            <IconButton icon="document" label={`Open ${basename(file().path)}`} size="sm" iconSize={14} onClick={() => props.onOpenFile?.(file().path)} />
-          </Show>
+      <Show when={props.row.kind === "file"}>{props.header(() => props.file) as never}</Show>
+      <Show when={props.row.kind === "notice"}><div class="ws-diff-notice">{text()}</div></Show>
+      <Show when={props.row.kind === "hunk"}>
+        <div class="ws-diff-hunk">
+          <span>{hunkParts(text())[0]}</span>
+          <Show when={hunkParts(text())[1]}>{(scope) => <span class="ws-truncate ws-muted">{scope()}</span>}</Show>
         </div>
       </Show>
-      <Show when={props.row.kind === "notice" && props.row}>
-        {(r) => <div class="ws-diff-notice">{(r() as { text: string }).text}</div>}
-      </Show>
-      <Show when={props.row.kind === "hunk" && props.row}>
-        {(r) => <div class="ws-diff-hunk">{(r() as { text: string }).text}</div>}
-      </Show>
-      <Show when={props.row.kind === "line" && props.row}>
-        {(r) => {
-          const line = () => (r() as Extract<DiffRow, { kind: "line" }>).line;
-          const threads = () => props.threadsAt(file().path, line());
-          const focused = () => covers(props.focus, file().path, line());
-          const parts = () => splitIndent(line().text);
-          const words = () => {
-            const segs = lineSegments(line());
-            return segs ? splitSegments(segs, parts()[0].length) : null;
-          };
+      <Show when={props.row.kind === "end"}><div class="ws-diff-end" /></Show>
+      <Show when={props.row.kind === "pair" && props.row}>
+        {(row) => {
+          const pair = () => (row() as { pair: LinePair }).pair;
           return (
             <>
-              <div class="ws-diff-line" data-kind={line().kind} data-focus={focused() ? "" : undefined}>
-                {/* One number column: the new line, or the old one for a deletion. */}
-                <span class="ws-diff-no">{(line().kind === "del" ? line().oldNo : (line().newNo ?? line().oldNo)) ?? ""}</span>
-                <span class="ws-diff-mark" aria-hidden="true">{line().kind === "add" ? "+" : line().kind === "del" ? "−" : ""}</span>
-                <span class="ws-diff-text">
-                  <span class="ws-diff-indent"><Words segs={words()?.[0]} text={parts()[0]} /></span>
-                  <span class="ws-diff-code"><Words segs={words()?.[1]} text={parts()[1] || " "} /></span>
-                </span>
+              <div class="ws-diff-pair">
+                <Half line={pair().left} number={pair().left?.oldNo} code={code} />
+                <Half line={pair().right} number={pair().right?.newNo} code={code} />
               </div>
-              <For each={threads()}>{(thread) => <InlineThread thread={thread} />}</For>
+              <Show when={pair().left?.kind === "del" && pair().left}>{(line) => threads(line)}</Show>
+              <Show when={pair().right}>{(line) => threads(line)}</Show>
             </>
+          );
+        }}
+      </Show>
+      <Show when={props.row.kind === "line" && props.row}>
+        {(row) => {
+          const line = () => (row() as { line: DiffLine }).line;
+          return (
+            <Show when={line().kind !== "meta"} fallback={<div class="ws-diff-meta">{line().text}</div>}>
+              <div class="ws-diff-line" data-kind={line().kind} data-focus={covers(props.focus, props.file.path, line()) ? "" : undefined}>
+                <span class="ws-diff-no" data-side="old">{line().oldNo ?? ""}</span>
+                <span class="ws-diff-no" data-side="new">{line().newNo ?? ""}</span>
+                <Mark kind={line().kind} />
+                {code(line)}
+              </div>
+              {threads(line)}
+            </Show>
           );
         }}
       </Show>
@@ -164,12 +260,36 @@ function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<st
   );
 }
 
-/** Line text with its changed words marked, or the plain text when the line has none. */
-function Words(props: { segs?: Seg[]; text: string }) {
+function Half(props: { line: DiffLine | null; number: number | null | undefined; code: (line: () => DiffLine) => unknown }) {
   return (
-    <Show when={props.segs?.length} fallback={props.text}>
-      <For each={props.segs}>{(seg) => (seg.changed ? <span class="ws-diff-word">{seg.text}</span> : seg.text)}</For>
+    <Show when={props.line} fallback={<div class="ws-diff-half" data-empty="" />}>
+      {(line) => (
+        <div class="ws-diff-half" data-kind={line().kind}>
+          <span class="ws-diff-no">{props.number ?? ""}</span>
+          <Mark kind={line().kind} />
+          {props.code(line) as never}
+        </div>
+      )}
     </Show>
+  );
+}
+
+function Mark(props: { kind: DiffLine["kind"] }) {
+  return <span class="ws-diff-mark" aria-hidden="true">{props.kind === "add" ? "+" : props.kind === "del" ? "−" : ""}</span>;
+}
+
+/** A line's text in its syntax colours, with changed words marked. */
+function Code(props: { runs: TextRun[] }) {
+  return (
+    <span class="ws-diff-code">
+      <Show when={props.runs.length} fallback={" "}>
+        <For each={props.runs}>
+          {(run) => (
+            <span class={run.changed ? "ws-diff-word" : undefined} style={{ color: run.color, "font-style": run.style & 1 ? "italic" : undefined }}>{run.text}</span>
+          )}
+        </For>
+      </Show>
+    </span>
   );
 }
 

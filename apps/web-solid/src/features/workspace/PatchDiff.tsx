@@ -122,7 +122,7 @@ export function PatchDiff(props: { patch: string; label: string; threads?: Threa
   onCleanup(() => view?.cleanUp());
 
   return (
-    <Show when={!failed()} fallback={<DiffView files={parsePatch(props.patch)} label={props.label} threads={props.threads} focus={props.focus} wrap />}>
+    <Show when={!failed()} fallback={<DiffView files={parsePatch(props.patch)} label={props.label} threads={props.threads} focus={props.focus} wrap words />}>
       <div class="pd-scroll" ref={host} role="region" aria-label={props.label} data-loading={lib() ? undefined : ""} />
     </Show>
   );

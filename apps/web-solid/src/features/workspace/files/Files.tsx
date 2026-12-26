@@ -22,21 +22,27 @@ import { isPdf } from "./pdf";
 
 const ROW = 27;
 const INDENT = 14;
+/** The "Workspace root" label above the tree. */
+const ROOT_ROW = 24;
+/** The row highlight sits inside the panel by this much; names keep their column. */
+const INSET = 6;
 
 type Row =
   | { kind: "entry"; entry: WorkspaceEntry; depth: number }
   | { kind: "status"; directory: string; depth: number; text: string; tone?: "danger" }
   | { kind: "more"; directory: string; depth: number };
 
-type Decoration = "added" | "modified" | "deleted" | "conflict";
+// Weakest to strongest: a folder shows the strongest change inside it (crates/ui/src/files/git_status.rs).
+const DECORATIONS = ["added", "modified", "renamed", "deleted", "conflict"] as const;
+type Decoration = (typeof DECORATIONS)[number];
 
 function decoration(index: GitFileState, worktree: GitFileState): Decoration | null {
   const states = [worktree, index];
-  if (states.includes("unmerged")) return "conflict";
-  if (states.includes("deleted")) return "deleted";
-  if (states.includes("untracked") || states.includes("added")) return "added";
-  if (states.some((s) => s !== "unchanged")) return "modified";
-  return null;
+  if (states.includes("unmerged") || (index === worktree && (index === "added" || index === "deleted"))) return "conflict";
+  if (states.includes("deleted")) return states.includes("untracked") ? "modified" : "deleted";
+  if (states.includes("renamed") || states.includes("copied")) return "renamed";
+  if (states.includes("modified") || states.includes("typeChanged")) return "modified";
+  return states.includes("untracked") || states.includes("added") ? "added" : null;
 }
 
 export function Files(props: { target: Target }) {
@@ -101,14 +107,15 @@ export function Files(props: { target: Target }) {
 
   const decorations = createMemo(() => {
     const map = new Map<string, Decoration>();
-    const dirs = new Set<string>();
+    const dirs = new Map<string, Decoration>();
     for (const file of git()?.files ?? []) {
       const kind = decoration(file.index, file.worktree);
       if (!kind) continue;
       map.set(file.path, kind);
       let dir = dirname(file.path);
       while (dir) {
-        dirs.add(dir);
+        const seen = dirs.get(dir);
+        if (!seen || DECORATIONS.indexOf(kind) > DECORATIONS.indexOf(seen)) dirs.set(dir, kind);
         dir = dirname(dir);
       }
     }
@@ -542,7 +549,7 @@ function Tree(props: {
   rows: Row[];
   selected: string | null;
   expanded: Record<string, boolean>;
-  decorations: { map: Map<string, Decoration>; dirs: Set<string> };
+  decorations: { map: Map<string, Decoration>; dirs: Map<string, Decoration> };
   onActivate: (entry: WorkspaceEntry) => void;
   onSelect: (path: string) => void;
   onMore: (directory: string) => void;
@@ -556,6 +563,7 @@ function Tree(props: {
     },
     getScrollElement: () => scroller,
     estimateSize: () => ROW,
+    scrollMargin: ROOT_ROW,
     overscan: 16,
   });
   const entryIndex = (path: string | null) => props.rows.findIndex((r) => r.kind === "entry" && r.entry.path === path);
@@ -619,24 +627,27 @@ function Tree(props: {
 
   return (
     <div class="ws-tree" ref={scroller} role="tree" aria-label="Files" onKeyDown={onKeyDown}>
+      <div class="ws-tree-root">Workspace root</div>
       <div class="ws-tree-sizer" style={{ height: `${virtualizer.getTotalSize()}px` }}>
         <For each={virtualizer.getVirtualItems()}>
           {(item) => {
             const row = () => props.rows[item.index];
             return (
-              <div class="ws-tree-slot" style={{ transform: `translateY(${item.start}px)`, height: `${ROW}px` }}>
+              <div class="ws-tree-slot" style={{ transform: `translateY(${item.start - ROOT_ROW}px)`, height: `${ROW}px` }}>
+                {/* A guide runs down from the middle of each ancestor's arrow. */}
+                <For each={Array.from({ length: row()?.depth ?? 0 }, (_, level) => level)}>{(level) => <span class="ws-tree-guide" style={{ left: `${15 + level * INDENT}px` }} />}</For>
                 {/* Virtual items keep identity while the rows under them shift, so every field reads the row live. */}
                 <Switch>
                   <Match when={row()?.kind === "more" && (row() as Extract<Row, { kind: "more" }>)}>
                     {(value) => (
-                      <button type="button" class="ws-tree-row ws-muted" style={{ "padding-left": `${8 + value().depth * INDENT + 20}px` }} onClick={() => props.onMore(value().directory)}>
+                      <button type="button" class="ws-tree-row ws-muted" style={{ "padding-left": `${8 - INSET + value().depth * INDENT + 20}px` }} onClick={() => props.onMore(value().directory)}>
                         Load more…
                       </button>
                     )}
                   </Match>
                   <Match when={row()?.kind === "status" && (row() as Extract<Row, { kind: "status" }>)}>
                     {(value) => (
-                      <div class="ws-tree-row ws-faint" data-tone={value().tone} style={{ "padding-left": `${8 + value().depth * INDENT + 20}px` }}>
+                      <div class="ws-tree-row ws-faint" data-tone={value().tone} style={{ "padding-left": `${8 - INSET + value().depth * INDENT + 20}px` }}>
                         {value().text}
                       </div>
                     )}
@@ -645,19 +656,20 @@ function Tree(props: {
                     {(value) => {
                       const entry = () => value().entry;
                       const directory = () => entry().kind === "directory";
-                      const deco = () => (directory() ? (props.decorations.dirs.has(entry().path) ? "dir" : null) : props.decorations.map.get(entry().path) ?? null);
+                      const deco = () => (directory() ? props.decorations.dirs : props.decorations.map).get(entry().path) ?? null;
                       return (
                         <div
                           class="ws-tree-row"
                           role="treeitem"
                           aria-level={value().depth + 1}
+                          title={deco() ? `${entry().name}, ${deco() === "conflict" ? "has conflicts" : directory() ? "has changes" : deco()}` : undefined}
                           aria-selected={(props.selected === entry().path) ? "true" : "false"}
                           aria-expanded={(directory() ? !!props.expanded[entry().path] : undefined) == null ? undefined : (directory() ? !!props.expanded[entry().path] : undefined) ? "true" : "false"}
                           tabindex={props.selected === entry().path || (!props.selected && item.index === 0) ? 0 : -1}
                           data-path={entry().path}
                           data-ignored={entry().ignored ? "true" : undefined}
                           data-deco={deco() ?? undefined}
-                          style={{ "padding-left": `${8 + value().depth * INDENT}px` }}
+                          style={{ "padding-left": `${8 - INSET + value().depth * INDENT}px` }}
                           onClick={() => {
                             props.onSelect(entry().path);
                             props.onActivate(entry());
@@ -670,12 +682,6 @@ function Tree(props: {
                           </span>
                           <FileIcon name={entry().name} directory={directory()} open={!!props.expanded[entry().path]} />
                           <span class="ws-truncate ws-tree-name">{entry().name}</span>
-                          <Show when={deco() && deco() !== "dir"}>
-                            <span class="ws-tree-badge">{deco() === "added" ? "A" : deco() === "deleted" ? "D" : deco() === "conflict" ? "!" : "M"}</span>
-                          </Show>
-                          <Show when={deco() === "dir"}>
-                            <span class="ws-tree-dot" aria-hidden="true" />
-                          </Show>
                         </div>
                       );
                     }}

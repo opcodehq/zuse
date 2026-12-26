@@ -1,4 +1,4 @@
-// Linked pull requests for a conversation, the repository board, and PR details with checks,
+// Linked pull requests for a conversation, and PR details with checks,
 // discussion, files, diffs and status actions. Reads follow crates/ui/src/pull_request_detail.rs; updates are explicit and never resent.
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -25,15 +25,9 @@ import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, Loading, PrStateIcon } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
-import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
+import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
 
-type Filter = "authored" | "all" | "reviewing";
-const FILTERS: { value: Filter; label: string }[] = [
-  { value: "authored", label: "Mine" },
-  { value: "reviewing", label: "Reviewing" },
-  { value: "all", label: "All" },
-];
 type Method = "squash" | "merge" | "rebase";
 const METHODS: { value: Method; label: string }[] = [
   { value: "squash", label: "Squash and merge" },
@@ -43,7 +37,7 @@ const METHODS: { value: Method; label: string }[] = [
 
 const openExternal = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
 
-export function PullRequest(props: { target: Target; active: boolean; url?: string; onBack?: ()=>void; listFirst?: boolean; repository?: string }) {
+export function PullRequest(props: { target: Target; active: boolean; url?: string; onBack?: ()=>void; }) {
   const own = () => workspace.changeRequests[props.target.chatId]?.changeRequest ?? null;
   const [picked, setPicked] = createSignal<string | null>(null);
   // Start with every linked PR; explicit links can still open a detail directly.
@@ -60,17 +54,7 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
         when={url()}
         keyed
         fallback={
-          <Show when={!props.listFirst} fallback={
-            <PullRequestList
-              target={props.target}
-              active={props.active}
-              ownUrl={own()?.url ?? null}
-              repository={props.repository}
-              onOpen={setPicked}
-            />
-          }>
-            <LinkedPullRequestList target={props.target} onOpen={setPicked} />
-          </Show>
+          <LinkedPullRequestList target={props.target} onOpen={setPicked} />
         }
       >
         {(current) => (
@@ -110,143 +94,7 @@ function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) =>
   </>;
 }
 
-function PullRequestList(props: { target: Target; active: boolean; ownUrl: string | null; repository?: string; onOpen: (url: string) => void }) {
-  const [repository, setRepository] = createSignal<string | null>(props.repository ?? null);
-  const [filter, setFilter] = createSignal<Filter>("authored");
-  const [items, setItems] = createSignal<ChangeRequestListItem[]>([]);
-  const [next, setNext] = createSignal<string | null>(null);
-  const [total, setTotal] = createSignal<number | null>(null);
-  const [loading, setLoading] = createSignal(false);
-  const [loaded, setLoaded] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  let seq = 0;
-  const connected = () => state.connection.kind === "connected";
-  const cwd = () => (props.target.archived ? props.target.space?.path ?? props.target.cwd : props.target.cwd);
-
-  const page = (append: boolean, repo = repository()) => {
-    if (!repo) return;
-    const id = ++seq;
-    setLoading(true);
-    rpc
-      .call<ChangeRequestPage>(M.LIST_CHANGE_REQUEST_PAGE, {
-        repository: repo,
-        filter: filter(),
-        after: append ? next() : null,
-        refresh: true,
-        targetDeviceId: props.target.deviceId,
-      })
-      .then(
-        (result) => {
-          if (id !== seq) return;
-          (() => {
-            const seen = new Set(append ? items().map((i) => i.url) : []);
-            setItems([...(append ? items() : []), ...result.items.filter((i) => !seen.has(i.url))]);
-            setNext(result.nextCursor ?? null);
-            setTotal(result.totalCount ?? null);
-            setError(null);
-            setLoaded(true);
-          })();
-        },
-        (e) => id === seq && setError(readErrorText(e, "Couldn't list pull requests.", true)),
-      )
-      .finally(() => id === seq && setLoading(false));
-  };
-
-  const refresh = () => {
-    const path = cwd();
-    if (!connected()) return setError("Reconnect to read pull requests.");
-    if (repository()) return page(false);
-    if (!path) return setError("Select a project to browse its pull requests.");
-    const id = ++seq;
-    setLoading(true);
-    rpc.call<string | null>(M.GET_CHANGE_REQUEST_REPOSITORY, { cwd: path, targetDeviceId: props.target.deviceId }).then(
-      (repo) => {
-        if (id !== seq) return;
-        setLoading(false);
-        if (!repo) {
-          setLoaded(true);
-          setError(null);
-          return;
-        }
-        setRepository(repo);
-        page(false, repo);
-      },
-      (e) => {
-        if (id !== seq) return;
-        setLoading(false);
-        setError(readErrorText(e, "Couldn't find this project's repository.", true));
-      },
-    );
-  };
-
-  createEffect(() => [(() => props.active)(), (connected)(), (() => state.epoch)()] as const, ([active, live]) => { void (active && live && refresh()); });
-  createEffect(filter, () => page(false), { defer: true });
-
-  return (
-    <>
-      <div class="ws-panel-header">
-        <Icon name="pull-request" size={14} class="ws-muted" />
-        <h2 class="ws-panel-title ws-truncate" title={repository() ?? undefined}>{repository() ?? "Pull requests"}</h2>
-        <Show when={total() !== null}>
-          <span class="ws-faint ws-small">{total()}</span>
-        </Show>
-        <div class="ws-grow" />
-        <IconButton icon="refresh" label="Refresh pull requests" size="sm" iconSize={14} disabled={loading()} class={loading() ? "ws-turning" : undefined} onClick={refresh} />
-      </div>
-      <Show when={repository()}>
-        <div class="ws-subbar">
-          <Tabs label="Filter pull requests" value={filter()} items={FILTERS} onChange={setFilter} />
-        </div>
-      </Show>
-      <Show when={error()}>
-        <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={refresh}>Retry</Button>}>{error()}</Banner>
-      </Show>
-      <Show when={loaded() && !repository() && !error()}>
-        <Empty icon="pull-request" title="No GitHub repository" detail="This project has no GitHub remote, so it has no pull requests to show." />
-      </Show>
-      <Show when={repository()}>
-        <div class="ws-pr-list" role="list" aria-label="Pull requests">
-          <For
-            each={items()}
-            fallback={
-              <Show when={loaded() && !loading()}>
-                <Empty icon="pull-request" title="No pull requests" detail={filter() === "authored" ? "You have no open pull requests here." : filter() === "reviewing" ? "Nothing is waiting for your review." : "This repository has no open pull requests."} />
-              </Show>
-            }
-          >
-            {(item) => (
-              <div role="listitem">
-                <button type="button" class="ws-pr-row" onClick={() => props.onOpen(item.url)}>
-                  <PrStateIcon state={item.state} draft={item.isDraft} />
-                  <div class="ws-pr-row-main">
-                    <div class="ws-pr-row-title ws-truncate">
-                      {item.title}
-                      <Show when={item.url === props.ownUrl}>
-                        <span class="ws-chip">This branch</span>
-                      </Show>
-                    </div>
-                    <div class="ws-faint ws-small ws-truncate">
-                      #{item.number} · {item.author.login} · updated {timeAgo(item.updatedAt)}
-                      <Show when={item.ci && item.ci.state !== "unknown" && item.ci.state !== "noChecks"}> · <CiLabel state={item.ci!.state} /></Show>
-                    </div>
-                  </div>
-                  <DiffStat additions={item.additions} deletions={item.deletions} />
-                </button>
-              </div>
-            )}
-          </For>
-          <Show when={next()}>
-            <div class="ws-pr-more">
-              <Button size="sm" variant="ghost" disabled={loading()} onClick={() => page(true)}>{loading() ? "Loading…" : "Load more"}</Button>
-            </div>
-          </Show>
-        </div>
-      </Show>
-    </>
-  );
-}
-
-function CiLabel(props: { state: string }) {
+export function CiLabel(props: { state: string }) {
   const text = () =>
     ({ pending: "CI pending", passed: "CI passed", skipped: "CI skipped", failed: "CI failing", noChecks: "No checks reported" })[props.state] ?? "CI unavailable";
   return <span data-tone={props.state === "failed" ? "danger" : props.state === "passed" ? "success" : undefined} class="ws-ci">{text()}</span>;
@@ -340,7 +188,7 @@ function LinkRow(props: { target: Target; url: string }) {
   );
 }
 
-function PullRequestDetail(props: { target: Target; url: string; own: boolean; onBack: () => void }) {
+export function PullRequestDetail(props: { target: Target; url: string; own: boolean; onBack: () => void }) {
   const [detail, setDetail] = createSignal<ChangeRequestDetail | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   // Keyed by URL in the parent, so these seeds are read once per pull request.
