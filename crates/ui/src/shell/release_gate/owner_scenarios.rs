@@ -661,15 +661,29 @@ fn six_in_order(gate: &mut Gate) -> Result<(), String> {
         shown == [1, 2, 3, 4, 5, 6] && queued == 0,
         format!("shown {shown:?}, {queued} still queued; queue {rows:?}, header {held:?}"),
     )?;
-    let said = gate.screen().assistant.join("\n");
-    let unanswered: Vec<_> = std::iter::once(format!("slept{nonce}"))
-        .chain((2..=6).map(|at| format!("number{at}")))
-        .filter(|word| !said.contains(word.as_str()))
-        .collect();
-    gate.expect(
+    // The command may still run in the background when the last message is
+    // answered. Its end brings the first message's answer.
+    gate.wait_clean(
         "each of the six messages is answered",
-        unanswered.is_empty(),
-        format!("no reply has {unanswered:?}"),
+        Duration::from_secs(90),
+        |gate| {
+            team_intern::allow_permission(gate);
+            let screen = gate.screen();
+            let said = screen.assistant.join("\n");
+            let unanswered: Vec<_> = std::iter::once(format!("slept{nonce}"))
+                .chain((2..=6).map(|at| format!("number{at}")))
+                .filter(|word| !said.contains(word.as_str()))
+                .collect();
+            if unanswered.is_empty() {
+                Ok(())
+            } else {
+                let last: Vec<_> = screen.assistant.iter().rev().take(8).rev().collect();
+                Err(format!(
+                    "no reply has {unanswered:?}; the last replies: {last:?}; {}",
+                    screen.brief()
+                ))
+            }
+        },
     )?;
     if target().fault_command.is_some() {
         let printed = gate.fault("given", &[&nonce])?;
