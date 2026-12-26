@@ -240,7 +240,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
         ("p-cap", "cap", start, end, "active", 10_000_000),
         ("p-imager", "user-imager", start, end, "active", 25_000_000),
     ] {
-        sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,billing_provider,provider_subscription_id,status,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,overage_cap_micros,created_at,updated_at) VALUES($1,$2,'stripe','sub-preserved',$3,$4,$5,40000000,35000000,500,$6,$4,$4)").bind(id).bind(owner).bind(status).bind(begin).bind(finish).bind(cap as i64).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,billing_provider,provider_subscription_id,status,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,overage_cap_micros,created_at,updated_at) VALUES($1,$2,CASE $3::text WHEN 'manual' THEN 'manual' ELSE 'stripe' END,'sub-preserved',$3,$4,$5,40000000,35000000,500,$6,$4,$4)").bind(id).bind(owner).bind(status).bind(begin).bind(finish).bind(cap as i64).execute(&pool).await.unwrap();
     }
     sqlx::query("UPDATE api_cloud_workspaces SET created_at=$1")
         .bind(start + 1000)
@@ -334,7 +334,16 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
             .unwrap();
     assert_eq!(reservations, 0);
     let telemetry:i64=sqlx::query_scalar("SELECT COUNT(*) FROM api_cloud_usage_outbox WHERE payload->'metadata'->>'billable'='false'").fetch_one(&pool).await.unwrap();
-    assert_eq!(telemetry, 10);
+    assert_eq!(telemetry, 9, "nothing of a comped period is sent on");
+    let comped: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM api_cloud_billing_usage WHERE account_id='manual'),(SELECT count(*) FROM api_cloud_billing_outbox WHERE account_id='manual')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        comped,
+        (1, 0),
+        "a comped period records its use and bills nobody"
+    );
     let images: Vec<(String, String, i64)> = sqlx::query_as("SELECT resource_kind,resource_id,provider_cost_micros FROM api_cloud_billing_usage WHERE account_id='user-imager' ORDER BY provider_cost_micros")
         .fetch_all(&pool)
         .await

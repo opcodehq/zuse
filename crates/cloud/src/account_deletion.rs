@@ -140,8 +140,6 @@ pub(crate) const RECORDS: &[(&str, &str)] = &[
     ("cloud_environment_versions", "owner_id"),
     ("cloud_machine_images", "owner_id"),
     ("zuse_rust_image_operations", "account_id"),
-    ("cloud_computers", "owner_id"),
-    ("cloud_tasks", "owner_id"),
     ("cloud_auth_operations", "owner_id"),
     ("cloud_agent_connections", "owner_id"),
     ("zuse_plugin_attempts", "subject"),

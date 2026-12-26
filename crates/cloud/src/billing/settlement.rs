@@ -487,10 +487,7 @@ pub(super) async fn settle_segment(
     let kind = resource["kind"].as_str().ok_or_else(invalid)?;
     let id = resource["id"].as_str().ok_or_else(invalid)?;
     let period = p["period_id"].as_str().ok_or_else(invalid)?;
-    let provider = p["billing_provider"].as_str().unwrap_or("polar");
-    if !matches!(provider, "stripe" | "polar") {
-        return Err(invalid());
-    }
+    let payer = super::payer(p)?;
     let entry = identity.entry;
     // Machine-minute periods count the allowance, pay as you go and the cap
     // in credit at the list rate (awake time × machine rate). Periods on
@@ -580,24 +577,26 @@ pub(super) async fn settle_segment(
         sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(ledger).bind(period).bind(owner).bind(k).bind(amount).bind(&entry).bind(metadata).bind(end).bind(now).execute(&mut **tx).await?;
     }
-    export_overage(tx, p, owner, provider, end, now).await?;
-    let iso = |ms| {
-        chrono::DateTime::from_timestamp_millis(ms)
-            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-            .ok_or_else(invalid)
-    };
-    let telemetry_id = format!("provider-cost:{entry}");
-    let mut metadata = json!({"provider":identity.provider,"resource_kind":kind,"resource_id":id,"billing_period_id":period,"started_at":iso(start)?,"ended_at":iso(end)?,"currency":"USD","measurement":if identity.provider=="boxd" {"completed-provider-estimate"} else {"confirmed"},"billable":"false"});
-    if identity.provider == "boxd" {
-        metadata["cost_source"] = json!("provider-current-rates");
-        metadata["provider_machine_id"] = json!(identity.machine.unwrap_or(""));
+    export_overage(tx, p, owner, end, now).await?;
+    if let Some(payer) = payer {
+        let iso = |ms| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                .ok_or_else(invalid)
+        };
+        let telemetry_id = format!("provider-cost:{entry}");
+        let mut metadata = json!({"provider":identity.provider,"resource_kind":kind,"resource_id":id,"billing_period_id":period,"started_at":iso(start)?,"ended_at":iso(end)?,"currency":"USD","measurement":if identity.provider=="boxd" {"completed-provider-estimate"} else {"confirmed"},"billable":"false"});
+        if identity.provider == "boxd" {
+            metadata["cost_source"] = json!("provider-current-rates");
+            metadata["provider_machine_id"] = json!(identity.machine.unwrap_or(""));
+        }
+        if kind == "snapshot" {
+            metadata["cost_source"] = json!("approved-storage-schedule");
+            metadata["provider_snapshot_id"] = json!(id);
+        }
+        let payload = json!({"eventId":telemetry_id,"accountId":owner,"eventName":"zuse_cloud_provider_cost_micros","units":cost,"occurredAtMs":end,"billingProvider":payer,"metadata":metadata});
+        sqlx::query("INSERT INTO api_cloud_usage_outbox(event_id,payload,created_at,next_attempt_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING").bind(telemetry_id).bind(payload).bind(now).execute(&mut **tx).await?;
     }
-    if kind == "snapshot" {
-        metadata["cost_source"] = json!("approved-storage-schedule");
-        metadata["provider_snapshot_id"] = json!(id);
-    }
-    let payload = json!({"eventId":telemetry_id,"accountId":owner,"eventName":"zuse_cloud_provider_cost_micros","units":cost,"occurredAtMs":end,"billingProvider":provider,"metadata":metadata});
-    sqlx::query("INSERT INTO api_cloud_usage_outbox(event_id,payload,created_at,next_attempt_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING").bind(telemetry_id).bind(payload).bind(now).execute(&mut **tx).await?;
     if plan.is_some() {
         for (member, micros) in allocation {
             super::member_limits::record(
@@ -615,15 +614,18 @@ pub(super) async fn settle_segment(
     }
     Ok(())
 }
-/// Queue the period's pay-as-you-go charge not yet sent to the payment provider.
+/// Queue the period's pay-as-you-go charge not yet sent to the payment
+/// provider, if it has one.
 pub(super) async fn export_overage(
     tx: &mut Transaction<'_, Postgres>,
     p: &Value,
     owner: &str,
-    provider: &str,
     end: i64,
     now: i64,
 ) -> Result<(), ApiError> {
+    let Some(provider) = super::payer(p)? else {
+        return Ok(());
+    };
     let period = p["period_id"].as_str().ok_or_else(invalid)?;
     let charged:i64=sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind='overage-charge'").bind(period).fetch_one(&mut **tx).await?;
     let (exported,count):(i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(amount_cents),0)::bigint,COUNT(*) FROM api_cloud_billing_outbox WHERE period_id=$1").bind(period).fetch_one(&mut **tx).await?;
