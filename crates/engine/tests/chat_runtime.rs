@@ -11,7 +11,8 @@
 //!   turn and reaches the next one once, and archived or unattended chats
 //!   are not woken;
 //! - a message whose turn takes in another ends when that turn ends, as it
-//!   ended.
+//!   ended;
+//! - a person's message goes before the answer to an open question.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -149,11 +150,20 @@ struct Rig {
 async fn start(path: &Path, preparing: bool) -> Rig {
     let (finish, _) = tokio::sync::broadcast::channel(16);
     let prompts = Arc::new(Mutex::new(Vec::new()));
-    let registry = HarnessRegistry::new();
-    registry.register(Arc::new(HeldHarness {
+    let agent = HeldHarness {
         finish: finish.clone(),
         prompts: prompts.clone(),
-    }));
+    };
+    Rig {
+        core: core_with(path, preparing, agent).await,
+        prompts,
+        finish,
+    }
+}
+
+async fn core_with(path: &Path, preparing: bool, agent: impl Harness + 'static) -> EngineCore {
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(agent));
     let mut profile = EngineProfile::legacy_personal(path, "owner").with_durable_command_commits();
     if preparing {
         profile = profile.with_preparation_pending();
@@ -179,11 +189,7 @@ async fn start(path: &Path, preparing: bool) -> Rig {
         // Pre-titled, so the titler never sends the harness a prompt of its own.
         core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
     }
-    Rig {
-        core,
-        prompts,
-        finish,
-    }
+    core
 }
 
 fn run(message: &str, prompt: &str) -> SessionCommandPayload {
@@ -2348,5 +2354,222 @@ async fn a_question_of_a_joined_turn_is_kept_for_each_of_its_messages() {
             .await;
         }
         asked.rig.core.shutdown().await;
+    }
+}
+
+/// Asks for `card` when told to, waits for its answer, and only then reads the
+/// message it was sent: an agent that reads its mail between two steps.
+struct CardHarness {
+    card: zuse_protocol::UserInputQuestion,
+    ask: Arc<tokio::sync::Notify>,
+    /// The answer, then the message.
+    heard: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Harness for CardHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Card"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Medium]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        mut controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let (card, ask, heard) = (self.card.clone(), self.ask.clone(), self.heard.clone());
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
+        tokio::spawn(async move {
+            let _ = tx
+                .send(Ok(AgentEvent::SessionStarted {
+                    harness: HarnessId::Mock,
+                    model: "mock-1".into(),
+                    tools: vec![],
+                    cwd: request.cwd.clone(),
+                    session_id: "card-session".into(),
+                    assistant_message_id: uuid::Uuid::new_v4().to_string(),
+                }))
+                .await;
+            ask.notified().await;
+            let answers = (controls.request_input)(vec![card]).await;
+            let label = |answer: zuse_protocol::UserInputAnswer| answer.labels.join(", ");
+            let answer = answers.unwrap_or_default().pop().map(label);
+            heard
+                .lock()
+                .unwrap()
+                .push(answer.unwrap_or_else(|| "dismissed".into()));
+            let Some(message) = controls.steering.recv().await else {
+                return;
+            };
+            let _ = tx
+                .send(Ok(AgentEvent::Steered {
+                    assistant_message_id: None,
+                    next_assistant_message_id: Some(uuid::Uuid::new_v4().to_string()),
+                    message_id: None,
+                }))
+                .await;
+            heard.lock().unwrap().push(message.prompt);
+            let _ = tx
+                .send(Ok(AgentEvent::TextDelta {
+                    text: "heard it".into(),
+                }))
+                .await;
+            let _ = tx
+                .send(Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: Some("card-session".into()),
+                }))
+                .await;
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
+    }
+}
+
+struct CardRig {
+    core: EngineCore,
+    ask: Arc<tokio::sync::Notify>,
+    heard: Arc<Mutex<Vec<String>>>,
+}
+
+impl CardRig {
+    /// A turn that runs and has not asked yet.
+    async fn start(path: &Path, card: zuse_protocol::UserInputQuestion) -> Self {
+        let ask = Arc::new(tokio::sync::Notify::new());
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let agent = CardHarness {
+            card,
+            ask: ask.clone(),
+            heard: heard.clone(),
+        };
+        let core = core_with(path, false, agent).await;
+        let first = mailbox("run-1", run(FIRST, "start"), None);
+        core.chat_runtime.admit(CHAT, first, None).await.unwrap();
+        wait_for(|| core.chat_runtime.turn_in_flight(CHAT), "the turn").await;
+        Self { core, ask, heard }
+    }
+    fn heard(&self) -> Vec<String> {
+        self.heard.lock().unwrap().clone()
+    }
+    fn entries(&self) -> Vec<SessionMessageEntry> {
+        let handle = self.core.chat_runtime.reopen(CHAT).unwrap();
+        handle.doc().read_entries().unwrap()
+    }
+    /// A message that is with the agent once this returns.
+    async fn send(&self, message: &str, prompt: &str) {
+        let steer = SessionCommandPayload::Steer {
+            prompt: prompt.into(),
+            message_id: Some(message.into()),
+        };
+        let steer = mailbox("steer-1", steer, Some(FIRST));
+        let runtime = &self.core.chat_runtime;
+        runtime.admit(CHAT, steer, None).await.unwrap();
+        let sent = || self.entries().iter().any(|entry| entry.id == message);
+        wait_for(sent, "the message in the transcript").await;
+    }
+    async fn card(&self) -> String {
+        self.ask.notify_one();
+        wait_for(|| open_question(&self.entries()).is_some(), "the card").await;
+        open_question(&self.entries()).unwrap()
+    }
+    /// The message was read without an answer, and no card is left.
+    async fn read_the_message(self, prompt: &str) {
+        wait_for(|| self.heard().len() == 2, "the message to be read").await;
+        let unanswered = zuse_protocol::UserInputAnswer::UNANSWERED;
+        assert_eq!(self.heard(), [unanswered, prompt]);
+        let runtime = &self.core.chat_runtime;
+        wait_for(|| !runtime.turn_in_flight(CHAT), "the turn to end").await;
+        assert_eq!(open_question(&self.entries()), None);
+        self.core.shutdown().await;
+    }
+}
+
+/// INVARIANT ZAP-86 (2026-12-26, a new Intern's opening question): a person
+/// writes while a question is open. The card closes and the agent reads the
+/// message; before, both waited until somebody answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_message_closes_an_open_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = CardRig::start(dir.path(), question("q1", "Where?")).await;
+    rig.card().await;
+    rig.send(SECOND, "something else").await;
+    rig.read_the_message("something else").await;
+}
+
+/// INVARIANT ZAP-86, as it happened: the message got into the turn first, and
+/// then the agent asked. No card opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_asked_before_a_persons_message_was_read_opens_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = CardRig::start(dir.path(), question("q1", "Where?")).await;
+    rig.send(SECOND, "something else").await;
+    rig.ask.notify_one();
+    wait_for(|| rig.heard().len() == 2, "the message to be read").await;
+    let asked = |entry: &SessionMessageEntry| {
+        let mut parts = entry.parts.iter();
+        parts.any(|part| matches!(part, zuse_model::MessagePart::Input { .. }))
+    };
+    assert!(!rig.entries().iter().any(asked), "{:?}", rig.entries());
+    rig.read_the_message("something else").await;
+}
+
+/// INVARIANT ZAP-86: nobody but a person closes a question, and nobody's
+/// message answers a permission. Both wait, whichever came first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_or_a_permission_waits_for_the_answer() {
+    let mut permission = question("q1", "Allow this?");
+    permission.approval = Some(zuse_protocol::permission::ToolApproval::new(
+        "mock:tool",
+        serde_json::json!({"command": "ls"}),
+        "here",
+        "there",
+    ));
+    let report = ("zapper-report-1", "Status: completed");
+    for (card, (message, prompt), asks_first) in [
+        (question("q1", "Where?"), report, true),
+        (question("q1", "Where?"), report, false),
+        (permission.clone(), (SECOND, "something else"), true),
+        (permission, (SECOND, "something else"), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = CardRig::start(dir.path(), card).await;
+        let request = if asks_first {
+            let request = rig.card().await;
+            rig.send(message, prompt).await;
+            request
+        } else {
+            rig.send(message, prompt).await;
+            rig.card().await
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(rig.heard().is_empty(), "{message}: {:?}", rig.heard());
+        assert_eq!(open_question(&rig.entries()).as_ref(), Some(&request));
+        let answers = vec![zuse_protocol::UserInputAnswer {
+            question_id: "q1".into(),
+            labels: vec!["here".into()],
+        }];
+        let sessions = &rig.core.sessions;
+        assert!(sessions.respond_input(CHAT, &request, answers).unwrap());
+        wait_for(|| rig.heard().len() == 2, "the answer and the message").await;
+        assert_eq!(rig.heard(), ["here", prompt]);
+        rig.core.shutdown().await;
     }
 }

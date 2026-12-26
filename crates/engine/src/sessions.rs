@@ -94,6 +94,7 @@ struct PendingInput {
     /// text. An approval must reach the live agent that asked, and a private
     /// secret the broker in this process's memory.
     plain: bool,
+    questions: Vec<UserInputQuestion>,
 }
 
 impl PendingInput {
@@ -108,10 +109,17 @@ impl PendingInput {
                     && question.approval_prompt.is_none()
                     && !question.id.starts_with("private-secret:")
             }),
+            questions: questions.to_vec(),
         }
     }
     fn send(self, answers: Vec<UserInputAnswer>) -> Result<(), Vec<UserInputAnswer>> {
         self.resolver.send(answers)
+    }
+    /// A person sent a message instead of an answer: the agent goes on and
+    /// reads that. INVARIANT ZAP-86.
+    fn pass_over(self) {
+        let answers = UserInputAnswer::unanswered(&self.questions);
+        let _ = self.resolver.send(answers);
     }
 }
 
@@ -330,6 +338,12 @@ struct RoutedSteer {
     /// re-dispatches exactly this, not whatever the chat's latest request
     /// became. `None` when the chat had no recorded request.
     request: Option<Box<RunRequest>>,
+}
+
+/// Whether a person wrote this message, so that it goes before an answer the
+/// agent waits for. A thread's report or a schedule waits for the answer.
+fn goes_before_an_answer(message_id: &str, prompt: &str) -> bool {
+    zuse_protocol::presentation::intern_message::written_by_person(message_id, prompt)
 }
 
 /// Why a run is told to end.
@@ -2364,6 +2378,7 @@ impl SessionsEngine {
             };
             if accepted {
                 self.stop_if_cancelled(chat_id, &user_id);
+                self.pass_over_questions(chat_id, &run_id, &user_id, &request.prompt);
                 if joins {
                     // The runtime keeps what it runs with; the next turn is
                     // compared against that and starts with these.
@@ -2994,6 +3009,7 @@ impl SessionsEngine {
             return Ok(outcome);
         }
         self.stop_if_cancelled(chat_id, &user_id);
+        self.pass_over_questions(chat_id, &run_id, &user_id, prompt);
         let handle = self.doc_handle(chat_id)?;
         let presentation = self
             .inner
@@ -3581,6 +3597,31 @@ impl SessionsEngine {
         });
         let _ = resolver.send(answers);
         Ok(true)
+    }
+
+    /// Close the questions a run waits on, for a message a person sent into it
+    /// instead of an answer. The agent reads a message only at its next step,
+    /// which an open question holds back. One that opens before the message is
+    /// read never becomes a card (see `drive_run`). INVARIANT ZAP-86.
+    fn pass_over_questions(&self, chat_id: &str, run_id: &str, message_id: &str, prompt: &str) {
+        if !goes_before_an_answer(message_id, prompt) {
+            return;
+        }
+        let Some((pending, engine_tx)) = lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|run| run.run_id == run_id)
+            .map(|run| (run.pending_inputs.clone(), run.engine_tx.clone()))
+        else {
+            return;
+        };
+        let open: Vec<_> = lock(&pending).extract_if(|_, input| input.plain).collect();
+        for (request_id, input) in open {
+            let _ = engine_tx.send(AgentEvent::InputResolved {
+                request_id,
+                answers: Vec::new(),
+            });
+            input.pass_over();
+        }
     }
 
     /// Boot recovery: for every journal whose last event is not `Done` (a run died
@@ -7353,6 +7394,32 @@ async fn drive_run(
                     AgentEvent::InputResolved { .. } => continue,
                     _ => continue,
                 }
+            }
+        }
+        // A person's message is on its way to the agent, which wrote this
+        // question before it could read it: the message goes first, and no
+        // card opens. INVARIANT ZAP-86.
+        if let AgentEvent::InputRequested { request_id, .. } = &event {
+            let passed_over = lock(&inner.runs)
+                .get(&chat_id)
+                .filter(|run| run.run_id == run_id)
+                .filter(|run| {
+                    lock(&run.routed_steers).iter().any(|steer| {
+                        !boundary_messages.contains(&steer.message_id)
+                            && goes_before_an_answer(&steer.message_id, &steer.prompt)
+                    })
+                })
+                .and_then(|run| {
+                    let mut pending = lock(&run.pending_inputs);
+                    pending
+                        .get(request_id)
+                        .is_some_and(|input| input.plain)
+                        .then(|| pending.remove(request_id))
+                        .flatten()
+                });
+            if let Some(input) = passed_over {
+                input.pass_over();
+                continue;
             }
         }
         // Empty reasoning deltas are PURE heartbeats: redacted thinking and

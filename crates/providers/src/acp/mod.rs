@@ -4652,7 +4652,9 @@ fn build_elicitation_content(
     fields: &[ElicitationField],
     answers: &[UserInputAnswer],
 ) -> Option<serde_json::Map<String, Value>> {
-    if answers.is_empty() {
+    // A form has no place for "nobody answered": a yes or no field would read
+    // it as a no.
+    if answers.is_empty() || answers.iter().any(UserInputAnswer::is_unanswered) {
         return None;
     }
     let mut content = serde_json::Map::new();
@@ -8119,6 +8121,11 @@ for line in sys.stdin:
             labels: vec!["not-a-number".into()],
         }];
         assert!(build_elicitation_content(&fields, &bad_num).is_none());
+
+        // Closed for a message: declined, never a "no" to the yes or no field.
+        let mut closed = answers;
+        closed[0].labels = vec![UserInputAnswer::UNANSWERED.into()];
+        assert!(build_elicitation_content(&fields, &closed).is_none());
     }
 
     #[test]
