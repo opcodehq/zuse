@@ -22,7 +22,14 @@ impl RuntimeControl {
             )
             .await?;
         let access = fresh.as_ref().map_or(access, |(access, _)| access);
-        let row:Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2").bind(id).bind(&access.owner_id).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value = crate::db::chat_row::optional(
+            &self.pool,
+            id,
+            Some(&access.owner_id),
+            crate::db::chat_row::Lock::None,
+        )
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         self.workspace_asset_row(&row, access, edit)?;
         if fresh
             .as_ref()

@@ -9,11 +9,12 @@ impl RuntimeControl {
         kind: &str,
         now: i64,
     ) -> Result<(), ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        let row: Value = crate::db::chat_row::optional(
+            &self.pool,
+            &job.resource_id,
+            None,
+            crate::db::chat_row::Lock::None,
         )
-        .bind(&job.resource_id)
-        .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         self.recreation_effect_scope(&row).await?;
@@ -96,13 +97,10 @@ impl RuntimeControl {
         let (kind, operation) = operation
             .split_once(':')
             .ok_or_else(|| ApiError::forbidden("worker_scope_denied"))?;
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         if blocked(&row)
             || (row["desired_state"] != "ready"
                 && !(kind == "repair" && row["desired_state"] == "paused"))

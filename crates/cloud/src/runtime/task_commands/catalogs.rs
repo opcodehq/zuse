@@ -105,13 +105,10 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("invalid_advertised_models"));
         }
         let refusal = || ApiError::forbidden("advertised_models_binding_missing");
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(refusal)?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(refusal)?;
         super::super::mailbox::runtime_auth(&row, credential, now)?;
         let config = &row["request_config"];
         let agent = report.agent.as_str();

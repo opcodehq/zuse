@@ -21,12 +21,8 @@ impl crate::runtime::RuntimeControl {
             .ok_or_else(|| ApiError::conflict("project_cache_allocation_fenced"))?;
         let pool = self.shared_pool();
         let mut tx = pool.begin().await?;
-        let current: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+        let current: Value =
+            crate::db::chat_row::one(&mut *tx, id, None, crate::db::chat_row::Lock::Update).await?;
         let current_op:Value=sqlx::query_scalar("SELECT to_jsonb(a) FROM zuse_rust_allocations a WHERE operation_id=$1 AND workspace_id=$2 FOR UPDATE").bind(op).bind(id).fetch_one(&mut *tx).await?;
         if current_op["phase"] != "planned"
             || current_op["machine_id"].is_string()

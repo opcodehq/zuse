@@ -183,12 +183,8 @@ impl RuntimeControl {
         pause: &str,
         now: i64,
     ) -> Result<bool, ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await?;
+        let row: Value =
+            crate::db::chat_row::one(&mut **tx, id, None, crate::db::chat_row::Lock::None).await?;
         // A sleep the server forced: now that the computer sleeps, whatever
         // it still held is over (`force_sleep_tx` settled at once the turns of
         // a runtime that was gone; one that was there was asked to stop

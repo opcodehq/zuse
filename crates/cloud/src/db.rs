@@ -39,6 +39,8 @@ use sqlx::{
 };
 use std::{str::FromStr, task::Poll, time::Duration};
 
+pub(crate) mod chat_messages;
+pub(crate) mod chat_row;
 pub(crate) mod held;
 pub mod schema;
 #[cfg(test)]
