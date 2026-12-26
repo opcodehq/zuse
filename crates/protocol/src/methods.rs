@@ -1,4 +1,6 @@
 //! Canonical native/browser engine RPC method names. [`spec`] describes each one.
+pub mod local;
+pub mod outbox;
 mod spec;
 pub use spec::*;
 
@@ -577,8 +579,39 @@ pub const ADD_TO_MERGE_QUEUE: &str = "AddToMergeQueue";
 pub const REMOVE_FROM_MERGE_QUEUE: &str = "RemoveFromMergeQueue";
 /// Restacks and queue entries on this engine (`PullRequestFlows`).
 pub const WATCH_PULL_REQUEST_FLOWS: &str = "WatchPullRequestFlows";
+/// Read cloud Git & pull request settings (personal, org defaults, effective, bot identity).
+pub const GET_GIT_PR_SETTINGS: &str = "GetGitPrSettings";
+/// Update personal Git commit identity and pull request policy overrides.
+pub const SET_PERSONAL_GIT_PR_SETTINGS: &str = "SetPersonalGitPrSettings";
+/// Update organization-wide pull request and review bot defaults (owner/admin only).
+pub const SET_ORG_GIT_PR_SETTINGS: &str = "SetOrgGitPrSettings";
 /// Explicit controller admission; never a guest RPC fallback.
 pub const CLOUD_TASK_COMMAND: &str = "CloudTaskCommand";
+/// The server's message routes, passed through and never kept
+/// (`crates/engine/src/cloud/messages.rs`). Every call names its conversation:
+/// `{expectedAccountId, expectedOrganizationId?, workspaceId, sessionId}`.
+/// Any error is no answer: send the same call again.
+///
+/// `{…, submit: Submit}` → `{receipt: Receipt}` or `{refusal: Refusal}`.
+pub const SUBMIT_MESSAGE: &str = "SubmitMessage";
+/// `{…, messageId, act: Act}` → `{receipt: Receipt}` or `{refusal: Refusal}`.
+pub const ACT_ON_MESSAGE: &str = "ActOnMessage";
+/// `{…, since?, ids?: [messageId], limit?: 1..=200}` → `Records`.
+pub const READ_MESSAGES: &str = "ReadMessages";
+/// The error of a message call the server did not answer.
+pub const MESSAGE_NO_ANSWER: &str = "cloud_message_no_answer";
+
+/// Save a message for a cloud conversation on this device and send it until
+/// the server answers ([`outbox::Send`] → [`outbox::Row`]). Desktop only.
+pub const OUTBOX_SEND: &str = "OutboxSend";
+/// A conversation's unsent messages, records and settings, now and on every
+/// change ([`outbox::Watch`] → stream of [`outbox::Watched`]).
+pub const OUTBOX_WATCH: &str = "OutboxWatch";
+/// A refused or cancelled message is saved in a draft ([`outbox::Ack`]).
+pub const OUTBOX_ACK: &str = "OutboxAck";
+/// Upload a draft's file ahead of its message ([`outbox::Prepare`] → stream
+/// of [`outbox::Prepared`]).
+pub const OUTBOX_PREPARE: &str = "OutboxPrepare";
 
 /// Scoped API-owned workspace asset transfer; does not acquire execution.
 pub const CLOUD_TASK_ASSET: &str = "CloudTaskAsset";

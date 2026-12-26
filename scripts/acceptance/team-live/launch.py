@@ -37,7 +37,9 @@ PROFILE = os.environ.get("ZUSE_TEAM_LIVE_PROFILE", "dev")
 BIN = TARGET / ("debug" if PROFILE == "dev" else PROFILE)
 CLI = BIN / "zuse-cli"
 CLOUD = BIN / "zuse-cloud-api"
-GUEST = BIN / "zuse-cloud-runtime"
+# Another runtime may act as the computers (scripts/old-runtime-flows.sh).
+# Resolved, because a runtime checks the wrapper around it by its real path.
+GUEST = Path(os.environ.get("ZUSE_TEAM_LIVE_GUEST") or BIN / "zuse-cloud-runtime").resolve()
 
 
 def json_http(url, body=None, headers=None):
@@ -85,7 +87,10 @@ def local_environment(closure_workspaces=()):
     repository = STATE / "repo.git"
     if not repository.exists():
         checkout = STATE / "fixture-repo"
-        checkout.mkdir(exist_ok=True)
+        # A run that stopped between the commit and the clone left this
+        # behind; a second commit in it has nothing to add and fails.
+        shutil.rmtree(checkout, ignore_errors=True)
+        checkout.mkdir()
         subprocess.run(["git", "init", "-b", "main", str(checkout)], check=True, stdout=subprocess.DEVNULL)
         (checkout / "README.md").write_text("# Team Live test repository\n")
         run("git", "-C", str(checkout), "add", "README.md")
@@ -153,7 +158,9 @@ def local_environment(closure_workspaces=()):
         "STRIPE_PRICE_CLOUD_TRIAL_FEE_V1": "price_team_live_trial",
         "STRIPE_PREPAID_CREDIT_PRICE_ID": "price_team_live_minutes",
         "MACHINE_LIVE_CHECKOUT_ENABLED": "true",
-        "EXPLABS_API_KEY": "team-live-models", "ZUSE_INFERENCE_MODELS": json.dumps(CREDIT_MODELS),
+        "BOUNDLESS_INFERENCE_KEY": "team-live-models",
+        "BOUNDLESS_INFERENCE_URL": DIRECTORY + "/fixture-models/v1/responses",
+        "ZUSE_INFERENCE_MODELS": json.dumps(CREDIT_MODELS),
         "ZUSE_SLACK_ENABLED": "true", "SLACK_SIGNING_SECRET": CHAT_APP["signing_secret"],
         "SLACK_CLIENT_ID": "team-live-chat-app", "SLACK_CLIENT_SECRET": "local-only",
         # The connect flow insists on HTTPS; flows.py drives it over loopback.
@@ -196,14 +203,39 @@ exec {shlex.quote(str(GUEST))} "${{guest_args[@]}}" >&2
     return wrapper
 
 
+def database_cluster():
+    return Path(os.environ.get("ZUSE_TEAM_LIVE_POSTGRES") or ROOT / ".context/workspaces-postgres")
+
+
+def database_running():
+    status = subprocess.run(["pg_ctl", "-D", str(database_cluster() / "data"), "status"], capture_output=True)
+    return status.returncode == 0
+
+
+def stop_database():
+    subprocess.run(["pg_ctl", "-D", str(database_cluster() / "data"), "stop", "-m", "fast"], capture_output=True)
+
+
+def stop_other_database():
+    """A server an earlier run left on this port, over a data folder that is
+    not this run's (or is gone), holds the port and socket: stop it."""
+    lock = Path("/tmp/.s.PGSQL.55439.lock")
+    try:
+        other = Path(lock.read_text().splitlines()[1].strip())
+    except (OSError, IndexError):
+        return
+    if other.resolve() != (database_cluster() / "data").resolve():
+        subprocess.run(["pg_ctl", "-D", str(other), "stop", "-m", "fast"], capture_output=True)
+
+
 def prepare_database():
-    cluster = Path(os.environ.get("ZUSE_TEAM_LIVE_POSTGRES") or ROOT / ".context/workspaces-postgres")
+    cluster = database_cluster()
     if not (cluster / "data/PG_VERSION").exists():
         cluster.mkdir(parents=True, exist_ok=True)
         subprocess.run(["initdb", "-D", str(cluster / "data"), "--auth=trust", "--username=zuse_test"],
                        check=True)
-    status = subprocess.run(["pg_ctl", "-D", str(cluster / "data"), "status"], capture_output=True)
-    if status.returncode:
+    if not database_running():
+        stop_other_database()
         subprocess.run(["pg_ctl", "-D", str(cluster / "data"), "-o", "-p 55439 -h 127.0.0.1 -k /tmp",
                         "-l", str(cluster / "server.log"), "start"], check=True)
     addresses = run("psql", *PG, "-XAt", "-d", "postgres", "-c", "SHOW listen_addresses").decode().strip()

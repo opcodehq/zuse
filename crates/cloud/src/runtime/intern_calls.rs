@@ -136,22 +136,17 @@ impl RuntimeControl {
         let accepted = self
             .insert_task_envelope_tx(&mut tx, &row, &envelope, &lane(intern), now)
             .await?;
-        // A running computer takes the call at once; a sleeping one wakes
-        // for it the way it does for a message.
+        // A running computer takes the call at once. A call is not a
+        // message and starts no computer: a sleeping one takes it when a
+        // message wakes it, which the wake rule decides here as anywhere.
         let running = row["state"] == "ready"
             && row["runtime_state"] == "online"
             && row["desired_state"] == "ready";
         let wake = if running {
             json!({"state":"ready"})
         } else {
-            self.task_command_wake_tx(
-                &mut tx,
-                &row,
-                &authorized.actor.account_id,
-                &call.command_id,
-                now,
-            )
-            .await?
+            let wake = self.evaluate_tx(&mut tx, &row, now).await?;
+            wake.reply().unwrap_or_else(|| json!({"state":"asleep"}))
         };
         tx.commit().await?;
         let _ = self.mailbox_changes.send(Arc::from(id));
@@ -174,13 +169,10 @@ impl RuntimeControl {
             .scope_chat_actor(id, access, ChatOperation::Write)
             .await?;
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         self.authorize_task_command_row(&row, authorized, true)?;
         let found: Option<(String, Option<String>, Option<String>, Option<String>, Value)> =
             sqlx::query_as("SELECT state,category,result_iv,result_ciphertext,envelope FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")

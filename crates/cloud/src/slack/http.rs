@@ -107,7 +107,6 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
         context: vec![],
         context_cursor: None,
         context_omitted: 0,
-        attempt: 0,
         acknowledged: false,
         status_at: None,
         succeeded: false,

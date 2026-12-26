@@ -1,0 +1,375 @@
+{
+  "_about": "Answers of GET \u2026/messages. `first`: no `since` (every unfinished record and the newest 64 finished, in accept order). `since`: only what changed after the revision asked, oldest change first. `more`: read again since `revision`. A cancelled record is in a `since` read so every device learns it; an id cancelled before its message arrived is in no read unless `ids` names it. `origin` is who sent it and `intent` what they asked; `paused` is there while the conversation's queue is paused, also when nothing waits. `steered-with-a-file` was sent with intent join-turn and a file: it waits as the next turn, so its `intent` reads `queue`. `input.runSelection` is the settings a message was sent with, absent when it named none (`finished` has them); in any settings `reasoning` is always written, `null` when none was picked, and a reader takes an omitted one the same. `steered-keeping-the-settings` was sent with intent join-turn and a model this computer does not offer: it joined the turn, has no `input.runSelection`, and `settingsKept` says why the conversation kept its own settings.",
+  "first": {
+    "records": [
+      {
+        "messageId": "finished",
+        "sessionId": "session-1",
+        "state": "finished",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 12,
+        "acceptedAt": 1000,
+        "input": {
+          "runSelection": {
+            "harness": "codex",
+            "model": "gpt-6.3-astra",
+            "reasoning": null,
+            "modelOptions": {},
+            "sandbox": "workspace-write"
+          },
+          "text": "First",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "turnId": "turn-1",
+        "deliveredAt": 1100,
+        "startedAt": 1200,
+        "finishedAt": 9000,
+        "origin": "app",
+        "intent": "run"
+      },
+      {
+        "messageId": "interrupted",
+        "sessionId": "session-1",
+        "state": "interrupted",
+        "waitingForPerson": false,
+        "attempt": 2,
+        "noticeOpen": true,
+        "canRetry": true,
+        "revision": 37,
+        "acceptedAt": 2000,
+        "input": {
+          "text": "Second",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "outcomeCode": "runtime_lost",
+        "retryCause": "runtime_lost",
+        "origin": "app",
+        "intent": "run"
+      },
+      {
+        "messageId": "asking",
+        "sessionId": "session-1",
+        "state": "started",
+        "waitingForPerson": true,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 40,
+        "acceptedAt": 3000,
+        "input": {
+          "text": "Third",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "origin": "chat",
+        "intent": "run"
+      },
+      {
+        "messageId": "waiting",
+        "sessionId": "session-1",
+        "state": "held",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 44,
+        "acceptedAt": 4000,
+        "input": {
+          "text": "Fourth",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "heldReason": "turn-running",
+        "position": 12,
+        "queueId": "queue-1",
+        "origin": "app",
+        "intent": "queue"
+      }
+    ],
+    "revision": 44,
+    "more": false,
+    "settings": {
+      "sessionId": "session-1",
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": false
+      },
+      "revision": 41,
+      "changedBy": "user-1",
+      "changedAt": 3500,
+      "fixed": [
+        "access"
+      ]
+    },
+    "paused": {}
+  },
+  "since": {
+    "asked": {
+      "since": 44
+    },
+    "records": [
+      {
+        "messageId": "waiting",
+        "sessionId": "session-1",
+        "state": "accepted",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 45,
+        "acceptedAt": 4000,
+        "input": {
+          "text": "Fourth",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "queueId": "queue-1",
+        "origin": "app",
+        "intent": "queue"
+      },
+      {
+        "messageId": "removed",
+        "sessionId": "session-1",
+        "state": "cancelled",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 46,
+        "acceptedAt": 4500,
+        "input": {
+          "text": "Never mind",
+          "attachments": [
+            {
+              "assetId": "asset-1",
+              "mimeType": "image/png",
+              "originalName": "shot.png",
+              "sizeBytes": 2048,
+              "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+            }
+          ],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "origin": "app",
+        "intent": "run"
+      },
+      {
+        "messageId": "steered-with-a-file",
+        "sessionId": "session-1",
+        "state": "held",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 46,
+        "acceptedAt": 4000,
+        "input": {
+          "text": "Use this file too",
+          "attachments": [
+            {
+              "assetId": "asset-1",
+              "mimeType": "text/plain",
+              "originalName": "notes.txt",
+              "sizeBytes": 12,
+              "sha256": ""
+            }
+          ],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "heldReason": "turn-running",
+        "position": 13,
+        "queueId": "steered-with-a-file",
+        "origin": "app",
+        "intent": "queue"
+      },
+      {
+        "messageId": "steered-keeping-the-settings",
+        "sessionId": "session-1",
+        "state": "delivered",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 46,
+        "acceptedAt": 4500,
+        "input": {
+          "text": "And the tests",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "deliveredAt": 4600,
+        "origin": "app",
+        "intent": "run",
+        "settingsKept": "model-not-offered"
+      }
+    ],
+    "revision": 46,
+    "more": false,
+    "settings": {
+      "sessionId": "session-1",
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": false
+      },
+      "revision": 41,
+      "changedBy": "user-1",
+      "changedAt": 3500,
+      "fixed": [
+        "access"
+      ]
+    }
+  },
+  "more": {
+    "asked": {
+      "since": 0,
+      "limit": 2
+    },
+    "records": [
+      {
+        "messageId": "finished",
+        "sessionId": "session-1",
+        "state": "finished",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 12,
+        "acceptedAt": 1000,
+        "input": {
+          "runSelection": {
+            "harness": "codex",
+            "model": "gpt-6.3-astra",
+            "reasoning": null,
+            "modelOptions": {},
+            "sandbox": "workspace-write"
+          },
+          "text": "First",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "turnId": "turn-1",
+        "deliveredAt": 1100,
+        "startedAt": 1200,
+        "finishedAt": 9000,
+        "origin": "app",
+        "intent": "run"
+      },
+      {
+        "messageId": "interrupted",
+        "sessionId": "session-1",
+        "state": "interrupted",
+        "waitingForPerson": false,
+        "attempt": 2,
+        "noticeOpen": true,
+        "canRetry": true,
+        "revision": 37,
+        "acceptedAt": 2000,
+        "input": {
+          "text": "Second",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "outcomeCode": "runtime_lost",
+        "retryCause": "runtime_lost",
+        "origin": "app",
+        "intent": "run"
+      }
+    ],
+    "revision": 37,
+    "more": true,
+    "settings": {
+      "sessionId": "session-1",
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": false
+      },
+      "revision": 41,
+      "changedBy": "user-1",
+      "changedAt": 3500,
+      "fixed": [
+        "access"
+      ]
+    }
+  },
+  "nothing-new": {
+    "asked": {
+      "since": 46
+    },
+    "records": [],
+    "revision": 46,
+    "more": false,
+    "settings": {
+      "sessionId": "session-1",
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": false
+      },
+      "revision": 41,
+      "changedBy": "user-1",
+      "changedAt": 3500,
+      "fixed": [
+        "access"
+      ]
+    }
+  },
+  "empty-conversation": {
+    "records": [],
+    "revision": 0,
+    "more": false,
+    "settings": {
+      "sessionId": "session-1",
+      "revision": 0
+    }
+  }
+}

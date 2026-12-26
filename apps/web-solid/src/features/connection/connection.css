@@ -6,21 +6,6 @@
   --cx-divider: color-mix(in srgb, var(--text-strong) 4%, transparent);
 }
 
-/* Full-window states use Settings' muted frame and inset bordered card. */
-.cx-screen {
-  height: 100%; display: grid; place-items: center; padding: 24px; background: var(--bg); overflow-y: auto;
-}
-.cx-screen-frame { box-sizing: border-box; width: min(448px, 100%); }
-.cx-screen-body {
-  min-width: 0; display: flex; flex-direction: column; padding: 28px 24px; border-radius: 10px;
-  border: 1px solid var(--cx-line); background: var(--cx-card);
-}
-.cx-screen-mark { display: inline-flex; color: var(--text); margin: -4px 0 0 -6px; }
-.cx-screen-title { margin: 16px 0 0; font-size: var(--page-title); line-height: 28px; font-weight: 500; color: var(--text-strong); }
-.cx-screen-text { margin: 6px 0 0; font-size: var(--text-sm); line-height: 19px; color: var(--text-muted); overflow-wrap: anywhere; }
-.cx-screen-detail { margin: 8px 0 0; font-size: var(--text-xs); line-height: 17px; color: var(--text-faint); overflow-wrap: anywhere; }
-.cx-screen-actions { margin-top: 24px; display: flex; flex-direction: column; gap: 12px; }
-.cx-screen-actions[data-row="true"] { flex-direction: row; align-items: center; gap: 8px; }
 .cx-screen-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cx-screen-form { display: flex; gap: 8px; }
 .cx-screen-error { font-size: var(--text-xs); line-height: 17px; color: var(--danger); }
@@ -48,6 +33,19 @@
 .cx-gate { height: 100%; display: flex; flex-direction: column; }
 .cx-gate > .cx-gate-frame { flex: 1; min-height: 0; }
 .cx-gate-frame > * { height: 100%; }
+/* The app's frame before its first answer: the sidebar's column and the page's card, in their places. */
+.cx-start { flex: 1; height: 100%; min-height: 0; display: flex; background: var(--shell); }
+.cx-start-side { box-sizing: border-box; flex: none; display: flex; flex-direction: column; gap: 20px; padding: 52px 16px; animation: cx-start-in 160ms ease-out 300ms both; }
+.cx-start-side > span { height: 10px; border-radius: 5px; background: var(--hover); }
+.cx-start-page { position: relative; flex: 1; margin: var(--gutter); border: 1px solid var(--app-card-line); border-radius: var(--radius); background: var(--bg); }
+/* Over the composer and beside the scroll bar, where the chat puts them. */
+.cx-start-chat { right: 10px; bottom: 143px; width: min(var(--t-column, 736px), 100% - 10px); }
+@media (max-width: 800px) { .cx-start-chat { bottom: 127px; } }
+.cx-unreachable { margin: 0; text-align: center; font-size: var(--text-sm); line-height: 19px; color: var(--text-muted); animation: cx-start-in 160ms ease-out 1200ms both; }
+.cx-start-page > .cx-unreachable { position: absolute; inset: auto 16px 24px; }
+.cx-unreachable > button { margin-left: 6px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+@keyframes cx-start-in { from { opacity: 0; } }
+@media (max-width: 800px) { .cx-start-side { display: none; } }
 
 /* Settings → Devices */
 /* Settings' column supplies the width and outer padding; the header and inset match widgets::section_title. */

@@ -68,6 +68,19 @@ class ModelChoiceTests {
     }
 
     @Test
+    fun `a pick made before the chat's settings are known stands over what they turn out to be`() {
+        val model = CloudChatChoices.Field.Model
+        val picked = CloudChatChoices().pick(CloudChatChoices.Field.Harness, "claude-code", "c", null).pick(model, "opus", "c", null)
+        assertEquals("opus", picked.applied(config(AccessLevel.ASK), "c").text("model"))
+        val settled = picked.settle("c", config(AccessLevel.ASK))
+        assertEquals("opus", settled.applied(config(AccessLevel.ASK), "c").text("model"))
+        // From then on it ends like any other: when the chat's own model changes.
+        assertEquals("haiku", settled.value(model, "c", "haiku"))
+        // What the chat had already is no pick.
+        assertNull(CloudChatChoices().pick(model, "sonnet", "c", null).settle("c", config(AccessLevel.ASK)).picked("c"))
+    }
+
+    @Test
     fun `an added cloud session starts with its chat's picks`() {
         val choices =
             CloudChatChoices()

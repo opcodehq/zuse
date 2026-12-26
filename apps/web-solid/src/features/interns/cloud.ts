@@ -1,6 +1,6 @@
 // The account's Interns that run in the cloud, each on a computer of its own. The hosted app lists them from the
 // service, since their chats and notes live on those computers; opening one shows its computer's own page.
-// Follows crates/ui/src/state/cloud_interns: read every 15 seconds while the page is visible.
+// Follows crates/ui/src/state/cloud_interns: read when a computer changed, and by timer while the page is visible.
 import { hostedBrowser } from "@/core/auth";
 import { onConnected, rpc } from "@/core/connection";
 import { internsEnabled } from "@/core/experiments";
@@ -9,6 +9,7 @@ import { navigate, setView } from "@/core/view";
 import type { InternConfig } from "@/core/intern-types";
 import { bound, boundReply, errorText, owner, ownerKey, type Owner } from "@/features/plugins-cloud/account";
 import { offersIn, selectProvider, type LaunchContext, type Offer } from "@/features/composer/cloudLaunch";
+import { changesLive, followChanges } from "@/features/plugins-cloud/changes";
 import { cloudErrorText } from "@/features/plugins-cloud/cloud/plans";
 import { loadWorkspaces } from "@/features/plugins-cloud/cloud/state";
 import type { CloudContextProject } from "@/features/plugins-cloud/cloud/types";
@@ -17,6 +18,8 @@ import { createEffect, createRoot, createStore, reconcile, snapshot } from "soli
 import { computerStatus, computersFromWire, createBody, launchFromWire, mergeInterns, snapshotsFromWire, type CloudIntern, type ComputerRow, type ComputerStatus, type LaunchModel } from "./cloud-model";
 
 const POLL = 15_000;
+/** Their computers are told as changes; only what an Intern does on one still has to be asked for. */
+const POLL_LIVE = 60_000;
 export const inCloudComputer = () => location.hash.startsWith("#cloud=");
 /** The hosted app itself, not a computer it shows in a frame. Only cloud Interns exist there. */
 export const hostedInterns = () => hostedBrowser() && !inCloudComputer();
@@ -96,8 +99,9 @@ async function readSnapshots(computers: ComputerRow[], who: Owner) {
 }
 function schedule() {
   clearTimeout(timer);
-  if (active() && !document.hidden) timer = setTimeout(() => void refreshCloudInterns(), POLL);
+  if (active() && !document.hidden) timer = setTimeout(() => void refreshCloudInterns(), changesLive() ? POLL_LIVE : POLL);
 }
+if (typeof window !== "undefined") followChanges(["workspace"], () => void refreshCloudInterns(), 5 * 60_000);
 
 /** Reads the repositories and the models this account can start an Intern with. */
 export async function loadLaunchOptions() {

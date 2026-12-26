@@ -1087,6 +1087,18 @@ impl RegistryDoc {
         out
     }
 
+    /// The chat was here and someone deleted it, on any computer.
+    pub fn chat_deleted(&self, chat_id: &str) -> bool {
+        replay(
+            self.authoritative
+                .get(KIND_CHATS)
+                .and_then(|m| m.get(chat_id)),
+            self.pending_ops()
+                .filter(|op| op.kind == KIND_CHATS && op.id == chat_id),
+        )
+        .is_some_and(|row| row.deleted)
+    }
+
     fn row_exists(&self, kind: &str, id: &str) -> bool {
         self.overlay_row(kind, id).is_some()
     }
@@ -1935,6 +1947,14 @@ fn overlay<'a>(
     base: Option<&RegistryRow>,
     ops: impl IntoIterator<Item = &'a RowOp>,
 ) -> Option<RegistryRow> {
+    replay(base, ops).filter(|r| !r.deleted)
+}
+
+/// [`overlay`] with a deleted row's tombstone kept.
+fn replay<'a>(
+    base: Option<&RegistryRow>,
+    ops: impl IntoIterator<Item = &'a RowOp>,
+) -> Option<RegistryRow> {
     let mut row = base.cloned();
     for op in ops {
         let (next, _) = apply_op(row.as_ref(), op);
@@ -1942,7 +1962,7 @@ fn overlay<'a>(
             row = Some(next);
         }
     }
-    row.filter(|r| !r.deleted)
+    row
 }
 
 // ── field helpers ───────────────────────────────────────────────────────────

@@ -1,11 +1,11 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { rpc } from "@/core/connection";
 import { state } from "@/core/store";
 import { cloudParams } from "./cloudCatalog";
 import { readCloudTarget } from "@/features/connection/cloud";
+import { followChanges } from "@/features/plugins-cloud/changes";
 import { Action as Btn, ErrorStrip } from "@/features/plugins-cloud/ui";
 
-type Computer = { deviceId: string; name: string; platform: string; connected: boolean };
 type Run = {
   id: string;
   computer: string;
@@ -22,10 +22,9 @@ type Preview = {
   shell: string;
   osUser: string;
 };
+/** Commands a cloud chat runs on the person's own computers. Nothing shows unless one waits for a yes or runs. */
 export function ComputerRequests(props: { chatId: string }) {
   const target = readCloudTarget();
-  const [open, setOpen] = createSignal(false);
-  const [computers, setComputers] = createSignal<Computer[]>([]);
   const [pending, setPending] = createSignal<Preview[]>([]);
   const [runs, setRuns] = createSignal<Run[]>([]);
   const [busy, setBusy] = createSignal(false);
@@ -39,17 +38,14 @@ export function ComputerRequests(props: { chatId: string }) {
       ...extra,
     });
   }
-  // Requests are watched whether or not the panel is open, so a new one
-  // shows its approval at once.
   createEffect(
-    () => [props.chatId, state.epoch] as const,
-    () => {
+    () => [props.chatId, state.epoch, state.connection.kind === "connected"] as const,
+    ([, , connected]) => {
       // Another chat (or session): never show the previous one's requests.
-      setComputers([]);
       setPending([]);
       setRuns([]);
       setError("");
-      if (!target) return;
+      if (!target || !connected) return;
       const chat = props.chatId,
         epoch = state.epoch;
       let active = true;
@@ -58,24 +54,22 @@ export function ComputerRequests(props: { chatId: string }) {
       async function load() {
         // Each list refreshes on its own; a failed one keeps what was shown,
         // so a running command never loses its Stop.
-        const [devices, rows, results] = await Promise.allSettled([
-          call<Computer[]>("list"),
+        const [rows, results] = await Promise.allSettled([
           call<Preview[]>("pending"),
           call<Run[]>("results"),
         ]);
         if (!current()) return;
-        if (devices.status === "fulfilled") setComputers(devices.value);
         if (rows.status === "fulfilled") setPending(rows.value);
         if (results.status === "fulfilled") setRuns(results.value);
-        const failed = [devices, rows, results].find((r) => r.status === "rejected");
+        const failed = [rows, results].find((r) => r.status === "rejected");
         setError(failed && failed.status === "rejected" ? String(failed.reason) : "");
       }
       void load();
-      const timer = setInterval(() => void load(), 5000);
-      onCleanup(() => {
+      const stop = followChanges(["computer-request"], () => void load(), 5_000);
+      return () => {
         active = false;
-        clearInterval(timer);
-      });
+        stop();
+      };
     },
   );
   async function act(action: string, extra: Record<string, unknown>) {
@@ -139,45 +133,31 @@ export function ComputerRequests(props: { chatId: string }) {
             )}
           </For>
         </div>
-        <Btn onClick={() => setOpen(!open())}>
-          {open() ? "Hide computers" : "Computers"}
-        </Btn>
-        <Show when={open()}>
-          <For each={computers()}>
-            {(computer) => (
-              <p>
-                {computer.name} · {computer.platform} · {computer.connected ? "Online" : "Offline"}
-              </p>
+        {/* One bounded region, so long output never pushes the editor
+            or a Stop button out of view. */}
+        <div style={{ "max-height": "40vh", "overflow-y": "auto" }}>
+          {/* Approved but not yet started can still be withdrawn. */}
+          <For each={runs().filter((run) => run.state === "running" || run.state === "approved")}>
+            {(run) => (
+              <div>
+                <p>
+                  {run.computer} · {run.result.status}
+                </p>
+                <Btn
+                  disabled={busy()}
+                  onClick={() => void act("cancel", { requestId: run.id })}
+                >
+                  Stop
+                </Btn>
+                <pre style={{ "max-height": "12em", "overflow-y": "auto" }}>
+                  {run.command}
+                  {"\n"}
+                  {run.result.output}
+                </pre>
+              </div>
             )}
           </For>
-          {/* One bounded region, so long output never pushes the editor
-              or a Stop button out of view. */}
-          <div style={{ "max-height": "40vh", "overflow-y": "auto" }}>
-            <For each={runs().filter((run) => run.state !== "pending")}>
-              {(run) => (
-                <div>
-                  <p>
-                    {run.computer} · {run.result.status}
-                  </p>
-                  {/* Approved but not yet started can still be withdrawn. */}
-                  <Show when={run.state === "running" || run.state === "approved"}>
-                    <Btn
-                      disabled={busy()}
-                      onClick={() => void act("cancel", { requestId: run.id })}
-                    >
-                      Stop
-                    </Btn>
-                  </Show>
-                  <pre style={{ "max-height": "12em", "overflow-y": "auto" }}>
-                    {run.command}
-                    {"\n"}
-                    {run.result.output}
-                  </pre>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
+        </div>
         <Show when={error()}>
           {(message) => <ErrorStrip>{message()}</ErrorStrip>}
         </Show>

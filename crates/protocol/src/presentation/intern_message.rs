@@ -53,11 +53,6 @@ const EXECUTION_CONTEXTS: [&str; 3] = [
 const INTRODUCTION_ID: &str = "zapper-introduction-";
 const INTRODUCTION_IDS: [&str; 2] = [INTRODUCTION_ID, "intern-introduction-"];
 
-/// Whether `text` opens with an Intern attribution header, under any name.
-pub fn is_envelope(text: &str) -> bool {
-    PREFIXES.iter().any(|prefix| text.starts_with(prefix))
-}
-
 /// The message id of the turn in which a new Intern opens its conversation.
 pub fn introduction_id(chat: &str) -> String {
     format!("{INTRODUCTION_ID}{chat}")
@@ -76,6 +71,11 @@ pub fn is_introduction(message_id: &str) -> bool {
 /// is still written.
 const REPORT_IDS: [&str; 2] = ["zapper-report-", "intern-report-"];
 
+/// Whether the server queued this message as a worker thread's report.
+pub fn is_thread_report(message_id: &str) -> bool {
+    REPORT_IDS.iter().any(|p| message_id.starts_with(p))
+}
+
 /// Whether a message is an Intern's own delivery rather than something a
 /// person wrote: a worker thread's report, a coordinator wake, a schedule or
 /// check-in, an introduction, or the coordinator's message to a worker. Such a
@@ -83,7 +83,7 @@ const REPORT_IDS: [&str; 2] = ["zapper-report-", "intern-report-"];
 /// in a person's queue of messages they typed. A teammate's message (one that
 /// names a workspace member) and anything without an Intern header is not.
 pub fn is_internal_delivery(message_id: &str, text: &str) -> bool {
-    if is_introduction(message_id) || REPORT_IDS.iter().any(|p| message_id.starts_with(p)) {
+    if is_introduction(message_id) || is_thread_report(message_id) {
         return true;
     }
     let Some(rest) = PREFIXES.iter().find_map(|prefix| text.strip_prefix(prefix)) else {
@@ -100,6 +100,21 @@ pub fn is_internal_delivery(message_id: &str, text: &str) -> bool {
             && !sender.intern_id.starts_with("member:")
     })
 }
+
+/// Whether a person typed this message, wherever they typed it: not an
+/// Intern's own delivery, another conversation's agent, an automation, or
+/// activity on a pull request.
+pub fn written_by_person(message_id: &str, text: &str) -> bool {
+    !is_internal_delivery(message_id, text)
+        && !OUTSIDE_IDS.iter().any(|p| message_id.starts_with(p))
+        && !AGENT_MESSAGES.iter().any(|p| text.starts_with(p))
+}
+
+/// How the message ids of automations' turns and pull request activity start.
+const OUTSIDE_IDS: [&str; 2] = ["automation-message:", "github-"];
+/// How a message another conversation's agent sent opens, on this computer
+/// and between cloud computers.
+const AGENT_MESSAGES: [&str; 2] = ["[Message from Zuse chat ", "[Message from cloud workspace "];
 
 pub fn envelope(intern: &Intern, body: &str) -> String {
     attributed(intern, &intern.config.name, body, false)
@@ -175,7 +190,31 @@ pub fn parse_display(text: &str) -> Option<(InternSender, &str)> {
             body,
         ));
     }
-    parse(text)
+    parse_cloud_agent(text).or_else(|| parse(text))
+}
+
+/// What a cloud agent sent to another cloud chat. The header has the sending
+/// chat's ids and no name, so it reads as an Intern's, unless the Intern's
+/// own header follows (its message to a thread on another computer).
+fn parse_cloud_agent(text: &str) -> Option<(InternSender, &str)> {
+    let rest = text.strip_prefix("[Message from cloud workspace ")?;
+    let (header, body) = rest.split_once("]\n\n")?;
+    let (workspace, chat) = header.strip_suffix('.')?.split_once(", session ")?;
+    if workspace.is_empty() || chat.is_empty() {
+        return None;
+    }
+    if let Some(own) = parse(body) {
+        return Some(own);
+    }
+    let sender = InternSender {
+        intern_id: format!("chat:{chat}"),
+        chat_id: chat.to_owned(),
+        name: "Intern".into(),
+        avatar: None,
+        activity: false,
+        person: None,
+    };
+    Some((sender, body))
 }
 
 /// The message up to the first execution-context marker, current or legacy,
@@ -186,6 +225,34 @@ fn visible_body(body: &str) -> &str {
         .filter_map(|marker| body.find(marker))
         .min()
         .map_or(body, |at| &body[..at])
+}
+
+/// The words of an attributed message, or of a title named from one (a title
+/// has its line breaks collapsed and may be cut inside the header, which
+/// leaves nothing). Any other text as it is.
+pub fn without_envelope(text: &str) -> &str {
+    let body = without_header(text);
+    if body.len() == text.len() {
+        return text;
+    }
+    visible_body(body)
+}
+
+/// [`without_envelope`], with the private context that may follow the words.
+pub fn without_header(text: &str) -> &str {
+    let Some(rest) = PREFIXES.iter().find_map(|prefix| text.strip_prefix(prefix)) else {
+        let cut = |prefix: &&str| text.len() > 1 && prefix.starts_with(text);
+        return if PREFIXES.iter().any(cut) { "" } else { text };
+    };
+    let mut header = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+    let body = matches!(header.next(), Some(Ok(_)))
+        .then(|| rest[header.byte_offset()..].strip_prefix(']'))
+        .flatten();
+    match body {
+        Some(body) => body.trim_start(),
+        None if text.contains('\n') => text,
+        None => "",
+    }
 }
 
 pub fn parse(text: &str) -> Option<(InternSender, &str)> {
@@ -304,6 +371,55 @@ mod report_tests {
 }
 
 #[cfg(test)]
+mod cloud_agent_tests {
+    use super::*;
+
+    /// An Intern's message to its own thread on another computer carries both
+    /// headers: the Intern's own names it, and neither shows.
+    #[test]
+    fn an_interns_message_through_the_cloud_keeps_its_name() {
+        let own = InternSender {
+            intern_id: "seo".into(),
+            chat_id: "zapper-seo-0".into(),
+            name: "SEO agent".into(),
+            avatar: None,
+            activity: false,
+            person: None,
+        };
+        let text = format!(
+            "[Message from cloud workspace workspace_1, session zapper-seo-0.]\n\n{}",
+            from_sender(&own, "Check it.")
+        );
+        let (sender, body) = parse_display(&text).expect("who sent it, and the words");
+        assert_eq!(sender.name, "SEO agent");
+        assert_eq!(sender.intern_id, "seo");
+        assert_eq!(body, "Check it.");
+    }
+
+    /// What a cloud agent sends to another cloud chat carries ids, no name.
+    #[test]
+    fn a_cloud_agents_message_reads_as_an_interns() {
+        let text = "[Message from cloud workspace workspace_1, session zapper-seo-0.]\n\n\
+            Check [it].\n\nThanks";
+        let (sender, body) = parse_display(text).expect("who sent it, and the words");
+        assert_eq!(sender.name, "Intern");
+        assert_eq!(sender.chat_id, "zapper-seo-0");
+        assert!(sender.person.is_none() && !sender.activity);
+        assert_eq!(body, "Check [it].\n\nThanks");
+        for other in [
+            "[Message from cloud workspace workspace_1, session s1.] no blank line",
+            "[Message from cloud workspace workspace_1.]\n\nHi",
+            "[Message from cloud workspace , session s1.]\n\nHi",
+            "[Message from cloud workspace workspace_1, session .]\n\nHi",
+            "[Message from cloud workspace workspace_1, session s1]\n\nHi",
+            "He wrote [Message from cloud workspace w, session s.]\n\nHi",
+        ] {
+            assert_eq!(parse_display(other), None, "{other}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod workspace_tests {
     use super::*;
 
@@ -330,7 +446,7 @@ mod workspace_tests {
         assert_eq!(parse(&text), Some((sender.clone(), "hi")));
         let renamed = "[Message from Intern {\"internId\":\"z\",\"chatId\":\"zapper-z-0\",\"name\":\"Ada\",\"avatar\":null}]\n\nhi\n\n[Intern execution context]\nprivate";
         assert_eq!(parse(renamed), Some((sender, "hi")));
-        assert!(is_envelope(renamed) && is_envelope(&text));
+        assert!(without_envelope(renamed) == "hi" && without_envelope(&text) == "hi");
         assert!(EXECUTION_CONTEXT.contains("[Zapper execution context]"));
         assert!(introduction_id("c").starts_with("zapper-introduction-"));
         assert!(

@@ -23,6 +23,8 @@ data class InternCommand(
                 InternProtocol.Legacy.ID_FIELD to internId.json(),
                 "action" to action.json,
                 "expectedRevision" to expectedRevision?.json(),
+                // A new Intern says hello and asks its first question.
+                "introduce" to true.json().takeIf { action is InternAction.Create },
             )
 }
 

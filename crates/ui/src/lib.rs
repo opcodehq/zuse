@@ -28,8 +28,8 @@ pub mod change_requests;
 pub mod changes;
 mod chat_configuration;
 pub(crate) mod chat_find;
-pub(crate) mod cloud_delivery;
 pub(crate) mod cloud_destination;
+pub(crate) mod cloud_settings;
 pub(crate) mod computers;
 pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
@@ -44,6 +44,7 @@ pub mod context_items;
 mod context_usage;
 mod desktop_analytics;
 pub mod desktop_import;
+mod diagnostics;
 mod dictation;
 mod dither_bar;
 pub mod edge_fade;
@@ -100,8 +101,10 @@ pub(crate) mod site_links;
 pub mod sound;
 pub mod state;
 pub(crate) mod status_bar;
+pub(crate) mod submit;
 pub(crate) mod surface_chrome;
 pub mod syntax_cache;
+mod t3_import;
 pub mod terminal;
 pub mod theme;
 pub mod theme_library;
@@ -239,8 +242,17 @@ pub fn run_app(config: UiConfig) {
         let quit_runtime = runtime_handle.clone();
         gpui_tokio::init_from_handle(cx, runtime_handle);
         gpui_base::init(cx);
-        let data_dir = config.boot().data_dir.clone();
+        let mut boot = config.boot();
+        let data_dir = boot.data_dir.clone();
         let ui_settings = settings::UiSettings::load(&data_dir);
+        // The one boot every window of this run shares.
+        if boot.target.is_none()
+            && let Some(distro) = &ui_settings.wsl_only
+            && zuse_wsl::installed()
+        {
+            let engine = state::WslOnly::new(distro.clone(), boot.ipc_port);
+            boot.target = Some(state::RemoteTarget::WslOnly(engine));
+        }
         settings::init(ui_settings.clone(), data_dir.clone(), cx);
         bedtime::init(data_dir.clone(), cx);
         composer::draft_disk::init(&data_dir, cx);
@@ -292,7 +304,7 @@ pub fn run_app(config: UiConfig) {
         appshots::set_enabled(ui_settings.appshots_enabled);
         terminal::panel::init(cx);
         app_menus::init(cx);
-        app_update::AppUpdate::init(config.boot().edge_url, data_dir.clone(), cx);
+        app_update::AppUpdate::init(boot.edge_url.clone(), data_dir.clone(), cx);
         cx.register_url_scheme("zuse").detach();
 
         // Before any state exists: every state follows the one account.
@@ -323,7 +335,7 @@ pub fn run_app(config: UiConfig) {
             }
         })
         .detach();
-        state::AppState::bootstrap(state.clone(), config.boot(), cx);
+        state::AppState::bootstrap(state.clone(), boot.clone(), cx);
         // Devices asking to connect are announced on every screen.
         pair_alert::start(state.clone(), cx);
 
@@ -383,12 +395,12 @@ pub fn run_app(config: UiConfig) {
 
         cx.set_global(ReopenState {
             state: state.clone(),
-            boot: config.boot(),
+            boot: boot.clone(),
         });
         let status_bar_state = state.clone();
-        open_main_window(state, config.boot(), cx);
+        open_main_window(state, boot, cx);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        start_appshot_service(config.boot().data_dir, cx);
+        start_appshot_service(data_dir, cx);
         start_status_bar_service(&status_bar_state, cx);
         // Native menu bar — macOS gets the standard app menu (About/Services/
         // Hide/Quit ⌘Q), Edit clipboard verbs routed to the focused input, and

@@ -16,6 +16,8 @@ pub(super) struct ProjectSetup {
     // Keep folder browsing, creation RPCs and the resulting checkout on
     // the same engine even if the user changes conversations.
     owner: Entity<AppState>,
+    /// Opened for a chat on another computer: it stays on that engine.
+    pinned: bool,
     generation: String,
     pub(super) device: Option<Device>,
     mode: Mode,
@@ -61,7 +63,11 @@ impl Shell {
     }
 
     pub(super) fn open_project_setup(&mut self, device: Option<String>, cx: &mut Context<Self>) {
-        self.open_project_setup_on(self.state.clone(), device, cx);
+        let owner = device
+            .as_deref()
+            .map(|id| self.project_owner_for(id, cx))
+            .unwrap_or_else(|| self.state.clone());
+        self.open_project_setup_with_owner(owner, device, false, cx);
     }
 
     pub(super) fn project_owner(&self) -> &Entity<AppState> {
@@ -69,6 +75,7 @@ impl Shell {
             .as_ref()
             .or(self.project_parent_setup.as_ref())
             .map(|setup| &setup.owner)
+            .or(self.add_space.as_ref().and_then(|flow| flow.owner.as_ref()))
             .unwrap_or(&self.state)
     }
 
@@ -76,6 +83,17 @@ impl Shell {
         &mut self,
         owner: Entity<AppState>,
         device: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let pinned = owner != self.state;
+        self.open_project_setup_with_owner(owner, device, pinned, cx);
+    }
+
+    fn open_project_setup_with_owner(
+        &mut self,
+        owner: Entity<AppState>,
+        device: Option<String>,
+        pinned: bool,
         cx: &mut Context<Self>,
     ) {
         self.project_parent_setup = None;
@@ -138,6 +156,7 @@ impl Shell {
             })
             .collect();
         self.project_setup = Some(ProjectSetup {
+            pinned,
             owner,
             generation: uuid::Uuid::new_v4().to_string(),
             device,
@@ -332,8 +351,167 @@ impl Shell {
         }));
     }
 
+    /// The engine that adds projects on `device`: the connected computer whose
+    /// own device it is, else this computer's (which reaches the others that
+    /// share its workspace).
+    pub(super) fn project_owner_for(&self, device: &str, cx: &App) -> Entity<AppState> {
+        if self.state.read(cx).devices.iter().any(|d| d.id == device) {
+            return self.state.clone();
+        }
+        self.project_other_computers(cx)
+            .into_iter()
+            .find(|(_, own)| own.id == device)
+            .map_or_else(|| self.state.clone(), |(client, _)| client)
+    }
+
+    /// This computer, the ones its account reaches and the ones connected
+    /// directly (WSL, paired), each once.
+    pub(super) fn open_t3_import(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let now = Utc::now();
+        let local = state.local_device_id.as_deref();
+        let mut computers: Vec<_> = state
+            .devices
+            .iter()
+            .filter(|d| Some(d.id.as_str()) == local || state.device_online(&d.id, now))
+            .map(|d| (self.state.clone(), d.clone()))
+            .collect();
+        computers.sort_by_key(|(_, d)| Some(d.id.as_str()) != local);
+        for (client, device) in self.project_other_computers(cx) {
+            match computers.iter_mut().find(|(_, d)| d.id == device.id) {
+                // Its own connection does not depend on the account.
+                Some(known) if known.0 == self.state && Some(device.id.as_str()) != local => {
+                    *known = (client, device)
+                }
+                Some(_) => {}
+                None => computers.push((client, device)),
+            }
+        }
+        let computers = computers
+            .into_iter()
+            .map(|(state, device)| crate::t3_import::Computer {
+                name: if device.name.is_empty() {
+                    "This computer".into()
+                } else {
+                    device.name
+                },
+                device: device.id,
+                state,
+            })
+            .collect();
+        self.t3_import
+            .update(cx, |import, cx| import.open(computers, cx));
+    }
+
+    /// Computers with an engine of their own (WSL, paired) that are connected
+    /// now, each with its own device. Empty for a window that is itself
+    /// another computer's.
+    pub(super) fn project_other_computers(&self, cx: &App) -> Vec<(Entity<AppState>, Device)> {
+        let elsewhere = self.boot.target.is_some() && self.boot.wsl_only().is_none();
+        if elsewhere || self.foreground_organization.is_some() {
+            return Vec::new();
+        }
+        self.computers
+            .remote()
+            .iter()
+            .filter(|computer| {
+                !computer.removed && computer.health(cx) == crate::computers::Health::Connected
+            })
+            .filter_map(|computer| {
+                let state = computer.client.read(cx);
+                let id = state.local_device_id.clone()?;
+                let known = state.devices.iter().find(|device| device.id == id);
+                let mut device = known.cloned().unwrap_or_else(|| Device {
+                    id,
+                    name: String::new(),
+                    platform: String::new(),
+                    last_seen_at: None,
+                    created_at: None,
+                    version: None,
+                    cursor_sdk_version: None,
+                    capabilities: Vec::new(),
+                });
+                // A distribution reports Windows' host name; say which it is.
+                if device.name.is_empty() || computer.recipe.wsl().is_some() {
+                    device.name = computer.label.clone();
+                }
+                Some((computer.client.clone(), device))
+            })
+            .collect()
+    }
+
+    /// Open a folder the system picker returned. One inside a WSL
+    /// distribution belongs to that distribution's engine, under its Linux
+    /// path. `Err`: why it cannot open now.
+    fn open_picked_folder(
+        &mut self,
+        device: Device,
+        path: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(inside) = zuse_wsl::parse_unc(&path) else {
+            self.open_native_project_folder(device, path, cx);
+            return Ok(());
+        };
+        let (owner, device) = self.wsl_folder_owner(&inside.distro, cx)?;
+        if let Some(flow) = self.add_space.as_mut() {
+            flow.owner = Some(owner);
+        }
+        self.open_native_project_folder(device, inside.path, cx);
+        Ok(())
+    }
+
+    fn wsl_folder_owner(
+        &self,
+        distro: &str,
+        cx: &App,
+    ) -> Result<(Entity<AppState>, Device), String> {
+        if self.foreground_organization.is_some() {
+            return Err("WSL belongs to your personal workspace. Switch to it first.".into());
+        }
+        if self
+            .boot
+            .wsl_only_distro()
+            .is_some_and(|own| own.eq_ignore_ascii_case(distro))
+        {
+            let state = self.state.read(cx);
+            return state
+                .devices
+                .iter()
+                .find(|device| Some(&device.id) == state.local_device_id.as_ref())
+                .map(|device| (self.state.clone(), device.clone()))
+                .ok_or_else(|| {
+                    format!("{distro} is still starting. Open the folder again in a moment.")
+                });
+        }
+        let computer = self
+            .computers
+            .remote()
+            .iter()
+            .filter(|computer| !computer.removed)
+            .find(|computer| {
+                computer
+                    .recipe
+                    .wsl()
+                    .is_some_and(|own| own.eq_ignore_ascii_case(distro))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "That folder is inside {distro}. Turn on WSL with {distro} in Settings, \
+                     Remote access, then open it again."
+                )
+            })?;
+        let client = &computer.client;
+        self.project_other_computers(cx)
+            .into_iter()
+            .find(|(other, _)| other == client)
+            .ok_or_else(|| {
+                format!("{distro} is still starting. Open the folder again in a moment.")
+            })
+    }
+
     fn project_uses_native_folders(&self, cx: &App) -> bool {
-        self.boot.target.is_none()
+        self.boot.shares_this_disk()
             && self.project_owner() == &self.state
             && self
                 .project_setup
@@ -381,15 +559,29 @@ impl Shell {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
                             let path = path.to_string_lossy().into_owned();
-                            if parent {
+                            if parent && zuse_wsl::parse_unc(&path).is_some() {
+                                // git and the new project run on the chosen
+                                // computer; choose the distribution instead.
+                                setup.error = Some(
+                                    "That folder is inside WSL. Choose WSL as the computer first."
+                                        .into(),
+                                );
+                                setup.focus_pending = true;
+                            } else if parent {
                                 setup
                                     .parent
                                     .update(cx, |input, cx| input.set_text(path, cx));
                                 setup.error = None;
                                 setup.focus_pending = true;
                             } else if let Some(device) = device {
-                                shell.project_setup = None;
-                                shell.open_native_project_folder(device, path, cx);
+                                let setup = shell.project_setup.take();
+                                if let Err(error) = shell.open_picked_folder(device, path, cx) {
+                                    shell.project_setup = setup;
+                                    if let Some(setup) = &mut shell.project_setup {
+                                        setup.error = Some(error);
+                                        setup.focus_pending = true;
+                                    }
+                                }
                             }
                         }
                     }
@@ -423,7 +615,12 @@ impl Shell {
                 shell.open_project_setup(None, cx);
                 let device = shell.project_setup.take().and_then(|setup| setup.device);
                 match device {
-                    Some(device) => shell.open_native_project_folder(device, path, cx),
+                    Some(device) => {
+                        if let Err(error) = shell.open_picked_folder(device, path, cx) {
+                            shell.add_space = None;
+                            crate::toast::error(cx, error);
+                        }
+                    }
                     None => shell.add_space = None,
                 }
                 cx.notify();
@@ -458,9 +655,12 @@ impl Shell {
             self.project_choose_local_folder(false, cx);
             return;
         }
-        let device = self.project_setup.as_ref().and_then(|s| s.device.clone());
-        self.project_setup = None;
-        if let Some(device) = device {
+        let setup = self.project_setup.take();
+        let owner = setup.as_ref().map(|setup| setup.owner.clone());
+        if let Some(flow) = self.add_space.as_mut() {
+            flow.owner = owner;
+        }
+        if let Some(device) = setup.and_then(|setup| setup.device) {
             self.add_space_pick_device(device, cx);
             self.add_space_goto_location(
                 if path.is_some() { "Projects" } else { "Home" }.into(),
@@ -601,21 +801,9 @@ impl Shell {
                 matches(&format!("{title} {hint}"))
             })
             .collect();
-        let mut spaces: Vec<_> = self
-            .state
-            .read(cx)
-            .spaces
-            .iter()
-            .filter(|s| Some(s.device_id.as_str()) == setup.device.as_ref().map(|d| d.id.as_str()))
-            .filter(|s| matches(&format!("{} {}", s.display_name(), s.path)))
-            .collect();
-        spaces.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        rows.extend(spaces.into_iter().take(12).map(|s| SetupRow::Project {
-            id: s.id.clone(),
-            name: s.display_name().to_string(),
-            path: s.path.clone(),
-        }));
         // Opening, cloning and the project list all follow the chosen computer.
+        // Keep computers above the project list so switching machines is
+        // visible without scrolling past existing projects.
         let local = self.state.read(cx).local_device_id.clone();
         rows.extend(
             self.project_computers(cx)
@@ -630,6 +818,20 @@ impl Shell {
                 })
                 .map(SetupRow::Computer),
         );
+        let mut spaces: Vec<_> = setup
+            .owner
+            .read(cx)
+            .spaces
+            .iter()
+            .filter(|s| Some(s.device_id.as_str()) == setup.device.as_ref().map(|d| d.id.as_str()))
+            .filter(|s| matches(&format!("{} {}", s.display_name(), s.path)))
+            .collect();
+        spaces.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        rows.extend(spaces.into_iter().take(12).map(|s| SetupRow::Project {
+            id: s.id.clone(),
+            name: s.display_name().to_string(),
+            path: s.path.clone(),
+        }));
         rows
     }
 
@@ -646,8 +848,9 @@ impl Shell {
     fn project_pick_action(&mut self, row: SetupRow, cx: &mut Context<Self>) {
         match row {
             SetupRow::Project { id, .. } => {
+                let owner = self.project_owner().clone();
                 self.close_add_space(cx);
-                self.land_in_space(id, cx);
+                self.land_in_owned_space(&owner, id, cx);
             }
             SetupRow::Open => self.project_open_folder(None, cx),
             SetupRow::Clone => self.project_mode(Mode::Clone, cx),
@@ -658,14 +861,21 @@ impl Shell {
 
     /// Moves the setup to another computer, keeping the step and the name.
     fn project_pick_host(&mut self, device: Device, cx: &mut Context<Self>) {
+        let owner = self.project_owner_for(&device.id, cx);
         let Some(setup) = &mut self.project_setup else {
             return;
+        };
+        let owner = if setup.pinned {
+            setup.owner.clone()
+        } else {
+            owner
         };
         if setup.device.as_ref().is_some_and(|d| d.id == device.id) {
             return;
         }
         let id = device.id.clone();
         setup.folder_task = None;
+        setup.owner = owner;
         setup.device = Some(device);
         setup.generation = uuid::Uuid::new_v4().to_string();
         setup.github = Loadable::Idle;
@@ -702,7 +912,7 @@ impl Shell {
             setup.error = None;
             setup.focus_pending = true;
             cx.notify();
-        } else if setup.owner != self.state {
+        } else if setup.pinned {
             // The general project palette belongs to the local shell.
             self.close_add_space(cx);
         } else {
@@ -721,31 +931,37 @@ impl Shell {
 
     /// Other computers that are online; the computer choice only appears with them.
     fn project_computers(&self, cx: &App) -> Vec<Device> {
-        let state = self.project_owner().read(cx);
-        let now = Utc::now();
-        let current = self
-            .project_setup
-            .as_ref()
-            .and_then(|s| s.device.as_ref())
-            .map(|d| d.id.clone());
-        let local = state.local_device_id.clone();
-        let others_online = state
-            .devices
-            .iter()
-            .any(|d| Some(&d.id) != local.as_ref() && state.device_online(&d.id, now));
-        if !others_online {
+        let Some(setup) = &self.project_setup else {
             return Vec::new();
-        }
-        state
+        };
+        let (base, others) = if setup.pinned {
+            (&setup.owner, Vec::new())
+        } else {
+            (&self.state, self.project_other_computers(cx))
+        };
+        let state = base.read(cx);
+        let now = Utc::now();
+        let current = setup.device.as_ref().map(|d| d.id.as_str());
+        let local = state.local_device_id.as_deref();
+        let mut devices: Vec<Device> = state
             .devices
             .iter()
             .filter(|d| {
-                Some(&d.id) == local.as_ref()
-                    || Some(&d.id) == current.as_ref()
+                Some(d.id.as_str()) == local
+                    || Some(d.id.as_str()) == current
                     || state.device_online(&d.id, now)
             })
             .cloned()
-            .collect()
+            .collect();
+        for (_, device) in others {
+            if !devices.iter().any(|known| known.id == device.id) {
+                devices.push(device);
+            }
+        }
+        if devices.iter().all(|d| Some(d.id.as_str()) == local) {
+            return Vec::new();
+        }
+        devices
     }
 
     /// The selectable rows under the header, in keyboard order.
@@ -903,11 +1119,20 @@ impl Shell {
         let query = setup.query.clone();
         let scroll = setup.scroll.clone();
         let current_device = setup.device.as_ref().map(|d| d.id.clone());
+        let current_device_name = setup.device.as_ref().map(|d| d.name.clone());
         let local_id = self.state.read(cx).local_device_id.clone();
+        let start_heading = match (&current_device, &current_device_name) {
+            (Some(id), Some(name))
+                if local_id.as_deref() != Some(id.as_str()) && !name.is_empty() =>
+            {
+                format!("Start on {name}")
+            }
+            _ => "Start".to_owned(),
+        };
         let filter = query.read(cx).text().to_string();
         let creations = current_device
             .as_ref()
-            .and_then(|id| self.state.read(cx).project_creations.get(id))
+            .and_then(|id| self.project_owner().read(cx).project_creations.get(id))
             .cloned()
             .unwrap_or_default();
         let mut items: Vec<AnyElement> = Vec::new();
@@ -915,7 +1140,9 @@ impl Shell {
         let mut first_computer = true;
         for (ix, entry) in self.project_action_rows(cx).into_iter().enumerate() {
             if ix == 0 && !matches!(entry, SetupRow::Project { .. } | SetupRow::Computer(_)) {
-                items.push(command_palette::cmd::group_label(&theme, "Start").into_any_element());
+                items.push(
+                    command_palette::cmd::group_label(&theme, &start_heading).into_any_element(),
+                );
             }
             let row = command_palette::cmd::row(&theme, ix == active, ("project-setup-row", ix))
                 .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
@@ -1838,7 +2065,7 @@ impl Shell {
                     .insert("local".into(), vec![operation]);
                 cx.notify();
             });
-            self.land_in_space("project".into(), cx);
+            self.land_in_owned_space(&self.state.clone(), "project".into(), cx);
         }
         cx.notify();
     }
@@ -2023,7 +2250,7 @@ mod tests {
                 assert_eq!(setup.name.read(cx).text(), "API");
                 assert!(!shell.project_uses_native_folders(cx));
                 shell.close_add_space(cx);
-                shell.land_in_space("local-project".into(), cx);
+                shell.land_in_owned_space(&shell.state.clone(), "local-project".into(), cx);
                 assert!(!shell.state.read(cx).project_blocks_execution());
             })
             .unwrap();
@@ -2066,6 +2293,163 @@ mod tests {
                     matches!(&rows[setup.active], SetupRow::Computer(d) if d.id == "there"),
                     "the highlight stays on the chosen computer"
                 );
+            })
+            .unwrap();
+    }
+
+    /// A folder picked inside a WSL distribution is a project of that
+    /// distribution's engine, with its Linux path; one on Windows stays here.
+    #[gpui::test]
+    fn a_folder_in_wsl_belongs_to_its_distribution(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let window = setup_window(cx, &directory);
+        window
+            .update(cx, |shell, _, cx| {
+                let error = shell.wsl_folder_owner("Ubuntu", cx).unwrap_err();
+                assert!(error.contains("Turn on WSL"), "{error}");
+
+                let state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.local_device_id = Some("linux".into());
+                    state.devices = vec![device("linux", "DESKTOP-1")];
+                    state
+                });
+                let route = crate::state::RouteTarget::Wsl("Ubuntu".into());
+                let computer = crate::computers::RemoteComputer::new(
+                    route.key(),
+                    route.label(),
+                    crate::computers::Recipe::Routes(crate::state::ComputerRoutes::single(route)),
+                    state.clone(),
+                    cx,
+                );
+                shell.computers.add(computer);
+                let error = shell.wsl_folder_owner("Ubuntu", cx).unwrap_err();
+                assert!(error.contains("still starting"), "{error}");
+
+                state.update(cx, |state, _| {
+                    state.connection = crate::state::ConnectionStatus::Ready;
+                    state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
+                });
+                // Windows matches distribution names whatever their case.
+                let (owner, own) = shell.wsl_folder_owner("ubuntu", cx).unwrap();
+                assert_eq!(owner, state);
+                assert_eq!(
+                    (own.id.as_str(), own.name.as_str()),
+                    ("linux", "WSL (Ubuntu)")
+                );
+                assert!(shell.wsl_folder_owner("Debian", cx).is_err());
+
+                assert_eq!(shell.project_owner_for("linux", cx), state);
+                assert_eq!(shell.project_owner_for("there", cx), shell.state);
+                shell.open_project_setup(None, cx);
+                assert!(
+                    shell
+                        .project_action_rows(cx)
+                        .iter()
+                        .any(|row| matches!(row, SetupRow::Computer(d) if d.id == "linux")),
+                    "the distribution is offered beside the other computers"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn computers_appear_before_projects_and_remote_device_uses_its_owner(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let window = setup_window(cx, &directory);
+        window
+            .update(cx, |shell, _, cx| {
+                let remote_state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.local_device_id = Some("whizzy".into());
+                    state.devices = vec![device("whizzy", "whizzy")];
+                    state.spaces = vec![space("whizzy-proj", "whizzy", "/home/me/editroom")];
+                    state.connection = crate::state::ConnectionStatus::Ready;
+                    state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
+                    state
+                });
+                let route = crate::state::RouteTarget::Wsl("whizzy".into());
+                let computer = crate::computers::RemoteComputer::new(
+                    route.key(),
+                    route.label(),
+                    crate::computers::Recipe::Routes(crate::state::ComputerRoutes::single(route)),
+                    remote_state.clone(),
+                    cx,
+                );
+                shell.computers.add(computer);
+
+                shell.open_project_setup(None, cx);
+                let rows = shell.project_action_rows(cx);
+                let first_computer = rows
+                    .iter()
+                    .position(|r| matches!(r, SetupRow::Computer(_)))
+                    .expect("computers are listed");
+                let first_project = rows
+                    .iter()
+                    .position(|r| matches!(r, SetupRow::Project { .. }))
+                    .expect("projects are listed");
+                assert!(
+                    first_computer < first_project,
+                    "computer picker appears before projects so it is not buried below the fold"
+                );
+
+                // Opening New Project directly for a paired computer targets
+                // its engine without hiding other computers.
+                shell.open_project_setup(Some("whizzy".into()), cx);
+                assert_eq!(shell.project_owner(), &remote_state);
+                let setup = shell.project_setup.as_ref().unwrap();
+                assert!(!setup.pinned);
+                assert_eq!(setup.device.as_ref().unwrap().id, "whizzy");
+                assert!(!shell.project_uses_native_folders(cx));
+                let rows = shell.project_action_rows(cx);
+                assert_eq!(projects(&rows), ["whizzy-proj"]);
+                assert!(
+                    rows.iter()
+                        .any(|r| matches!(r, SetupRow::Computer(d) if d.id == "here")),
+                    "local computer remains selectable"
+                );
+
+                // Opening folder browser on the remote computer enables inline new-folder draft.
+                shell.project_open_folder(Some("/home/me/Developer".into()), cx);
+                assert!(shell.project_setup.is_none());
+                assert!(shell.add_space.is_some());
+                shell.add_space.as_mut().unwrap().browser =
+                    Loadable::Ready(zuse_protocol::FolderListing {
+                        path: "/home/me/Developer".into(),
+                        entries: Vec::new(),
+                        truncated: false,
+                    });
+                shell.start_add_space_new_folder(cx);
+                assert!(shell.add_space.as_ref().unwrap().new_folder.is_some());
+
+                // Validation rejects slashes and empty names.
+                let input = shell
+                    .add_space
+                    .as_ref()
+                    .unwrap()
+                    .new_folder
+                    .as_ref()
+                    .unwrap()
+                    .input
+                    .clone();
+                input.update(cx, |input, cx| input.set_text("a/b", cx));
+                shell.submit_add_space_new_folder(cx);
+                assert!(
+                    shell
+                        .add_space
+                        .as_ref()
+                        .unwrap()
+                        .new_folder
+                        .as_ref()
+                        .unwrap()
+                        .error
+                        .is_some()
+                );
+
+                shell.cancel_add_space_new_folder(cx);
+                assert!(shell.add_space.as_ref().unwrap().new_folder.is_none());
             })
             .unwrap();
     }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/zkit"]
+exclude = ["vendor/zkit", "vendor/signal-hook-registry"]
 members = [
     "crates/revyl",
     "crates/handoff",
@@ -52,6 +52,7 @@ members = [
     "crates/remote",
     "crates/tailnet",
     "crates/web-link",
+    "crates/wsl",
     "crates/plugins",
     "crates/harness",
     "crates/harness-extensions",
@@ -61,7 +62,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.29.4"
+version = "0.30.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
@@ -105,6 +106,7 @@ zuse-commands = { path = "crates/commands" }
 zuse-viewport = { path = "crates/viewport" }
 zuse-model = { path = "crates/model" }
 zuse-plugins = { path = "crates/plugins" }
+zuse-wsl = { path = "crates/wsl" }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["compression-gzip", "fs", "set-header"] }
 subtle = "2"
@@ -189,6 +191,11 @@ ignore = "0.4"
 # Workspace file/content search index (@ mentions, file tree, cmd+K).
 # Pinned exactly: crates.io also carries `0.11.1-nightly.*` prereleases.
 fff-search = "=0.11.0"
+
+# Runs signal handlers on the alternate stack, which the embedded Go runtime
+# requires. See vendor/signal-hook-registry/README-ZUSE.md.
+[patch.crates-io]
+signal-hook-registry = { path = "vendor/signal-hook-registry" }
 
 [profile.release]
 # Distribution profile (scripts/package.py): thin LTO buys most of fat

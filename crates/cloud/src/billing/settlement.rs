@@ -221,9 +221,10 @@ impl BillingControl {
             Some(MACHINE_IMAGE) => ("cloud_machine_images", "owner_id", "image_id", "plan"),
             _ => return Err(invalid()),
         };
-        let current:Option<(String,i64,Value)>=sqlx::query_as(&format!("SELECT {account_column},created_at,{config_column} FROM {table} WHERE {id_column}=$1 FOR SHARE"))
+        let current:Option<(String,i64,String)>=sqlx::query_as(&format!("SELECT {account_column},created_at,md5({config_column}::text) FROM {table} WHERE {id_column}=$1 FOR SHARE"))
             .bind(resource["id"].as_str().ok_or_else(invalid)?).fetch_optional(&mut *tx).await?;
-        if current != Some((owner.to_owned(), created, resource["config"].clone())) {
+        let terms = resource["terms"].as_str().ok_or_else(invalid)?;
+        if current != Some((owner.to_owned(), created, terms.to_owned())) {
             return Err(pending());
         }
         let locked:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(p) FROM api_cloud_billing_periods p WHERE account_id=$1 AND period_start<$3 AND period_end>$2 ORDER BY period_start,period_id FOR UPDATE")
@@ -314,15 +315,17 @@ fn segments(periods: &[Value], start: i64, end: i64) -> Result<Vec<(i64, i64)>, 
     }
     Ok(result)
 }
+/// Whose machine this is. Asked for every machine of every pass, so its
+/// settings come as a fingerprint (`terms`), never whole (EGRESS-2).
 async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, ApiError> {
     // Old retired machine IDs remain attributed through their durable observation.
-    let direct:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',account_id,'kind','workspace','id',workspace_id,'createdAt',created_at,'config',request_config) FROM api_cloud_workspaces WHERE provider='boxd' AND provider_sandbox_id=$1 UNION ALL SELECT jsonb_build_object('accountId',account_id,'kind','build','id',build_id,'createdAt',created_at,'config',settings) FROM api_cloud_project_builds WHERE provider='boxd' AND provider_sandbox_id=$1 LIMIT 1").bind(machine).fetch_optional(pool).await?;
+    let direct:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',account_id,'kind','workspace','id',workspace_id,'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',request_config->'providerConnectionId'),'terms',md5(request_config::text)) FROM api_cloud_workspaces WHERE provider='boxd' AND provider_sandbox_id=$1 UNION ALL SELECT jsonb_build_object('accountId',account_id,'kind','build','id',build_id,'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',settings->'providerConnectionId'),'terms',md5(settings::text)) FROM api_cloud_project_builds WHERE provider='boxd' AND provider_sandbox_id=$1 LIMIT 1").bind(machine).fetch_optional(pool).await?;
     if direct.is_some() {
         return Ok(direct);
     }
     // Account machine image builder and verifier machines are billed to the
     // image's owner like any other machine the account caused.
-    let image:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',owner_id,'kind',$2::text,'id',image_id,'createdAt',created_at,'config',plan) FROM cloud_machine_images WHERE provider='boxd' AND plan IS NOT NULL AND (resources->'provider'->>'builderId'=$1 OR resources->'provider'->>'verifierId'=$1) LIMIT 1")
+    let image:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',owner_id,'kind',$2::text,'id',image_id,'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',plan->'providerConnectionId'),'terms',md5(plan::text)) FROM cloud_machine_images WHERE provider='boxd' AND plan IS NOT NULL AND (resources->'provider'->>'builderId'=$1 OR resources->'provider'->>'verifierId'=$1) LIMIT 1")
         .bind(machine).bind(MACHINE_IMAGE).fetch_optional(pool).await.or_else(|e| match &e {
             // Deployments that predate account machine images have no table.
             sqlx::Error::Database(d) if d.code().as_deref() == Some("42P01") => Ok(None),
@@ -340,7 +343,7 @@ async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, A
         Some("build") => ("api_cloud_project_builds", "build_id", "settings"),
         _ => return Ok(None),
     };
-    let result:Option<Value>=sqlx::query_scalar(&format!("SELECT jsonb_build_object('accountId',account_id,'kind',$2::text,'id',{id},'createdAt',created_at,'config',{config}) FROM {table} WHERE {id}=$1 AND provider='boxd'"))
+    let result:Option<Value>=sqlx::query_scalar(&format!("SELECT jsonb_build_object('accountId',account_id,'kind',$2::text,'id',{id},'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',{config}->'providerConnectionId'),'terms',md5({config}::text)) FROM {table} WHERE {id}=$1 AND provider='boxd'"))
         .bind(o["resourceId"].as_str()).bind(o["resourceKind"].as_str()).fetch_optional(pool).await?;
     Ok(result.filter(|r| r["accountId"] == o["accountId"]))
 }
@@ -484,10 +487,7 @@ pub(super) async fn settle_segment(
     let kind = resource["kind"].as_str().ok_or_else(invalid)?;
     let id = resource["id"].as_str().ok_or_else(invalid)?;
     let period = p["period_id"].as_str().ok_or_else(invalid)?;
-    let provider = p["billing_provider"].as_str().unwrap_or("polar");
-    if !matches!(provider, "stripe" | "polar") {
-        return Err(invalid());
-    }
+    let payer = super::payer(p)?;
     let entry = identity.entry;
     // Machine-minute periods count the allowance, pay as you go and the cap
     // in credit at the list rate (awake time × machine rate). Periods on
@@ -577,24 +577,26 @@ pub(super) async fn settle_segment(
         sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(ledger).bind(period).bind(owner).bind(k).bind(amount).bind(&entry).bind(metadata).bind(end).bind(now).execute(&mut **tx).await?;
     }
-    export_overage(tx, p, owner, provider, end, now).await?;
-    let iso = |ms| {
-        chrono::DateTime::from_timestamp_millis(ms)
-            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-            .ok_or_else(invalid)
-    };
-    let telemetry_id = format!("provider-cost:{entry}");
-    let mut metadata = json!({"provider":identity.provider,"resource_kind":kind,"resource_id":id,"billing_period_id":period,"started_at":iso(start)?,"ended_at":iso(end)?,"currency":"USD","measurement":if identity.provider=="boxd" {"completed-provider-estimate"} else {"confirmed"},"billable":"false"});
-    if identity.provider == "boxd" {
-        metadata["cost_source"] = json!("provider-current-rates");
-        metadata["provider_machine_id"] = json!(identity.machine.unwrap_or(""));
+    export_overage(tx, p, owner, end, now).await?;
+    if let Some(payer) = payer {
+        let iso = |ms| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                .ok_or_else(invalid)
+        };
+        let telemetry_id = format!("provider-cost:{entry}");
+        let mut metadata = json!({"provider":identity.provider,"resource_kind":kind,"resource_id":id,"billing_period_id":period,"started_at":iso(start)?,"ended_at":iso(end)?,"currency":"USD","measurement":if identity.provider=="boxd" {"completed-provider-estimate"} else {"confirmed"},"billable":"false"});
+        if identity.provider == "boxd" {
+            metadata["cost_source"] = json!("provider-current-rates");
+            metadata["provider_machine_id"] = json!(identity.machine.unwrap_or(""));
+        }
+        if kind == "snapshot" {
+            metadata["cost_source"] = json!("approved-storage-schedule");
+            metadata["provider_snapshot_id"] = json!(id);
+        }
+        let payload = json!({"eventId":telemetry_id,"accountId":owner,"eventName":"zuse_cloud_provider_cost_micros","units":cost,"occurredAtMs":end,"billingProvider":payer,"metadata":metadata});
+        sqlx::query("INSERT INTO api_cloud_usage_outbox(event_id,payload,created_at,next_attempt_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING").bind(telemetry_id).bind(payload).bind(now).execute(&mut **tx).await?;
     }
-    if kind == "snapshot" {
-        metadata["cost_source"] = json!("approved-storage-schedule");
-        metadata["provider_snapshot_id"] = json!(id);
-    }
-    let payload = json!({"eventId":telemetry_id,"accountId":owner,"eventName":"zuse_cloud_provider_cost_micros","units":cost,"occurredAtMs":end,"billingProvider":provider,"metadata":metadata});
-    sqlx::query("INSERT INTO api_cloud_usage_outbox(event_id,payload,created_at,next_attempt_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING").bind(telemetry_id).bind(payload).bind(now).execute(&mut **tx).await?;
     if plan.is_some() {
         for (member, micros) in allocation {
             super::member_limits::record(
@@ -612,15 +614,18 @@ pub(super) async fn settle_segment(
     }
     Ok(())
 }
-/// Queue the period's pay-as-you-go charge not yet sent to the payment provider.
+/// Queue the period's pay-as-you-go charge not yet sent to the payment
+/// provider, if it has one.
 pub(super) async fn export_overage(
     tx: &mut Transaction<'_, Postgres>,
     p: &Value,
     owner: &str,
-    provider: &str,
     end: i64,
     now: i64,
 ) -> Result<(), ApiError> {
+    let Some(provider) = super::payer(p)? else {
+        return Ok(());
+    };
     let period = p["period_id"].as_str().ok_or_else(invalid)?;
     let charged:i64=sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind='overage-charge'").bind(period).fetch_one(&mut **tx).await?;
     let (exported,count):(i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(amount_cents),0)::bigint,COUNT(*) FROM api_cloud_billing_outbox WHERE period_id=$1").bind(period).fetch_one(&mut **tx).await?;

@@ -1,0 +1,61 @@
+{
+  "name": "records-take-over",
+  "about": "After its receipt the message is shown from the records read, through each change the server makes.",
+  "invariants": [
+    "I2",
+    "I9",
+    "I11"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "settle"
+    },
+    {
+      "step": "advance",
+      "label": "a",
+      "state": "started"
+    },
+    {
+      "step": "wait-requests",
+      "route": "read",
+      "count": 1
+    },
+    {
+      "step": "advance",
+      "label": "a",
+      "state": "finished"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "states": {
+      "a": "finished"
+    },
+    "client": {
+      "a": "record"
+    },
+    "requestsAtLeast": {
+      "read": 1
+    }
+  }
+}

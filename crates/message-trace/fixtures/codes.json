@@ -156,6 +156,12 @@
   "text": "The agent stopped responding."
  },
  {
+  "code": "stopped",
+  "class": "person",
+  "retryable": true,
+  "text": "Stop was pressed before the agent read it."
+ },
+ {
   "code": "harness_crash",
   "class": "computer",
   "retryable": true,
@@ -166,6 +172,12 @@
   "class": "person",
   "retryable": false,
   "text": "The files of this message are no longer stored. Send it again with its files."
+ },
+ {
+  "code": "cloud_computer_recreate_required",
+  "class": "person",
+  "retryable": false,
+  "text": "This computer is too old to bring back. Create a new computer to continue."
  },
  {
   "code": "upload-failed",
@@ -190,5 +202,11 @@
   "class": "person",
   "retryable": false,
   "text": "You are signed out. Sign in to send this."
+ },
+ {
+  "code": "settings-kept",
+  "class": "person",
+  "retryable": false,
+  "text": "That model isn't available. This message ran on the chat's current one."
  }
 ]

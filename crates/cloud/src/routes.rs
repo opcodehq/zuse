@@ -48,6 +48,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+pub(crate) use bridge_tasks::quiet::Quiet;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -253,6 +254,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::HeaderName::from_static("x-zuse-request-id"),
+            header::HeaderName::from_static(refusal_log::REQUEST),
             header::HeaderName::from_static("x-zuse-chat-id"),
             header::HeaderName::from_static("dpop"),
             header::HeaderName::from_static("x-zuse-workspace"),
@@ -262,7 +264,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             header::HeaderName::from_static("last-event-id"),
             header::IF_NONE_MATCH,
         ])
-        .expose_headers([header::ETAG]);
+        .expose_headers([
+            header::ETAG,
+            header::HeaderName::from_static(refusal_log::REQUEST),
+        ]);
     let mut app = Router::new()
         .route(
             "/v1/cloud/events/ticket",
@@ -659,6 +664,20 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             get(task_commands::sessions),
         )
         .route(
+            "/v1/cloud/workspaces/{id}/conversations/{session}/settings",
+            get(task_commands::settings),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/conversations/{session}/messages",
+            get(task_commands::message_records)
+                .post(task_commands::message_submit)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/conversations/{session}/messages/{message}/act",
+            post(task_commands::message_act).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/assets/chunks",
             post(task_commands::asset_chunk).layer(DefaultBodyLimit::max(768 * 1024)),
         )
@@ -839,12 +858,6 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 post(provider_grant).layer(DefaultBodyLimit::max(24 * 1024)),
             )
             .route(
-                "/v1/cloud/workspaces/{id}/commands",
-                post(command_enqueue).layer(DefaultBodyLimit::max(
-                    zuse_protocol::cloud_commands::MAX_ENVELOPE_BYTES,
-                )),
-            )
-            .route(
                 "/v1/cloud/workspaces/{id}/commands/watch",
                 get(command_watch),
             )
@@ -856,6 +869,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/commands/progress",
                 post(task_commands::progress).layer(DefaultBodyLimit::max(16 * 1024)),
+            )
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/commands/self-started",
+                post(task_commands::self_started).layer(DefaultBodyLimit::max(512 * 1024)),
             )
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/background-work",
@@ -2436,28 +2453,6 @@ async fn archive_status(
     ))
 }
 
-async fn command_enqueue(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Result<Json<zuse_protocol::cloud_commands::CommandEnvelope>, JsonRejection>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
-    state.store.workspace(&access, &id).await?;
-    let Json(command) = body.map_err(|_| ApiError::bad_request("cloud_command_not_eligible"))?;
-    let runtime = state
-        .runtime
-        .as_ref()
-        .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(
-            runtime
-                .command_enqueue(&id, &access, command, chrono::Utc::now().timestamp_millis())
-                .await?,
-        ),
-    ))
-}
 async fn command_status(
     State(state): State<AppState>,
     Path((id, command)): Path<(String, String)>,
@@ -2672,6 +2667,7 @@ async fn command_lease(
         };
         attach_command_authors(&state, &mut page).await;
         if !page.leases.is_empty()
+            || !page.settings.is_empty()
             || page.swap_retry_after_ms.is_some()
             || page.fence_required
             || request
@@ -4757,6 +4753,8 @@ mod http_compression_and_etag_tests {
             .connect_lazy("postgres://127.0.0.1:1/unused")
             .unwrap();
         let store = Store {
+            machines: std::sync::Arc::new(crate::db::held::Held::new(1 << 20)),
+            account_computers: Default::default(),
             account_deletions: None,
             staging_candidate: None,
             events: None,

@@ -202,11 +202,16 @@ fn quote(value: &str) -> String {
 fn boot_context(workspace: &str, operation: &str, generation: i64) -> String {
     format!("rust-workspace-allocation-boot:{workspace}:{generation}:{operation}")
 }
+/// The provider makes no computer right now: no room, or too many requests.
+const REFUSED_FOR_NOW: &str = "cloud_provider_rate_limited";
+/// Its next try comes after 2, 4, 8, 16, then every 32 seconds, until the
+/// start's deadline.
+const REFUSED_BACKOFF_MAX: i32 = 5;
 fn provider_error(error: ProviderError) -> ApiError {
     ApiError::unavailable(match error {
         ProviderError::Rejected => "cloud_provider_rejected",
         ProviderError::Conflict => "cloud_provider_conflict",
-        ProviderError::RateLimited => "cloud_provider_rate_limited",
+        ProviderError::RateLimited => REFUSED_FOR_NOW,
         ProviderError::NotFound => "cloud_provider_machine_missing",
         ProviderError::InvalidResponse => "cloud_provider_invalid_response",
         ProviderError::OutcomeUnknown => "cloud_provider_outcome_unknown",
@@ -435,6 +440,9 @@ impl RuntimeControl {
                 .unwrap_or(0)
                 .min(job.attempts.max(0) as u64) as i32;
             failure_job.attempts = job.attempts - observations;
+            if error.code == REFUSED_FOR_NOW {
+                failure_job.attempts = failure_job.attempts.min(REFUSED_BACKOFF_MAX);
+            }
             jobs::retry(&self.pool, &failure_job, clock_ms(), error.code).await?;
             // Publish actionable errors only while this attempt still owns pending startup.
             // A late uncertain response must not overwrite an already-online guest or deletion.
@@ -689,14 +697,13 @@ impl RuntimeControl {
                             &result,
                         )
                         .await?;
-                        // A definite refusal is journaled as rejected above and
-                        // stops visibly now instead of after another backoff.
-                        result.map_err(|error| {
-                            if effects::definitely_not_created(&error) {
+                        // Refused for good, it stops visibly now instead of after
+                        // another backoff. Refused for now, it is asked again.
+                        result.map_err(|error| match error {
+                            ProviderError::NotFound => {
                                 ApiError::unavailable("cloud_provider_rejected")
-                            } else {
-                                provider_error(error)
                             }
+                            error => provider_error(error),
                         })?
                     }
                 };

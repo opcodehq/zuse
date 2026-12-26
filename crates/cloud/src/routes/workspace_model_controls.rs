@@ -145,14 +145,18 @@ pub(crate) async fn policy_read(
     access: &crate::access::Access,
     org: &str,
 ) -> Result<Value, ApiError> {
-    let mut connection = store.pool.acquire().await?;
-    let mut policy = policy_in(&mut connection, org).await?;
     let editor = access
         .workspace_role()
         .is_some_and(zuse_protocol::workspace_account::WorkspaceRole::can_manage);
-    if let Some(inference) = store.inference.as_ref().filter(|_| editor)
+    let offer = match store.inference.as_ref().filter(|_| editor) {
+        Some(inference) => Some((inference, inference.covered(&access.owner_id).await)),
+        None => None,
+    };
+    let mut connection = store.pool.acquire().await?;
+    let mut policy = policy_in(&mut connection, org).await?;
+    if let Some((inference, plan)) = offer
         && let Some(credits) = inference
-            .policy_catalog(&mut connection, &access.owner_id)
+            .policy_catalog(&mut connection, &access.owner_id, &plan)
             .await?
     {
         policy["creditCatalog"] = json!({ "providers": [credits] });
@@ -390,6 +394,7 @@ mod tests {
         sqlx::query("INSERT INTO zuse_workspace_model_policy VALUES('team',1,true,'[\"managed/fixture/a\"]')").execute(&pool).await.unwrap();
         let model = |id: &str, label: &str| crate::inference::Model {
             id: id.into(),
+            upstream: None,
             label: label.into(),
             context_window_tokens: 10_000,
             max_output_tokens: 100,
@@ -448,10 +453,16 @@ mod tests {
 
         // Chats still run only what the policy allows.
         let inference = store.inference.as_ref().unwrap();
+        let plan = inference.covered("organization:team").await;
         let running = inference
-            .launch_catalog(&mut *pool.acquire().await.unwrap(), "organization:team")
+            .launch_catalog(
+                &mut *pool.acquire().await.unwrap(),
+                "organization:team",
+                &plan,
+            )
             .await
             .unwrap()
+            .catalog
             .unwrap();
         assert_eq!(
             running

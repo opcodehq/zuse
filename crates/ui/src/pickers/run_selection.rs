@@ -50,6 +50,26 @@ pub struct ResolvedRunConfig {
 }
 
 impl ResolvedRunConfig {
+    /// The settings a message sent now carries.
+    pub(crate) fn settings(self, prompt_suggestions: bool) -> crate::submit::Settings {
+        let mut model_options = self.model_options;
+        if prompt_suggestions {
+            model_options.insert(
+                zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(),
+                serde_json::Value::Bool(true),
+            );
+        }
+        crate::submit::Settings {
+            harness: self.harness,
+            model: self.model,
+            reasoning: self.reasoning,
+            model_options,
+            sandbox: self.sandbox,
+            plan: self.plan,
+            payer: None,
+        }
+    }
+
     /// The `ChatConfig` recorded on `Mutate createChat` (needs a known harness).
     pub fn chat_config(&self) -> Option<ChatConfig> {
         Some(ChatConfig {
@@ -100,6 +120,9 @@ pub(super) struct Sources<'a> {
     /// Whether this run accepts reasoning and model options (a new cloud
     /// chat on a project that does not configure models accepts neither).
     pub configurable: bool,
+    /// Whether what is chosen carries a reasoning level (a new Intern's
+    /// model doesn't).
+    pub levels: bool,
 }
 
 /// What the picker is choosing for. Each mode reads its own sources.
@@ -695,7 +718,7 @@ impl<'a> Selection<'a> {
 
     /// The selected model's effort ladder, else its agent's.
     pub fn ladder(&self) -> Vec<ReasoningLevel> {
-        let Some(model) = self.model else {
+        let Some(model) = self.model.filter(|_| self.sources.levels) else {
             return Vec::new();
         };
         if model.id.starts_with("managed/") || !model.reasoning_levels.is_empty() {
@@ -1095,6 +1118,7 @@ mod tests {
                     sticky: &self.sticky,
                     permission: self.permission,
                     configurable: self.configurable,
+                    levels: true,
                 },
                 Catalog {
                     harnesses: &self.harnesses,

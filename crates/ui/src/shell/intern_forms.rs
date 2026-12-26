@@ -118,6 +118,11 @@ pub(super) struct Form {
     cloud: bool,
     cloud_project: Option<serde_json::Value>,
     worker_device: String,
+    /// The model picked for a new Intern where it runs now; `None` follows
+    /// the default.
+    model: Option<InternModel>,
+    /// New Intern's Model field, and whether it lists Cloud's models.
+    model_picker: Option<(bool, Entity<crate::pickers::Pickers>, Subscription)>,
     avatar: InternAvatar,
     /// The user's own picture as a `data:` URL; shown instead of `avatar`.
     pub(super) image: Option<String>,
@@ -138,6 +143,8 @@ pub(super) struct Form {
     collaborators: Vec<String>,
     /// The starter template currently applied to a New Intern draft, if any.
     template_id: Option<&'static str>,
+    /// Why Create was refused, until it is pressed again.
+    refused: Option<SharedString>,
     focus_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -219,6 +226,18 @@ fn text_box(input: Entity<ComposerInput>, min_height: f32, cx: &App) -> gpui::Di
             // The input blurs on presses outside its own line box.
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
         })
+}
+
+/// New Intern lays out in two columns, in one where the window is narrow.
+const TWO_COLUMNS: Pixels = px(720.0);
+
+fn intern_dialog_width(viewport: Pixels) -> Pixels {
+    let room = viewport - px(32.0);
+    if room >= TWO_COLUMNS {
+        room.min(px(860.0))
+    } else {
+        room.min(px(480.0))
+    }
 }
 
 /// Space between a field's label and its control, everywhere on the form.
@@ -629,6 +648,8 @@ impl Shell {
             cloud,
             cloud_project: None,
             worker_device,
+            model: None,
+            model_picker: None,
             avatar,
             image,
             known_spaces: None,
@@ -640,6 +661,7 @@ impl Shell {
             max_workers,
             max_followups,
             template_id: None,
+            refused: None,
             focus_pending: true,
             _subscriptions: subscriptions,
         }
@@ -683,15 +705,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Visual fixture hook: expand Advanced.
-    pub fn fixture_open_advanced(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(form) = self.intern_ui.page.as_mut() else {
-            return false;
-        };
-        form.open = Some(Section::Advanced);
-        self.intern_ui.form_menu = Default::default();
-        cx.notify();
-        true
+    /// Visual fixture hook: New Intern's Model field.
+    pub fn fixture_intern_model_picker(&self) -> Option<Entity<crate::pickers::Pickers>> {
+        let (_, picker, _) = self.intern_ui.page.as_ref()?.model_picker.as_ref()?;
+        Some(picker.clone())
     }
 
     pub(super) fn open_new_intern(&mut self, cx: &mut Context<Self>) {
@@ -776,42 +793,143 @@ impl Shell {
         })
     }
 
-    /// The coordinator a new Intern is created with. On Cloud the Launch
-    /// choice decides (see `send_intern_command`), so this is only the
-    /// remembered default; on a computer the default, else Claude Code.
+    /// The model a person chose for a new cloud Intern: the one picked in
+    /// the form, else the default model from Settings. The selected chat's
+    /// model is no choice for an Intern.
+    fn cloud_intern_pick(&self, cx: &App) -> Option<InternModel> {
+        self.picked_intern_model().or_else(|| {
+            crate::settings::default_model(cx).map(|preferred| InternModel {
+                harness: String::from(preferred.provider.clone()),
+                model: Some(preferred.model.clone()),
+                model_options: Some(preferred.model_options.clone()),
+            })
+        })
+    }
+
+    /// The model picked in the New Intern form.
+    fn picked_intern_model(&self) -> Option<InternModel> {
+        self.intern_ui.page.as_ref()?.model.clone()
+    }
+
+    /// The coordinator a new Intern is created with. On Cloud the chosen
+    /// model, which the launch runs or refuses (see `send_intern_command`),
+    /// or none for the workspace's own; on a computer the picked model, else
+    /// the default, else Claude Code.
     fn new_intern_coordinator(&self, cloud: bool, cx: &App) -> InternModel {
-        let default = self.intern_default_model(cx);
         if cloud {
-            return default.unwrap_or(InternModel {
+            return self.cloud_intern_pick(cx).unwrap_or(InternModel {
                 harness: String::new(),
                 model: None,
                 model_options: None,
             });
         }
-        default.unwrap_or_else(|| InternModel {
-            harness: "claude-code".into(),
-            model: None,
-            model_options: Default::default(),
-        })
+        self.picked_intern_model()
+            .or_else(|| self.intern_default_model(cx))
+            .unwrap_or_else(|| InternModel {
+                harness: "claude-code".into(),
+                model: None,
+                model_options: Default::default(),
+            })
     }
 
-    /// The model a new cloud Intern's coordinator would launch on, if this
-    /// workspace can launch one.
+    /// The model a new cloud Intern's coordinator launches on, if this
+    /// workspace can launch the chosen one.
     fn cloud_intern_launch_model(&self, cx: &App) -> Option<InternModel> {
-        let default = self.intern_default_model(cx);
         let choice = self
             .chat(cx)
             .composer()
             .read(cx)
             .pickers()
             .read(cx)
-            .cloud_intern_choice(default.as_ref())
+            .cloud_intern_choice(self.cloud_intern_pick(cx).as_ref())
             .ok()?;
         Some(InternModel::for_launch(
             choice.agent,
             &choice.model,
             &choice.model_options,
         ))
+    }
+
+    /// New Intern's Model field, kept on the computer the form runs on and
+    /// showing the model Create uses.
+    fn intern_model_picker(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::pickers::Pickers>> {
+        let form = self.intern_ui.page.as_ref()?;
+        let (cloud, home) = (form.cloud, form.home.clone());
+        let model = cloud
+            .then(|| self.cloud_intern_launch_model(cx))
+            .flatten()
+            .unwrap_or_else(|| self.new_intern_coordinator(cloud, cx));
+        let choice = zuse_protocol::ChatConfig {
+            harness: zuse_protocol::HarnessId::try_from(model.harness)
+                .unwrap_or(zuse_protocol::HarnessId::ClaudeCode),
+            model: model.model,
+            reasoning: None,
+            model_options: model.model_options.unwrap_or_default(),
+            sandbox: Default::default(),
+            plan: false,
+        };
+        // Cloud offers belong to the account; a computer lists its own agents,
+        // and those of the devices it knows.
+        let state = if cloud {
+            self.state.clone()
+        } else {
+            self.intern_state(cx)
+        };
+        let device = (!cloud && state.read(cx).local_device_id.as_deref() != Some(home.as_str()))
+            .then_some(home)
+            .filter(|home| !home.is_empty());
+        let shown = self.intern_ui.page.as_ref()?.model_picker.as_ref();
+        if let Some((_, picker, _)) = shown.filter(|(on_cloud, ..)| *on_cloud == cloud) {
+            let picker = picker.clone();
+            picker.update(cx, |picker, cx| {
+                picker.set_automation_state(state, choice, device, cx)
+            });
+            return Some(picker);
+        }
+        let picker =
+            cx.new(|cx| crate::pickers::Pickers::new_for_intern(state, choice, device, cloud, cx));
+        let picks = cx.subscribe(
+            &picker,
+            |this, _, picked: &crate::pickers::AutomationModelPicked, cx| {
+                this.intern_model_picked(picked, cx)
+            },
+        );
+        self.intern_ui.page.as_mut()?.model_picker = Some((cloud, picker.clone(), picks));
+        Some(picker)
+    }
+
+    fn intern_model_picked(
+        &mut self,
+        picked: &crate::pickers::AutomationModelPicked,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = self.intern_ui.page.as_mut() {
+            form.model = Some(InternModel {
+                harness: String::from(picked.0.harness.clone()),
+                model: picked.0.model.clone(),
+                model_options: Some(picked.0.model_options.clone()),
+            });
+            form.refused = None;
+        }
+        cx.notify();
+    }
+
+    /// Why a new cloud Intern cannot be created on the model the form shows.
+    /// Create starts nothing while this stands.
+    fn new_intern_model_refusal(&self, cx: &App) -> Option<String> {
+        let page = self.intern_ui.page.as_ref()?;
+        if !page.cloud || page.intern.is_some() {
+            return None;
+        }
+        self.chat(cx)
+            .composer()
+            .read(cx)
+            .pickers()
+            .read(cx)
+            .cloud_intern_refusal(self.cloud_intern_pick(cx).as_ref())
     }
 
     pub(super) fn intern_thread_model(&self, intern: &Intern, cx: &App) -> InternModel {
@@ -1050,6 +1168,7 @@ impl Shell {
                         queue_position: None,
                     },
                     model: self.intern_thread_model(intern, cx),
+                    reasoning: None,
                     base: if base.is_empty() {
                         "HEAD".into()
                     } else {
@@ -1161,9 +1280,8 @@ impl Shell {
                 return;
             };
             let pickers = self.chat(cx).composer().read(cx).pickers().clone();
-            // The form has no model picker: the coordinator's model is only
-            // a remembered default, so the Launch choice may run it on
-            // another connected agent (or tell the member what to connect).
+            // The form shows this model: the launch runs it, or is refused
+            // with what to connect or choose. Nothing else starts instead.
             let default = match &action {
                 InternAction::Create { config } => {
                     Some(config.coordinator_model.clone()).filter(|model| !model.harness.is_empty())
@@ -1285,6 +1403,9 @@ impl Shell {
             .cloud_organization_id()
             .map(str::to_owned);
         self.intern_ui.pending = true;
+        if let Some(page) = self.intern_ui.page.as_mut() {
+            page.refused = None;
+        }
         cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
@@ -1365,6 +1486,15 @@ impl Shell {
                                 format!("This file changed while you were editing. Your draft is kept; saving again replaces version {current}."),
                                 cx,
                             )
+                        } else if let Some(page) = this
+                            .intern_ui
+                            .page
+                            .as_mut()
+                            .filter(|_| matches!(after, InternAfter::Created))
+                        {
+                            // The dialog says it and stays: a toast is gone
+                            // before anyone who waited looks up.
+                            page.refused = Some(error.into());
                         } else {
                             this.show_notice(crate::toast::ToastKind::Error, error, cx)
                         }
@@ -2036,9 +2166,11 @@ impl Shell {
             return;
         }
         self.close_intern_dropdown(cx);
+        let computer = self.intern_ui.computer.clone();
         let Some(form) = self.intern_ui.page.as_mut() else {
             return;
         };
+        let ran_on = (form.cloud, form.home.clone());
         match pick {
             Pick::Cloud => {
                 form.cloud = true;
@@ -2065,6 +2197,13 @@ impl Shell {
                 self.intern_ui.computer = key;
             }
             Pick::CloudProject(project) => form.cloud_project = Some(project),
+        }
+        // Another place offers other models.
+        let moved = computer != self.intern_ui.computer;
+        if let Some(form) = self.intern_ui.page.as_mut()
+            && (moved || ran_on != (form.cloud, form.home.clone()))
+        {
+            form.model = None;
         }
         cx.notify();
     }
@@ -2572,6 +2711,7 @@ impl Shell {
         let collaborators = form.collaborators.clone();
         let intern = form.intern.clone();
         let multiple_devices = self.intern_state(cx).read(cx).devices.len() > 1;
+        let wide = intern_dialog_width(window.viewport_size().width) >= TWO_COLUMNS;
         let identity = if compact {
             div()
                 .flex()
@@ -2585,7 +2725,16 @@ impl Shell {
                         .child(labelled(&theme, "Name", name, 36.0, cx)),
                 )
         } else {
-            look_field(name, look::CONTROL_HEIGHT, cx)
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(self.intern_character_button(&face, character_open, &theme, cx))
+                .child(
+                    look_field(name, look::CONTROL_HEIGHT, cx)
+                        .flex_1()
+                        .min_w_0(),
+                )
         };
         let character = character_open.then(|| {
             div()
@@ -2610,7 +2759,7 @@ impl Shell {
                 ))
                 .child(text_box(purpose, 96.0, cx))
         } else {
-            look_field(purpose, 84.0, cx).items_start()
+            look_field(purpose, 108.0, cx).items_start()
         };
         let repositories = compact.then(|| {
             let add = widgets::action_button(&theme, ActionTone::Outlined)
@@ -2638,6 +2787,8 @@ impl Shell {
                 .gap(px(12.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -2679,23 +2830,28 @@ impl Shell {
             .on_click(
                 cx.listener(|this, _, _, cx| this.toggle_intern_section(Section::Advanced, cx)),
             );
-        let advanced = advanced_open.then(|| {
+        // The dialog has room for these beside the rest; the panel folds them.
+        let advanced = (advanced_open || !compact).then(|| {
             let frame = if compact {
                 widgets::section_card(&theme).mt(px(0.0))
             } else {
                 div()
             };
-            let mut card = frame.child(row(
-                "Model",
-                "Change it later from the Intern's chat",
-                div()
-                    .flex_none()
-                    .text_size(crate::typography::text_sm())
-                    .text_color(theme.text_muted)
-                    .child(model)
-                    .into_any_element(),
-                true,
-            ));
+            let mut card = frame;
+            let mut first = true;
+            if compact {
+                card = card.child(row(
+                    "Model",
+                    "Change it later from the Intern's chat",
+                    div()
+                        .flex_none()
+                        .text_size(crate::typography::text_sm())
+                        .text_color(theme.text_muted)
+                        .child(model)
+                        .into_any_element(),
+                    std::mem::take(&mut first),
+                ));
+            }
             if multiple_devices && !cloud {
                 if editing {
                     let host = self.intern_device_chips(&home, true, true, &theme, cx);
@@ -2706,7 +2862,7 @@ impl Shell {
                     "Threads run on",
                     "Default device for new threads",
                     workers,
-                    false,
+                    std::mem::take(&mut first),
                 ));
             }
             let workers = self.intern_stepper(
@@ -2736,7 +2892,7 @@ impl Shell {
                 "Automatic memory",
                 "Saves lasting facts from your messages. Uses model credits.",
                 learn.into_any_element(),
-                false,
+                first,
             ));
             let review = switch("intern-memory-review", "Weekly memory review", weekly_review, &theme)
             .on_click(cx.listener(|this, _, _, cx| {
@@ -2864,34 +3020,50 @@ impl Shell {
             &theme,
             cx,
         );
-        let options = look::link("intern-advanced", "More options")
-            .aria_expanded(advanced_open)
-            .text_size(px(13.0))
-            .child(
-                icon(if advanced_open {
-                    icons::ALT_ARROW_UP
-                } else {
-                    icons::ALT_ARROW_DOWN
-                })
-                .size(px(11.0))
-                .text_color(look::muted()),
-            )
-            .on_click(
-                cx.listener(|this, _, _, cx| this.toggle_intern_section(Section::Advanced, cx)),
-            );
         let templates =
             (!editing).then(|| self.intern_template_picker(selected_template, &theme, cx));
+        // The model Create uses, and why it can't when it can't.
+        let model = self.intern_model_picker(cx);
+        let refusal = self.new_intern_model_refusal(cx).map(|why| {
+            div()
+                .id("intern-model-refusal")
+                .text_size(crate::typography::ui_rems(11.5))
+                .text_color(theme.danger)
+                .child(why)
+        });
+        let column = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .map(|d| if wide { d.flex_1().min_w_0() } else { d })
+        };
+        // Who it is on the left; where and how it runs on the right.
         div()
             .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .children(character)
-            .children(templates)
-            .child(identity)
-            .child(purpose)
-            .child(div().flex().gap(px(12.0)).child(machines).child(projects))
-            .child(div().pt(px(4.0)).flex().child(options))
-            .children(advanced.map(|rows| look::card(vec![rows.into_any_element()])))
+            .gap(px(if wide { 24.0 } else { 12.0 }))
+            .when(!wide, |d| d.flex_col())
+            .child(
+                column()
+                    .child(identity)
+                    .children(character)
+                    .child(purpose)
+                    .children(templates),
+            )
+            .child(
+                column()
+                    .child(div().flex().gap(px(12.0)).child(machines).child(projects))
+                    .children(model.map(|picker| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(look::note("Model"))
+                            .child(picker)
+                            .children(refusal)
+                    }))
+                    .children(advanced.map(|rows| look::card(vec![rows.into_any_element()]))),
+            )
     }
 
     /// One-click starter templates shown above Name/Purpose on New Intern.
@@ -3007,6 +3179,55 @@ impl Shell {
         cx.notify();
     }
 
+    /// The new Intern's face; pressing it unfolds the characters.
+    fn intern_character_button(
+        &self,
+        face: &InternFace,
+        open: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id("intern-character")
+            .role(gpui::Role::Button)
+            .aria_label("Change character")
+            .aria_expanded(open)
+            .tip("Change character")
+            .tab_index(0)
+            .relative()
+            .flex_none()
+            .size(px(look::CONTROL_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(look::RADIUS))
+            .border_1()
+            .border_color(look::hairline())
+            .bg(theme.element_hover)
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.element_active))
+            .child(intern_mascot(face, 32.0))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(-5.0))
+                    .bottom(px(-5.0))
+                    .size(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(look::hairline())
+                    .bg(look::surface())
+                    .child(icon(icons::PEN).size(px(10.0)).text_color(look::muted())),
+            )
+            .on_click(
+                cx.listener(|this, _, _, cx| this.toggle_intern_section(Section::Character, cx)),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_new_intern_dialog(
         &mut self,
         viewport: gpui::Size<Pixels>,
@@ -3019,73 +3240,18 @@ impl Shell {
         let theme = Theme::of(cx).for_popup();
         let saving = self.intern_ui.pending;
         let page_scroll = self.intern_ui.page.as_ref().map(|f| f.page_scroll.clone());
+        let refused = self.intern_ui.page.as_ref().and_then(|f| f.refused.clone());
         let fields = self.intern_form_fields(false, window, cx);
-        let (face, character_open) = self
-            .intern_ui
-            .page
-            .as_ref()
-            .map(|form| {
-                (
-                    InternFace {
-                        avatar: form.avatar.clone(),
-                        image: form.image.clone().map(SharedString::from),
-                        mood: Default::default(),
-                    },
-                    form.open == Some(Section::Character),
-                )
-            })
-            .unwrap();
-        let character = div()
-            .id("intern-character")
-            .role(gpui::Role::Button)
-            .aria_label("Change character")
-            .aria_expanded(character_open)
-            .tip("Change character")
-            .tab_index(0)
-            .relative()
-            .flex_none()
-            .size(px(56.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(look::hairline())
-            .bg(theme.element_hover)
-            .cursor_pointer()
-            .hover(|d| d.bg(theme.element_active))
-            .child(intern_mascot(&face, 40.0))
-            .child(
-                div()
-                    .absolute()
-                    .right(px(-5.0))
-                    .bottom(px(-5.0))
-                    .size(px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(look::hairline())
-                    .bg(look::surface())
-                    .child(icon(icons::PEN).size(px(10.0)).text_color(look::muted())),
-            )
-            .on_click(
-                cx.listener(|this, _, _, cx| this.toggle_intern_section(Section::Character, cx)),
-            );
         let header = div()
             .flex()
             .items_start()
             .gap(px(16.0))
-            .child(character)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .min_h(px(56.0))
                     .flex()
                     .flex_col()
-                    .justify_center()
                     .gap(px(2.0))
                     .child(
                         div()
@@ -3112,12 +3278,12 @@ impl Shell {
             None,
         )
         .on_click(cx.listener(|this, _, _, cx| this.submit_intern_form(false, cx)));
-        let card = look::dialog_card(480.0)
+        let width = intern_dialog_width(viewport.width);
+        let card = look::dialog_card(f32::from(width))
             .id("intern-page")
             .debug_selector(|| "intern-page".into())
             .role(gpui::Role::Dialog)
             .aria_label("New Intern")
-            .w(px(480.0).min(viewport.width - px(32.0)))
             .p(px(24.0))
             .gap(px(20.0))
             .child(header)
@@ -3129,6 +3295,15 @@ impl Shell {
                     .when_some(page_scroll, |d, scroll| d.track_scroll(&scroll))
                     .child(fields),
             )
+            .children(refused.map(|why| {
+                div()
+                    .id("intern-create-refused")
+                    .debug_selector(|| "intern-create-refused".into())
+                    .role(gpui::Role::Alert)
+                    .text_size(crate::typography::ui_rems(12.0))
+                    .text_color(theme.danger)
+                    .child(why)
+            }))
             .child(submit)
             .into_any_element();
         popover::modal_glass("new-intern-dialog", viewport, card, 14.0)
@@ -3406,6 +3581,37 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+impl Shell {
+    /// New Intern filled in to run on Cloud, on an agent this workspace has.
+    pub(super) fn fill_cloud_intern_for_test(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.open_new_intern(cx);
+        let page = self.intern_ui.page.as_mut().expect("the New Intern page");
+        page.cloud = true;
+        page.cloud_project = Some(serde_json::json!({"projectId": "p", "canCreate": true}));
+        page.inputs[0].update(cx, |input, cx| input.set_text(name, cx));
+        crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |settings| {
+            settings.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
+                provider: zuse_protocol::HarnessId::Codex,
+                model: "gpt-6.1-sol".into(),
+                label: "gpt-6.1-sol".into(),
+                model_options: Default::default(),
+            });
+        });
+        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+        pickers.update(cx, |pickers, cx| {
+            // Read for this account first, so nothing replaces the offers.
+            pickers.prepare_cloud_intern(cx);
+            pickers.seed_cloud_offers_for_test(serde_json::json!([{
+                "id": "codex:c1", "agent": "codex", "name": "Codex",
+                "payer": {"kind": "connection", "connectionId": "c1", "owner": "personal"},
+                "models": [{"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol"}],
+                "defaultModel": "gpt-6.1-sol"
+            }]));
+        });
+    }
+}
+
 /// The New Intern page driven the way a person fills it in, for the
 /// desktop release gate (`super::release_gate`).
 #[cfg(all(test, feature = "release-gate"))]
@@ -3469,6 +3675,10 @@ impl Shell {
             },
         )
     }
+    /// Why the server refused Create, as the dialog says it.
+    pub(super) fn gate_intern_refused(&self) -> Option<SharedString> {
+        self.intern_ui.page.as_ref()?.refused.clone()
+    }
     /// Whether an Intern command is in flight.
     pub(super) fn gate_intern_pending(&self) -> bool {
         self.intern_ui.pending
@@ -3476,13 +3686,12 @@ impl Shell {
     /// What a cloud Intern's coordinator would launch on, or why it can't:
     /// the same answer Create gets.
     pub(super) fn gate_intern_launch(&self, cx: &App) -> Result<String, String> {
-        let default = self.intern_default_model(cx);
         self.chat(cx)
             .composer()
             .read(cx)
             .pickers()
             .read(cx)
-            .cloud_intern_choice(default.as_ref())
+            .cloud_intern_choice(self.cloud_intern_pick(cx).as_ref())
             .map(|choice| format!("{} · {}", String::from(choice.agent), choice.model))
     }
     /// Delete Intern `id` from its panel's Delete confirmation.
@@ -3505,5 +3714,151 @@ impl Shell {
             cx,
         );
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zuse_protocol::presentation::DefaultModelSelection;
+
+    fn chosen(provider: zuse_protocol::HarnessId, model: &str) -> Option<DefaultModelSelection> {
+        Some(DefaultModelSelection {
+            provider,
+            model: model.into(),
+            label: model.into(),
+            model_options: Default::default(),
+        })
+    }
+
+    /// The New Intern form names the model Create uses. A chosen model this
+    /// workspace cannot run stays named, with the reason under it, and
+    /// Create starts nothing: never an Intern on another model.
+    /// Pick a model in New Intern's Model field.
+    fn pick(
+        shell: &mut Shell,
+        harness: zuse_protocol::HarnessId,
+        model: &str,
+        cx: &mut Context<Shell>,
+    ) {
+        shell.intern_model_picker(cx).expect("the Model field");
+        let config = zuse_protocol::ChatConfig {
+            harness,
+            model: Some(model.into()),
+            reasoning: None,
+            model_options: Default::default(),
+            sandbox: Default::default(),
+            plan: false,
+        };
+        shell.intern_model_picked(&crate::pickers::AutomationModelPicked(config), cx);
+    }
+
+    #[gpui::test]
+    fn a_new_cloud_intern_shows_its_model_and_never_starts_on_another(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            let mut settings = crate::settings::UiSettings::default();
+            settings.experimental_interns.insert("device:local".into());
+            settings.default_model = chosen(zuse_protocol::HarnessId::Codex, "gpt-6.1-sol");
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let shell = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.local_device_id = Some("local".into());
+                state
+            });
+            Shell::new(
+                state,
+                crate::state::EngineBootConfig {
+                    target: None,
+                    data_dir: dir.path().into(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        shell
+            .update(cx, |shell, _, cx| {
+                shell.open_new_intern(cx);
+                let page = shell.intern_ui.page.as_mut().expect("the New Intern page");
+                page.cloud = true;
+                page.cloud_project = Some(serde_json::json!({"projectId":"p","canCreate":true}));
+                page.inputs[0].update(cx, |input, cx| input.set_text("Release", cx));
+                // Only Codex is connected in this workspace.
+                let pickers = shell.chat(cx).composer().read(cx).pickers().clone();
+                pickers.update(cx, |pickers, _| {
+                    pickers.seed_cloud_offers_for_test(serde_json::json!([{
+                        "id":"codex:c1","agent":"codex","name":"Codex",
+                        "payer":{"kind":"connection","connectionId":"c1","owner":"personal"},
+                        "models":[
+                            {"id":"gpt-6.1-sol","label":"GPT-6.1 Sol"},
+                            {"id":"gpt-6.3-astra","label":"GPT-6.3 Astra"}
+                        ],
+                        "defaultModel":"gpt-6.3-astra"
+                    }]));
+                });
+                // The chosen model, not the workspace's own default.
+                let shown = shell.intern_model_label(None, cx);
+                assert!(shown.contains("Codex") && shown.contains("6.1"), "{shown}");
+                assert_eq!(shell.new_intern_model_refusal(cx), None);
+
+                crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |settings| {
+                    settings.default_model =
+                        chosen(zuse_protocol::HarnessId::ClaudeCode, "claude-opus-5");
+                });
+                let shown = shell.intern_model_label(None, cx);
+                assert!(
+                    shown.contains("Claude"),
+                    "the chosen model stays named: {shown}"
+                );
+                assert_eq!(
+                    shell.new_intern_model_refusal(cx).as_deref(),
+                    Some("Connect Claude for this workspace to run this Intern on Cloud.")
+                );
+                // A model picked in the dialog is the one Create asks for.
+                pick(shell, zuse_protocol::HarnessId::Codex, "gpt-6.3-astra", cx);
+                assert_eq!(shell.new_intern_model_refusal(cx), None);
+                let created = shell.new_intern_coordinator(true, cx);
+                assert_eq!(created.harness, "codex");
+                assert_eq!(created.model.as_deref(), Some("gpt-6.3-astra"));
+
+                // A computer offers other models: back to the default there,
+                // and a pick for it counts on it.
+                shell.pick_for_intern(Pick::Device("local".into()), cx);
+                assert_eq!(
+                    shell.new_intern_coordinator(false, cx).model.as_deref(),
+                    Some("claude-opus-5")
+                );
+                pick(shell, zuse_protocol::HarnessId::Codex, "gpt-6.1-sol", cx);
+                assert_eq!(
+                    shell.new_intern_coordinator(false, cx).model.as_deref(),
+                    Some("gpt-6.1-sol")
+                );
+                shell.pick_for_intern(Pick::Cloud, cx);
+
+                shell.submit_intern_form(false, cx);
+                assert!(shell.intern_ui.retry.is_none(), "Create sent nothing");
+                assert!(!shell.intern_ui.pending);
+                assert!(shell.intern_ui.page.is_some(), "the form stays open");
+            })
+            .unwrap();
     }
 }

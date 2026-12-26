@@ -1475,23 +1475,34 @@ async fn intern_files_live_on_drive_and_retries_apply_once() {
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn intern_threads_link_to_their_coordinator_and_queue_one_report_per_turn() {
     use zuse_protocol::cloud_orchestration::InternThread;
-    use zuse_protocol::cloud_task_commands::ExecutionState;
     let f = Fixture::new().await;
     let t = now();
     sqlx::query("INSERT INTO zuse_rust_control_owners SELECT 'workspace',workspace_id,'rust',(request_config->>'runtimeGeneration')::bigint,0 FROM api_cloud_workspaces WHERE workspace_id='ws-alice' ON CONFLICT DO NOTHING").execute(&f.control.pool).await.unwrap();
-    let queue = |state: ExecutionState, command: &'static str| {
+    let queue = |command: &'static str| {
         let control = &f.control;
         async move {
             let mut tx = control.pool.begin().await.unwrap();
             control
-                .queue_intern_report_tx(&mut tx, "ws-alice", command, state, None, t)
+                .queue_intern_reports_tx(&mut tx, "ws-alice", &[command.to_owned()], t)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
         }
     };
+    let reach = |command: &'static str, state: &'static str| {
+        let (control, queue) = (&f.control, queue(command));
+        async move {
+            sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$2 WHERE command_id=$1")
+                .bind(command)
+                .bind(state)
+                .execute(&control.pool)
+                .await
+                .unwrap();
+            queue.await;
+        }
+    };
     // Before the migration, progress keeps working and queues nothing.
-    queue(ExecutionState::Completed, "early").await;
+    queue("early").await;
     sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_sessions(workspace_id text NOT NULL, session_id text NOT NULL, thread_id text NOT NULL, state text NOT NULL, queue_paused boolean NOT NULL DEFAULT false, metadata_ciphertext text, created_at bigint NOT NULL, PRIMARY KEY(workspace_id,session_id)); INSERT INTO zuse_rust_task_command_sessions VALUES('ws-bob','zapper-release-0','chat-bob','active',false,NULL,0)")
         .execute(&f.control.pool)
         .await
@@ -1521,7 +1532,7 @@ async fn intern_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     // A fast worker can finish before the request handler saves its link.
     // Turns run on their conversation's execution lane; an answer to the
     // thread's question rides the control lane.
-    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text,command_id text,session_id text,state text,error_code text,updated_at bigint); CREATE TABLE zuse_rust_mailbox_commands(workspace_id text,command_id text,lane text); INSERT INTO zuse_rust_task_command_execution VALUES('ws-alice','fast-turn','worker','completed',NULL,1),('ws-alice','fast-answer','worker','completed',NULL,1),('ws-alice','turn-1','worker','running',NULL,1),('ws-alice','answer-1','worker','running',NULL,1); INSERT INTO zuse_rust_mailbox_commands VALUES('ws-alice','fast-turn','task-execution:worker'),('ws-alice','fast-answer','task-control:worker'),('ws-alice','turn-1','task-execution:worker'),('ws-alice','answer-1','task-control:worker')")
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text,command_id text,session_id text,state text,error_code text,updated_at bigint,message_id text,fingerprint text); CREATE TABLE zuse_rust_mailbox_commands(workspace_id text,command_id text,lane text); CREATE TABLE zuse_rust_task_command_queue(workspace_id text,session_id text,claimed_command_id text,origin text); INSERT INTO zuse_rust_task_command_execution VALUES('ws-alice','fast-turn','worker','completed',NULL,1),('ws-alice','fast-answer','worker','completed',NULL,1),('ws-alice','turn-1','worker','running',NULL,1),('ws-alice','answer-1','worker','running',NULL,1); INSERT INTO zuse_rust_mailbox_commands VALUES('ws-alice','fast-turn','task-execution:worker'),('ws-alice','fast-answer','task-control:worker'),('ws-alice','turn-1','task-execution:worker'),('ws-alice','answer-1','task-control:worker')")
         .execute(&f.control.pool).await.unwrap();
     f.control
         .link_intern_thread(
@@ -1553,13 +1564,13 @@ async fn intern_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     );
     // Running turns report nothing; a turn that waits for input and then
     // ends reports both; a repeat reports once.
-    queue(ExecutionState::Running, "turn-1").await;
-    queue(ExecutionState::WaitingInput, "turn-1").await;
-    queue(ExecutionState::Completed, "turn-1").await;
-    queue(ExecutionState::Completed, "turn-1").await;
+    reach("turn-1", "running").await;
+    reach("turn-1", "waiting-input").await;
+    reach("turn-1", "completed").await;
+    reach("turn-1", "completed").await;
     // The owner answering the thread's question finishes no turn.
-    queue(ExecutionState::Completed, "answer-1").await;
-    queue(ExecutionState::OutcomeUnknown, "answer-1").await;
+    reach("answer-1", "completed").await;
+    reach("answer-1", "outcome-unknown").await;
     let reports: Vec<String> = sqlx::query_scalar(
         "SELECT command_id FROM zuse_rust_zapper_thread_reports ORDER BY command_id",
     )

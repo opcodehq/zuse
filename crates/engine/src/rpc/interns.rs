@@ -5,9 +5,10 @@ use zuse_protocol::interns::InternAction;
 type Introduction = (String, zuse_doc::SessionCommandEntry);
 
 impl EngineRpc {
-    /// Provision through the account authority, then call the computer's
-    /// engine through the server's relay. Stable create and command
-    /// identities let retries repair a partial launch.
+    /// A new Intern is asked of the account authority, which answers at once:
+    /// its computer creates the Intern and its first turn when it starts, and
+    /// the Intern's page shows that start or its failure. Every other call
+    /// goes to the computer's engine through the server's relay.
     pub(super) async fn cloud_intern(
         &self,
         method: &str,
@@ -52,7 +53,7 @@ impl EngineRpc {
             .as_object_mut()
             .ok_or_else(|| RpcError::Failed("This Intern request is invalid.".into()))?;
         object.remove("targetDeviceId");
-        let (workspace, computer) = match target {
+        let workspace = match target {
             CloudInternTarget::Create(create) => {
                 if method != zuse_protocol::control::INTERN_COMMAND {
                     return Err(RpcError::Failed(
@@ -63,16 +64,13 @@ impl EngineRpc {
                 let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
                     .await
                     .map_err(failed)?;
-                let (workspace, computer) = created_intern_computer(&result)?;
-                params["cloudInitialize"] = true.into();
-                (workspace, Some(computer))
+                return RpcReply::value(&accepted_intern(&params, &result)?);
             }
-            CloudInternTarget::Computer(workspace) => (workspace, None),
+            CloudInternTarget::Computer(workspace) => workspace,
         };
         // A cloud Intern lives on its own computer: deleting the Intern
         // deletes that computer, without waking it first.
-        if computer.is_none()
-            && method == zuse_protocol::control::INTERN_COMMAND
+        if method == zuse_protocol::control::INTERN_COMMAND
             && let Some(command) = zuse_protocol::interns::parse_command(params.clone())
                 .ok()
                 .filter(|command| matches!(command.action, InternAction::Delete))
@@ -112,9 +110,6 @@ impl EngineRpc {
         .map_err(failed)?;
         if value.is_object() {
             value["cloudWorkspaceId"] = serde_json::json!(workspace);
-            if let Some(computer) = computer {
-                value["cloudComputer"] = computer;
-            }
         }
         RpcReply::value(&value)
     }
@@ -529,7 +524,12 @@ impl EngineRpc {
                     }
                 }
             }
-            InternAction::Delegate { model, .. } => claude_model(model, None)?,
+            InternAction::Delegate {
+                worker,
+                model,
+                reasoning,
+                ..
+            } => self.choose_thread_model(interns, &command.intern_id, worker, model, reasoning)?,
             _ => {}
         }
         if let InternAction::Create { config } | InternAction::Configure { config } =
@@ -604,6 +604,14 @@ impl EngineRpc {
             return Err(RpcError::Failed(
                 "stop the active coordinator turn first".into(),
             ));
+        }
+        if let (InternAction::MessageWorker { chat_id, .. }, Some(intern), true) =
+            (&command.action, &old, from_coordinator)
+            && let Err(error) =
+                interns.read_person(&self.doc_host, &self.workspace, intern, chat_id)
+        {
+            // Looked at again before the message leaves.
+            tracing::warn!(chat = %chat_id, %error, "thread's Stops not read yet");
         }
         let result = interns
             .command_received(
@@ -690,8 +698,7 @@ impl EngineRpc {
                     config.model = model.model.clone();
                     config.model_options = model.model_options.clone().unwrap_or_default();
                 }
-                config.sandbox = zuse_protocol::SandboxLevel::Auto;
-                config.plan = false;
+                crate::interns::Interns::set_access(&mut config);
                 if current.as_ref() != Some(&config) {
                     anyhow::ensure!(
                         self.workspace
@@ -718,6 +725,149 @@ impl EngineRpc {
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
         }
         Ok(())
+    }
+
+    /// Decide what a delegated thread runs on before anything is stored: the
+    /// Intern's choice, with its own chat's values for what it left out, or a
+    /// refusal it can act on. A thread on its own cloud computer is checked
+    /// against what the server says runs there; the server decides again when
+    /// it creates the computer, also when it could not be asked here.
+    fn choose_thread_model(
+        &self,
+        interns: &crate::interns::Interns,
+        intern: &str,
+        worker: &zuse_protocol::interns::InternWorker,
+        model: &mut zuse_protocol::interns::InternModel,
+        reasoning: &mut Option<zuse_protocol::ReasoningLevel>,
+    ) -> Result<(), RpcError> {
+        use zuse_protocol::thread_launch;
+        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let harness = thread_launch::harness(model)
+            .ok_or_else(|| RpcError::BadParams(format!("unknown harness {:?}", model.harness)))?;
+        let intern = interns.get(intern).map_err(failed)?;
+        let own = match self.workspace.chat_config(&intern.coordinator_chat_id) {
+            Some(own) => own,
+            None => crate::interns::Interns::coordinator_config(&intern, &self.workspace)
+                .map_err(failed)?,
+        };
+        let remote = interns.remote_threads();
+        let usable = match remote {
+            Some(remote) => remote
+                .usable_models(&intern.coordinator_chat_id)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "Thread models unavailable; the server decides");
+                    None
+                }),
+            // Another computer's agents are its own to answer for.
+            None if worker.device_id != self.doc_host.device_id() => None,
+            None => tokio::runtime::Handle::current()
+                .block_on(self.local_thread_models(harness, model, &own))
+                .map(Into::into),
+        };
+        // A chat that runs on its agent's default passes that on.
+        let named = model.model.is_some() || own.model.is_some() || own.harness != harness;
+        let chosen = match usable.filter(|_| named) {
+            Some(usable) => match thread_launch::choose(Some(model), *reasoning, &own, &usable) {
+                Ok(thread) => Some(thread),
+                // The server decides when the thread starts, once it can read
+                // the list.
+                Err(thread_launch::Undecided::Unread) => None,
+                Err(thread_launch::Undecided::Refused(refusal)) => {
+                    return Err(RpcError::BadParams(thread_launch::explain(
+                        &refusal,
+                        model,
+                        *reasoning,
+                        &usable.catalog,
+                    )));
+                }
+            },
+            None => None,
+        };
+        if let Some(thread) = chosen {
+            let sign_in = model
+                .model_options
+                .as_ref()
+                .map(zuse_protocol::claude_connection_options)
+                .unwrap_or_default();
+            model.harness = thread_launch::harness_id(thread.harness);
+            model.model = thread.model;
+            model.model_options = Some(thread.model_options);
+            *reasoning = thread.reasoning;
+            if remote.is_none() {
+                model.model_options.get_or_insert_default().extend(sign_in);
+            }
+        }
+        if remote.is_some() {
+            return Ok(());
+        }
+        // The Claude sign-in the Intern's own turns use on this device.
+        claude_model(model, Some(&own))
+    }
+
+    /// What this device runs for `harness`, or `None` when it can't say (a
+    /// list that didn't load). Agents a thread could use instead are named
+    /// without their models.
+    async fn local_thread_models(
+        &self,
+        harness: HarnessId,
+        model: &zuse_protocol::interns::InternModel,
+        own: &zuse_protocol::ChatConfig,
+    ) -> Option<zuse_protocol::cloud_catalog::CloudAgentCatalog> {
+        use zuse_protocol::cloud_catalog::{CloudAgentCatalog, CloudAgentModels};
+        let agents = self.descriptors_with_logins().await;
+        let usable = |agent: &crate::registry::HarnessDescriptor| {
+            agent.installed && agent.signed_in != Some(false)
+        };
+        let runs = usable(agents.iter().find(|agent| agent.id == harness)?);
+        // Claude chats on this device's proxy run the proxy's models.
+        let mut on = harness;
+        let mut options = model.model_options.clone().unwrap_or_default();
+        crate::agent_accounts::claude_chat_config(&mut on, &mut options, Some(own), None);
+        let proxied = options
+            .get(zuse_protocol::CLAUDE_CONNECTION_OPTION)
+            .and_then(|connection| connection.as_str())
+            .is_some_and(|connection| connection.starts_with("proxy"));
+        let models = if !runs {
+            vec![]
+        } else if proxied {
+            self.agent_accounts.claude_proxy_models().await.ok()?
+        } else {
+            let lease = std::sync::Arc::new(self.registry.execution_lease(harness).await);
+            let models = crate::model_catalogs::list_with_lease(
+                self.repos.data_dir(),
+                self.registry.resolve(harness).ok()?,
+                false,
+                Some(lease),
+                self.registry.pinned_models(harness),
+            )
+            .await
+            .ok()
+            .filter(|models| !models.is_empty())?;
+            // Hidden in the pickers is still the Intern's to name.
+            let (mut shown, hidden) = self.registry.split_model_prefs(harness, models);
+            shown.extend(hidden);
+            shown
+        };
+        let row = |agent: &crate::registry::HarnessDescriptor, models| CloudAgentModels {
+            id: agent.id,
+            name: agent.name.clone(),
+            default_model: String::new(),
+            models,
+        };
+        Some(CloudAgentCatalog {
+            providers: agents
+                .iter()
+                .filter(|agent| usable(agent))
+                .map(|agent| {
+                    let models = if agent.id == harness {
+                        models.clone()
+                    } else {
+                        vec![]
+                    };
+                    row(agent, models)
+                })
+                .collect(),
+        })
     }
 
     /// A cloud computer: it hosts its thread's chats and imports nothing
@@ -813,21 +963,7 @@ impl EngineRpc {
 
 /// The Intern computer's launch, carrying the Intern itself: the server
 /// seals the command and the computer creates the Intern when it starts.
-/// `command` becomes that sealed command, so the request sent to the computer
-/// once it is up is the same one and returns the same Intern.
-/// The computer `cloud.create` made for a new Intern: its id and row.
-fn created_intern_computer(
-    reply: &serde_json::Value,
-) -> Result<(String, serde_json::Value), RpcError> {
-    let row = zuse_protocol::interns::created_computer(reply).ok_or_else(|| {
-        RpcError::Failed("The cloud computer for this Intern didn't start. Try again.".into())
-    })?;
-    Ok((
-        row["workspaceId"].as_str().unwrap_or_default().to_owned(),
-        row.clone(),
-    ))
-}
-
+/// `command` becomes that sealed command.
 fn cloud_create_request(
     command: &mut serde_json::Value,
     mut create: serde_json::Value,
@@ -886,6 +1022,21 @@ fn cloud_create_request(
     create["pendingAttachments"] = serde_json::json!([]);
     create["idempotencyKey"] = serde_json::json!(key);
     Ok(create)
+}
+
+/// The answer for a new Intern the server accepted: the Intern `command` (the
+/// sealed one) makes, and the computer it makes it on.
+fn accepted_intern(
+    command: &serde_json::Value,
+    reply: &serde_json::Value,
+) -> Result<serde_json::Value, RpcError> {
+    let failed =
+        || RpcError::Failed("The cloud computer for this Intern didn't start. Try again.".into());
+    let row = zuse_protocol::interns::created_computer(reply).ok_or_else(failed)?;
+    let intern = zuse_protocol::interns::launch_placeholder(command).ok_or_else(failed)?;
+    let mut value = serde_json::to_value(intern).map_err(|e| RpcError::Failed(e.to_string()))?;
+    value["cloudWorkspaceId"] = row["workspaceId"].clone();
+    Ok(value)
 }
 
 fn sealed_id(sealed: &serde_json::Value) -> String {
@@ -966,6 +1117,100 @@ mod tests {
         let mut delete = command.clone();
         delete["action"] = serde_json::json!({"type":"delete"});
         assert!(cloud_create_request(&mut delete, launch).is_err());
+    }
+
+    /// Create answers once the server has accepted the Intern, with the
+    /// Intern its computer will make, and never waits for that computer: one
+    /// that can't start held New Intern on "Creating…" for three minutes.
+    /// The same draft sent again asks for the same computer.
+    #[tokio::test]
+    async fn a_new_cloud_intern_is_answered_before_its_computer_starts() {
+        use axum::{Json, Router, routing::post};
+        type Seen = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+        let creates = Seen::default();
+        let seen = creates.clone();
+        // The computer never answers a call: only the create is served.
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            post(move |Json(body): Json<serde_json::Value>| {
+                seen.lock().unwrap().push(body);
+                async {
+                    Json(
+                        serde_json::json!({"workspace": {"workspaceId": "computer-1",
+                        "state": "provisioning", "desiredState": "ready"}}),
+                    )
+                }
+            }),
+        );
+        let app = app.fallback(|| std::future::pending::<()>());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // SAFETY: each test runs in its own process, and nothing reads the
+        // environment at the same time.
+        unsafe {
+            std::env::set_var("ZUSE_CLOUD_API_URL", &origin);
+            std::env::set_var("ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP", "1");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let account = crate::account::Account::ephemeral_fixture(
+            "https://a.test",
+            "https://a.test",
+            "public",
+        )
+        .unwrap();
+        account.fixture_install("owner");
+        let mut rpc = (*core.rpc_service()).clone();
+        rpc.auth = Some(crate::auth::Auth::new(crate::auth::AuthConfig::new(
+            origin.as_str(),
+            dir.path(),
+        )));
+        rpc.account = Some(account);
+        let command = crate::interns::tests::command(
+            "captain",
+            "attempt",
+            InternAction::Create {
+                config: crate::interns::tests::config(),
+            },
+        );
+        let target = CloudInternTarget::create(serde_json::json!({"projectId": "repo",
+            "providerId": "boxd", "baseRef": "main", "agent": "codex", "model": "gpt-6.1-sol",
+            "idempotencyKey": "draft", "expectedAccountId": "owner",
+            "expectedOrganizationId": null}))
+        .unwrap();
+        for attempt in ["attempt-one", "attempt-two"] {
+            let mut params = serde_json::to_value(&command).unwrap();
+            params["commandId"] = attempt.into();
+            params["introduce"] = true.into();
+            target.clone().attach(&mut params, Some("owner"), None);
+            let reply = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                rpc.cloud_intern(zuse_protocol::control::INTERN_COMMAND, params),
+            )
+            .await
+            .expect("Create waits for the computer")
+            .unwrap();
+            let RpcReply::Value(value) = reply else {
+                panic!("expected the Intern")
+            };
+            assert_eq!(value["cloudWorkspaceId"], "computer-1");
+            let intern: Intern = serde_json::from_value(value).unwrap();
+            assert_eq!(intern.id, "captain");
+            assert_eq!(
+                intern.coordinator_chat_id,
+                first_coordinator_chat("captain")
+            );
+        }
+        let creates = creates.lock().unwrap();
+        assert_eq!(creates.len(), 2);
+        assert_eq!(creates[0], creates[1], "one computer, however often sent");
     }
 
     #[tokio::test]
@@ -1084,6 +1329,913 @@ mod tests {
         );
     }
 
+    /// An engine with Intern `captain` in a repository of this device, its
+    /// chat on `mock-fable-5` at high reasoning.
+    async fn captain(
+        dir: &std::path::Path,
+        remote: Option<std::sync::Arc<dyn crate::interns::RemoteThreads>>,
+    ) -> EngineCore {
+        let registry = HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(zuse_providers::mock::MockHarness {
+            script: vec![],
+        }));
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir).unwrap(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        core.workspace
+            .create_space("repo", &core.device_id, dir.to_str().unwrap(), None, true)
+            .unwrap();
+        if let Some(remote) = remote {
+            core.interns.set_remote_threads(remote);
+        }
+        let mut config = crate::interns::tests::config();
+        config.home_device_id = core.device_id.clone();
+        config.worker_device_id = core.device_id.clone();
+        config.repositories[0].device_id = core.device_id.clone();
+        config.coordinator_model.model = Some("mock-fable-5".into());
+        let create = crate::interns::tests::command(
+            "captain",
+            "create-captain",
+            InternAction::Create { config },
+        );
+        core.rpc_service()
+            .handle(
+                zuse_protocol::control::INTERN_COMMAND,
+                serde_json::to_value(create).unwrap(),
+            )
+            .await
+            .unwrap();
+        let chat = core.interns.get("captain").unwrap().coordinator_chat_id;
+        let mut own = core.workspace.chat_config(&chat).unwrap();
+        own.reasoning = Some(zuse_protocol::ReasoningLevel::High);
+        core.workspace.set_chat_config(&chat, &own).unwrap();
+        core
+    }
+    async fn delegate(
+        core: &EngineCore,
+        id: &str,
+        model: serde_json::Value,
+        reasoning: Option<&str>,
+    ) -> Result<(), String> {
+        let mut action = serde_json::json!({
+            "type": "delegate", "base": "main", "model": model,
+            "worker": {"chatId": format!("zapper-worker-{id}"), "deviceId": core.device_id,
+                       "spaceId": "repo", "objective": "Fix it", "followups": 0},
+        });
+        if let Some(level) = reasoning {
+            action["reasoning"] = level.into();
+        }
+        core.rpc_service()
+            .handle(
+                zuse_protocol::control::INTERN_COMMAND,
+                serde_json::json!({"commandId": id, "internId": "captain", "action": action}),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    /// What the Intern's threads were stored to run on, in order.
+    fn threads(core: &EngineCore) -> Vec<(String, String, Option<&'static str>)> {
+        core.interns
+            .delegations()
+            .into_iter()
+            .map(|(_, model, reasoning)| {
+                let level = reasoning.map(|level| match level {
+                    zuse_protocol::ReasoningLevel::Low => "low",
+                    zuse_protocol::ReasoningLevel::High => "high",
+                    _ => "other",
+                });
+                (model.harness, model.model.unwrap_or_default(), level)
+            })
+            .collect()
+    }
+    /// Wait for a background pass to make `done` true.
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..400 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("{what} never happened");
+    }
+
+    /// The same rule on this device as on cloud computers: the named model
+    /// runs, what is left out follows the Intern's chat, and a model this
+    /// device doesn't have is refused before a thread exists.
+    #[tokio::test]
+    async fn a_local_thread_runs_on_what_its_intern_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = captain(dir.path(), None).await;
+        let mock = |model: &str| serde_json::json!({"harness": "mock", "model": model});
+        delegate(&core, "own-level", mock("mock-fable-5"), None)
+            .await
+            .unwrap();
+        delegate(&core, "named-level", mock("mock-fable-5"), Some("low"))
+            .await
+            .unwrap();
+        // `mock-1` has no high reasoning: the chat's level isn't carried over.
+        delegate(&core, "other-model", mock("mock-1"), None)
+            .await
+            .unwrap();
+        let error = delegate(&core, "gone", mock("mock-9"), None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("mock-9 on mock") && error.contains("mock: mock-1, mock-fable-5"),
+            "{error}"
+        );
+        let error = delegate(&core, "level", mock("mock-1"), Some("high"))
+            .await
+            .unwrap_err();
+        assert!(error.contains("it has medium"), "{error}");
+        let row = |model: &str, level| ("mock".to_owned(), model.to_owned(), level);
+        assert_eq!(
+            threads(&core),
+            [
+                row("mock-fable-5", Some("high")),
+                row("mock-fable-5", Some("low")),
+                row("mock-1", None),
+            ]
+        );
+        // The thread's own chat, which its picker reads, says the same.
+        let thread = |id: &str| core.workspace.chat_config(&format!("zapper-worker-{id}"));
+        until("the threads starting", || {
+            thread("own-level").is_some()
+                && thread("named-level").is_some()
+                && thread("other-model").is_some()
+        })
+        .await;
+        let named = thread("named-level").unwrap();
+        assert_eq!(named.model.as_deref(), Some("mock-fable-5"));
+        assert_eq!(named.reasoning, Some(zuse_protocol::ReasoningLevel::Low));
+        let other = thread("other-model").unwrap();
+        assert_eq!(other.model.as_deref(), Some("mock-1"));
+        assert_eq!(other.reasoning, None);
+        core.shutdown().await;
+    }
+
+    /// A server: what it lists for the account's sign-ins and credits, and
+    /// what it answers a thread's creation until `.2` is set. `.3`: when it
+    /// was asked for one.
+    struct Server(
+        Option<serde_json::Value>,
+        &'static str,
+        std::sync::atomic::AtomicBool,
+        std::sync::Mutex<Vec<tokio::time::Instant>>,
+    );
+    impl crate::interns::RemoteThreads for Server {
+        fn start(
+            &self,
+            _: &zuse_protocol::cloud_orchestration::InternThread,
+            _: &str,
+            _: &str,
+            _: &InternModel,
+            _: Option<zuse_protocol::ReasoningLevel>,
+        ) -> anyhow::Result<crate::interns::RemoteThread> {
+            self.3.lock().unwrap().push(tokio::time::Instant::now());
+            anyhow::ensure!(self.2.load(std::sync::atomic::Ordering::SeqCst), self.1);
+            Ok(crate::interns::RemoteThread {
+                workspace: "computer".into(),
+                session: "session".into(),
+            })
+        }
+        fn usable_models(
+            &self,
+            _: &str,
+        ) -> anyhow::Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
+            Ok(self.0.clone().map(serde_json::from_value).transpose()?)
+        }
+        fn message(&self, _: &crate::interns::CloudThread, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn stop(&self, _: &crate::interns::CloudThread, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn archive(&self, _: &crate::interns::CloudThread, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn transcript(
+            &self,
+            _: &crate::interns::CloudThread,
+        ) -> anyhow::Result<crate::interns::ThreadTranscript> {
+            Ok(Default::default())
+        }
+    }
+
+    /// `captain` sends one command, as its own conversation or (`by_person`)
+    /// as its owner from the app.
+    async fn act(
+        core: &EngineCore,
+        id: &str,
+        by_person: bool,
+        action: serde_json::Value,
+    ) -> Result<(), String> {
+        let mut params =
+            serde_json::json!({"commandId": id, "internId": "captain", "action": action});
+        if !by_person {
+            let chat = core.interns.get("captain").unwrap().coordinator_chat_id;
+            params["_internActor"] = chat.into();
+        }
+        core.rpc_service()
+            .handle(zuse_protocol::control::INTERN_COMMAND, params)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    fn to_thread(automatic: bool) -> serde_json::Value {
+        serde_json::json!({"type": "messageWorker", "chatId": "thread", "text": "Go on", "automatic": automatic})
+    }
+    /// The owner's conversation `thread`, taken on by `captain`.
+    async fn taken_on(core: &EngineCore) {
+        core.workspace
+            .create_chat_with_parent("thread", Some("repo"), None, None, None, None)
+            .unwrap();
+        act(core, "adopt", true, adopt(core)).await.unwrap();
+    }
+    fn adopt(core: &EngineCore) -> serde_json::Value {
+        serde_json::json!({"type": "adoptWorker", "worker": {
+            "chatId": "thread", "deviceId": core.device_id, "spaceId": "repo",
+            "objective": "Fix it", "followups": 0}})
+    }
+    fn stop_at(core: &EngineCore, id: &str, at: i64) {
+        let stop = zuse_doc::SessionCommandEntry {
+            id: id.into(),
+            payload: zuse_doc::SessionCommandPayload::Interrupt {},
+            issued_by: "laptop".into(),
+            issued_at: at,
+            based_on: None,
+            expires_at: None,
+            status: zuse_doc::SessionCommandStatus::Pending,
+            resolution: None,
+        };
+        let thread = core.doc_host.open("thread").unwrap();
+        thread.doc().queue_command(&stop).unwrap();
+    }
+    fn wrote_at(core: &EngineCore, chat: &str, id: &str, text: &str, at: i64) {
+        let chat = core.doc_host.open(chat).unwrap();
+        chat.write_user_message(id, text, at).unwrap();
+    }
+
+    /// The server runs a message again whose computer was lost before its turn
+    /// began, marked as cut off. The agent is told so; the conversation keeps
+    /// the words that were sent, so an Intern's own message is still its own
+    /// and doesn't end a person's Stop.
+    #[tokio::test]
+    async fn an_interns_message_that_runs_again_is_not_a_persons() {
+        use zuse_protocol::{cloud_task_commands::mark_cut_off, presentation::intern_message};
+        let dir = tempfile::tempdir().unwrap();
+        let core = captain(dir.path(), None).await;
+        taken_on(&core).await;
+        let intern = core.interns.get("captain").unwrap();
+        let sent = intern_message::envelope(&intern, "Go on");
+        stop_at(&core, "their-stop", crate::now_ms() - 1_000);
+        let mut again = crate::sessions::tests::request();
+        again.prompt = mark_cut_off(&sent);
+        again.model = None;
+        again.cwd = dir.path().to_str().unwrap().into();
+        core.sessions
+            .dispatch("thread", HarnessId::Mock, again, Some("own".into()))
+            .await
+            .unwrap();
+        let error = act(&core, "a1", false, to_thread(false)).await.unwrap_err();
+        assert!(error.contains("a person stopped this thread"), "{error}");
+        let thread = core.doc_host.open("thread").unwrap();
+        let entries = thread.doc().read_entries().unwrap();
+        let stored = entries.iter().find(|entry| entry.id == "own").unwrap();
+        assert!(
+            matches!(&stored.parts[0], zuse_model::MessagePart::Text { text, .. } if text.starts_with(&sent)),
+            "{:?}",
+            stored.parts
+        );
+        core.shutdown().await;
+    }
+
+    /// The owner's rule (2026-12-24): an Intern messages its own threads
+    /// without asking, but never one a person stopped, until a person writes
+    /// to that thread or to the Intern after that Stop.
+    #[tokio::test]
+    async fn a_persons_stop_holds_until_a_person_writes() {
+        use zuse_protocol::presentation::intern_message;
+        let dir = tempfile::tempdir().unwrap();
+        let core = captain(dir.path(), None).await;
+        taken_on(&core).await;
+        let intern = core.interns.get("captain").unwrap();
+        let chat = intern.coordinator_chat_id.clone();
+        let start = crate::now_ms() - 600_000;
+        let held = |answer: Result<(), String>, when: &str| {
+            let error = answer.expect_err(when);
+            assert!(
+                error.contains("a person stopped this thread"),
+                "{when}: {error}"
+            );
+        };
+
+        // Written before the Stop, and read only after it.
+        wrote_at(&core, &chat, "before", "Keep going", start);
+        stop_at(&core, "their-stop", start + 1_000);
+        held(
+            act(&core, "a1", false, to_thread(false)).await,
+            "not a follow-up",
+        );
+        held(
+            act(&core, "a2", false, to_thread(true)).await,
+            "a follow-up",
+        );
+
+        // Nothing here was written by a person.
+        for (id, text) in [
+            ("wake", intern_message::activity(&intern, "Two updates")),
+            ("zapper-report-1", "Status: completed".into()),
+            ("automation-message:1", "Check the build".into()),
+            ("github-4f2a", "The check `test` failed.".into()),
+            (
+                "agent",
+                "[Message from Zuse chat B (b). Reply to it with the Zuse `send_message` tool, chat b.]\n\nGo".into(),
+            ),
+            ("cloud", "[Message from cloud workspace w, session s.]\n\nGo".into()),
+        ] {
+            wrote_at(&core, &chat, id, &text, start + 2_000);
+            wrote_at(&core, "thread", id, &text, start + 2_000);
+        }
+        held(
+            act(&core, "a3", false, to_thread(false)).await,
+            "internal messages",
+        );
+
+        // The same, stored behind the brief the Intern reads with it.
+        for (id, typed, text) in [
+            ("late-wake", false, "1 thread report"),
+            (
+                "late-agent",
+                true,
+                "[Message from cloud workspace w, session s.]\n\nGo",
+            ),
+        ] {
+            wrote_at(&core, &chat, id, "Your brief.\n\nGo", start + 2_000);
+            let source = zuse_protocol::slack::MessageSource::Intern {
+                text: text.into(),
+                typed,
+                sender: intern_message::parse(&intern_message::envelope(&intern, "x"))
+                    .unwrap()
+                    .0,
+            };
+            let doc = core.doc_host.open(&chat).unwrap();
+            doc.record_message_source(id, &source).unwrap();
+        }
+        held(
+            act(&core, "a3-late", false, to_thread(false)).await,
+            "behind a brief",
+        );
+
+        // The Intern's own Stop doesn't take the person's over, and giving
+        // the thread up and taking it back doesn't lift it.
+        let stop = serde_json::json!({"type": "stopWorker", "chatId": "thread"});
+        act(&core, "a4", false, stop.clone()).await.unwrap();
+        held(
+            act(&core, "a5", false, to_thread(true)).await,
+            "its own Stop",
+        );
+        let release = serde_json::json!({"type": "releaseWorker", "chatId": "thread"});
+        act(&core, "a6", false, release).await.unwrap();
+        act(&core, "a7", false, adopt(&core)).await.unwrap();
+        held(
+            act(&core, "a8", false, to_thread(false)).await,
+            "taken back",
+        );
+
+        // To the Intern, after the Stop.
+        wrote_at(&core, &chat, "resume", "Yes, resume it", start + 3_000);
+        act(&core, "b1", false, to_thread(false)).await.unwrap();
+        // The next Stop holds again, until a person writes to the thread.
+        stop_at(&core, "their-second-stop", start + 4_000);
+        held(
+            act(&core, "b2", false, to_thread(false)).await,
+            "a new Stop",
+        );
+        wrote_at(
+            &core,
+            "thread",
+            "theirs",
+            "Use the other branch",
+            start + 5_000,
+        );
+        act(&core, "b3", false, to_thread(true)).await.unwrap();
+
+        // Stopped from the Intern's page, and answered on an issue.
+        act(&core, "c1", true, stop.clone()).await.unwrap();
+        held(
+            act(&core, "c2", false, to_thread(true)).await,
+            "the Intern's page",
+        );
+        act(&core, "c3", true, serde_json::json!({"type": "createIssue", "issueId": "issue", "details": {"title": "Login", "description": "", "status": "backlog", "priority": "normal", "labels": []}})).await.unwrap();
+        held(
+            act(&core, "c4", false, to_thread(true)).await,
+            "an edit is no message",
+        );
+        act(&core, "c5", true, serde_json::json!({"type": "commentIssue", "issueId": "issue", "text": "Go on with it"})).await.unwrap();
+        act(&core, "c6", false, to_thread(true)).await.unwrap();
+
+        // The owner's own message to a stopped thread always goes, and frees it.
+        act(&core, "d1", true, stop.clone()).await.unwrap();
+        act(&core, "d2", true, to_thread(false)).await.unwrap();
+        act(&core, "d3", false, to_thread(true)).await.unwrap();
+
+        // A thread the Intern stopped itself is its own to resume.
+        act(&core, "e1", false, stop).await.unwrap();
+        act(&core, "e2", false, to_thread(true)).await.unwrap();
+        core.shutdown().await;
+    }
+
+    /// An Intern saying a message isn't a follow-up starts its count over
+    /// only when a person wrote to it since the last time.
+    #[tokio::test]
+    async fn follow_ups_start_over_only_after_a_person_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = captain(dir.path(), None).await;
+        let chat = core.interns.get("captain").unwrap().coordinator_chat_id;
+        let limit = core.interns.get("captain").unwrap().config.max_followups;
+        wrote_at(
+            &core,
+            &chat,
+            "ask",
+            "Fix the login",
+            crate::now_ms() - 1_000,
+        );
+        taken_on(&core).await;
+        for n in 0..limit {
+            act(&core, &format!("a{n}"), false, to_thread(false))
+                .await
+                .unwrap();
+        }
+        let refused = |answer: Result<(), String>| {
+            let error = answer.unwrap_err();
+            assert!(error.contains("follow-up limit reached"), "{error}");
+        };
+        refused(act(&core, "b1", false, to_thread(false)).await);
+        let release = serde_json::json!({"type": "releaseWorker", "chatId": "thread"});
+        act(&core, "b2", false, release).await.unwrap();
+        act(&core, "b3", false, adopt(&core)).await.unwrap();
+        refused(act(&core, "b4", false, to_thread(false)).await);
+
+        wrote_at(&core, &chat, "more", "And the logout", crate::now_ms());
+        act(&core, "c1", false, to_thread(false)).await.unwrap();
+        // That message counts once: these are follow-ups again.
+        for n in 0..limit {
+            act(&core, &format!("d{n}"), false, to_thread(false))
+                .await
+                .unwrap();
+        }
+        refused(act(&core, "d-last", false, to_thread(false)).await);
+        core.shutdown().await;
+    }
+
+    /// A server whose one thread has the transcript in `.0`, when it can be
+    /// read; `.1` is what was sent to the thread.
+    #[derive(Default)]
+    struct OneThread(
+        std::sync::Mutex<Option<serde_json::Value>>,
+        std::sync::Mutex<Vec<String>>,
+    );
+    impl crate::interns::RemoteThreads for OneThread {
+        fn start(
+            &self,
+            _: &zuse_protocol::cloud_orchestration::InternThread,
+            _: &str,
+            _: &str,
+            _: &InternModel,
+            _: Option<zuse_protocol::ReasoningLevel>,
+        ) -> anyhow::Result<crate::interns::RemoteThread> {
+            Ok(crate::interns::RemoteThread {
+                workspace: "computer".into(),
+                session: "session".into(),
+            })
+        }
+        fn usable_models(
+            &self,
+            _: &str,
+        ) -> anyhow::Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
+            Ok(Some(serde_json::from_value(
+                serde_json::json!({"providers": [
+                {"id": "codex", "name": "Codex", "defaultModel": "gpt-5",
+                 "models": [{"id": "gpt-5", "label": "5"}]}]}),
+            )?))
+        }
+        fn message(
+            &self,
+            _: &crate::interns::CloudThread,
+            id: &str,
+            _: &str,
+        ) -> anyhow::Result<()> {
+            self.1.lock().unwrap().push(id.into());
+            Ok(())
+        }
+        fn stop(&self, _: &crate::interns::CloudThread, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn archive(&self, _: &crate::interns::CloudThread, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn transcript(
+            &self,
+            _: &crate::interns::CloudThread,
+        ) -> anyhow::Result<crate::interns::ThreadTranscript> {
+            let transcript = self.0.lock().unwrap().clone();
+            Ok(serde_json::from_value(
+                transcript.ok_or_else(|| anyhow::anyhow!("server unreachable"))?,
+            )?)
+        }
+    }
+
+    /// The same rule for a thread on its own cloud computer, whose Stops only
+    /// the server has. When it can't be asked, the message waits here, and is
+    /// looked at again before it leaves.
+    #[tokio::test]
+    async fn a_persons_stop_holds_for_a_thread_on_its_own_computer() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = std::sync::Arc::new(OneThread::default());
+        let core = captain(dir.path(), Some(server.clone())).await;
+        let model = serde_json::json!({"harness": "codex", "model": "gpt-5"});
+        delegate(&core, "codex", model, None).await.unwrap();
+        until("the thread starting", || {
+            core.interns.delegations()[0].0 == "sent"
+        })
+        .await;
+        // Its first turn is over, so messages leave at once.
+        core.interns.outbox_phase("codex", "settled", None).unwrap();
+        let message = |text: &str| serde_json::json!({"type": "messageWorker", "chatId": "zapper-worker-codex", "text": text, "automatic": true});
+        let now = crate::now_ms();
+        let transcript = |stops: serde_json::Value, theirs: Option<i64>| {
+            let mut messages = vec![
+                serde_json::json!({"id": "a1", "role": "assistant", "text": "Working", "createdAt": now}),
+            ];
+            if let Some(at) = theirs {
+                messages.push(
+                    serde_json::json!({"id": "u2", "role": "user", "text": "Go on", "createdAt": at}),
+                );
+            }
+            Some(serde_json::json!({"available": true, "messages": messages, "stops": stops}))
+        };
+        let person = serde_json::json!([{"id": "their-stop", "at": now}]);
+
+        // The server is out of reach: taken here, told once it is known.
+        *server.0.lock().unwrap() = None;
+        act(&core, "a1", false, message("Go on")).await.unwrap();
+        *server.0.lock().unwrap() = transcript(person.clone(), None);
+        until("the Intern being told", || {
+            let events = core.interns.events("captain").unwrap();
+            events
+                .iter()
+                .any(|event| event.summary.contains("a person stopped this thread"))
+        })
+        .await;
+        assert!(core.interns.outbox().unwrap().is_empty());
+        assert!(server.1.lock().unwrap().is_empty());
+
+        let error = act(&core, "a2", false, message("Go on")).await.unwrap_err();
+        assert!(error.contains("a person stopped this thread"), "{error}");
+
+        *server.0.lock().unwrap() = transcript(person, Some(now + 1));
+        act(&core, "a3", false, message("Go on")).await.unwrap();
+        until("the message leaving", || {
+            *server.1.lock().unwrap() == ["a3"]
+        })
+        .await;
+
+        core.interns.outbox_phase("a3", "settled", None).unwrap();
+        // Its own Stop comes back from the server under its own id.
+        let stop = serde_json::json!({"type": "stopWorker", "chatId": "zapper-worker-codex"});
+        act(&core, "own-stop", false, stop).await.unwrap();
+        *server.0.lock().unwrap() =
+            transcript(serde_json::json!([{"id": "own-stop", "at": now + 5}]), None);
+        act(&core, "a4", false, message("Go on")).await.unwrap();
+        until("the last message leaving", || {
+            server.1.lock().unwrap().len() == 2
+        })
+        .await;
+        core.shutdown().await;
+    }
+
+    /// The Intern hears at once that a model can't run, with what can. The
+    /// computer's own agents (here: only `mock`) don't decide it.
+    #[tokio::test]
+    async fn a_cloud_thread_is_checked_against_what_the_server_says_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server(
+            Some(serde_json::json!({"providers": [
+            {"id": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5-5",
+             "models": [{"id": "claude-opus-5-5", "label": "Opus"}]},
+            {"id": "zuse", "name": "Zuse", "defaultModel": "",
+             "models": [{"id": "managed/claude-opus-5.5", "label": "Opus"}]}]})),
+            "runtime_authority_unreachable",
+            Default::default(),
+            Default::default(),
+        );
+        let core = captain(dir.path(), Some(std::sync::Arc::new(server))).await;
+        let model =
+            |harness: &str, model: &str| serde_json::json!({"harness": harness, "model": model});
+        delegate(
+            &core,
+            "claude",
+            model("claude-code", "claude-opus-5-5"),
+            None,
+        )
+        .await
+        .unwrap();
+        delegate(
+            &core,
+            "credits",
+            model("zuse", "managed/claude-opus-5.5"),
+            None,
+        )
+        .await
+        .unwrap();
+        for (id, harness, name) in [
+            ("signed-out", "codex", "gpt-6"),
+            ("gone", "claude-code", "claude-opus-9"),
+            ("own-computers", "mock", "mock-1"),
+        ] {
+            let error = delegate(&core, id, model(harness, name), None)
+                .await
+                .unwrap_err();
+            assert!(
+                error.contains(&format!("{name} on {harness}"))
+                    && error
+                        .contains("claude-code: claude-opus-5-5; zuse: managed/claude-opus-5.5"),
+                "{error}"
+            );
+        }
+        let row = |harness: &str, model: &str| (harness.to_owned(), model.to_owned(), None);
+        assert_eq!(
+            threads(&core),
+            [
+                row("claude-code", "claude-opus-5-5"),
+                row("zuse", "managed/claude-opus-5.5"),
+            ]
+        );
+        core.shutdown().await;
+    }
+
+    /// When the list could not be read first, the choice goes out as the
+    /// Intern made it and the server decides. Its refusal ends the delivery
+    /// and wakes the Intern; it is not tried again for ever.
+    #[tokio::test]
+    async fn a_thread_the_server_refuses_is_reported_and_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = std::sync::Arc::new(Server(
+            None,
+            "agent_connection_required",
+            Default::default(),
+            Default::default(),
+        ));
+        let core = captain(dir.path(), Some(server)).await;
+        let model = serde_json::json!({"harness": "codex", "model": "gpt-6"});
+        delegate(&core, "codex", model, None).await.unwrap();
+        assert_eq!(
+            threads(&core),
+            [("codex".to_owned(), "gpt-6".to_owned(), None)]
+        );
+        until("the refusal", || {
+            core.interns.delegations()[0].0 == "cancelled"
+        })
+        .await;
+        let refused = || {
+            core.interns
+                .events("captain")
+                .unwrap()
+                .into_iter()
+                .find(|event| event.kind == "failed")
+        };
+        until("the report", || refused().is_some()).await;
+        let summary = refused().unwrap().summary;
+        assert!(
+            summary.contains("gpt-6 on codex") && summary.contains("agent_connection_required"),
+            "{summary}"
+        );
+        core.shutdown().await;
+    }
+
+    /// The provider is down, so its list lacks the model: nothing is refused,
+    /// here or by the server. The thread waits, the Intern is told it does,
+    /// and it starts by itself once the list is back.
+    #[tokio::test]
+    async fn a_thread_waits_for_a_list_that_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = std::sync::Arc::new(Server(
+            Some(serde_json::json!({"providers": [
+                {"id": "codex", "name": "Codex", "defaultModel": "gpt-5",
+                 "models": [{"id": "gpt-5", "label": "5"}]}],
+                "unread": ["codex"]})),
+            zuse_protocol::thread_launch::UNREAD,
+            Default::default(),
+            Default::default(),
+        ));
+        let core = captain(dir.path(), Some(server.clone())).await;
+        let model = serde_json::json!({"harness": "codex", "model": "gpt-6"});
+        delegate(&core, "codex", model, None).await.unwrap();
+        let event = |kind: &str| {
+            let events = core.interns.events("captain").unwrap();
+            events.into_iter().find(|event| event.kind == kind)
+        };
+        until("the wait being told", || event("deliveryPending").is_some()).await;
+        let summary = event("deliveryPending").unwrap().summary;
+        assert!(summary.contains("tried again by itself"), "{summary}");
+        assert_eq!(core.interns.delegations()[0].0, "sending");
+        server.2.store(true, std::sync::atomic::Ordering::SeqCst);
+        until("the thread starting", || {
+            core.interns.delegations()[0].0 == "sent"
+        })
+        .await;
+        assert!(event("failed").is_none());
+        assert_eq!(
+            threads(&core),
+            [("codex".to_owned(), "gpt-6".to_owned(), None)]
+        );
+        core.shutdown().await;
+    }
+
+    /// Found 2026-12-24 by reading: every waiting thread asked again every 3
+    /// seconds for as long as it waited, and each time the server asked the
+    /// account's provider for its models.
+    #[tokio::test]
+    async fn a_waiting_thread_is_tried_less_often_until_somebody_writes_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = std::sync::Arc::new(Server(
+            None,
+            zuse_protocol::thread_launch::UNREAD,
+            Default::default(),
+            Default::default(),
+        ));
+        let core = captain(dir.path(), Some(server.clone())).await;
+        let model = serde_json::json!({"harness": "codex", "model": "gpt-6"});
+        delegate(&core, "codex", model, None).await.unwrap();
+        let tries = || server.3.lock().unwrap().clone();
+        until("the first try", || !tries().is_empty()).await;
+        // From here only sleeping moves the clock. A try goes out with the
+        // pass after its wait, and passes are 3 seconds apart.
+        tokio::time::pause();
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        let gaps = |tries: &[tokio::time::Instant]| -> Vec<f32> {
+            let pairs = tries.windows(2);
+            pairs.map(|w| (w[1] - w[0]).as_secs_f32()).collect()
+        };
+        let waited = gaps(&tries());
+        let expected = [3., 6., 12., 24., 48., 60., 60.];
+        assert!(waited.len() >= expected.len(), "{waited:?}");
+        for (n, gap) in waited.iter().enumerate() {
+            let wait = expected.get(n).copied().unwrap_or(60.);
+            assert!((wait - 0.6..wait + 3.6).contains(gap), "{n}: {waited:?}");
+        }
+
+        let before = tries().len();
+        let text = "Is it running yet?".into();
+        let message = InternAction::MessageWorker {
+            chat_id: "zapper-worker-codex".into(),
+            text,
+            automatic: false,
+        };
+        let message = crate::interns::tests::command("captain", "ask", message);
+        core.interns.command(message).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        let after = tries()[before..].to_vec();
+        assert!(after.len() >= 2, "{} tries in 8 seconds", after.len());
+        assert!(gaps(&after)[0] < 6.6, "{:?}", gaps(&after));
+        tokio::time::resume();
+        core.shutdown().await;
+    }
+
+    /// Its first run ends before the agent has a conversation, as when it is
+    /// not signed in yet; later runs work.
+    struct FailsToStartOnce(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for FailsToStartOnce {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Fails to start once"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: zuse_protocol::RunRequest,
+            _: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<
+                'static,
+                Result<zuse_protocol::AgentEvent, zuse_providers::HarnessError>,
+            >,
+            zuse_providers::HarnessError,
+        > {
+            use futures::StreamExt;
+            use zuse_protocol::{AgentEvent, DoneStatus};
+            let mut prompts = self.0.lock().unwrap();
+            prompts.push(request.prompt);
+            let done = |status, error: Option<&str>, session: Option<&str>| {
+                Ok(AgentEvent::Done {
+                    status,
+                    result: None,
+                    error: error.map(Into::into),
+                    session_id: session.map(Into::into),
+                })
+            };
+            let events = if prompts.len() == 1 {
+                vec![done(
+                    DoneStatus::Errored,
+                    Some("Sign in to this agent first."),
+                    None,
+                )]
+            } else {
+                vec![
+                    Ok(AgentEvent::SessionStarted {
+                        harness: HarnessId::Mock,
+                        model: "mock-1".into(),
+                        tools: vec![],
+                        cwd: request.cwd,
+                        session_id: "conversation".into(),
+                        assistant_message_id: format!("reply-{}", prompts.len()),
+                    }),
+                    done(DoneStatus::Completed, None, Some("conversation")),
+                ]
+            };
+            Ok(futures::stream::iter(events).boxed())
+        }
+    }
+
+    /// A new Intern's opening never reached an agent. The owner's message
+    /// then starts the agent's conversation, so it says who the Intern is;
+    /// the message after that doesn't say it again. (ZAP-68)
+    #[tokio::test]
+    async fn an_agent_that_starts_fresh_is_told_who_the_intern_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let mut registry = HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FailsToStartOnce(prompts.clone())));
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let mut config = crate::interns::tests::config();
+        config.home_device_id = core.device_id.clone();
+        config.worker_device_id = core.device_id.clone();
+        config.repositories.clear();
+        config.name = "seo agent".into();
+        let command =
+            crate::interns::tests::command("seo", "create", InternAction::Create { config });
+        let mut params = serde_json::to_value(command).unwrap();
+        params["introduce"] = true.into();
+        value(&core.rpc_service(), "InternCommand", params).await;
+        let chat = core.interns.get("seo").unwrap().coordinator_chat_id;
+        let ran = async |count: usize| {
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while prompts.lock().unwrap().len() < count || core.sessions.turn_in_flight(&chat) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            prompts.lock().unwrap()[count - 1].clone()
+        };
+        let opening = ran(1).await;
+        assert!(opening.contains("## New conversation"), "{opening}");
+        assert!(opening.contains("You are seo agent"), "{opening}");
+        for (message, count) in [("Grow organic signups", 2), ("Start with the blog", 3)] {
+            let request = serde_json::from_value(serde_json::json!({
+                "prompt": message, "cwd": "/tmp", "sandbox": "workspace-write"}))
+            .unwrap();
+            core.sessions
+                .dispatch(&chat, HarnessId::Mock, request, Some(format!("m{count}")))
+                .await
+                .unwrap();
+            let prompt = ran(count).await;
+            assert!(prompt.ends_with(&format!("## User message\n{message}")));
+            assert_eq!(
+                prompt.contains("You are seo agent"),
+                count == 2,
+                "message {count}: {prompt}"
+            );
+        }
+        core.shutdown().await;
+    }
+
     #[tokio::test]
     async fn a_new_intern_opens_its_own_conversation_once() {
         use zuse_protocol::presentation::intern_message;
@@ -1160,7 +2312,29 @@ mod tests {
             assert!(text.contains(known), "{known}");
         }
 
-        // The queued run may already have been prepared; start from nothing.
+        // The engine sends the queued opening itself, and preparing it is
+        // part of that send. Wait for the send to be settled before preparing
+        // anything here: two preparations of one chat at once would each
+        // count the other as the conversation's earlier turn.
+        let settled = || {
+            core.doc_host
+                .open(&bot.coordinator_chat_id)
+                .unwrap()
+                .doc()
+                .read_commands()
+                .unwrap()
+                .iter()
+                .all(|command| command.status != zuse_doc::SessionCommandStatus::Pending)
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !settled() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the engine never settled the opening"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Whatever that send left behind, start from nothing.
         core.interns
             .forget_coordinator_turn(&bot.coordinator_chat_id)
             .unwrap();

@@ -1,0 +1,66 @@
+{
+  "name": "workspace-switch-mid-send",
+  "about": "The person opens another computer while a message to the first is still being sent. It is still sent, and the other computer's message too.",
+  "invariants": [
+    "I2",
+    "I11"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit",
+        "text": "Message a"
+      },
+      "nth": [
+        1,
+        2
+      ],
+      "do": "drop"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a",
+      "workspace": "ws-1"
+    },
+    {
+      "step": "wait-requests",
+      "route": "submit",
+      "count": 1
+    },
+    {
+      "step": "open-workspace",
+      "workspace": "ws-2"
+    },
+    {
+      "step": "send",
+      "label": "b",
+      "text": "Message b",
+      "workspace": "ws-2"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a",
+      "b"
+    ],
+    "client": {
+      "a": "record",
+      "b": "record"
+    }
+  }
+}

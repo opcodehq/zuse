@@ -1282,6 +1282,17 @@ if [ -n "$3" ]; then exec "$2" "$3"; else exec "$2"; fi"#;
     let _ = (program, argument);
 }
 
+/// Open this same app again once this process has exited. The caller quits
+/// after this.
+pub fn restart_after_exit() -> std::io::Result<()> {
+    let program = std::env::current_exe()?;
+    #[cfg(windows)]
+    windows::relaunch_after_exit(&program)?;
+    #[cfg(not(windows))]
+    relaunch_after_exit(&program, Path::new("app"));
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Background checker
 // ---------------------------------------------------------------------------

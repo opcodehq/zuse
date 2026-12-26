@@ -322,6 +322,7 @@ launch after its first sleep without memory.
 | Digest or signature mismatch | Delete the staged file, report `runtime_update_artifact_invalid`, never retry the same URL. If this repeats across the fleet, halt the channel |
 | New runtime fails probe, bootstrap or attestation (20 s budget) | The helper restores `previous`, the supervisor relaunches, and the guest reports `runtime_update_rolled_back`. The server marks that release as bad for this computer. A fleet rollback rate above 1% halts the channel automatically |
 | Power loss or crash mid-swap | `rename()` is atomic. On startup the journal rolls back from `swapped` or `probation` |
+| The replacement cannot be executed | The old program goes on: its agents were not ended, an open question can still be answered, and the rollback runs |
 | Commands in flight | No swap unless quiescent. Pending ACKs defer the swap to the next boundary. A swap never creates `outcome-unknown` |
 | Storage or identity format change (`zuse-rust-engine-v1`, `cloud-runtime-identity.json`) | Two-phase rule: release N adds *read* support, release N+1 may *write* the new format. Then rollback by one release is always safe. A release that cannot follow the rule is marked `rollbackBarrier`: it is only pinned after it is certified, and is fixed forward only |
 | Operator rollback of a channel | New pins point to the previous release. Computers already on the bad release downgrade at their next boundary, only if no `rollbackBarrier` lies between the two releases. Otherwise the server sends "Update computer" |

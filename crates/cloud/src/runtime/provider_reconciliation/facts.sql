@@ -42,7 +42,6 @@ SELECT m.n::bigint AS n, jsonb_strip_nulls(jsonb_build_object(
   END,
   'infrastructure', CASE
     WHEN EXISTS(SELECT 1 FROM api_cloud_auth_authorities a WHERE a.provider_sandbox_id = m.id) THEN 'auth-authority'
-    WHEN EXISTS(SELECT 1 FROM cloud_computers c WHERE c.provider_resource_id = m.id) THEN 'computer'
     WHEN EXISTS(SELECT 1 FROM api_machines x WHERE x.provider_server_id = m.id) THEN 'machine'
   END,
   'owner', (

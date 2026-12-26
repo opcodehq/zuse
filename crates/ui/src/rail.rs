@@ -57,6 +57,7 @@ fn user_text(entry: &SessionMessageEntry) -> String {
 /// A prompt wins over anything attached to it. A send with no prompt names
 /// the annotation, comment and attachment pills instead of the raw markup.
 pub fn rail_prompt_label(content: &str) -> String {
+    let content = zuse_protocol::presentation::intern_threads::without_delegation_header(content);
     let (text, badges) = crate::badges::split(content);
     let parsed = crate::attachments::parse_user_message_images(&text);
     let prompt = parsed.text.trim();
@@ -146,13 +147,15 @@ fn position_ticks<'a>(
     for (index, id) in row_ids {
         positions.entry(id).or_insert(index);
     }
-    ticks
+    let mut placed: Vec<_> = ticks
         .into_iter()
         .filter_map(|tick| {
             let index = *positions.get(tick.message_id.as_str())?;
             Some((tick, index))
         })
-        .collect()
+        .collect();
+    placed.sort_by_key(|(_, index)| *index);
+    placed
 }
 
 /// The active tick for a scroll position: the last tick whose transcript row is
@@ -524,8 +527,14 @@ impl Transcript {
         if self.outline_menu().cached_key.as_ref() != Some(&cache_key) {
             let pairs = {
                 let state = self.state_entity().read(cx);
+                let mut ticks = rail_ticks(&state.transcript, state.pending_echoes());
+                ticks.extend(state.unrun(false).into_iter().map(|entry| RailTick {
+                    message_id: entry.id.clone(),
+                    prompt: user_text(entry),
+                    reply: None,
+                }));
                 position_ticks(
-                    rail_ticks(&state.transcript, state.pending_echoes()),
+                    ticks,
                     self.rows()
                         .iter()
                         .enumerate()

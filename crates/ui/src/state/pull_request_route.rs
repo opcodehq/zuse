@@ -53,7 +53,8 @@ impl PullRequestRoute {
 
 impl EngineHandle {
     fn serves_github_here(&self) -> bool {
-        self.on_this_machine() && !self.engine_info().supports(CLOUD_CONTROLLER)
+        (self.on_this_machine() || self.wsl_only().is_some())
+            && !self.engine_info().supports(CLOUD_CONTROLLER)
     }
 }
 

@@ -1,0 +1,61 @@
+{
+  "name": "remove-while-sending-discards",
+  "about": "Remove of a message whose submit has not arrived: the cancel is answered `cancelled`, the late submit too, and nothing comes back as a draft.",
+  "invariants": [
+    "I1",
+    "I3"
+  ],
+  "killAtEachStep": false,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit",
+        "text": "Message a"
+      },
+      "nth": [
+        1,
+        2,
+        3
+      ],
+      "do": "drop"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "wait-requests",
+      "route": "submit",
+      "count": 1
+    },
+    {
+      "step": "act",
+      "label": "a",
+      "verb": "cancel",
+      "discard": true
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [],
+    "cancelledUnseen": [
+      "a"
+    ],
+    "client": {
+      "a": "discarded"
+    }
+  }
+}

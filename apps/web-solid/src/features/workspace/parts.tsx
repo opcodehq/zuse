@@ -1,8 +1,7 @@
 // Small presentational pieces shared by workspace surfaces.
 import { Icon } from "@/ui/Icon";
-import { Spinner } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { fileIconUrl } from "./fileIcons";
 import type { ChangeRequestState, GitFileState } from "./types";
 
@@ -114,11 +113,14 @@ export function Empty(props: { icon?: string; title: string; detail?: string; ch
   );
 }
 
-export function Loading(props: { label: string }) {
+const LOADING_ROWS = [58, 74, 46, 66, 52, 70, 40];
+/** The shape of what is coming; what comes quickly shows none of it. */
+export function Loading(props: { label: string; shape?: "rows" | "page"; rows?: number }) {
   return (
-    <div class="ws-empty">
-      <Spinner label={props.label} />
-      <div class="ws-empty-detail">{props.label}</div>
+    <div class="ws-loading" data-shape={props.shape ?? "rows"} role="status" aria-label={props.label}>
+      <Show when={props.shape !== "page"} fallback={<span class="skeleton" aria-hidden="true" />}>
+        <For each={LOADING_ROWS.slice(0, props.rows)}>{(width, i) => <span class="skeleton" aria-hidden="true" style={{ width: `${width}%`, "--i": i() }} />}</For>
+      </Show>
     </div>
   );
 }

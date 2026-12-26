@@ -12,6 +12,14 @@ HERE = Path(__file__).resolve().parent
 ENVIRONMENTS = ("staging", "production")
 # Worker-only cloud-computer provider keys; mirrors ProviderId::api_key_env.
 PROVIDER_KEYS = ("BOXD_API_KEY", "BOAT_API_KEY", "E2B_API_KEY", "DAYTONA_API_KEY", "PRIZED_API_KEY")
+# What decides whether a message on one of the service's own models may run.
+# Any process may be the one that takes a message, so these stand in
+# runtime.env, the one file every process reads, and nowhere else.
+MODEL_SETTINGS = (
+    "ZUSE_INFERENCE_MODELS", "ZUSE_INFERENCE_ACCOUNTS",
+    "BOUNDLESS_PROVISIONING_KEY", "BOUNDLESS_INFERENCE_KEY", "BOUNDLESS_API_URL",
+    "BOUNDLESS_INFERENCE_URL", "BOUNDLESS_UNLIMITED_MODELS", "ZUSE_BOUNDLESS_PLAN_MAP",
+)
 
 
 def domain(value):
@@ -93,6 +101,9 @@ def initialize(root, production, staging, image):
             "# true runs scheduled/event automations: API routes + automation-worker.\n"
             "# Needs migration 0062_automations.sql and an HTTPS API_ISSUER.\n"
             "ZUSE_AUTOMATIONS_ENABLED=false\n"
+            "# The service's own models (internal-docs/managed-inference.md). Only here,\n"
+            "# never in api.env or worker.env. An empty value is not the same as none.\n"
+            + "".join(f"# {key}=\n" for key in MODEL_SETTINGS)
         ))
         private_write(directory / "worker.env", "# Provider keys are never supplied to API/auth containers.\n"
                       + "".join(f"{key}=\n" for key in PROVIDER_KEYS) + "ZUSE_CLOUD_WORKER_POLL_MS=1000\n")
@@ -141,6 +152,18 @@ def automations_enabled(runtime):
         # The binaries accept only the exact string "true"; "1" would silently stay off.
         raise ValueError("ZUSE_AUTOMATIONS_ENABLED must be true or false")
     return value == "true"
+
+
+def require_shared_model_settings(root, name):
+    """Refuse model settings only some processes would get: the others then
+    refuse every message on those models that they are the first to take."""
+    for filename in ("api.env", "worker.env", "storage.env"):
+        path = root / name / filename
+        settings = read_env(path) if path.exists() else {}
+        misplaced = [key for key in MODEL_SETTINGS if key in settings]
+        if misplaced:
+            raise ValueError(f"Move {', '.join(misplaced)} from {filename} to runtime.env: "
+                             "every process that takes messages needs the same model settings")
 
 
 def github_api(root, name, runtime):
@@ -264,6 +287,8 @@ def main():
         initialize(root, args.production_domain, args.staging_domain, args.image)
         print(f"Created private environment files under {root}. Configure external DB, auth and keys before starting services.")
         return
+    if args.command in ("check", "up") and args.environment != "edge":
+        require_shared_model_settings(root, args.environment)
     command, process_env = compose(root, args.environment)
     operations = {
         "check": ["config", "--quiet"],

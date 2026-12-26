@@ -9,7 +9,6 @@ use crate::tooltip::TooltipExt as _;
 use chrono::Utc;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 use zuse_i18n::messages as msg;
-use zuse_rpc::methods;
 
 use super::tray::TrayPill;
 use super::{Composer, ComposerEvent};
@@ -402,20 +401,20 @@ impl Composer {
     /// Ask the chat's host to stop one background process: a session
     /// command, so it reaches the device the chat runs on.
     fn stop_background_work(&mut self, chat_id: &str, task_id: &str, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             return;
         };
         if !self.tray.background_stops.insert(task_id.to_owned()) {
             return;
         }
         cx.notify();
-        let params = serde_json::json!({
-            "chatId": chat_id,
-            "command": { "kind": "stopBackgroundTask", "taskId": task_id },
-        });
+        let command = zuse_doc::SessionCommandPayload::StopBackgroundTask {
+            task_id: task_id.to_owned(),
+        };
+        let chat_id = chat_id.to_owned();
         let task_id = task_id.to_owned();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = engine.client().call(methods::QUEUE_COMMAND, params).await {
+            if let Err(error) = route.control(&chat_id, command).await {
                 tracing::warn!(%error, "background task stop failed");
                 this.update(cx, |this, cx| {
                     this.tray.background_stops.remove(&task_id);

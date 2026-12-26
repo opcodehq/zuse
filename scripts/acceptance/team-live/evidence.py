@@ -12,21 +12,29 @@ It writes, into <folder>:
                               its events in order, and what it has still to
                               upload
 
-Only shape is kept: ids, states, counts and times. No message text, no
+Only shape is kept there: ids, states, counts and times. No message text, no
 encrypted column, nothing a credential could sit in.
+
+A failed flow also keeps everything, on this machine only (CI uploads the
+folder above, never this one): the stack's logs, its database and its
+computers, in a folder of its own under ZUSE_FAST_FLOWS_RED (default
+.context/fast-flows-red). The next run leaves it alone.
 """
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from database import DATABASE, PG, SCHEMA  # noqa: E402
-from launch import STATE  # noqa: E402
+from launch import ROOT, STATE  # noqa: E402
 
 TABLES = (
     "zuse_rust_task_history_sessions",
@@ -124,6 +132,51 @@ def computers():
     return kept
 
 
+def red(flow):
+    """The folder `keep_all` fills for this stack's running flow."""
+    flow = flow.split("-")[0]  # 15-disk is 15 to the app
+    marker = STATE / "red" / f"{flow}.path"
+    if marker.exists():
+        return Path(marker.read_text())
+    marker.parent.mkdir(exist_ok=True)
+    root = Path(os.environ.get("ZUSE_FAST_FLOWS_RED") or ROOT / ".context/fast-flows-red")
+    folder = root / f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{STATE.name}-flow-{flow}"
+    marker.write_text(str(folder))
+    return folder
+
+
+def keep_all(flow):
+    """Everything about a failed flow. The database and the computers are
+    kept once, as they were when it failed: its clean-up deletes both. The
+    logs are kept again, whole, when this is asked a second time."""
+    folder = red(flow)
+    folder.mkdir(parents=True, exist_ok=True)
+    if not (folder / "database.sql").exists():
+        with (folder / "database.sql").open("w") as out:
+            subprocess.run(["pg_dump", *PG, "--no-owner", "--inserts", "-n", SCHEMA, DATABASE],
+                           stdout=out, stderr=subprocess.STDOUT, timeout=60, check=False)
+        for computer in (STATE / "computers").glob("*"):
+            # Its data folder is a link to a short path (computer.py).
+            for name, source in (("", computer), ("data", computer / "data")):
+                if source.is_dir():
+                    shutil.copytree(source, folder / "computers" / computer.name / name, symlinks=True,
+                                    ignore=shutil.ignore_patterns("checkout", "*.sock", *([] if name else ["data"])),
+                                    copy_function=copy_readable, dirs_exist_ok=True)
+    for log in [*STATE.glob("*.log"), *STATE.glob("launch.out"), *STATE.glob("runtime-logs/*.log")]:
+        copy_readable(log, folder / log.name)
+    if (STATE / "evidence").is_dir():
+        shutil.copytree(STATE / "evidence", folder / "evidence", dirs_exist_ok=True)
+    return folder
+
+
+def copy_readable(source, target):
+    """A file that goes away or can't be read is left out."""
+    try:
+        return shutil.copyfile(source, target)
+    except OSError:
+        return target
+
+
 def main():
     folder, flow, chat = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
     if not re.fullmatch(r"[A-Za-z0-9_.:-]*", chat) or not re.fullmatch(r"[0-9]+", flow):
@@ -135,6 +188,7 @@ def main():
         except Exception as error:  # evidence never fails the flow it reports on
             kept = {"not kept": f"{type(error).__name__}: {error}"[:200]}
         (folder / f"flow-{flow}-{name}.json").write_text(json.dumps(kept, indent=1) + "\n")
+    keep_all(flow)
 
 
 if __name__ == "__main__":

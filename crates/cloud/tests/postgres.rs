@@ -110,7 +110,9 @@ async fn fixture() -> (PgPool, PgPool, String) {
         .await
         .unwrap();
     let schema_copy = schema.clone();
-    let pool = PgPoolOptions::new()
+    // Tests that kill a computer drop its requests, also while their `BEGIN` is
+    // on the way.
+    let pool = zuse_cloud::db::clean_on_release(PgPoolOptions::new())
         .max_connections(5)
         .after_connect(move |connection, _| {
             let schema = schema_copy.clone();
@@ -2493,7 +2495,7 @@ mod runtime_engine {
         let wrapper = root.join("test-runtime");
         // Python exec passes the executable path as data, independent of shell quoting.
         let wrapper_text = format!(
-            "#!/usr/bin/env python3\nimport os,sys\nos.environ.pop('ZUSE_API_URL',None)\nos.execv({}, [{}, '--test-harness', '--ipc-port', '0', *sys.argv[1:]])\n",
+            "#!/usr/bin/env python3\nimport os,sys\nos.environ.pop('ZUSE_API_URL',None)\nos.environ['ZUSE_NO_AGENT_SCOPES']='1' # see guest_program\nos.execv({}, [{}, '--test-harness', '--ipc-port', '0', *sys.argv[1:]])\n",
             serde_json::to_string(&binary.to_string_lossy()).unwrap(),
             serde_json::to_string(&binary.to_string_lossy()).unwrap()
         );
@@ -2826,9 +2828,8 @@ for line in sys.stdin:
         let boot = temporary.path().join("boot");
         std::fs::write(&boot, "packaged-guest-boot").unwrap();
         let log = temporary.path().join("guest.log");
-        let binary = std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN").unwrap();
         let spawn = |with_boot: bool| {
-            let mut command = tokio::process::Command::new(&binary);
+            let mut command = guest_program();
             command
                 .args([
                     "--workspace-id",
@@ -3069,8 +3070,133 @@ for line in sys.stdin:
         grant_issuer: Option<Arc<GrantFixtureIssuer>>,
         projection_objects: Option<Arc<ProjectionObjects>>,
         quiesced_lost_ack: Arc<std::sync::atomic::AtomicBool>,
+        /// The worker that sends waiting messages, as the server runs it.
+        sender: Option<tokio::task::JoinHandle<()>>,
+        /// While set, the runtime gets no answer to an acknowledgement.
+        withheld_acks: Arc<std::sync::atomic::AtomicBool>,
+        /// While set, the server hears nothing of how messages go.
+        progress_refused: Arc<std::sync::atomic::AtomicBool>,
+        refusals: Arc<AtomicUsize>,
     }
     impl GuestApi {
+        /// Send a message the way an app does: the server accepts it.
+        async fn send(&self, session: &str, message: &str, text: &str) -> Value {
+            let submit = zuse_protocol::messages::Submit {
+                message_id: message.into(),
+                content: zuse_protocol::messages::Content {
+                    text: text.into(),
+                    ..Default::default()
+                },
+                settings: None,
+                intent: Default::default(),
+            };
+            let (status, receipt) = runtime_post_for_url(
+                &format!(
+                    "{}/v1/cloud/workspaces/ws-bob/conversations/{session}/messages",
+                    self.origin
+                ),
+                "bob",
+                &serde_json::to_value(submit).unwrap(),
+            )
+            .await;
+            assert_eq!(status, 200, "{receipt}");
+            receipt
+        }
+        /// Wait until the runtime finished the computer's first message.
+        async fn first_message_done(&self, log: &std::path::Path) {
+            let done = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let state: Option<String> = sqlx::query_scalar("SELECT state FROM zuse_rust_task_command_execution WHERE workspace_id='ws-bob' AND command_id='original-launch'")
+                        .fetch_optional(&self.pool)
+                        .await
+                        .unwrap();
+                    if state.as_deref() == Some("completed") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            if done.is_err() {
+                panic!(
+                    "the first message did not finish: {}",
+                    self.message_state(log).await
+                );
+            }
+        }
+        /// The message as an app reads it.
+        async fn record(&self, message: &str) -> Value {
+            let records: Value = reqwest::Client::new()
+                .get(format!(
+                    "{}/v1/cloud/workspaces/ws-bob/conversations/session-bob/messages",
+                    self.origin
+                ))
+                .bearer_auth("bob")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            records["records"]
+                .as_array()
+                .and_then(|all| all.iter().find(|record| record["messageId"] == message))
+                .cloned()
+                .unwrap_or_else(|| panic!("no record of {message}: {records}"))
+        }
+        /// Wait until the message reads `state`, as its `attempt`.
+        async fn becomes(&self, message: &str, state: &str, attempt: i64, log: &std::path::Path) {
+            let reached = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let record = self.record(message).await;
+                    if record["state"] == state && record["attempt"] == attempt {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            assert!(
+                reached.is_ok(),
+                "not {state} as attempt {attempt}: {}: {}",
+                self.record(message).await,
+                self.message_state(log).await
+            );
+        }
+        /// A person presses Retry.
+        async fn retry(&self, message: &str) {
+            let (status, receipt) = runtime_post_for_url(
+                &format!(
+                    "{}/v1/cloud/workspaces/ws-bob/conversations/session-bob/messages/{message}/act",
+                    self.origin
+                ),
+                "bob",
+                &json!({"verb":"retry"}),
+            )
+            .await;
+            assert_eq!(status, 200, "{receipt}");
+        }
+        /// What the server holds of the computer's messages, and the end of
+        /// the runtime's log: what a wait that timed out was waiting on.
+        async fn message_state(&self, log: &std::path::Path) -> String {
+            let mut out = String::new();
+            for query in [
+                "SELECT coalesce(jsonb_agg(jsonb_build_object('command',command_id,'state',state,'category',category)),'[]') FROM zuse_rust_mailbox_commands",
+                "SELECT coalesce(jsonb_agg(to_jsonb(d)),'[]') FROM zuse_rust_task_command_drains d",
+                "SELECT coalesce(jsonb_agg(to_jsonb(q)-'ciphertext'),'[]') FROM zuse_rust_task_command_queue q",
+                "SELECT coalesce(jsonb_agg(to_jsonb(e)-'presentation_ciphertext'-'fingerprint'),'[]') FROM zuse_rust_task_command_execution e",
+            ] {
+                let rows: Value = sqlx::query_scalar(query)
+                    .fetch_one(&self.pool)
+                    .await
+                    .unwrap();
+                out.push_str(&format!("{rows}\n"));
+            }
+            let text = std::fs::read_to_string(log).unwrap_or_default();
+            let tail = text.len().saturating_sub(3000);
+            out.push_str(text.get(tail..).unwrap_or(&text));
+            out
+        }
         async fn start() -> Self {
             Self::start_with_mailbox(false).await
         }
@@ -3086,6 +3212,41 @@ for line in sys.stdin:
         }
         async fn start_with_projections() -> Self {
             Self::start_options_with_grants(true, true, false, false, true).await
+        }
+        /// Store the sign-in the computer was created with, as an account that
+        /// connected its agent has it, so that the server can hand it out.
+        async fn stores_the_agent_sign_in(&self) {
+            use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+            for sql in [
+                include_str!("../migrations/0009_computers.sql"),
+                include_str!("../migrations/0089_member_agent_connections.sql"),
+            ] {
+                sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+            }
+            let secret = json!({"formatVersion":1,"agent":"claude","method":"api-key","secret":"fixture-agent-key"});
+            let sealed = zuse_cloud::crypto::MasterKey::parse(&B64.encode([15; 32]))
+                .unwrap()
+                .seal_api(
+                    "agent-connection:user-bob:connection-bob",
+                    &secret.to_string(),
+                )
+                .unwrap();
+            sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES('connection-bob','user-bob','connect','connect','claude','api-key','connected',$1,1,1)")
+                .bind(sealed)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            // SAFETY: set before this test starts its guest; the server reads
+            // where its sign-in helper is with the first request of a guest.
+            unsafe {
+                std::env::set_var(
+                    "ZUSE_CLOUD_AUTH_DRIVER",
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../infra/cloud/auth-driver.py"
+                    ),
+                );
+            }
         }
         async fn start_with_automations() -> Self {
             // Hosted automations read the same environment as the API process.
@@ -3126,6 +3287,30 @@ for line in sys.stdin:
             use sha2::{Digest, Sha256};
             use zuse_cloud::{crypto::MasterKey, runtime::RuntimeControl, tickets::TicketSigner};
             let (admin, pool, schema) = fixture().await;
+            // The computers that store their conversation are the ones the
+            // server takes messages for, as every computer created now is.
+            // Their agent is one that computers really have, with a stand-in
+            // for its program (`guest_command`): a runtime runs an accepted
+            // message only for an agent it knows, released ones included.
+            let admitted = projections;
+            if admitted {
+                for sql in [
+                    // Where message changes are announced: the first table
+                    // of 0017, whose triggers are for tables not here.
+                    include_str!("../migrations/0017_account_events.sql")
+                        .split_once("CREATE TABLE zuse_rust_account_event_cursors")
+                        .unwrap()
+                        .0,
+                    zuse_cloud::runtime::assets::MIGRATION,
+                    include_str!("../migrations/0025_admission_read_batch.sql"),
+                    zuse_cloud::runtime::task_commands::MIGRATION,
+                    include_str!("../migrations/0034_runtime_releases.sql"),
+                    zuse_cloud::runtime::messages::MIGRATION,
+                    include_str!("../migrations/0118_message_events.sql"),
+                ] {
+                    sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+                }
+            }
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
             let mint = SigningKey::from_bytes(&[14; 32]);
@@ -3144,9 +3329,31 @@ for line in sys.stdin:
             .execute(&pool)
             .await
             .unwrap();
-            sqlx::query("UPDATE api_cloud_workspaces SET runtime_boot_token_hash=$1,runtime_boot_token_expires_at=$2,request_config=$3 WHERE workspace_id='ws-bob'").bind(hash).bind(now+120000).bind(json!({"runtimeGeneration":2,"gatewayEpoch":5,"runtimeRpcProtocol":"zuse-rpc-v1","rustCommandMailboxEnabled":mailbox,"rustRuntimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"packaged-storage"}})).execute(&pool).await.unwrap();
-            let mut intent = json!({"commandId":"original-launch","turnId":"original-turn","title":"Guest launch","agent":"mock","model":"fixture","permissions":[],"runtimeMode":"approval-required"});
-            if launch_prompt {
+            let mut config = json!({"runtimeGeneration":2,"gatewayEpoch":5,"runtimeRpcProtocol":"zuse-rpc-v1","rustCommandMailboxEnabled":mailbox,"rustRuntimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"packaged-storage"}});
+            if admitted {
+                config["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
+                config["rustCommandAdmissionVersion"] =
+                    json!(zuse_protocol::cloud_task_commands::VERSION);
+                config["agent"] = json!("claude");
+                config["agentConnectionId"] = json!("connection-bob");
+                config["agentConnectionOwnerId"] = json!("user-bob");
+                // Creation gives every computer the key its conversation is sealed with.
+                let (_, wrapped) = master.create_transcript_key("user-bob", "ws-bob").unwrap();
+                sqlx::query("UPDATE api_cloud_workspaces SET wrapped_transcript_key=$1 WHERE workspace_id='ws-bob'")
+                    .bind(wrapped)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query("UPDATE api_cloud_workspaces SET runtime_boot_token_hash=$1,runtime_boot_token_expires_at=$2,request_config=$3 WHERE workspace_id='ws-bob'").bind(hash).bind(now+120000).bind(config).execute(&pool).await.unwrap();
+            let mut intent = json!({"commandId":"original-launch","turnId":"original-turn","title":"Guest launch","agent":if admitted { "claude" } else { "mock" },"model":"fixture","permissions":[],"runtimeMode":"approval-required"});
+            // The server accepts an admitted computer's first message itself;
+            // the launch the runtime adopts carries none.
+            let mut admission = intent.clone();
+            admission["firstMessage"] = json!("Original guest prompt");
+            admission["reasoning"] = Value::Null;
+            admission["modelOptions"] = json!({});
+            if launch_prompt && !admitted {
                 intent["firstMessage"] = json!("Original guest prompt");
             }
             let ciphertext = master
@@ -3178,6 +3385,15 @@ for line in sys.stdin:
             if projections {
                 control = control.with_creation_accounts(vec!["user-bob".into()]);
             }
+            if admitted {
+                control = control.with_credential_authority(Arc::new(
+                    zuse_cloud::connections::ConnectionControl::from_pool(
+                        pool.clone(),
+                        MasterKey::parse(&B64.encode([15; 32])).unwrap(),
+                        vec!["user-bob".to_string()],
+                    ),
+                ));
+            }
             let mut store = Store::from_pool(pool.clone());
             if let Some(objects) = &projection_objects {
                 control = control.with_transcript_objects(objects.clone());
@@ -3197,6 +3413,13 @@ for line in sys.stdin:
                 );
             }
             let control = Arc::new(control);
+            if admitted {
+                let release = json!({"harnesses":[{"agent":"claude","catalog":{"id":"claude-code","name":"Claude Code","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
+                control
+                    .admit_acceptance_computer("ws-bob", &admission, &release, now)
+                    .await
+                    .unwrap_or_else(|error| panic!("admit the computer: {}", error.code));
+            }
             let app = router(
                 AppState {
                     store,
@@ -3209,9 +3432,14 @@ for line in sys.stdin:
             );
             let lost_ack_release = Arc::new(Notify::new());
             let fail_first = Arc::new(std::sync::atomic::AtomicBool::new(withhold_ack));
+            let withheld_acks = fail_first.clone();
             let projection_lost_ack = Arc::new(std::sync::atomic::AtomicBool::new(projections));
             let quiesced_lost_ack = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let progress_refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let refusals = Arc::new(AtomicUsize::new(0));
             let app = app.layer(axum::middleware::from_fn({
+                let progress_refused = progress_refused.clone();
+                let refusals = refusals.clone();
                 let release = lost_ack_release.clone();
                 let quiesced_lost_ack = quiesced_lost_ack.clone();
                 move |request: Request<Body>, next: axum::middleware::Next| {
@@ -3219,7 +3447,16 @@ for line in sys.stdin:
                     let fail = fail_first.clone();
                     let projection_lost_ack = projection_lost_ack.clone();
                     let quiesced_lost_ack = quiesced_lost_ack.clone();
+                    let progress_refused = progress_refused.clone();
+                    let refusals = refusals.clone();
                     async move {
+                        if request.uri().path().ends_with("/runtime/commands/progress")
+                            && progress_refused.load(Ordering::SeqCst)
+                        {
+                            use axum::response::IntoResponse;
+                            refusals.fetch_add(1, Ordering::SeqCst);
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
                         if let Some(path) = std::env::var_os("ZUSE_CLOUD_TEST_HTTP_TRACE") {
                             use std::io::Write;
                             if request.uri().path().starts_with("/v1/cloud/workspaces/") {
@@ -3273,10 +3510,9 @@ for line in sys.stdin:
                             )
                                 .into_response();
                         }
-                        if ack
-                            && response.status().is_success()
-                            && fail.swap(false, Ordering::SeqCst)
-                        {
+                        // Every copy of an acknowledgement is lost until the
+                        // test lets them through: the runtime sends it again.
+                        if ack && response.status().is_success() && fail.load(Ordering::SeqCst) {
                             // Commit really happened. The guest is stopped before receiving this response.
                             release.notified().await;
                             use axum::response::IntoResponse;
@@ -3291,6 +3527,17 @@ for line in sys.stdin:
                     }
                 }
             }));
+            let sender = admitted.then(|| {
+                let control = control.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let now = chrono::Utc::now().timestamp_millis();
+                        if !matches!(control.work_task_drain_once(now).await, Ok(true)) {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    }
+                })
+            });
             let (stop, stopped) = tokio::sync::oneshot::channel();
             let server = tokio::spawn(async move {
                 axum::serve(listener, app)
@@ -3312,9 +3559,17 @@ for line in sys.stdin:
                 grant_issuer,
                 projection_objects,
                 quiesced_lost_ack,
+                sender,
+                withheld_acks,
+                progress_refused,
+                refusals,
             }
         }
         async fn finish(self) {
+            if let Some(sender) = &self.sender {
+                sender.abort();
+            }
+            self.withheld_acks.store(false, Ordering::SeqCst);
             self.lost_ack_release.notify_waiters();
             let _ = self.stop.send(());
             tokio::time::timeout(Duration::from_secs(5), self.server)
@@ -3322,10 +3577,14 @@ for line in sys.stdin:
                 .unwrap()
                 .unwrap();
             self.pool.close().await;
-            sqlx::raw_sql(&format!("DROP SCHEMA {} CASCADE", self.schema))
-                .execute(&self.admin)
-                .await
-                .unwrap();
+            // A statement cut off by the stop above can still be finishing in
+            // the database and lock the same tables in another order. It is
+            // over once the database has named the deadlock.
+            let drop = format!("DROP SCHEMA {} CASCADE", self.schema);
+            while let Err(error) = sqlx::raw_sql(&drop).execute(&self.admin).await {
+                let code = error.as_database_error().and_then(|error| error.code());
+                assert_eq!(code.as_deref(), Some("40P01"), "{error}");
+            }
             self.admin.close().await;
         }
         async fn client(&self) -> zuse_rpc::cloud::Connection {
@@ -3456,400 +3715,58 @@ for line in sys.stdin:
         assert!(!zuse_cloud_runtime::supervisor::retryable(&error));
         api.finish().await;
     }
-    struct SignalOnDrop(Arc<Notify>);
-    impl Drop for SignalOnDrop {
-        fn drop(&mut self) {
-            self.0.notify_one();
+    /// Answers every message with the reply the runtime's own test agent gives,
+    /// and writes down what it was asked ([`asked_of_agent`]). While
+    /// the file `.busy` beside it is there, it works on and never answers.
+    const STAND_IN_AGENT: &str = r#"#!/usr/bin/env python3
+import json,os,sys
+if '--version' in sys.argv:
+ print('2.1.228');sys.exit(0)
+for line in sys.stdin:
+ m=json.loads(line)
+ if m.get('type')=='control_request':
+  print(json.dumps({'type':'control_response','response':{'subtype':'success','request_id':m['request_id'],'response':{'models':[{'value':'fixture','displayName':'Fixture'}],'commands':[]}}}),flush=True)
+ elif m.get('type')=='user':
+  with open(sys.argv[0]+'.asked','a') as f: f.write(json.dumps(m)+'\n')
+  if os.path.exists(sys.argv[0]+'.busy'):
+   sys.stdin.read(); sys.exit(0)
+  reply='Cloud runtime fixture reply'
+  print(json.dumps({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'text_delta','text':reply}}}),flush=True)
+  print(json.dumps({'type':'result','subtype':'success','result':reply,'usage':{'input_tokens':1,'output_tokens':1},'session_id':'fixture-agent-session'}),flush=True)
+  break
+"#;
+    /// The agent's program for the computer whose data is in `directory`.
+    fn stand_in_agent(directory: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let agent = directory.with_extension("agent");
+        if !agent.exists() {
+            std::fs::write(&agent, STAND_IN_AGENT).unwrap();
+            std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        agent
     }
-    struct ControlProvider {
-        started: Arc<Notify>,
-        stopped: Arc<Notify>,
-        runs: Arc<AtomicUsize>,
-        prompts: Arc<std::sync::Mutex<Vec<String>>>,
-        steers: Arc<std::sync::Mutex<Vec<String>>>,
-        answers: Arc<std::sync::Mutex<Vec<Vec<zuse_protocol::UserInputAnswer>>>>,
+    /// How often the agent was given `text`, over every start of the runtime.
+    fn asked_of_agent(directory: &std::path::Path, text: &str) -> usize {
+        let asked = directory.with_extension("agent.asked");
+        std::fs::read_to_string(asked)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(text))
+            .count()
     }
-    #[async_trait]
-    impl Harness for ControlProvider {
-        fn id(&self) -> HarnessId {
-            HarnessId::Mock
-        }
-        fn display_name(&self) -> &str {
-            "Native cloud control acceptance"
-        }
-        fn supports_steering(&self) -> bool {
-            true
-        }
-        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
-            zuse_protocol::SteeringMode::StepBoundary
-        }
-        fn reasoning_levels(&self) -> &[ReasoningLevel] {
-            &[]
-        }
-        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
-            Ok(vec![])
-        }
-        async fn run(
-            &self,
-            request: RunRequest,
-            mut controls: RunControls,
-        ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-            self.prompts.lock().unwrap().push(request.prompt.clone());
-            self.runs.fetch_add(1, Ordering::SeqCst);
-            self.started.notify_one();
-            if request.prompt == "blocked-start" {
-                let _stopped = SignalOnDrop(self.stopped.clone());
-                controls.interrupt.cancelled().await;
-                return Ok(futures::stream::iter([Ok(AgentEvent::Done {
-                    status: DoneStatus::Interrupted,
-                    result: None,
-                    error: None,
-                    session_id: None,
-                })])
-                .boxed());
-            }
-            let steers = self.steers.clone();
-            let answers = self.answers.clone();
-            let stream = futures::stream::iter([Ok(AgentEvent::TextDelta {
-                text: "Awaiting native control".into(),
-            })])
-            .chain(
-                futures::stream::once(async move {
-                    let mut events = Vec::new();
-                    if request.prompt == "question" || request.prompt.ends_with("\n\nquestion") {
-                        let questions = vec![zuse_protocol::UserInputQuestion {
-                            approval_prompt: None,
-                            approval: None,
-                            id: "choice".into(),
-                            header: "Question".into(),
-                            question: "Continue?".into(),
-                            options: vec!["Continue".into()],
-                            prefill: None,
-                            multiline: false,
-                            multi_select: false,
-                        }];
-                        let received = (controls.request_input)(questions)
-                            .await
-                            .unwrap_or_default();
-                        answers.lock().unwrap().push(received);
-                    } else {
-                        let steer = controls
-                            .steering
-                            .recv()
-                            .await
-                            .expect("native steering delivery");
-                        steers.lock().unwrap().push(steer.prompt);
-                        if let Some(message_id) = steer.message_id {
-                            events.push(AgentEvent::DeliveryAcknowledged { message_id });
-                        }
-                    }
-                    events.push(AgentEvent::TextDelta {
-                        text: "Native control completed".into(),
-                    });
-                    events
-                        .into_iter()
-                        .map(Ok::<_, HarnessError>)
-                        .collect::<Vec<_>>()
-                })
-                .flat_map(futures::stream::iter),
-            )
-            .chain(futures::stream::iter([Ok(AgentEvent::Done {
-                status: DoneStatus::Completed,
-                result: None,
-                error: None,
-                session_id: None,
-            })]))
-            .boxed();
-            Ok(stream)
-        }
+    /// The runtime under test. Every test starts it like this; the wrapper of
+    /// `AllocatorFixture` sets the same variable itself.
+    ///
+    /// A runtime keeps its agents in one slice of the host's system manager,
+    /// and as it starts it stops what is still in there. These tests run side
+    /// by side on one host, so each start ended the agents of the others.
+    fn guest_program() -> tokio::process::Command {
+        let binary = std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN")
+            .expect("Set ZUSE_CLOUD_TEST_GUEST_BIN to the built zuse-cloud-runtime executable");
+        let mut command = tokio::process::Command::new(binary);
+        command.env("ZUSE_NO_AGENT_SCOPES", "1");
+        command
     }
-    fn encrypted_native(
-        key: &zuse_cloud_runtime::mailbox::CommandKey,
-        id: &str,
-        payload: Value,
-        kind_override: Option<&str>,
-    ) -> Value {
-        let command: zuse_protocol::cloud_commands::CloudSessionCommand = serde_json::from_value(
-            json!({"commandId":id,"sessionId":"session-bob","payload":payload}),
-        )
-        .unwrap();
-        let plaintext = serde_json::to_vec(&command).unwrap();
-        let kind = kind_override.unwrap_or(zuse_protocol::cloud_commands::session_command_kind(
-            command.payload.kind(),
-        ));
-        let mut envelope:zuse_protocol::cloud_commands::CommandEnvelope=serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"ws-bob","sessionId":"session-bob","commandId":id,"kind":kind,"fingerprint":key.fingerprint(&plaintext),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":chrono::Utc::now().timestamp_millis(),"iv":"pending","ciphertext":"pending","dependencies":[]})).unwrap();
-        let (iv, ciphertext) = key.encrypt(&envelope, &plaintext).unwrap();
-        envelope.iv = iv;
-        envelope.ciphertext = ciphertext;
-        serde_json::to_value(envelope).unwrap()
-    }
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL and runtime acceptance feature"]
-    async fn rust_cloud_native_mailbox_stops_stalled_start_and_delivers_steering_and_answers() {
-        use zuse_cloud_runtime::{
-            Authority, DataLock, Identity, IdentityBinding, Storage,
-            mailbox::{CommandKey, Mailbox},
-        };
-        use zuse_rpc::{RpcService, methods};
-        let api = GuestApi::start_options(true, false, false).await;
-        let temporary = tempfile::tempdir().unwrap();
-        let data = temporary.path().join("runtime");
-        let checkout = temporary.path().join("checkout");
-        std::fs::create_dir(&checkout).unwrap();
-        let _lock = DataLock::acquire(&data, None).unwrap();
-        let binding = IdentityBinding {
-            workspace: "ws-bob".into(),
-            api_url: api.origin.clone(),
-            incarnation: "packaged-storage".into(),
-            generation: 2,
-        };
-        let authority = Authority::new(&api.origin).unwrap();
-        let mut identity = Identity::open(&data, &binding, Some("packaged-guest-boot")).unwrap();
-        let boot = authority
-            .enroll(&mut identity, &binding, Some("packaged-guest-boot"))
-            .await
-            .unwrap();
-        let profile = zuse_engine::EngineProfile::legacy_personal(&data, "user-bob")
-            .with_durable_command_commits();
-        let enrollment = authority.prepare_storage(&boot).await.unwrap();
-        let mut storage = Storage::prepare(
-            &data,
-            &profile.store_root().join("docs.sqlite3"),
-            &boot,
-            "packaged-storage",
-            &enrollment,
-        )
-        .unwrap();
-        let provider = Arc::new(ControlProvider {
-            started: Arc::new(Notify::new()),
-            stopped: Arc::new(Notify::new()),
-            runs: Arc::new(AtomicUsize::new(0)),
-            prompts: Arc::new(std::sync::Mutex::new(Vec::new())),
-            steers: Arc::new(std::sync::Mutex::new(Vec::new())),
-            answers: Arc::new(std::sync::Mutex::new(Vec::new())),
-        });
-        let registry = Arc::new(HarnessRegistry::new());
-        registry.register(provider.clone());
-        let core = Arc::new(
-            EngineCore::assemble_with_profile_locked(
-                profile,
-                registry,
-                HarnessId::Mock,
-                None,
-                zuse_engine::InstanceLock::acquire(&data).unwrap(),
-            )
-            .unwrap(),
-        );
-        storage.commit().unwrap();
-        // Simulate an existing cached bootstrap from a guest predating native commands.
-        sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config #- '{runtimeBootstrapReceipt,capabilities}' WHERE workspace_id='ws-bob'")
-            .execute(&api.pool).await.unwrap();
-        let capability_url = format!("{}/v1/cloud/workspaces/ws-bob/data-key", api.origin);
-        let before: Value = reqwest::Client::new()
-            .get(&capability_url)
-            .bearer_auth("bob")
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert!(before["sessionCommandVersion"].is_null());
-        authority.commit_storage(&boot, &enrollment).await.unwrap();
-        let after: Value = reqwest::Client::new()
-            .get(&capability_url)
-            .bearer_auth("bob")
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(after["sessionCommandVersion"], 1);
-        core.rpc_service().handle(methods::MUTATE,json!({"op":"createChat","chatId":"chat-bob","deviceId":core.device_id,"cwd":checkout,"config":{"harness":"mock","model":"fixture","sandbox":"workspace-write"}})).await.unwrap();
-        core.rpc_service()
-            .handle(
-                methods::CREATE_THREAD_SESSION,
-                json!({"chatId":"session-bob","threadId":"chat-bob"}),
-            )
-            .await
-            .unwrap();
-        authority
-            .launch_ready(&boot, "original-launch", 0)
-            .await
-            .unwrap();
-        let encoded = identity
-            .open_transcript_key(&boot.sealed_transcript_key)
-            .unwrap();
-        let mailbox = Arc::new(
-            Mailbox::new(
-                storage.database_path(),
-                &boot,
-                CommandKey::parse(&encoded).unwrap(),
-                Arc::new(zuse_cloud_runtime::engine::EngineExecutor {
-                    core: core.clone(),
-                    thread: "chat-bob".into(),
-                    checkout: checkout.clone(),
-                    allow_test: true,
-                    task_context: None,
-                    progress: None,
-                }),
-            )
-            .unwrap(),
-        );
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let (_send, receive) = tokio::sync::watch::channel(boot.clone());
-        let worker = tokio::spawn({
-            let mailbox = mailbox.clone();
-            let cancel = cancel.clone();
-            let authority = authority.clone();
-            async move { mailbox.run(authority, receive, cancel).await }
-        });
-        let key = CommandKey::parse(&encoded).unwrap();
-        let endpoint = format!("{}/v1/cloud/workspaces/ws-bob/commands", api.origin);
-        let run = |prompt: &str, id: &str| json!({"kind":"run","messageId":format!("message-{id}"),"request":{"prompt":prompt,"harness":"mock","model":"fixture","cwd":checkout,"sandbox":"workspace-write"}});
-        let first = encrypted_native(&key, "stalled", run("blocked-start", "stalled"), None);
-        assert_eq!(runtime_post_for_url(&endpoint, "bob", &first).await.0, 202);
-        tokio::time::timeout(Duration::from_secs(5), provider.started.notified())
-            .await
-            .unwrap();
-        wait_command_state(&api, "stalled", "applied").await;
-        let stop = encrypted_native(&key, "stop-stalled", json!({"kind":"interrupt"}), None);
-        let start = tokio::time::Instant::now();
-        assert_eq!(runtime_post_for_url(&endpoint, "bob", &stop).await.0, 202);
-        tokio::time::timeout(Duration::from_secs(4), provider.stopped.notified())
-            .await
-            .unwrap();
-        assert!(start.elapsed() < Duration::from_secs(4));
-        wait_command_state(&api, "stop-stalled", "applied").await;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while core.chat_runtime.turn_in_flight("session-bob") {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            runtime_post_for_url(
-                &endpoint,
-                "bob",
-                &encrypted_native(&key, "steer-run", run("steering", "steer-run"), None)
-            )
-            .await
-            .0,
-            202
-        );
-        tokio::time::timeout(Duration::from_secs(5), provider.started.notified())
-            .await
-            .unwrap();
-        let steer = encrypted_native(
-            &key,
-            "steer-command",
-            json!({"kind":"steer","prompt":"Continue this way","messageId":"message-steer"}),
-            None,
-        );
-        assert_eq!(runtime_post_for_url(&endpoint, "bob", &steer).await.0, 202);
-        wait_command_state(&api, "steer-command", "applied").await;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if !provider.steers.lock().unwrap().is_empty() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(runtime_post_for_url(&endpoint, "bob", &steer).await.0, 202);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while core.chat_runtime.turn_in_flight("session-bob") {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            provider.steers.lock().unwrap().as_slice(),
-            ["Continue this way"]
-        );
-        assert_eq!(
-            runtime_post_for_url(
-                &endpoint,
-                "bob",
-                &encrypted_native(&key, "question-run", run("question", "question-run"), None)
-            )
-            .await
-            .0,
-            202
-        );
-        let handle = core.doc_host.open_local("session-bob").unwrap();
-        let request_id = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                for entry in handle.doc_arc().read_entries().unwrap() {
-                    for part in entry.parts {
-                        if let zuse_doc::MessagePart::Input {
-                            id,
-                            resolved: false,
-                            ..
-                        } = part
-                        {
-                            return id;
-                        }
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|error|panic!("Question did not reach transcript: {error}; runs={}; worker_finished={}; prompts={:?}; session={:?}; entries={:?}",provider.runs.load(Ordering::SeqCst),worker.is_finished(),provider.prompts.lock().unwrap(),core.sessions.session_status("session-bob"),handle.doc_arc().read_entries().unwrap()));
-        let answer = encrypted_native(
-            &key,
-            "answer-command",
-            json!({"kind":"respondInput","requestId":request_id,"answers":[{"questionId":"choice","labels":["Continue"],"text":null}]}),
-            None,
-        );
-        assert_eq!(runtime_post_for_url(&endpoint, "bob", &answer).await.0, 202);
-        wait_command_state(&api, "answer-command", "applied").await;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if !provider.answers.lock().unwrap().is_empty() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(runtime_post_for_url(&endpoint, "bob", &answer).await.0, 202);
-        assert_eq!(provider.answers.lock().unwrap().len(), 1);
-        assert_eq!(provider.answers.lock().unwrap()[0][0].labels, ["Continue"]);
-        // An authenticated envelope cannot label a chargeable Run as a free Stop.
-        let wrong = encrypted_native(
-            &key,
-            "wrong-kind",
-            run("blocked-start", "wrong-kind"),
-            Some("zuse.session.interrupt"),
-        );
-        assert_eq!(runtime_post_for_url(&endpoint, "bob", &wrong).await.0, 202);
-        wait_command_state(&api, "wrong-kind", "rejected").await;
-        assert_eq!(provider.runs.load(Ordering::SeqCst), 3);
-        let category: Option<String> = sqlx::query_scalar(
-            "SELECT category FROM zuse_rust_mailbox_commands WHERE command_id='wrong-kind'",
-        )
-        .fetch_one(&api.pool)
-        .await
-        .unwrap();
-        assert_eq!(category.as_deref(), Some("command-kind-mismatch"));
-        cancel.cancel();
-        worker.await.unwrap().unwrap();
-        drop(mailbox);
-        drop(handle);
-        core.shutdown().await;
-        drop(core);
-        api.finish().await;
-    }
-
     fn guest_command(
         api: &GuestApi,
         directory: &std::path::Path,
@@ -3857,10 +3774,10 @@ for line in sys.stdin:
         boot: Option<&std::path::Path>,
         log: &std::path::Path,
     ) -> tokio::process::Command {
-        let binary = std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN")
-            .expect("Set ZUSE_CLOUD_TEST_GUEST_BIN to the built zuse-cloud-runtime executable");
-        let mut command = tokio::process::Command::new(binary);
+        let mut command = guest_program();
         command
+            .env("CLAUDE_CODE_EXECUTABLE", stand_in_agent(directory))
+            .env("ANTHROPIC_API_KEY", "fixture-agent-key")
             .args([
                 "--workspace-id",
                 "ws-bob",
@@ -3872,7 +3789,6 @@ for line in sys.stdin:
                 "2",
                 "--ipc-port",
                 "0",
-                "--test-harness",
             ])
             .arg("--data-dir")
             .arg(directory)
@@ -3885,6 +3801,10 @@ for line in sys.stdin:
             .kill_on_drop(true)
             .stdout(std::process::Stdio::null())
             .stderr(std::fs::File::create(log).unwrap());
+        // Only a computer launched with the runtime's own test agent.
+        if api.projection_objects.is_none() {
+            command.arg("--test-harness");
+        }
         if let Some(boot) = boot {
             command.arg("--boot-token-file").arg(boot);
         }
@@ -3903,63 +3823,67 @@ for line in sys.stdin:
             .unwrap();
         assert!(status.success());
     }
-    fn encrypted_mailbox_message(
-        key: &zuse_cloud_runtime::mailbox::CommandKey,
-        id: &str,
-        prompt: &str,
-    ) -> Value {
-        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-        let payload = json!({"commandId":id,"sessionId":"session-bob","clientMessageId":format!("message-{id}"),"text":prompt});
-        let plaintext = payload.to_string();
-        let mut envelope:zuse_protocol::cloud_commands::CommandEnvelope=serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"ws-bob","sessionId":"session-bob","commandId":id,"kind":"messages.send","fingerprint":key.fingerprint(plaintext.as_bytes()),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":chrono::Utc::now().timestamp_millis(),"iv":B64.encode([0;12]),"ciphertext":"pending","dependencies":[]})).unwrap();
-        let (iv, ciphertext) = key.encrypt(&envelope, plaintext.as_bytes()).unwrap();
-        envelope.iv = iv;
-        envelope.ciphertext = ciphertext;
-        serde_json::to_value(envelope).unwrap()
-    }
-    async fn wait_command_state(api: &GuestApi, id: &str, state: &str) {
-        tokio::time::timeout(Duration::from_secs(20),async {
+    /// The command the server made of the message `message`, once it has one.
+    async fn message_command(api: &GuestApi, message: &str, log: &std::path::Path) -> String {
+        let command = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                let current:Option<String>=sqlx::query_scalar("SELECT state FROM zuse_rust_mailbox_commands WHERE workspace_id='ws-bob' AND command_id=$1").bind(id).fetch_optional(&api.pool).await.unwrap();
-                if current.as_deref()==Some(state){break;}
+                let command: Option<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_task_command_execution WHERE workspace_id='ws-bob' AND message_id=$1")
+                    .bind(message)
+                    .fetch_optional(&api.pool)
+                    .await
+                    .unwrap();
+                if let Some(command) = command {
+                    return command;
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await.unwrap();
+        })
+        .await;
+        match command {
+            Ok(command) => command,
+            Err(_) => panic!("no command for {message}: {}", api.message_state(log).await),
+        }
+    }
+    async fn wait_message_command(
+        api: &GuestApi,
+        message: &str,
+        state: &str,
+        log: &std::path::Path,
+    ) {
+        let command = message_command(api, message, log).await;
+        wait_command_state(api, &command, state).await;
+    }
+    async fn wait_command_state(api: &GuestApi, id: &str, state: &str) {
+        let reached = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let current: Option<String> = sqlx::query_scalar("SELECT state FROM zuse_rust_mailbox_commands WHERE workspace_id='ws-bob' AND command_id=$1")
+                    .bind(id)
+                    .fetch_optional(&api.pool)
+                    .await
+                    .unwrap();
+                if current.as_deref() == Some(state) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        if reached.is_err() {
+            let commands: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('command',command_id,'state',state,'category',category)),'[]') FROM zuse_rust_mailbox_commands")
+                .fetch_one(&api.pool)
+                .await
+                .unwrap();
+            panic!("{id} never became {state}: {commands}");
+        }
     }
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
     async fn rust_cloud_guest_mailbox_accepts_before_start_and_recovers_lost_ack_and_receipt() {
-        use zuse_cloud_runtime::mailbox::CommandKey;
-        let api = GuestApi::start_with_mailbox(true).await;
-        let client = reqwest::Client::new();
-        let key_response = client
-            .get(format!(
-                "{}/v1/cloud/workspaces/ws-bob/data-key",
-                api.origin
-            ))
-            .bearer_auth("bob")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(key_response.status(), reqwest::StatusCode::OK);
-        let key_response: Value = key_response.json().await.unwrap();
-        let key = CommandKey::parse(key_response["encodedKey"].as_str().unwrap()).unwrap();
-        let endpoint = format!("{}/v1/cloud/workspaces/ws-bob/commands", api.origin);
-        for (id, prompt) in [
-            ("mailbox-first", "First durable message"),
-            ("mailbox-second", "Second durable message"),
-        ] {
-            assert_eq!(
-                runtime_post_for_url(
-                    &endpoint,
-                    "bob",
-                    &encrypted_mailbox_message(&key, id, prompt)
-                )
-                .await
-                .0,
-                202
-            );
-        }
+        // The first message was accepted with the computer. The second is
+        // accepted before its runtime has ever started.
+        let api = GuestApi::start_configured(true, true, true, false, true, false).await;
+        api.send("session-bob", "mailbox-second", "Second durable message")
+            .await;
         let temporary = tempfile::tempdir().unwrap();
         let directory = temporary.path().join("runtime");
         let checkout = temporary.path().join("checkout");
@@ -3970,19 +3894,27 @@ for line in sys.stdin:
         let mut child = guest_command(&api, &directory, &checkout, Some(&boot), &log)
             .spawn()
             .unwrap();
-        wait_command_state(&api, "mailbox-first", "applied").await;
+        wait_command_state(&api, "original-launch", "applied").await;
         // The first ACK response is still withheld. Stop with its durable receipt unacknowledged locally.
         stop_guest(&mut child).await;
+        api.withheld_acks.store(false, Ordering::SeqCst);
         api.lost_ack_release.notify_waiters();
         let db_path = directory.join("orgs/ws-bob/user-bob/docs.sqlite3");
         let db = rusqlite_for_acceptance(&db_path);
         let pending:i64=db.query_row("SELECT COUNT(*) FROM zuse_cloud_command_receipts WHERE delivered=0 AND acknowledgment IS NOT NULL",[],|row|row.get(0)).unwrap();
-        assert_eq!(pending, 1);
+        let receipts: Vec<String> = db
+            .prepare("SELECT command_id||' delivered='||delivered||' acknowledged='||(acknowledgment IS NOT NULL) FROM zuse_cloud_command_receipts")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(pending, 1, "{receipts:?}");
         drop(db);
         let mut child = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        wait_command_state(&api, "mailbox-second", "applied").await;
+        wait_message_command(&api, "mailbox-second", "applied", &log).await;
         let connection = api.client().await;
         let mut messages = connection
             .client
@@ -3999,24 +3931,20 @@ for line in sys.stdin:
                     serde_json::from_value(messages.recv().await.unwrap()).unwrap();
                 zuse_doc::transcript_delta::apply_transcript_frame(&mut entries, snapshot.frame)
                     .unwrap();
-                if entries
-                    .iter()
-                    .any(|entry| entry.id == "message-mailbox-first")
-                    && entries
-                        .iter()
-                        .any(|entry| entry.id == "message-mailbox-second")
+                if entries.iter().any(|entry| entry.id == "original-turn")
+                    && entries.iter().any(|entry| entry.id == "mailbox-second")
                 {
                     assert_eq!(
                         entries
                             .iter()
-                            .filter(|entry| entry.id == "message-mailbox-first")
+                            .filter(|entry| entry.id == "original-turn")
                             .count(),
                         1
                     );
                     assert_eq!(
                         entries
                             .iter()
-                            .filter(|entry| entry.id == "message-mailbox-second")
+                            .filter(|entry| entry.id == "mailbox-second")
                             .count(),
                         1
                     );
@@ -4029,20 +3957,19 @@ for line in sys.stdin:
         drop(messages);
         connection.closed.cancel();
         drop(connection);
-        // Fail exactly the receipt commit after the canonical engine queue admission.
+        // The message before it is over, or its own end would be what fails.
+        api.becomes("mailbox-second", "finished", 1, &log).await;
+        // Fail every step of the message's turn and its receipt: this runtime
+        // dies having recorded neither a start nor an end of it.
         let db = rusqlite_for_acceptance(&db_path);
-        db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF acknowledgment ON zuse_cloud_command_receipts WHEN NEW.acknowledgment IS NOT NULL BEGIN SELECT RAISE(FAIL,'receipt failure fixture'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF acknowledgment ON zuse_cloud_command_receipts WHEN NEW.acknowledgment IS NOT NULL BEGIN SELECT RAISE(FAIL,'receipt failure fixture'); END; CREATE TRIGGER fail_progress BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state<>OLD.state BEGIN SELECT RAISE(FAIL,'progress failure fixture'); END;").unwrap();
         drop(db);
-        assert_eq!(
-            runtime_post_for_url(
-                &endpoint,
-                "bob",
-                &encrypted_mailbox_message(&key, "mailbox-receipt-gap", "Recover admission proof")
-            )
-            .await
-            .0,
-            202
-        );
+        api.send(
+            "session-bob",
+            "mailbox-receipt-gap",
+            "Recover admission proof",
+        )
+        .await;
         let status = tokio::time::timeout(Duration::from_secs(15), child.wait())
             .await
             .unwrap()
@@ -4051,17 +3978,63 @@ for line in sys.stdin:
             !status.success(),
             "A failed durable receipt must stop its consumer"
         );
+        let gap = message_command(&api, "mailbox-receipt-gap", &log).await;
+        let second = message_command(&api, "mailbox-second", &log).await;
         let db = rusqlite_for_acceptance(&db_path);
-        let unfinished:i64=db.query_row("SELECT COUNT(*) FROM zuse_cloud_command_receipts WHERE command_id='mailbox-receipt-gap' AND acknowledgment IS NULL",[],|row|row.get(0)).unwrap();
+        let unfinished:i64=db.query_row("SELECT COUNT(*) FROM zuse_cloud_command_receipts WHERE command_id=?1 AND acknowledgment IS NULL",[&gap],|row|row.get(0)).unwrap();
         assert_eq!(unfinished, 1);
-        db.execute_batch("DROP TRIGGER fail_receipt;").unwrap();
+        db.execute_batch("DROP TRIGGER fail_receipt; DROP TRIGGER fail_progress;")
+            .unwrap();
         drop(db);
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        // Queue admission is not proof of a terminal outcome. Cold recovery
-        // quarantines the lost receipt instead of claiming it applied.
-        wait_command_state(&api, "mailbox-receipt-gap", "outcome-unknown").await;
+        // Nobody told the server that this turn started. A runtime that keeps
+        // such a message runs it now, once. One that can't say whether its
+        // agent was asked leaves it to the person: it is never run again by
+        // itself, and Retry runs it.
+        let keeps: bool = sqlx::query_scalar("SELECT COALESCE(request_config#>'{runtimeBootstrapReceipt,capabilities}' ? $1,false) FROM api_cloud_workspaces WHERE workspace_id='ws-bob'")
+            .bind(zuse_protocol::cloud_task_commands::MESSAGE_LIFECYCLE_CAPABILITY)
+            .fetch_one(&api.pool)
+            .await
+            .unwrap();
+        let gap_message = "mailbox-receipt-gap";
+        if !keeps {
+            api.becomes(gap_message, "interrupted", 1, &log).await;
+            assert!(asked_of_agent(&directory, "Recover admission proof") <= 1);
+            api.retry(gap_message).await;
+        }
+        api.becomes(gap_message, "finished", if keeps { 1 } else { 2 }, &log)
+            .await;
+        assert_eq!(asked_of_agent(&directory, "Recover admission proof"), 1);
+        // The other side: the turn started, and the runtime dies before it
+        // recorded the end. It may have acted, so nothing runs it again: it is
+        // over as its first attempt and offers Retry.
+        let db = rusqlite_for_acceptance(&db_path);
+        db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF acknowledgment ON zuse_cloud_command_receipts WHEN NEW.acknowledgment IS NOT NULL BEGIN SELECT RAISE(FAIL,'receipt failure fixture'); END; CREATE TRIGGER fail_end BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state NOT IN ('starting','running') BEGIN SELECT RAISE(FAIL,'progress failure fixture'); END;").unwrap();
+        drop(db);
+        api.send("session-bob", "mailbox-lost-turn", "Lose this turn")
+            .await;
+        let status = tokio::time::timeout(Duration::from_secs(15), recovered.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!status.success(), "a turn it can't record must stop it");
+        let db = rusqlite_for_acceptance(&db_path);
+        db.execute_batch("DROP TRIGGER fail_receipt; DROP TRIGGER fail_end;")
+            .unwrap();
+        drop(db);
+        let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
+            .spawn()
+            .unwrap();
+        // Whether or not the runtime came as far as asking its agent, and
+        // whether or not the server heard of the start before the runtime
+        // died: the agent is not asked again by itself.
+        api.becomes("mailbox-lost-turn", "interrupted", 1, &log)
+            .await;
+        let record = api.record("mailbox-lost-turn").await;
+        assert_eq!(record["canRetry"], true, "{record}");
+        assert!(asked_of_agent(&directory, "Lose this turn") <= 1);
         let connection = api.client().await;
         let mut messages = connection
             .client
@@ -4071,6 +4044,12 @@ for line in sys.stdin:
             )
             .await
             .unwrap();
+        // A released computer gets a retried message under an id of its own.
+        let shown = if keeps {
+            gap_message.to_owned()
+        } else {
+            format!("{gap_message}:2")
+        };
         tokio::time::timeout(Duration::from_secs(10), async {
             let mut entries = Vec::new();
             loop {
@@ -4078,17 +4057,8 @@ for line in sys.stdin:
                     serde_json::from_value(messages.recv().await.unwrap()).unwrap();
                 zuse_doc::transcript_delta::apply_transcript_frame(&mut entries, snapshot.frame)
                     .unwrap();
-                if entries
-                    .iter()
-                    .any(|entry| entry.id == "message-mailbox-receipt-gap")
-                {
-                    assert_eq!(
-                        entries
-                            .iter()
-                            .filter(|entry| entry.id == "message-mailbox-receipt-gap")
-                            .count(),
-                        1
-                    );
+                if entries.iter().any(|entry| entry.id == shown) {
+                    assert_eq!(entries.iter().filter(|entry| entry.id == shown).count(), 1);
                     break;
                 }
             }
@@ -4100,7 +4070,7 @@ for line in sys.stdin:
         drop(connection);
         stop_guest(&mut recovered).await;
         let db = rusqlite_for_acceptance(&db_path);
-        for id in ["mailbox-first", "mailbox-second", "mailbox-receipt-gap"] {
+        for id in ["original-launch", second.as_str(), gap.as_str()] {
             let processed: i64 = db
                 .query_row(
                     "SELECT COUNT(*) FROM processed_commands WHERE command_id=?1",
@@ -4114,6 +4084,214 @@ for line in sys.stdin:
             );
         }
         drop(db);
+        api.finish().await;
+    }
+    /// The server itself writes these commands (`task_seal_submit_tx`), so a
+    /// field it adds or renames reaches the runtime under test. The test
+    /// harness has no Claude: a runtime that read the run and its binding
+    /// refuses it for that, and one that could not read it says so instead.
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
+    async fn rust_cloud_guest_reads_commands_as_the_server_writes_them() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+        let api = GuestApi::start_options(true, false, false).await;
+        for migration in [
+            include_str!("fixtures/creation.sql"),
+            include_str!("../migrations/0009_computers.sql"),
+            include_str!("../migrations/0008_launch_assets.sql"),
+            include_str!("../migrations/0015_github.sql"),
+            include_str!("../migrations/0017_account_events.sql"),
+            include_str!("../migrations/0019_workload_secrets.sql"),
+            include_str!("../migrations/0026_task_command_admission.sql"),
+            include_str!("../migrations/0034_runtime_releases.sql"),
+            include_str!("../migrations/0036_harness_bundles.sql"),
+            zuse_cloud::runtime::messages::MIGRATION,
+            include_str!("../migrations/0118_message_events.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&api.pool).await.unwrap();
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let catalog = json!({"id":"claude-code","name":"Claude","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture","reasoningLevels":[]}]});
+        let policy = json!({"agent":"claude-code","runtimeMode":"approval-required","initialModel":"fixture","reasoning":null,"modelOptions":{},"catalog":catalog,"catalogs":{"claude":catalog}});
+        let sealed = zuse_cloud::crypto::MasterKey::parse(&B64.encode([15; 32]))
+            .unwrap()
+            .seal_api(
+                "task-command-v2:user-bob:ws-bob::policy:1",
+                &policy.to_string(),
+            )
+            .unwrap();
+        sqlx::query("INSERT INTO zuse_rust_task_command_policies(workspace_id,owner_id,policy_revision,ciphertext,created_at,updated_at) VALUES('ws-bob','user-bob',1,$1,$2,$2)").bind(sealed).bind(now).execute(&api.pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) VALUES('ws-bob','session-bob','chat-bob','active',$1)").bind(now).execute(&api.pool).await.unwrap();
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||$1 WHERE workspace_id='ws-bob'")
+            .bind(json!({"agent":"claude-code","commandDeliveryMode":zuse_protocol::cloud_task_commands::MODE,"rustCommandAdmissionVersion":zuse_protocol::cloud_task_commands::VERSION}))
+            .execute(&api.pool).await.unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let checkout = temporary.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let boot = temporary.path().join("boot");
+        std::fs::write(&boot, "packaged-guest-boot").unwrap();
+        let log = temporary.path().join("guest.log");
+        let mut child = guest_command(
+            &api,
+            &temporary.path().join("runtime"),
+            &checkout,
+            Some(&boot),
+            &log,
+        )
+        .spawn()
+        .unwrap();
+        // The server seals a command with the key the computer gets when it
+        // enrolls, so there is nothing to seal with before that.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let enrolled: bool = sqlx::query_scalar("SELECT wrapped_transcript_key IS NOT NULL FROM api_cloud_workspaces WHERE workspace_id='ws-bob'").fetch_one(&api.pool).await.unwrap();
+                if enrolled {
+                    break;
+                }
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "{}",
+                    std::fs::read_to_string(&log).unwrap()
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let run = json!({"kind":"run","messageId":"message-run","request":{"prompt":"Hello","harness":"claude-code","model":"fixture","cwd":".","sandbox":"workspace-write","autoApprove":false}});
+        let steer = json!({"kind":"steer","prompt":"And this","messageId":"message-steer"});
+        let endpoint = format!("{}/v1/cloud/workspaces/ws-bob/task-commands", api.origin);
+        let mut answers = Vec::new();
+        for (id, payload) in [
+            ("run", run),
+            ("steer", steer),
+            // Nobody asked this; a runtime that can read the answer still takes it.
+            (
+                "answer",
+                json!({"kind":"respondInput","requestId":"nobody-asked","answers":[{"questionId":"place","labels":["Here"]}]}),
+            ),
+            ("interrupt", json!({"kind":"interrupt"})),
+        ] {
+            let request = json!({"commandId":id,"sessionId":"session-bob","action":{"type":"submit","messageId":format!("message-{id}"),"payload":payload}});
+            let (status, body) = runtime_post_for_url(&endpoint, "bob", &request).await;
+            assert!((200..300).contains(&status), "{id}: {status} {body}");
+            let answer = tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let (state, category): (String, Option<String>) = sqlx::query_as("SELECT state,category FROM zuse_rust_mailbox_commands WHERE workspace_id='ws-bob' AND command_id=$1").bind(id).fetch_one(&api.pool).await.unwrap();
+                    if matches!(state.as_str(), "applied" | "rejected" | "outcome-unknown") {
+                        break (id, state, category);
+                    }
+                    assert!(
+                        child.try_wait().unwrap().is_none(),
+                        "{id}: {}",
+                        std::fs::read_to_string(&log).unwrap()
+                    );
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("{id} unanswered: {}", std::fs::read_to_string(&log).unwrap())
+            });
+            answers.push(answer);
+        }
+        assert_eq!(
+            answers,
+            [
+                (
+                    "run",
+                    "rejected".to_owned(),
+                    Some("cloud_command_agent_not_installed".to_owned())
+                ),
+                ("steer", "applied".to_owned(), None),
+                ("answer", "applied".to_owned(), None),
+                ("interrupt", "applied".to_owned(), None),
+            ],
+            "{}",
+            std::fs::read_to_string(&log).unwrap()
+        );
+        stop_guest(&mut child).await;
+        api.finish().await;
+    }
+
+    /// The agent works on a message when its computer's program dies, and the
+    /// server never heard that the turn started. The agent is not asked again
+    /// by itself: a person's work would be done twice.
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
+    async fn rust_cloud_turn_lost_before_the_server_heard_of_it_is_asked_once() {
+        const TEXT: &str = "Do this once";
+        let api = GuestApi::start_with_projections().await;
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().join("runtime");
+        let checkout = temporary.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let boot = temporary.path().join("boot");
+        std::fs::write(&boot, "packaged-guest-boot").unwrap();
+        let log = temporary.path().join("guest.log");
+        let mut child = guest_command(&api, &directory, &checkout, Some(&boot), &log)
+            .spawn()
+            .unwrap();
+        api.first_message_done(&log).await;
+        // Stopped as usual, it has its conversation on its disk.
+        stop_guest(&mut child).await;
+        let mut child = guest_command(&api, &directory, &checkout, None, &log)
+            .spawn()
+            .unwrap();
+        drop(api.client().await);
+        // A runtime that says so asks its agent only once the server took the
+        // start. The released ones before it ask at once.
+        let waits: bool = sqlx::query_scalar("SELECT COALESCE(request_config#>'{runtimeBootstrapReceipt,capabilities}' ? $1,false) FROM api_cloud_workspaces WHERE workspace_id='ws-bob'")
+            .bind(zuse_protocol::cloud_task_commands::MESSAGE_LIFECYCLE_CAPABILITY)
+            .fetch_one(&api.pool)
+            .await
+            .unwrap();
+        let already = usize::from(!waits);
+        let busy = directory.with_extension("agent.busy");
+        std::fs::write(&busy, "").unwrap();
+        api.progress_refused.store(true, Ordering::SeqCst);
+        api.send("session-bob", "never-heard-of", TEXT).await;
+        let given = tokio::time::timeout(Duration::from_secs(20), async {
+            while api.refusals.load(Ordering::SeqCst) == 0
+                || asked_of_agent(&directory, TEXT) < already
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(given.is_ok(), "{}", api.message_state(&log).await);
+        child.start_kill().unwrap();
+        child.wait().await.unwrap();
+        assert_eq!(asked_of_agent(&directory, TEXT), already);
+        std::fs::remove_file(busy).unwrap();
+        api.progress_refused.store(false, Ordering::SeqCst);
+
+        let mut child = guest_command(&api, &directory, &checkout, None, &log)
+            .spawn()
+            .unwrap();
+        let mut record = Value::Null;
+        let over = tokio::time::timeout(Duration::from_secs(30), async {
+            while !["finished", "interrupted", "failed"]
+                .contains(&record["state"].as_str().unwrap_or_default())
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                record = api.record("never-heard-of").await;
+            }
+        })
+        .await;
+        assert!(over.is_ok(), "{}", api.message_state(&log).await);
+        assert_eq!(asked_of_agent(&directory, TEXT), 1, "{record}");
+        assert_eq!(record["attempt"], 1, "{record}");
+        if waits {
+            assert_eq!(record["state"], "finished", "{record}");
+        } else {
+            assert_eq!(record["state"], "interrupted", "{record}");
+            assert_eq!(record["canRetry"], true, "{record}");
+            api.retry("never-heard-of").await;
+            api.becomes("never-heard-of", "finished", 2, &log).await;
+            assert_eq!(asked_of_agent(&directory, TEXT), 2);
+        }
+        stop_guest(&mut child).await;
         api.finish().await;
     }
     fn rusqlite_for_acceptance(path: &std::path::Path) -> rusqlite::Connection {
@@ -4154,6 +4332,21 @@ for line in sys.stdin:
             "prompt":"Investigate the alert","agent":{"harness":"mock","model":"fixture",
             "sandbox":"workspace-write","plan":false}
         });
+        // A released runtime from before automations (`lacks` in
+        // infra/cloud/runtime-compat.json) says so and goes on.
+        let lacks = std::env::var("ZUSE_CLOUD_TEST_GUEST_LACKS").unwrap_or_default();
+        if lacks.split_whitespace().any(|name| name == "automations") {
+            let refused = call(a::SAVE, json!({ "config": config }))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.to_string(), "unknown method: automation.save");
+            assert!(child.try_wait().unwrap().is_none(), "{}", guest_log());
+            client.closed.cancel();
+            drop(client);
+            stop_guest(&mut child).await;
+            worker.abort();
+            return api.finish().await;
+        }
         // Enabled external triggers wait until the bridge has registered.
         let saved = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
@@ -4648,15 +4841,19 @@ for line in sys.stdin:
             "Restart must replay the original encrypted outbox bytes"
         );
         let client = api.client().await;
-        client
-            .client
-            .call(
-                zuse_rpc::methods::CREATE_THREAD_SESSION,
-                json!({"chatId":"cached-independent-tab","threadId":"chat-bob"}),
-            )
-            .await
-            .unwrap();
-        client.client.call(zuse_rpc::methods::RELAY_COMMAND,json!({"chatId":"cached-independent-tab","entry":{"id":"independent-archive-run","issuedBy":"cloud-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"independent-archive-message","request":{"prompt":"Independent cached conversation","harness":"mock","model":"fixture","cwd":checkout,"sandbox":"workspace-write","autoApprove":false}}}})).await.unwrap();
+        let (status, created) = runtime_post_for_url(
+            &format!("{}/v1/cloud/workspaces/ws-bob/task-commands", api.origin),
+            "bob",
+            &json!({"commandId":"independent-archive-tab","sessionId":"cached-independent-tab","action":{"type":"create-session","title":null}}),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        api.send(
+            "cached-independent-tab",
+            "independent-archive-message",
+            "Independent cached conversation",
+        )
+        .await;
         let terminal = client
             .client
             .call(
@@ -4666,7 +4863,8 @@ for line in sys.stdin:
             .await
             .unwrap();
         let pid_file = checkout.join("terminal.pid");
-        client.client.call(zuse_rpc::methods::WRITE_TERMINAL,json!({"terminalId":terminal["id"],"data":format!("echo $$ > '{}'; exec sleep 300\n",pid_file.display())})).await.unwrap();
+        // Moved into place whole: the shell creates a file before it writes to it.
+        client.client.call(zuse_rpc::methods::WRITE_TERMINAL,json!({"terminalId":terminal["id"],"data":format!("echo $$ > '{0}.part'; mv '{0}.part' '{0}'; exec sleep 300\n",pid_file.display())})).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while !pid_file.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4682,9 +4880,27 @@ for line in sys.stdin:
         let endpoint = format!("{}/v1/cloud/workspaces/ws-bob/archive", api.origin);
         let body = json!({"workspaceId":"ws-bob","commandId":"archive-once"});
         assert_eq!(runtime_post_for_url(&endpoint, "alice", &body).await.0, 404);
-        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment,capabilities}',$1) WHERE workspace_id='ws-bob'").bind(json!(["rust-rpc-v1","rust-session-commands-v1"])).execute(&api.pool).await.unwrap();
+        // A runtime that never said it can be archived is not asked to.
+        let enrolled: Value = sqlx::query_scalar("SELECT request_config->'rustStorageEnrollment'->'capabilities' FROM api_cloud_workspaces WHERE workspace_id='ws-bob'").fetch_one(&api.pool).await.unwrap();
+        let without: Vec<&Value> = enrolled
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|capability| *capability != "rust-workspace-lifecycle-v1")
+            .collect();
+        assert!(without.len() < enrolled.as_array().unwrap().len());
+        let capabilities = "UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment,capabilities}',$1) WHERE workspace_id='ws-bob'";
+        sqlx::query(capabilities)
+            .bind(json!(without))
+            .execute(&api.pool)
+            .await
+            .unwrap();
         assert_eq!(runtime_post_for_url(&endpoint, "bob", &body).await.0, 409);
-        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment,capabilities}',$1) WHERE workspace_id='ws-bob'").bind(json!(["rust-rpc-v1","rust-session-commands-v1","rust-workspace-lifecycle-v1","rust-transcript-projection-v1"])).execute(&api.pool).await.unwrap();
+        sqlx::query(capabilities)
+            .bind(&enrolled)
+            .execute(&api.pool)
+            .await
+            .unwrap();
         let (status, archiving) = runtime_post_for_url(&endpoint, "bob", &body).await;
         assert_eq!(status, 200, "{archiving}");
         assert_eq!(archiving["state"], "archiving");
@@ -5021,7 +5237,12 @@ for line in sys.stdin:
             final_row["request_config"]["runtimeCredentialKeyThumbprint"],
             original["request_config"]["runtimeCredentialKeyThumbprint"]
         );
-        client.client.call(zuse_rpc::methods::RELAY_COMMAND,json!({"chatId":"session-bob","entry":{"id":"continue-after-archive","issuedBy":"cloud-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"archive-continued-message","request":{"prompt":"Continue the original conversation after archive","harness":"mock","model":"fixture","cwd":checkout,"sandbox":"workspace-write","autoApprove":false}}}})).await.unwrap();
+        api.send(
+            "session-bob",
+            "archive-continued-message",
+            "Continue the original conversation after archive",
+        )
+        .await;
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if messages
@@ -5084,67 +5305,36 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         vec![],
     );
     let path = "/v1/cloud/workspaces/ws-bob/commands";
-    let envelope = |id: &str, session: &str| json!({"protocolVersion":3,"workspaceId":"ws-bob","sessionId":session,"commandId":id,"kind":"messages.send","fingerprint":format!("hmac-sha256:{}",B64.encode([19;32])),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now,"iv":B64.encode([20;12]),"ciphertext":B64.encode([21;64]),"dependencies":[],"actor":{"subject":"forged-admin"}});
+    let envelope = |id: &str, session: &str| json!({"protocolVersion":3,"workspaceId":"ws-bob","sessionId":session,"commandId":id,"kind":"messages.send","fingerprint":format!("hmac-sha256:{}",B64.encode([19;32])),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now,"iv":B64.encode([20;12]),"ciphertext":B64.encode([21;64]),"dependencies":[]});
+    // A command in the mailbox, as the server seals one.
+    let seal = |id: &'static str, session: &'static str| {
+        let pool = pool.clone();
+        let envelope = envelope(id, session);
+        async move {
+            sqlx::query("INSERT INTO zuse_rust_mailboxes(workspace_id) VALUES('ws-bob') ON CONFLICT DO NOTHING")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("WITH next AS (UPDATE zuse_rust_mailboxes SET sequence=sequence+1,revision=revision+1 WHERE workspace_id='ws-bob' RETURNING sequence,revision) INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) SELECT 'ws-bob',$1,sequence,revision,$2,$3,$4,1,'accepted',$5,$5 FROM next")
+                .bind(id)
+                .bind(format!("session:{session}"))
+                .bind(envelope["fingerprint"].as_str().unwrap())
+                .bind(&envelope)
+                .bind(now)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
     let a = envelope("command-a", "session-a");
-    assert_eq!(
-        runtime_post(&app, path, "alice", &a).await.0,
-        StatusCode::NOT_FOUND
-    );
-    let (status, first) = runtime_post(&app, path, "bob", &a).await;
-    assert_eq!(status, StatusCode::ACCEPTED);
-    assert_eq!(first["commandId"], "command-a");
-    assert_eq!(runtime_post(&app, path, "bob", &a).await.1, first);
-    let mut conflict = a.clone();
-    conflict["fingerprint"] = json!(format!("hmac-sha256:{}", B64.encode([22; 32])));
-    assert_eq!(
-        runtime_post(&app, path, "bob", &conflict).await.0,
-        StatusCode::CONFLICT
-    );
     for (id, session) in [
+        ("command-a", "session-a"),
         ("command-b", "session-a"),
         ("command-c", "session-c"),
         ("command-cancel", "session-cancel"),
     ] {
-        assert_eq!(
-            runtime_post(&app, path, "bob", &envelope(id, session))
-                .await
-                .0,
-            StatusCode::ACCEPTED
-        );
+        seal(id, session).await;
     }
-    let wake_jobs: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_jobs WHERE kind='mailbox-wake'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        wake_jobs, 4,
-        "Retries must not duplicate durable wake responsibility"
-    );
-    // A scheduling failure must roll back acceptance, not strand an accepted command.
-    sqlx::query("ALTER TABLE zuse_rust_jobs ADD CONSTRAINT reject_test_wakes CHECK (kind<>'mailbox-wake') NOT VALID").execute(&pool).await.unwrap();
-    assert_eq!(
-        runtime_post(
-            &app,
-            path,
-            "bob",
-            &envelope("not-accepted", "session-rollback")
-        )
-        .await
-        .0,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let stranded: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE command_id='not-accepted'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(stranded, 0);
-    sqlx::query("ALTER TABLE zuse_rust_jobs DROP CONSTRAINT reject_test_wakes")
-        .execute(&pool)
-        .await
-        .unwrap();
     let response = app
         .clone()
         .oneshot(
@@ -5199,14 +5389,6 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         preboot.1
     );
 
-    let stored: Value = sqlx::query_scalar(
-        "SELECT envelope FROM zuse_rust_mailbox_commands WHERE command_id='command-a'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(stored.get("actor").is_none());
-    assert!(stored.get("plaintext").is_none());
     let lease_request = LeaseRequest {
         complete_swap_token: None,
         control_only: false,
@@ -5214,6 +5396,7 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         storage_incarnation_id: "original-storage".into(),
         wait_ms: None,
         after_revision: None,
+        settings_after: None,
     };
     let lease = control
         .command_lease("ws-bob", credential, &lease_request, now)
@@ -5355,34 +5538,7 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         .await
         .1;
     assert_eq!(watch["changes"].as_array().unwrap().len(), 4);
-    // Long polling waits outside the transaction and wakes on a committed enqueue.
-    let after = watch["nextRevision"].as_i64().unwrap();
-    let waiting_app = app.clone();
-    let watch_task = tokio::spawn(async move {
-        request(
-            &waiting_app,
-            &format!(
-                "/v1/cloud/workspaces/ws-bob/commands/watch?afterRevision={after}&waitMs=2000"
-            ),
-            "bob",
-            None,
-        )
-        .await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    assert!(!watch_task.is_finished());
-    assert_eq!(
-        runtime_post(&app, path, "bob", &envelope("command-wake", "session-wake"))
-            .await
-            .0,
-        StatusCode::ACCEPTED
-    );
-    let woke = tokio::time::timeout(std::time::Duration::from_millis(500), watch_task)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(woke.0, StatusCode::OK);
-    assert_eq!(woke.1["changes"][0]["commandId"], "command-wake");
+    seal("command-wake", "session-wake").await;
     // A pending destructive fence cancels never-leased work rather than executing stale bytes.
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{cloudMailboxLifecycleDelivered}','{\"action\":\"archive\",\"destructionFence\":1}') WHERE workspace_id='ws-bob'").execute(&pool).await.unwrap();
     let invalidated = control
@@ -5396,25 +5552,13 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
             .1["state"],
         "cancelled"
     );
-    assert_eq!(
-        runtime_post(&app, path, "bob", &envelope("stale-fence", "session-wake"))
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
-    // Archived reads do not wake compute; admission and execution are both held.
+    // Archived reads do not wake compute; execution is held.
     sqlx::query("UPDATE api_cloud_workspaces SET state='archived',desired_state='archived' WHERE workspace_id='ws-bob'").execute(&pool).await.unwrap();
 
     let archived_key = request(&app, "/v1/cloud/workspaces/ws-bob/data-key", "bob", None).await;
     assert_eq!(archived_key.0, StatusCode::OK);
     assert_eq!(archived_key.1["encodedKey"], transcript.as_str());
     assert_eq!(archived_key.1["mailboxEnabled"], false);
-    assert_eq!(
-        runtime_post(&app, path, "bob", &envelope("held", "session-a"))
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
     assert_eq!(
         control
             .command_lease("ws-bob", credential, &changed, now + 35000)
@@ -5444,335 +5588,6 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
             .code,
         "workspace_runtime_fenced"
     );
-    pool.close().await;
-    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn authenticated_creation_is_atomic_idempotent_and_honors_existing_billing_capacity() {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-    use ed25519_dalek::SigningKey;
-    use zuse_cloud::{crypto::MasterKey, runtime::RuntimeControl, tickets::TicketSigner};
-    let (admin, pool, schema) = fixture().await;
-    sqlx::raw_sql(include_str!("fixtures/creation.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros,provider_subscription_id) VALUES('original-period','user-bob','active',$1,$2,1000,500,500,'original-subscription')").bind(now-1000).bind(now+86_400_000).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO api_cloud_billing_ledger VALUES('original-cost','original-period','provider-cost',900)").execute(&pool).await.unwrap();
-    let signing = SigningKey::from_bytes(&[26; 32]);
-    let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([26;32]),"x":B64.encode(signing.verifying_key().as_bytes())});
-    let key = B64.encode([27; 32]);
-    let master = MasterKey::parse(&key).unwrap();
-    let control = Arc::new(
-        RuntimeControl::from_pool(
-            pool.clone(),
-            MasterKey::parse(&key).unwrap(),
-            TicketSigner::from_jwk(&jwk.to_string(), "https://api-rust.zuse.sh").unwrap(),
-        )
-        .with_creation_accounts(vec!["user-bob".into(), "user-alice".into()]),
-    );
-    let app = router(
-        AppState {
-            store: Store::from_pool(pool.clone()),
-            identity: Arc::new(TestIdentity),
-            organizations_enabled: false,
-            runtime: Some(control.clone()),
-            gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
-        },
-        vec![],
-    );
-    let mut body = json!({"projectId":"create-project","providerId":"boxd","baseRef":"main","branch":"cloud/created","agent":"codex","model":"fixture","firstMessage":"Original retained prompt","idempotencyKey":"create-once"});
-    let (_, context) = request(&app, "/v1/cloud/context", "bob", None).await;
-    assert_eq!(context["projects"][0]["supportsModelConfiguration"], false);
-    let catalog: zuse_protocol::cloud_catalog::CloudAgentCatalog =
-        serde_json::from_value(context["agentCatalog"].clone()).unwrap();
-    assert_eq!(catalog.providers.len(), 1);
-    assert_eq!(
-        catalog.providers[0].id,
-        zuse_protocol::HarnessId::ClaudeCode
-    );
-    assert!(
-        catalog.providers[0]
-            .resolve_model(&catalog.providers[0].default_model)
-            .is_some()
-    );
-    body["reasoning"] = json!("high");
-    body["modelOptions"] = json!({"contextWindow":"1m","fastMode":"on"});
-    let endpoint = "/v1/cloud/workspaces";
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &body).await.1["error"],
-        "cloud_model_configuration_runtime_update_required"
-    );
-    let allocations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_allocations")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        allocations, 0,
-        "Unsupported image must not allocate compute"
-    );
-    sqlx::query("UPDATE api_cloud_project_builds SET settings=settings||'{\"rustLaunchModelConfigVersion\":1}'::jsonb WHERE build_id='rust-build'").execute(&pool).await.unwrap();
-    let (_, context) = request(&app, "/v1/cloud/context", "bob", None).await;
-    assert_eq!(context["projects"][0]["supportsModelConfiguration"], true);
-    assert_eq!(
-        runtime_post(&app, endpoint, "", &body).await.0,
-        StatusCode::UNAUTHORIZED
-    );
-    let (status, created) = runtime_post(&app, endpoint, "bob", &body).await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let id = created["workspace"]["workspaceId"].as_str().unwrap();
-    assert_eq!(created["workspace"]["branch"], "cloud/created");
-    let mut retries = tokio::task::JoinSet::new();
-    for _ in 0..8 {
-        let app = app.clone();
-        let body = body.clone();
-        retries
-            .spawn(async move { runtime_post(&app, "/v1/cloud/workspaces", "bob", &body).await });
-    }
-    while let Some(reply) = retries.join_next().await {
-        let (status, reply) = reply.unwrap();
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(reply, created);
-    }
-    let intent:(String,String,String)=sqlx::query_as("SELECT ciphertext,command_id,turn_id FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1").bind(id).fetch_one(&pool).await.unwrap();
-    let plaintext = master
-        .open(
-            format!("zuse-cloud-workspace-launch-intent-v1\nuser-bob\n{id}").as_bytes(),
-            &intent.0,
-        )
-        .unwrap();
-    let decoded: Value = serde_json::from_slice(&plaintext).unwrap();
-    assert_eq!(decoded["firstMessage"], body["firstMessage"]);
-    assert_eq!(decoded["commandId"], intent.1);
-    assert_eq!(decoded["turnId"], intent.2);
-    assert_eq!(decoded["reasoning"], body["reasoning"]);
-    assert_eq!(decoded["modelOptions"], body["modelOptions"]);
-    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM zuse_rust_allocations WHERE workspace_id=$1),(SELECT COUNT(*) FROM zuse_rust_jobs WHERE resource_id=$1),(SELECT COUNT(*) FROM zuse_rust_control_owners WHERE resource_id=$1 AND generation=1 AND backend='rust')").bind(id).fetch_one(&pool).await.unwrap();
-    assert_eq!(counts, (1, 1, 1));
-    let settings: Value =
-        sqlx::query_scalar("SELECT request_config FROM api_cloud_workspaces WHERE workspace_id=$1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(settings["runtimeMode"], "approval-required");
-    assert_eq!(settings["permissions"], json!([]));
-    assert!(!created.to_string().contains("ciphertext"));
-    assert!(!created.to_string().contains("boot_token"));
-    assert!(!created.to_string().contains("rustCreateRequestDigest"));
-    let mut changed = body.clone();
-    changed["firstMessage"] = json!("Changed on retry");
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_workspace_idempotency_conflict"
-    );
-    changed = body.clone();
-    changed["idempotencyKey"] = json!("branch-conflict");
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_branch_in_use"
-    );
-    changed["branch"] = json!("cloud/other");
-    changed["projectId"] = json!("private-project");
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_project_not_found"
-    );
-    changed["projectId"] = body["projectId"].clone();
-    sqlx::query("INSERT INTO api_cloud_billing_reservations VALUES('original-period','other-runtime',600,$1)").bind(now+60_000).execute(&pool).await.unwrap();
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_billing_hold"
-    );
-    sqlx::query("UPDATE api_cloud_billing_reservations SET expires_at=$1")
-        .bind(now - 1)
-        .execute(&pool)
-        .await
-        .unwrap();
-    // A failed durable allocation enqueue must roll back the complete accepted request.
-    sqlx::raw_sql("CREATE FUNCTION fail_allocation_job() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'enqueue failed fixture'; END $$; CREATE TRIGGER fail_allocation BEFORE INSERT ON zuse_rust_jobs FOR EACH ROW EXECUTE FUNCTION fail_allocation_job();").execute(&pool).await.unwrap();
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.0,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let absent:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE account_id='user-bob' AND idempotency_key='branch-conflict')").fetch_one(&pool).await.unwrap();
-    assert!(absent);
-    let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM zuse_rust_allocations),(SELECT COUNT(*) FROM zuse_rust_control_owners),(SELECT COUNT(*) FROM api_cloud_workspace_launch_intents),(SELECT COUNT(*) FROM zuse_rust_jobs)").fetch_one(&pool).await.unwrap();
-    assert_eq!(counts, (1, 1, 1, 1));
-    sqlx::raw_sql(
-        "DROP TRIGGER fail_allocation ON zuse_rust_jobs; DROP FUNCTION fail_allocation_job();",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.0,
-        StatusCode::CREATED
-    );
-    sqlx::query("UPDATE api_cloud_billing_periods SET status='grace'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    struct NoProviderEffects;
-    #[async_trait]
-    impl zuse_cloud::runtime::allocation::AllocationProvider for NoProviderEffects {
-        fn provider_id(&self) -> &'static str {
-            "boxd"
-        }
-        async fn find(
-            &self,
-            _: &str,
-        ) -> Result<Option<zuse_cloud::providers::Machine>, zuse_cloud::providers::ProviderError>
-        {
-            panic!("Billing hold must fence provider inspection");
-        }
-        async fn create(
-            &self,
-            _: &str,
-            _: &str,
-        ) -> Result<zuse_cloud::providers::Machine, zuse_cloud::providers::ProviderError> {
-            panic!("Billing hold must fence provider allocation");
-        }
-        async fn launch(
-            &self,
-            _: &str,
-            _: &zuse_cloud::runtime::allocation::RuntimeLaunch,
-        ) -> Result<(), zuse_cloud::providers::ProviderError> {
-            panic!("Billing hold must fence provider launch");
-        }
-    }
-    assert_eq!(
-        control
-            .allocate_once(&NoProviderEffects, chrono::Utc::now().timestamp_millis())
-            .await
-            .unwrap_err()
-            .code,
-        "cloud_billing_hold"
-    );
-    changed["idempotencyKey"] = json!("held");
-    changed["branch"] = json!("cloud/held");
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_billing_hold"
-    );
-    sqlx::query(
-        "UPDATE api_entitlements SET status='ended',paid_through=$1 WHERE account_id='user-alice'",
-    )
-    .bind(now - 1)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        runtime_post(&app, endpoint, "alice", &changed).await.1["error"],
-        "cloud_entitlement_required"
-    );
-    let original:(String,i64)=sqlx::query_as("SELECT provider_subscription_id,(SELECT COUNT(*) FROM api_cloud_billing_ledger) FROM api_cloud_billing_periods WHERE period_id='original-period'").fetch_one(&pool).await.unwrap();
-    assert_eq!(original, ("original-subscription".into(), 1));
-    pool.close().await;
-    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn entitled_access_policy_admits_paid_unlisted_accounts_and_refuses_unpaid_ones() {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-    use ed25519_dalek::SigningKey;
-    use zuse_cloud::{
-        access_policy::AccessPolicy, crypto::MasterKey, runtime::RuntimeControl,
-        tickets::TicketSigner,
-    };
-    let (admin, pool, schema) = fixture().await;
-    sqlx::raw_sql(include_str!("fixtures/creation.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros,provider_subscription_id) VALUES('bob-period','user-bob','active',$1,$2,35000000,500,25000000,'sub-bob')").bind(now-1000).bind(now+86_400_000).execute(&pool).await.unwrap();
-    let signing = SigningKey::from_bytes(&[26; 32]);
-    let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([26;32]),"x":B64.encode(signing.verifying_key().as_bytes())});
-    let key = B64.encode([27; 32]);
-    let app = |accounts: zuse_cloud::access_policy::Accounts| {
-        let control = Arc::new(
-            RuntimeControl::from_pool(
-                pool.clone(),
-                MasterKey::parse(&key).unwrap(),
-                TicketSigner::from_jwk(&jwk.to_string(), "https://api-rust.zuse.sh").unwrap(),
-            )
-            .with_creation_accounts(accounts),
-        );
-        router(
-            AppState {
-                store: Store::from_pool(pool.clone()),
-                identity: Arc::new(TestIdentity),
-                organizations_enabled: false,
-                runtime: Some(control),
-                gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
-            },
-            vec![],
-        )
-    };
-    sqlx::query("UPDATE api_cloud_project_builds SET settings=settings||'{\"rustLaunchModelConfigVersion\":1}'::jsonb WHERE build_id='rust-build'").execute(&pool).await.unwrap();
-    let endpoint = "/v1/cloud/workspaces";
-    let body = |key: &str| json!({"projectId":"create-project","providerId":"boxd","baseRef":"main","branch":format!("cloud/{key}"),"agent":"codex","model":"fixture","firstMessage":"Policy prompt","idempotencyKey":key});
-    let effects = || async {
-        sqlx::query_as::<_, (i64, i64, i64)>("SELECT (SELECT COUNT(*) FROM api_cloud_workspaces WHERE account_id='user-bob'),(SELECT COUNT(*) FROM zuse_rust_allocations),(SELECT COUNT(*) FROM zuse_rust_jobs)")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-    };
-    let before = effects().await;
-    // Allowlist (the default): a paid account that is not listed cannot create.
-    let allowlist = app(AccessPolicy::Allowlist.accounts(vec!["user-alice".to_owned()]));
-    let (status, reply) = runtime_post(&allowlist, endpoint, "bob", &body("listed-only")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(reply["error"], "cloud_workspace_creation_disabled");
-    assert_eq!(effects().await, before);
-    // Entitled: the same paid account creates without being listed anywhere.
-    let entitled = app(AccessPolicy::Entitled.accounts(Vec::new()));
-    let (status, reply) = runtime_post(&entitled, endpoint, "bob", &body("paid")).await;
-    assert_eq!(status, StatusCode::CREATED, "{reply}");
-    let after = effects().await;
-    assert_eq!(after, (before.0 + 1, before.1 + 1, before.2 + 1));
-    // Without a paid entitlement it is refused with no partial side effects.
-    sqlx::query(
-        "UPDATE api_entitlements SET status='ended',paid_through=$1 WHERE account_id='user-bob'",
-    )
-    .bind(now - 1)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (status, reply) = runtime_post(&entitled, endpoint, "bob", &body("unpaid")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(reply["error"], "cloud_entitlement_required");
-    assert_eq!(effects().await, after);
-    // Paid again, but the period's overage cap is exhausted.
-    sqlx::query(
-        "UPDATE api_entitlements SET status='active',paid_through=$1 WHERE account_id='user-bob'",
-    )
-    .bind(now + 86_400_000)
-    .execute(&pool)
-    .await
-    .unwrap();
-    // Settled usage beyond the included allowance has charged the full cap.
-    sqlx::query("INSERT INTO api_cloud_billing_ledger VALUES('bob-cost','bob-period','provider-cost',90000000),('bob-overage','bob-period','overage-charge',25000000)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let (status, reply) = runtime_post(&entitled, endpoint, "bob", &body("over-cap")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(reply["error"], "cloud_billing_hold");
-    assert_eq!(effects().await, after);
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

@@ -2,7 +2,9 @@
 """Build or assemble a relocatable Zuse package using only Python's stdlib."""
 import argparse
 import concurrent.futures
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -31,6 +33,10 @@ CARGO_NAMES = {"zuse-server": "zuse-cli"}
 # repository by release jobs that can fetch it. It ships beside the helpers
 # (the engine looks there first); packages without it hide Zuse Review.
 REVIEWER = "zuse-review"
+# Release jobs put the Linux engine for WSL in this directory beside the
+# Windows executables. The Windows app installs it in a person's distribution;
+# packages without it cannot turn WSL on.
+WSL_ENGINE = "wsl-engine"
 
 
 def built(name):
@@ -243,7 +249,8 @@ def notarize_macos_release(app, cli_binary, dmg_path=None, run=subprocess.run):
     return True
 
 
-def assemble(destination, binaries, assets, system, arch, version, provenance, reviewer=None, notarize=True):
+def assemble(destination, binaries, assets, system, arch, version, provenance, reviewer=None, notarize=True,
+             wsl_engine=None):
     for binary in binaries + ([reviewer] if reviewer else []):
         if binary_target(binary) != (system, arch):
             raise ValueError(f"Executable target does not match {system}/{arch}: {binary}")
@@ -282,6 +289,8 @@ def assemble(destination, binaries, assets, system, arch, version, provenance, r
     (resources / "release.json" if macos else executable_dir / "release.json").write_text(identity)
     if windows:
         (destination / "release.json").write_text(identity)
+        if wsl_engine:
+            bundle_wsl_engine(destination / "wsl", wsl_engine, version)
     if macos:
         info = plistlib.loads((ROOT / "dist/macos/Info.plist").read_bytes())
         # Apple bundle versions remain numeric; the archive and manifest retain
@@ -310,6 +319,34 @@ def assemble(destination, binaries, assets, system, arch, version, provenance, r
     (destination / "README.md").write_text(readme)
     write_manifest(destination, {"format": 1, "version": version, "platform": system, "arch": arch,
                                  "provenance": provenance})
+
+
+def bundle_wsl_engine(destination, source, version):
+    """Write wsl/engine.tar.gz and its digest beside the Windows app: `zuse`,
+    its release identity and the reviewer when built. The app names the engine
+    it installs by that digest, so equal inputs give an equal archive."""
+    members = [("zuse", source / built("zuse-server"), 0o755)]
+    if (source / REVIEWER).is_file():
+        members.append((REVIEWER, source / REVIEWER, 0o755))
+    for _, path, _ in members:
+        if binary_target(path) != ("linux", "x86_64"):
+            raise ValueError(f"The WSL engine must be a Linux x86_64 executable: {path}")
+    identity = (json.dumps({"version": version}) + "\n").encode()
+    destination.mkdir()
+    archive = destination / "engine.tar.gz"
+    with archive.open("wb") as raw, gzip.GzipFile("", "wb", 6, raw, mtime=0) as compressed, \
+            tarfile.open(fileobj=compressed, mode="w") as bundle:
+        for name, path, mode in members:
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode = path.stat().st_size, mode
+            with path.open("rb") as stream:
+                bundle.addfile(entry, stream)
+        entry = tarfile.TarInfo("release.json")
+        entry.size, entry.mode = len(identity), 0o644
+        bundle.addfile(entry, io.BytesIO(identity))
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    (destination / "engine.tar.gz.sha256").write_text(digest + "\n")
 
 
 def copy_legal(legal):
@@ -494,13 +531,18 @@ def main():
         reviewer = args.binaries / f"{REVIEWER}{suffix}"
         reviewer = reviewer if reviewer.is_file() else None
         print(f"Zuse Review: {'bundled' if reviewer else 'not bundled (no ' + REVIEWER + ' build)'}")
+        wsl_engine = args.binaries / WSL_ENGINE
+        wsl_engine = wsl_engine if system == "windows" and wsl_engine.is_dir() else None
+        if system == "windows":
+            print(f"WSL engine: {'bundled' if wsl_engine else 'not bundled (no ' + WSL_ENGINE + ' directory)'}")
         app_stage = Path(temporary) / name
         cli_stage = Path(temporary) / cli_name
         # On macOS, sign both payloads first so notarization runs once in
         # parallel (and covers Zuse.app through the DMG when --dmg is set).
         defer_notarize = system == "macos"
         assemble(app_stage, list(executables.values()), args.assets,
-                 system, arch, version, provenance, reviewer=reviewer, notarize=not defer_notarize)
+                 system, arch, version, provenance, reviewer=reviewer, notarize=not defer_notarize,
+                 wsl_engine=wsl_engine)
         assemble_cli(cli_stage, executables["zuse-server"], args.assets,
                      system, arch, version, provenance, notarize=not defer_notarize)
         pending_dmg = None

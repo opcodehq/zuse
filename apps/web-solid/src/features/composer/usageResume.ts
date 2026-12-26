@@ -30,7 +30,13 @@ export function useUsageResume(chat: Accessor<string | null>) {
     setError(null);
     void load();
   });
-  const timer = setInterval(() => void load(), 2000);
+  // A limit that was hit ends the turn, which the effect above sees; from then on its timer is followed closely.
+  let last = 0;
+  const timer = setInterval(() => {
+    if (document.hidden || (!status()?.pending && Date.now() - last < 60_000)) return;
+    last = Date.now();
+    void load();
+  }, 5_000);
   onCleanup(() => { generation++; clearInterval(timer); });
   const mutate = async (method: typeof M.SET_USAGE_RESUME | typeof M.RESUME_USAGE_LIMIT, enabled?: boolean) => {
     if (busy() || state.connection.kind !== "connected") return false;

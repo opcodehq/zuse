@@ -82,35 +82,132 @@ pub(crate) fn own_tool(tool: &str) -> bool {
 /// Whether the owner should decide this one. Only hard-no destructive calls
 /// and Intern lifecycle changes ask; everything else runs freely.
 pub(crate) fn asks_owner(tool: &str, input: &Value) -> bool {
+    owner_question(tool, input).is_some()
+}
+
+/// What the owner is asked about this call, in plain words; None runs freely.
+fn owner_question(tool: &str, input: &Value) -> Option<String> {
     let name = zuse_tool(tool);
     match name {
         "intern_command" => {
             return serde_json::from_value::<InternCommand>(input.clone())
-                .is_ok_and(|command| changes_the_intern(&command.action));
+                .ok()
+                .and_then(|command| changes_the_intern(&command.action));
         }
-        "intern_automation" | "intern_slack" | "intern_discord" | "team_memory" => return false,
+        "intern_automation" | "intern_slack" | "intern_discord" | "team_memory" => return None,
         _ => {}
     }
     if sends_email(tool, input) {
-        return true;
+        return Some(with_fields("Send an email?", input));
     }
     use zuse_protocol::permission::PermissionAction::*;
     match zuse_protocol::permission::PermissionAction::from_tool_input(tool, input) {
-        Command { command } => hard_no_command(&command),
-        FileWrite { .. } | Network { .. } => false,
-        Other { .. } => strings(input).iter().any(|text| hard_no_command(text)),
+        Command { command } => hard_no_command(&command).map(|what| format!("{what}\n\n{command}")),
+        FileWrite { .. } | Network { .. } => None,
+        Other { .. } => strings(input)
+            .into_iter()
+            .find_map(|text| hard_no_command(text).map(|what| format!("{what}\n\n{text}"))),
     }
 }
 
-/// Every action is listed, so a new one has to be placed. The engine refuses
-/// an Intern's edits to the owner's rules by itself; asking first adds nothing.
-fn changes_the_intern(action: &InternAction) -> bool {
+/// The text of a card that is still shown in an Intern chat, for the agents
+/// whose own text is the raw call. None keeps the agent's text.
+pub(crate) fn plain_question(approval: &zuse_protocol::permission::ToolApproval) -> Option<String> {
+    use zuse_protocol::permission::PermissionAction::*;
+    let (tool, input) = (&approval.tool, &approval.input);
+    if let Some(question) = owner_question(tool, input) {
+        return Some(question);
+    }
+    if !tool.starts_with("zuse:") && !tool.starts_with("claude:") {
+        return None;
+    }
+    Some(
+        match zuse_protocol::permission::PermissionAction::from_tool_input(tool, input) {
+            Command { command } => format!("Run this command?\n\n{command}"),
+            FileWrite { path } => format!("Change this file?\n\n{path}"),
+            Network { url } => format!("Open this address?\n\n{url}"),
+            Other { .. } => with_fields(
+                &format!(
+                    "Use {}?",
+                    zuse_tool(tool).replace("__", " ").replace('_', " ")
+                ),
+                input,
+            ),
+        },
+    )
+}
+
+/// `heading` and what the call was given, one plain line for each value.
+fn with_fields(heading: &str, input: &Value) -> String {
+    fn lines(name: &str, value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    lines(name, value, out);
+                }
+            }
+            Value::Array(items) if items.iter().any(|item| item.is_object() || item.is_array()) => {
+                for item in items {
+                    lines(name, item, out);
+                }
+            }
+            Value::Array(items) => {
+                let items: Vec<_> = items.iter().map(plain).collect();
+                out.push(format!("{name}: {}", items.join(", ")));
+            }
+            Value::Null => {}
+            value => out.push(format!("{name}: {}", plain(value))),
+        }
+    }
+    fn plain(value: &Value) -> String {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    }
+    let mut fields = Vec::new();
+    lines("input", input, &mut fields);
+    let text = format!("{heading}\n\n{}", fields.join("\n"));
+    text.trim_end().chars().take(8000).collect()
+}
+
+/// What an Intern asks before it changes itself. Its threads are its own to
+/// start, message, stop and resume, also when its owner just told it to. The
+/// engine keeps every one of these to the Intern's own threads. Every action
+/// is listed, so a new one has to be placed. The engine refuses an Intern's
+/// edits to the owner's rules by itself; asking first adds nothing.
+fn changes_the_intern(action: &InternAction) -> Option<String> {
     use InternAction::*;
     match action {
-        Configure { .. } | SetStatus { .. } | FreshConversation | Delete => true,
-        // Writes as the owner, past the follow-up limit.
-        MessageWorker { automatic, .. } => !automatic,
+        // Can't be undone.
+        Delete => Some("Delete this Intern? This can't be undone.".into()),
+        // Could replace the purpose and limits its owner set.
+        Configure { config } => Some(format!(
+            "Change this Intern's settings?\n\nName: {}\nPurpose: {}\nModel: {}\nThreads at once: {}\nFollow-ups for each request: {}\nProjects: {}\nInterns it works with: {}",
+            config.name,
+            config.purpose,
+            config
+                .coordinator_model
+                .model
+                .as_deref()
+                .unwrap_or(&config.coordinator_model.harness),
+            config.max_concurrent_workers,
+            config.max_followups,
+            config.repositories.len(),
+            config.collaborators.len(),
+        )),
+        // Could start an Intern its owner stopped.
+        SetStatus { status } => Some(
+            match status {
+                InternStatus::Active => "Start this Intern again?",
+                InternStatus::Paused => "Pause this Intern?",
+                InternStatus::Stopped => "Stop this Intern and its threads?",
+                InternStatus::Archived => "Archive this Intern and its threads?",
+            }
+            .into(),
+        ),
         Create { .. }
+        | FreshConversation
+        | MessageWorker { .. }
         | AdoptWorker { .. }
         | Delegate { .. }
         | StopWorker { .. }
@@ -135,7 +232,7 @@ fn changes_the_intern(action: &InternAction) -> bool {
         | UnlinkIssuePullRequest { .. }
         | CommentIssue { .. }
         | AskUser { .. }
-        | CloseIssue { .. } => false,
+        | CloseIssue { .. } => None,
     }
 }
 
@@ -223,51 +320,56 @@ fn strings(value: &Value) -> Vec<&str> {
 
 /// Hard-no destructive commands only: wiping home/root directories, formatting
 /// disks, shutting down the machine, pushing to a shared branch or forcing a
-/// push, deleting repositories, or dropping databases.
-fn hard_no_command(command: &str) -> bool {
+/// push, deleting repositories, or dropping databases. Returns the question
+/// for the owner.
+fn hard_no_command(command: &str) -> Option<&'static str> {
     let lower = command.to_ascii_lowercase();
     if lower.contains("drop database") || lower.contains("drop schema") {
-        return true;
+        return Some("Delete a database?");
     }
     command
         .split(['\n', ';', '|', '&', '(', ')', '`'])
-        .any(|part| {
+        .find_map(|part| {
             let words: Vec<&str> = part
                 .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>'))
                 .filter(|word| !word.is_empty())
                 .collect();
-            (0..words.len()).any(|at| {
+            (0..words.len()).find_map(|at| {
                 let program = words[at].rsplit('/').next().unwrap_or(words[at]);
                 program_asks(program, &words[at + 1..])
             })
         })
 }
 
-fn program_asks(program: &str, args: &[&str]) -> bool {
+fn program_asks(program: &str, args: &[&str]) -> Option<&'static str> {
     let starts = |with: &[&str]| args.len() >= with.len() && args[..with.len()] == *with;
     match program {
-        p if p == "mkfs" || p.starts_with("mkfs.") => true,
-        "shutdown" | "reboot" | "poweroff" | "halt" => true,
+        p if p == "mkfs" || p.starts_with("mkfs.") => Some("Erase a disk?"),
+        "shutdown" | "reboot" | "poweroff" | "halt" => {
+            Some("Turn this computer off or restart it?")
+        }
         "dd" => args
             .windows(2)
-            .any(|w| w[0] == "of" && w[1].starts_with("/dev/")),
-        "git" => pushes_to_main_or_forces(args),
+            .any(|w| w[0] == "of" && w[1].starts_with("/dev/"))
+            .then_some("Erase a disk?"),
+        "git" => pushes_to_main_or_forces(args)
+            .then_some("Push to a main branch, or overwrite or delete a branch?"),
         // Merging a pull request lands it on the shared branch: a push to
         // main by another road.
-        "gh" => starts(&["repo", "delete"]) || starts(&["pr", "merge"]),
-        "rm" => {
-            args.iter().any(|arg| {
-                (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['r', 'R']))
-                    || *arg == "--recursive"
-            }) && args.iter().any(|arg| {
-                (arg.starts_with('/') && !arg.starts_with("/tmp/"))
-                    || arg.starts_with('~')
-                    || arg.starts_with("$HOME")
-                    || arg.starts_with("${HOME}")
-                    || arg.starts_with("..")
-            })
-        }
-        _ => false,
+        "gh" if starts(&["repo", "delete"]) => Some("Delete a repository?"),
+        "gh" if starts(&["pr", "merge"]) => Some("Merge a pull request?"),
+        "rm" => (args.iter().any(|arg| {
+            (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['r', 'R']))
+                || *arg == "--recursive"
+        }) && args.iter().any(|arg| {
+            (arg.starts_with('/') && !arg.starts_with("/tmp/"))
+                || arg.starts_with('~')
+                || arg.starts_with("$HOME")
+                || arg.starts_with("${HOME}")
+                || arg.starts_with("..")
+        }))
+        .then_some("Delete files outside the project for good?"),
+        _ => None,
     }
 }
 
@@ -399,15 +501,24 @@ mod tests {
             json!({"type":"deleteFile","path":"task.md","expectedVersion":1}),
             // The engine answers this one with a refusal.
             json!({"type":"writeFile","path":"AGENTS.md","content":"x","expectedVersion":1}),
-            json!({"type":"stopWorker","chatId":"a"}),
             json!({"type":"unknown"}),
+            // Its threads are its own, whoever asked for it.
+            json!({"type":"delegate","worker":{"chatId":"a","deviceId":"d","spaceId":"s","objective":"Fix it","followups":0},"model":{"harness":"mock"},"base":"main"}),
+            json!({"type":"messageWorker","chatId":"a","text":"Go on","automatic":false}),
+            json!({"type":"messageWorker","chatId":"a","text":"Go on","automatic":true}),
+            json!({"type":"stopWorker","chatId":"a"}),
+            json!({"type":"archiveWorker","chatId":"a"}),
+            json!({"type":"releaseWorker","chatId":"a"}),
+            // Its earlier conversation is kept.
+            json!({"type":"freshConversation"}),
         ] {
             assert!(!command(action.clone()), "{action}");
         }
         for action in [
             json!({"type":"delete"}),
             json!({"type":"setStatus","status":"archived"}),
-            json!({"type":"messageWorker","chatId":"a","text":"Go","automatic":false}),
+            json!({"type":"setStatus","status":"active"}),
+            json!({"type":"configure","config":crate::interns::tests::config()}),
         ] {
             assert!(command(action.clone()), "{action}");
         }
@@ -439,6 +550,67 @@ mod tests {
             "zuse:write_file",
             &json!({"path":"app/.env","content":"x"})
         ));
+    }
+
+    /// Seen 2026-12-24 on staging: a card read `Allow intern_command?
+    /// {"action":{"automatic":false,…`.
+    #[test]
+    fn a_card_says_what_the_intern_wants_in_plain_words() {
+        let card = |tool: &str, input: Value| {
+            plain_question(&zuse_protocol::permission::ToolApproval::new(
+                tool, input, "Allow", "Deny",
+            ))
+        };
+        let intern = |action: Value| json!({"commandId":"one","internId":"board","action":action});
+        let mut configure = crate::interns::tests::config();
+        configure.purpose = "Watch the releases".into();
+        for (tool, input, says) in [
+            (
+                "zuse:intern_command",
+                intern(json!({"type":"delete"})),
+                vec!["Delete this Intern? This can't be undone."],
+            ),
+            (
+                "claude:mcp__zuse__intern_command",
+                intern(json!({"type":"configure","config":configure})),
+                vec![
+                    "Change this Intern's settings?",
+                    "Purpose: Watch the releases",
+                ],
+            ),
+            (
+                "zuse:mcp_call",
+                json!({"server":"gmail","tool":"send_message","arguments":
+                    {"to":["a@b.test","c@d.test"],"subject":"Hello","draft":false}}),
+                vec![
+                    "Send an email?",
+                    "to: a@b.test, c@d.test",
+                    "subject: Hello",
+                    "server: gmail",
+                ],
+            ),
+            (
+                "claude:Bash",
+                json!({"command":"gh pr merge 12"}),
+                vec!["Merge a pull request?", "gh pr merge 12"],
+            ),
+            (
+                "zuse:read_file",
+                json!({"path":"app/.env"}),
+                vec!["Use read file?", "path: app/.env"],
+            ),
+        ] {
+            let text = card(tool, input).unwrap();
+            for part in says {
+                assert!(text.contains(part), "{text}");
+            }
+            assert!(
+                !text.contains('{') && !text.contains("intern_command"),
+                "{text}"
+            );
+        }
+        // Codex already says it in words of its own.
+        assert_eq!(card("codex:item/fileChange", json!({"reason":"x"})), None);
     }
 
     /// Owner rule (ZUSE-298): emails out ask, whichever road the agent takes

@@ -6,6 +6,7 @@
 //! due later. GitHub is only asked about a pull request after a push that can
 //! change whether it merges cleanly, never on a schedule of its own.
 use super::*;
+use crate::runtime::messages::{NewMessage, Origin};
 use std::collections::{BTreeMap, HashMap};
 use zuse_protocol::cloud_task_commands as wire;
 use zuse_protocol::pull_request_links::{WAKE_INSTRUCTION, activity_text};
@@ -158,7 +159,7 @@ impl PullRequestWorker {
         pr: Option<Value>,
     ) -> Result<(), ApiError> {
         let mut tx = self.github.pool.begin().await?;
-        let Some(row) = sqlx::query("SELECT base_ref,conflict_sha,policy FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND repository_id=$2 AND number=$3 AND conflict_due_at=$4 AND state='open' FOR UPDATE")
+        let Some(row) = sqlx::query("SELECT actor_id,base_ref,conflict_sha,policy,updated_at FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND repository_id=$2 AND number=$3 AND conflict_due_at=$4 AND state='open' FOR UPDATE")
             .bind(account).bind(repository_id).bind(number).bind(lease)
             .fetch_optional(&mut *tx).await?
         else {
@@ -191,7 +192,21 @@ impl PullRequestWorker {
                             .execute(&mut *tx).await?;
                         let policy: EventPolicy =
                             serde_json::from_value(row.try_get("policy")?).unwrap_or_default();
-                        let action = policy.action(PullRequestEventKind::Conflict, false);
+                        let mut action = policy.action(PullRequestEventKind::Conflict, false);
+                        if action == EventAction::Wake {
+                            let actor_id: String = row.try_get("actor_id")?;
+                            let updated_at: i64 = row.try_get("updated_at")?;
+                            let settings =
+                                NativeGithub::effective_pr_settings_on(&mut tx, account, &actor_id)
+                                    .await?;
+                            let max_days = settings.policy.merge_conflict_max_thread_age_days;
+                            if max_days > 0
+                                && now().saturating_sub(updated_at)
+                                    > (max_days as i64) * 24 * 60 * 60 * 1000
+                            {
+                                action = EventAction::Context;
+                            }
+                        }
                         if action != EventAction::Ignore {
                             let base = row
                                 .try_get::<Option<String>, _>("base_ref")?
@@ -313,30 +328,19 @@ impl PullRequestWorker {
                 "github-{}",
                 hash(&format!("{chat_key}\n{}", ids.join("\n")))
             );
-            let request = wire::Request {
-                command_id: command.clone(),
-                session_id: session.to_owned(),
-                action: wire::Action::Queue {
-                    queue_id: command.clone(),
-                    message_id: format!("{command}-message"),
-                    input: wire::Input {
-                        run_selection: None,
-                        text: format!("{}\n\n{WAKE_INSTRUCTION}", activity_text(&events)),
-                        attachments: vec![],
-                        computer_files: vec![],
-                        file_refs: vec![],
-                        skill_refs: vec![],
-                        annotations: vec![],
-                        as_goal: false,
-                        source: None,
-                    },
-                    hold_for_turn_end: false,
-                },
-                wake: wire::WakePolicy::ExplicitResume,
+            let message = NewMessage {
+                session: session.to_owned(),
+                id: format!("{command}-message"),
+                command,
+                input: wire::Input::text(format!(
+                    "{}\n\n{WAKE_INSTRUCTION}",
+                    activity_text(&events)
+                )),
+                origin: Origin::PullRequest,
             };
             let result = match self.access(&account, &actor).await {
                 Ok(access) => runtime
-                    .task_command_submit(&workspace, &access, request, at)
+                    .accept_message(&workspace, &access, message, at)
                     .await
                     .map(|_| ()),
                 Err(error) => Err(error),

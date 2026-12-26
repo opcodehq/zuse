@@ -132,6 +132,33 @@ impl GitRecipient {
             })
             .ok_or_else(|| anyhow::anyhow!("github_grant_invalid"))?
             .to_owned();
+        let commit_author_mode = value
+            .get("commitAuthorMode")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or(zuse_protocol::pull_request_settings::CommitAuthorMode::You);
+        let user_login = value
+            .get("userLogin")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+            .unwrap_or_else(|| login.clone());
+        let user_email = value
+            .get("userEmail")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+            .unwrap_or_else(|| email.clone());
+        let bot_name = value
+            .get("botName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 100 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Zuse".into());
+        let bot_email = value
+            .get("botEmail")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+            .map(str::to_owned);
         Ok(Credential {
             token,
             expiry,
@@ -139,6 +166,11 @@ impl GitRecipient {
             admitted_at: now_ms(),
             login,
             email,
+            commit_author_mode,
+            user_login,
+            user_email,
+            bot_name,
+            bot_email,
         })
     }
 }
@@ -197,6 +229,11 @@ struct Credential {
     admitted_at: i64,
     login: String,
     email: String,
+    commit_author_mode: zuse_protocol::pull_request_settings::CommitAuthorMode,
+    user_login: String,
+    user_email: String,
+    bot_name: String,
+    bot_email: Option<String>,
 }
 struct Broker {
     recipient: GitRecipient,
@@ -204,6 +241,9 @@ struct Broker {
     bootstrap: watch::Receiver<CloudRuntimeBootstrap>,
     repository: String,
     cached: Mutex<Option<Arc<Credential>>>,
+    /// Repository-scoped GitHub App installation token for Zuse-authored
+    /// operations (comments, PR edits, and App-authored commits/PRs).
+    cached_app: Mutex<Option<Arc<Credential>>>,
     /// The user's token for each fork the server last allowed, by fork.
     forks: Mutex<HashMap<String, Arc<Credential>>>,
     #[cfg(feature = "engine")]
@@ -296,7 +336,19 @@ impl Broker {
         {
             return Ok(known.clone());
         }
-        let credential = self.grant(None).await?;
+        let credential = self.grant(None, false).await?;
+        *cache = Some(credential.clone());
+        Ok(credential)
+    }
+    async fn app_credential(&self) -> Result<Arc<Credential>> {
+        let mut cache = self.cached_app.lock().await;
+        if let Some(known) = cache
+            .as_ref()
+            .filter(|c| fresh(c, REPOSITORY_REUSE_MS, now_ms()))
+        {
+            return Ok(known.clone());
+        }
+        let credential = self.grant(None, true).await?;
         *cache = Some(credential.clone());
         Ok(credential)
     }
@@ -307,7 +359,7 @@ impl Broker {
     async fn fork_credential(&self, fork: &str) -> Result<Arc<Credential>> {
         let key = fork.to_ascii_lowercase();
         if self.recipient.owner.starts_with("organization:") {
-            return self.grant(Some(&key)).await;
+            return self.grant(Some(&key), false).await;
         }
         {
             let mut forks = self.forks.lock().await;
@@ -317,11 +369,11 @@ impl Broker {
                 return Ok(known.clone());
             }
         }
-        let credential = self.grant(Some(fork)).await?;
+        let credential = self.grant(Some(fork), false).await?;
         self.forks.lock().await.insert(key, credential.clone());
         Ok(credential)
     }
-    async fn grant(&self, fork: Option<&str>) -> Result<Arc<Credential>> {
+    async fn grant(&self, fork: Option<&str>, app_identity: bool) -> Result<Arc<Credential>> {
         let bootstrap = self.bootstrap.borrow().clone();
         ensure!(
             bootstrap.workspace_id == self.recipient.workspace
@@ -339,6 +391,8 @@ impl Broker {
         let mut body = json!({"protocolVersion":1,"requestId":request,"runtimeGeneration":self.recipient.generation,"credentialPublicJwk":self.recipient.public_jwk});
         if let Some(fork) = fork {
             body["forkRepository"] = json!(fork);
+        } else if app_identity {
+            body["identity"] = json!("app");
         }
         let response = self
             .authority
@@ -374,24 +428,46 @@ impl Broker {
         // Anything but the pinned repository can only be the fork behind one of
         // its pull requests; see `fork`.
         let fork = path.filter(|path| !path.eq_ignore_ascii_case(&self.repository));
+        let requested_identity = fields
+            .get("zuse_identity")
+            .map(String::as_str)
+            .unwrap_or("commit");
         match operation {
             "get" => {
                 let credential = match fork {
                     // Never just drop the connection: git would only print
                     // "github_credential_unavailable" and the agent would guess
                     // (it once offered to connect the GitHub plugin instead).
-                    None => match self.credential().await {
-                        Ok(credential) => credential,
-                        Err(error) => {
-                            let code = grant_failure_code(&error);
-                            tracing::warn!(
-                                repository = %self.repository,
-                                code,
-                                "GitHub credential refused; git and gh get no token"
-                            );
-                            return Ok(grant_refusal(&self.repository, code));
+                    None => {
+                        let resolved = match requested_identity {
+                            "app" => match self.app_credential().await {
+                                Ok(app) => Ok(app),
+                                Err(_) => self.credential().await,
+                            },
+                            "user" => self.credential().await,
+                            _ => match self.credential().await {
+                                Ok(user) if user.commit_author_mode.authors_as_app() => {
+                                    match self.app_credential().await {
+                                        Ok(app) => Ok(app),
+                                        Err(_) => Ok(user),
+                                    }
+                                }
+                                other => other,
+                            },
+                        };
+                        match resolved {
+                            Ok(credential) => credential,
+                            Err(error) => {
+                                let code = grant_failure_code(&error);
+                                tracing::warn!(
+                                    repository = %self.repository,
+                                    code,
+                                    "GitHub credential refused; git and gh get no token"
+                                );
+                                return Ok(grant_refusal(&self.repository, code));
+                            }
                         }
-                    },
+                    }
                     Some(fork) => match self.fork_credential(fork).await {
                         Ok(credential) => credential,
                         Err(error) => {
@@ -425,6 +501,7 @@ impl Broker {
             }
             "erase" => {
                 *self.cached.lock().await = None;
+                *self.cached_app.lock().await = None;
                 self.forks.lock().await.clear();
                 Ok(Zeroizing::new(vec![]))
             }
@@ -461,6 +538,11 @@ impl GithubAuth {
                 hide(&filter, credential)?;
             }
         }
+        if let Ok(cache) = self.broker.cached_app.try_lock() {
+            if let Some(credential) = cache.as_ref() {
+                hide(&filter, credential)?;
+            }
+        }
         if let Ok(forks) = self.broker.forks.try_lock() {
             for credential in forks.values() {
                 hide(&filter, credential)?;
@@ -492,6 +574,7 @@ impl GithubAuth {
             bootstrap,
             repository: repository.into(),
             cached: Mutex::new(None),
+            cached_app: Mutex::new(None),
             forks: Mutex::new(HashMap::new()),
             #[cfg(feature = "engine")]
             secret_filter: std::sync::OnceLock::new(),
@@ -552,6 +635,17 @@ impl GithubAuth {
     }
     pub async fn configure_checkout(&self, checkout: &Path) -> Result<()> {
         let credential = self.broker.credential().await?;
+        let mode = credential.commit_author_mode;
+        let (author_name, author_email) = if mode.authors_as_app()
+            && let Some(bot_email) = credential.bot_email.as_deref()
+        {
+            (credential.bot_name.as_str(), bot_email)
+        } else {
+            (
+                credential.user_login.as_str(),
+                credential.user_email.as_str(),
+            )
+        };
         for args in [
             vec![
                 "config",
@@ -568,8 +662,8 @@ impl GithubAuth {
                 self.helper.as_str(),
             ],
             vec!["config", "--local", "credential.useHttpPath", "true"],
-            vec!["config", "--local", "user.name", credential.login.as_str()],
-            vec!["config", "--local", "user.email", credential.email.as_str()],
+            vec!["config", "--local", "user.name", author_name],
+            vec!["config", "--local", "user.email", author_email],
         ] {
             let status = std::process::Command::new("git")
                 .arg("-C")
@@ -581,8 +675,71 @@ impl GithubAuth {
                 .status()?;
             ensure!(status.success(), "github_credential_configuration_failed");
         }
+        let coauthor = if mode.includes_zuse_coauthor() {
+            credential.bot_email.as_deref().map(|email| {
+                zuse_protocol::pull_request_settings::format_coauthor_trailer(
+                    &credential.bot_name,
+                    email,
+                )
+            })
+        } else if mode.includes_user_coauthor() {
+            Some(
+                zuse_protocol::pull_request_settings::format_coauthor_trailer(
+                    &credential.user_login,
+                    &credential.user_email,
+                ),
+            )
+        } else {
+            None
+        };
+        let _ = configure_coauthor_hook(checkout, coauthor.as_deref());
         Ok(())
     }
+}
+
+const COAUTHOR_HOOK_MARKER: &str = "# zuse-managed-coauthor-hook";
+
+/// Install or remove a local `prepare-commit-msg` hook that appends the
+/// configured `Co-authored-by:` trailer. Never overwrites a user-owned hook.
+fn configure_coauthor_hook(checkout: &Path, trailer: Option<&str>) -> Result<()> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(["rev-parse", "--git-path", "hooks/prepare-commit-msg"])
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        return Ok(());
+    }
+    let rel = std::str::from_utf8(&output.stdout)?.trim();
+    if rel.is_empty() {
+        return Ok(());
+    }
+    let hook_path = if Path::new(rel).is_absolute() {
+        PathBuf::from(rel)
+    } else {
+        checkout.join(rel)
+    };
+    if let Ok(existing) = std::fs::read_to_string(&hook_path)
+        && !existing.contains(COAUTHOR_HOOK_MARKER)
+    {
+        // Respect any repository/user-managed hook.
+        return Ok(());
+    }
+    let Some(trailer) = trailer else {
+        let _ = std::fs::remove_file(&hook_path);
+        return Ok(());
+    };
+    if let Some(parent) = hook_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let escaped = trailer.replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\n{COAUTHOR_HOOK_MARKER}\nMSG_FILE=\"$1\"\nTRAILER='{escaped}'\nif ! grep -Fqx \"$TRAILER\" \"$MSG_FILE\" 2>/dev/null; then\n  printf '\\n%s\\n' \"$TRAILER\" >> \"$MSG_FILE\"\nfi\n"
+    );
+    crate::identity::atomic_write(&hook_path, script.as_bytes())?;
+    std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
 }
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
@@ -613,7 +770,10 @@ fn parse_input(input: &[u8]) -> Result<std::collections::BTreeMap<String, String
             !value.contains(['\0', '\r']),
             "github_credential_request_invalid"
         );
-        if matches!(key, "protocol" | "host" | "path" | "username") {
+        if matches!(
+            key,
+            "protocol" | "host" | "path" | "username" | "zuse_identity"
+        ) {
             ensure!(
                 !fields.contains_key(key),
                 "github_credential_request_invalid"
@@ -863,7 +1023,13 @@ mod tests {
                 admitted_at: now_ms(),
                 login: "actor".into(),
                 email: "42+actor@users.noreply.github.com".into(),
+                commit_author_mode: zuse_protocol::pull_request_settings::CommitAuthorMode::You,
+                user_login: "actor".into(),
+                user_email: "42+actor@users.noreply.github.com".into(),
+                bot_name: "Zuse".into(),
+                bot_email: None,
             }))),
+            cached_app: Mutex::new(None),
             forks: Mutex::new(HashMap::new()),
             #[cfg(feature = "engine")]
             secret_filter: std::sync::OnceLock::new(),
@@ -930,6 +1096,11 @@ mod tests {
             admitted_at,
             login: "actor".into(),
             email: "42+actor@users.noreply.github.com".into(),
+            commit_author_mode: zuse_protocol::pull_request_settings::CommitAuthorMode::You,
+            user_login: "actor".into(),
+            user_email: "42+actor@users.noreply.github.com".into(),
+            bot_name: "Zuse".into(),
+            bot_email: None,
         }
     }
 

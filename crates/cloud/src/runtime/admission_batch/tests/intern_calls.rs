@@ -11,11 +11,11 @@ use zuse_protocol::{
     intern_relay::{self as relay, Call, Reply, Request},
 };
 
-const OWNER: &str = "organization:team";
+pub(super) const OWNER: &str = "organization:team";
 const INTERN: &str = "team-bot";
 
 /// Alice and Bob are both in the team.
-struct Team;
+pub(super) struct Team;
 #[async_trait::async_trait]
 impl crate::auth::Identity for Team {
     async fn verify(&self, token: &str) -> Result<crate::auth::Principal, ApiError> {
@@ -40,7 +40,7 @@ impl crate::auth::Identity for Team {
     }
 }
 
-fn member(person: &str) -> crate::access::Access {
+pub(super) fn member(person: &str) -> crate::access::Access {
     crate::access::Access {
         actor: crate::auth::Principal {
             account_id: person.into(),
@@ -89,6 +89,7 @@ async fn run_on_computer(
         storage_incarnation_id: format!("disk:{WS}"),
         wait_ms: Some(0),
         after_revision: None,
+        settings_after: None,
     };
     let page = control
         .command_lease(WS, "runtime-fixture", &request, now)
@@ -384,26 +385,6 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
             .unwrap_err()
             .code,
         "zapper_call_not_found"
-    );
-    // Nobody can slip an Intern call into the mailbox around this check.
-    let mut forged = serde_json::from_value::<zuse_protocol::cloud_commands::CommandEnvelope>(
-        sqlx::query_scalar::<_, Value>(
-            "SELECT envelope FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id='pause'",
-        )
-        .bind(WS)
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    forged.command_id = "forged".into();
-    assert_eq!(
-        control
-            .command_enqueue(WS, &bob, forged, now)
-            .await
-            .unwrap_err()
-            .code,
-        "cloud_command_not_eligible"
     );
     fixture.close().await;
 }

@@ -2,6 +2,7 @@
 //! removing them. The file format and bookkeeping live in [`crate::computers::saved`].
 use super::*;
 use crate::computers::saved::{self, CachedChat, SavedRecipe};
+use crate::settings::wsl::{ActiveWsl, WslUse};
 use sha2::{Digest, Sha256};
 
 /// A saved route, resolved against what is connected now.
@@ -14,7 +15,7 @@ enum SavedRoute {
 }
 
 impl Shell {
-    pub(in crate::shell) fn restore_computers(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn restore_computers(&mut self, cx: &mut Context<Self>) {
         if self.computers.load(&self.boot.data_dir).is_err() {
             crate::toast::error(cx, "Saved computer connections could not be read.");
         }
@@ -145,6 +146,13 @@ impl Shell {
                 .map_or(SavedRoute::Unusable, |target| {
                     SavedRoute::Ready(crate::state::RouteTarget::Paired(target))
                 }),
+            // This computer runs in it now; kept for when it doesn't.
+            SavedRecipe::Wsl { .. } if self.boot.wsl_only_distro().is_some() => {
+                SavedRoute::Unusable
+            }
+            SavedRecipe::Wsl { distro } => {
+                SavedRoute::Ready(crate::state::RouteTarget::Wsl(distro.clone()))
+            }
             SavedRecipe::Account {
                 subject,
                 environment,
@@ -512,6 +520,152 @@ impl Shell {
         }
         let (state, drafted) = self.unsent_input(cx)?;
         Some(Self::draft_message(&state, &drafted, action, cx))
+    }
+
+    /// The WSL distribution this app runs, if one is on.
+    pub(crate) fn wsl_computer(&self) -> Option<&crate::computers::RemoteComputer> {
+        self.computers
+            .remote()
+            .iter()
+            .find(|computer| !computer.removed && computer.recipe.wsl().is_some())
+    }
+
+    pub(crate) fn active_wsl(&self, cx: &App) -> Option<ActiveWsl> {
+        if let Some(distro) = self.boot.wsl_only_distro() {
+            return Some(ActiveWsl {
+                distro: distro.to_owned(),
+                connection: self.state.read(cx).connection.clone(),
+                only: true,
+                fell_back: None,
+            });
+        }
+        // Chosen, but this launch runs on Windows.
+        let chosen = crate::settings::current(cx).wsl_only;
+        let fell_back = self
+            .boot
+            .wsl_only()
+            .filter(|_| chosen.is_some())
+            .and_then(|engine| engine.fell_back())
+            .map(|(reason, _)| reason);
+        let computer = self.wsl_computer();
+        Some(ActiveWsl {
+            distro: computer
+                .and_then(|computer| computer.recipe.wsl().map(str::to_owned))
+                .or_else(|| chosen.clone())?,
+            connection: computer.map_or(ConnectionStatus::Connecting, |computer| {
+                computer.client.read(cx).connection.clone()
+            }),
+            only: chosen.is_some(),
+            fell_back,
+        })
+    }
+
+    /// Change how WSL is used. Where this computer's own engine runs is
+    /// settled when the app starts, so moving it opens the app again.
+    pub(crate) fn use_wsl(&mut self, next: WslUse, cx: &mut Context<Self>) {
+        match (&next, self.boot.wsl_only_distro()) {
+            (WslUse::Only(distro), Some(own)) if distro == own => {}
+            (WslUse::Off | WslUse::Beside(_), None) => {
+                crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
+                    settings.wsl_only = None;
+                });
+                self.set_wsl(next.distro().map(str::to_owned), cx);
+            }
+            _ => self.restart_with_wsl(next, cx),
+        }
+    }
+
+    /// Quit, once everything unsaved is, and open again using WSL as `next`.
+    pub(in crate::shell) fn restart_with_wsl(&mut self, next: WslUse, cx: &mut Context<Self>) {
+        self.chat_surface
+            .update(cx, |chat, cx| chat.flush_session_panels_now(cx));
+        if !self.prepare_exit(PendingExit::UseWsl(next.clone()), cx) {
+            cx.notify();
+            return;
+        }
+        self.keep_wsl_computer(next.distro());
+        if !self.flush_computers(cx) {
+            return;
+        }
+        if let Err(error) = crate::app_update::reopen_after_quit(cx) {
+            crate::toast::error(cx, format!("Zuse couldn't restart: {error}"));
+            return;
+        }
+        crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
+            settings.wsl_only = match next {
+                WslUse::Only(distro) => Some(distro),
+                WslUse::Off | WslUse::Beside(_) => None,
+            };
+        });
+        crate::settings::flush(cx);
+        crate::app_menus::quit_after_save(cx);
+    }
+
+    /// Have `distro` alone saved as the WSL computer beside this one. With
+    /// WSL only on it isn't opened, and is there again once that is off.
+    fn keep_wsl_computer(&mut self, distro: Option<&str>) {
+        let other = |recipe: &SavedRecipe| matches!(recipe, SavedRecipe::Wsl { distro: own } if Some(own.as_str()) != distro);
+        self.computers
+            .saved
+            .pending
+            .retain(|computer| !computer.routes().iter().any(other));
+        let Some(distro) = distro else {
+            return;
+        };
+        let route = crate::state::RouteTarget::Wsl(distro.to_owned());
+        let key = route.key();
+        let open = self
+            .wsl_computer()
+            .is_some_and(|computer| computer.recipe.wsl() == Some(distro));
+        if open || self.computers.saved.pending.iter().any(|c| c.key == key) {
+            return;
+        }
+        let recipe = SavedRecipe::Wsl {
+            distro: distro.to_owned(),
+        };
+        self.computers.saved.pending.push(saved::SavedComputer {
+            key,
+            label: route.label(),
+            routes: vec![recipe.clone()],
+            recipe,
+            snapshot: Default::default(),
+            aliases: Vec::new(),
+        });
+    }
+
+    /// Run Zuse in this distribution beside this computer, or in none. Its
+    /// computer goes with its engine; projects and chats stay inside it.
+    fn set_wsl(&mut self, distro: Option<String>, cx: &mut Context<Self>) {
+        if let Some(computer) = self.wsl_computer() {
+            if computer.recipe.wsl() == distro.as_deref() {
+                return;
+            }
+            let key = computer.key.clone();
+            self.request_remove_computer(&key, cx);
+            if !self.computers.saved.removing.contains_key(&key) {
+                // Unsent work there keeps it; the reason is on screen.
+                return;
+            }
+        }
+        if let Some(distro) = distro {
+            let route = crate::state::RouteTarget::Wsl(distro);
+            self.open_remote_workspace(
+                crate::state::RemoteTarget::Routes(crate::state::ComputerRoutes::single(route)),
+                cx,
+            );
+            self.persist_computers(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn retry_wsl(&mut self, cx: &mut Context<Self>) {
+        if self.boot.wsl_only_distro().is_some() {
+            self.retry_engine(cx);
+            return;
+        }
+        if let Some(client) = self.wsl_computer().map(|wsl| wsl.client.clone()) {
+            AppState::retry_computer(client, cx);
+        }
     }
 
     pub(crate) fn request_remove_computer(&mut self, key: &str, cx: &mut Context<Self>) {

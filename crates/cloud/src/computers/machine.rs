@@ -1,6 +1,8 @@
 //! Account machine recipes. Writes use optimistic revisions like project
 //! environments; an empty recipe means the account starts from the shared base.
 use super::*;
+use crate::project_caches::user_images::HAS_REPOSITORIES;
+use std::sync::Arc;
 
 fn digest(recipe: &MachineRecipe) -> Result<String, ApiError> {
     let bytes =
@@ -310,6 +312,22 @@ impl ComputerControl {
 }
 
 /// Owner-facing view of one `cloud_machine_images` row.
+const IMAGE_FIELDS: [&str; 12] = [
+    "base_release_id",
+    "built_at",
+    "error_code",
+    "log_excerpt",
+    "phase",
+    "reason",
+    "recipe_digest",
+    "recipe_revision",
+    "repositories",
+    "started_at",
+    "state",
+    "updated_at",
+];
+
+/// A build as its owner sees it, from [`IMAGE_FIELDS`] of its row.
 fn image_build(row: &Value) -> MachineImageBuild {
     let state = match row["state"].as_str() {
         Some("cleaning" | "failed") => "failed",
@@ -369,6 +387,14 @@ fn image_repositories(row: &Value) -> Vec<zuse_protocol::cloud_computers::Machin
 /// Saved versions shown in the history list, newest first.
 const HISTORY_LIMIT: i64 = 30;
 
+/// What everybody in an account sees of its base computer.
+pub(crate) struct SharedMachine {
+    stamp: String,
+    version: MachineVersion,
+    /// Who saved each version, and the version.
+    history: Vec<(String, MachineHistoryEntry)>,
+}
+
 impl Store {
     /// The machine view for the caller: the shared recipe and its image,
     /// whether the caller may edit it, its version history and, in a
@@ -377,28 +403,16 @@ impl Store {
         &self,
         access: &crate::access::Access,
     ) -> Result<MachineVersion, ApiError> {
-        let mut version = self.machine(&access.owner_id).await?;
+        let shared = self.shared_machine(&access.owner_id).await?;
+        let mut version = shared.version.clone();
         version.can_edit = access.can_edit_environment();
-        let rows: Vec<(i64, String, Option<Value>, Value, i64)> = sqlx::query_as(
-            "SELECT revision,actor_id,actor,recipe,created_at FROM cloud_machine_versions WHERE owner_id=$1 ORDER BY revision DESC LIMIT $2",
-        )
-        .bind(&access.owner_id)
-        .bind(HISTORY_LIMIT)
-        .fetch_all(&self.pool)
-        .await?;
-        version.history = rows
-            .into_iter()
-            .map(
-                |(revision, actor, metadata, recipe, created_at)| MachineHistoryEntry {
-                    revision,
-                    created_at,
-                    by_you: actor == access.actor.account_id,
-                    restored_from: metadata.as_ref().and_then(|m| m["restoredFrom"].as_i64()),
-                    summary: serde_json::from_value::<MachineRecipe>(recipe)
-                        .map(|r| r.summary())
-                        .unwrap_or_default(),
-                },
-            )
+        version.history = shared
+            .history
+            .iter()
+            .map(|(actor, entry)| MachineHistoryEntry {
+                by_you: *actor == access.actor.account_id,
+                ..entry.clone()
+            })
             .collect();
         if let Some(member) = access.personal_membership().ok().flatten() {
             let mut connection = self.pool.acquire().await?;
@@ -417,6 +431,56 @@ impl Store {
             }
         }
         Ok(version)
+    }
+    /// What everybody in `owner` sees. Read whole only when a version, an
+    /// image or the included repositories changed: open apps ask for it often,
+    /// and each saved version holds the whole recipe (EGRESS-6).
+    async fn shared_machine(&self, owner: &str) -> Result<Arc<SharedMachine>, ApiError> {
+        // Taken first, so a change during the read is seen by the next one. A
+        // database without these tables has no stamp, and nothing is held.
+        let stamp: Option<String> = sqlx::query_scalar(&format!("SELECT md5(concat_ws('|',(SELECT max(revision) FROM cloud_machine_versions WHERE owner_id=$1),(SELECT string_agg(image_id::text||':'||xmin::text||ctid::text,',' ORDER BY image_id) FROM cloud_machine_images WHERE owner_id=$1),({HAS_REPOSITORIES})::text))"))
+            .bind(owner)
+            .fetch_one(&self.pool)
+            .await
+            .ok();
+        if let Some(held) = self.machines.get(owner)
+            && Some(&held.stamp) == stamp.as_ref()
+        {
+            return Ok(held);
+        }
+        let version = self.machine(owner).await?;
+        let rows: Vec<(i64, String, Option<Value>, Value, i64)> = sqlx::query_as(
+            "SELECT revision,actor_id,actor,recipe,created_at FROM cloud_machine_versions WHERE owner_id=$1 ORDER BY revision DESC LIMIT $2",
+        )
+        .bind(owner)
+        .bind(HISTORY_LIMIT)
+        .fetch_all(&self.pool)
+        .await?;
+        let history = rows
+            .into_iter()
+            .map(|(revision, actor, metadata, recipe, created_at)| {
+                let entry = MachineHistoryEntry {
+                    revision,
+                    created_at,
+                    by_you: false,
+                    restored_from: metadata.as_ref().and_then(|m| m["restoredFrom"].as_i64()),
+                    summary: serde_json::from_value::<MachineRecipe>(recipe)
+                        .map(|r| r.summary())
+                        .unwrap_or_default(),
+                };
+                (actor, entry)
+            })
+            .collect();
+        let read = Arc::new(SharedMachine {
+            stamp: stamp.clone().unwrap_or_default(),
+            version,
+            history,
+        });
+        if stamp.is_some() {
+            let bytes = serde_json::to_vec(&read.version).map_or(0, |v| v.len());
+            self.machines.put(owner, read.clone(), bytes + 4096);
+        }
+        Ok(read)
     }
     pub async fn machine(&self, owner: &str) -> Result<MachineVersion, ApiError> {
         let row: Option<(i64, Value, i64)> = sqlx::query_as(
@@ -473,9 +537,10 @@ impl Store {
         // its provider has no builder or no verified base here is not the
         // account's image status.
         let rows: Vec<Value> = sqlx::query_scalar(
-            "(SELECT to_jsonb(i) FROM (SELECT DISTINCT ON (provider) * FROM cloud_machine_images WHERE owner_id=$1 AND state NOT IN('superseded','retiring','retired') AND NOT (state='queued' AND coalesce(error_code,'') IN('user_image_provider_unavailable','user_image_managed_base_unavailable','user_image_managed_base_invalid')) ORDER BY provider,created_at DESC,image_id DESC) i ORDER BY CASE WHEN i.state IN('building','cleaning') THEN 0 WHEN i.state='failed' THEN 1 ELSE 2 END,i.created_at DESC,i.image_id DESC LIMIT 1) UNION ALL (SELECT to_jsonb(i) FROM cloud_machine_images i WHERE owner_id=$1 AND state='ready' ORDER BY built_at DESC,image_id DESC LIMIT 1)",
+            "SELECT (SELECT jsonb_object_agg(key,value) FROM jsonb_each(r.image) WHERE key=ANY($2)) FROM ((SELECT to_jsonb(i) FROM (SELECT DISTINCT ON (provider) * FROM cloud_machine_images WHERE owner_id=$1 AND state NOT IN('superseded','retiring','retired') AND NOT (state='queued' AND coalesce(error_code,'') IN('user_image_provider_unavailable','user_image_managed_base_unavailable','user_image_managed_base_invalid')) ORDER BY provider,created_at DESC,image_id DESC) i ORDER BY CASE WHEN i.state IN('building','cleaning') THEN 0 WHEN i.state='failed' THEN 1 ELSE 2 END,i.created_at DESC,i.image_id DESC LIMIT 1) UNION ALL (SELECT to_jsonb(i) FROM cloud_machine_images i WHERE owner_id=$1 AND state='ready' ORDER BY built_at DESC,image_id DESC LIMIT 1)) r(image)",
         )
         .bind(owner)
+        .bind(IMAGE_FIELDS)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;

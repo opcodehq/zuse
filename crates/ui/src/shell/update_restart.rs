@@ -47,14 +47,20 @@ impl RestartPlan {
 }
 
 impl Shell {
-    /// Agents a restart would interrupt: this process's engine only, counting
+    /// Agents a restart would interrupt: the engines this process runs (its
+    /// own and the one in WSL, which ends with it), counting
     /// a chat waiting on the user (restarting would pull the question out from
     /// under them) but not background work, which stops with the restart.
     pub(super) fn restart_blockers(&self, cx: &App) -> usize {
-        self.state
-            .read(cx)
-            .engine()
-            .map_or(0, |engine| engine.interrupted_by_restart())
+        let state = self.state.read(cx);
+        let own = match state.engine() {
+            Some(engine) if engine.wsl_only().is_some() => state.busy_sessions(),
+            Some(engine) => engine.interrupted_by_restart(),
+            None => 0,
+        };
+        own + self
+            .wsl_computer()
+            .map_or(0, |wsl| wsl.client.read(cx).busy_sessions())
     }
 
     /// The pill's Restart: straight through when nothing would be

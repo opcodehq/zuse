@@ -213,6 +213,13 @@ impl Error {
     pub fn paused(message: impl Into<String>) -> Self {
         Self::Paused(message.into())
     }
+    /// The model finished without a word, and somebody waits for one.
+    pub fn unanswered() -> Self {
+        Self::Model {
+            code: "empty_model_response".into(),
+            status: None,
+        }
+    }
 }
 #[async_trait]
 pub trait RequestBudget: Send + Sync {
@@ -235,6 +242,11 @@ pub trait Host: Send + Sync {
         vec![]
     }
     fn acknowledge_notifications(&self, _agent: &str, _ids: &[String]) {}
+    /// Whether whoever sent this message waits for an answer. Nobody waits
+    /// after a report, so a turn may read one and have nothing to add.
+    fn awaits_answer(&self, _message: &str) -> bool {
+        true
+    }
     async fn load(&self) -> Result<Option<Checkpoint>, Error>;
     async fn save(&self, state: &Checkpoint) -> Result<(), Error>;
     /// Coordinators operate in a private workspace without checkout instructions.

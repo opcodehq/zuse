@@ -2,8 +2,14 @@ use crate::{access::Access, error::ApiError};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
+pub(crate) mod computers;
+
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) account_computers: std::sync::Arc<computers::AccountComputers>,
+    pub(crate) machines: std::sync::Arc<
+        crate::db::held::Held<std::sync::Arc<crate::computers::machine::SharedMachine>>,
+    >,
     pub(crate) inference_writer: Option<PgPool>,
     pub(crate) inference: Option<std::sync::Arc<crate::inference::Inference>>,
     pub(crate) boundless: Option<std::sync::Arc<crate::boundless::BoundlessControl>>,
@@ -343,6 +349,8 @@ impl Store {
 
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
+            account_computers: Default::default(),
+            machines: std::sync::Arc::new(crate::db::held::Held::new(8 << 20)),
             account_deletions: None,
             workspace_writer: Some(pool.clone()),
             workspace_directory: None,
@@ -367,14 +375,6 @@ impl Store {
             project_templates: Default::default(),
             transcripts: None,
         }
-    }
-
-    pub fn with_boundless(
-        mut self,
-        boundless: std::sync::Arc<crate::boundless::BoundlessControl>,
-    ) -> Self {
-        self.boundless = Some(boundless);
-        self
     }
 
     pub async fn ready(&self) -> Result<(), ApiError> {
@@ -487,8 +487,18 @@ impl Store {
         project: Option<&str>,
         knows_intern_rows: bool,
     ) -> Result<Vec<Value>, ApiError> {
-        let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND ($2::text IS NULL OR project_id=$2) AND (state<>'deleted' OR (to_jsonb(w)->>'deletion_tombstone_expires_at')::bigint>(extract(epoch from clock_timestamp())*1000)::bigint) ORDER BY created_at, workspace_id")
-            .bind(&access.owner_id).bind(project).fetch_all(&self.pool).await?;
+        let mut rows = self
+            .account_computers
+            .rows(&self.pool, &access.owner_id)
+            .await?;
+        let now = chrono::Utc::now().timestamp_millis();
+        rows.retain(|row| {
+            project.is_none_or(|project| row["project_id"] == project)
+                && (row["state"] != "deleted"
+                    || row["deletion_tombstone_expires_at"]
+                        .as_i64()
+                        .is_some_and(|expires| expires > now))
+        });
         // Chats the caller created plus chats shared with them, each with its badge.
         let mut visible = Vec::new();
         let mut sharing = Vec::new();
@@ -552,6 +562,13 @@ impl Store {
                 public["lastTeammateMessageAt"] = json!(at);
             }
         }
+        crate::runtime::messages::read::tell_turns(
+            &self.pool,
+            &self.account_computers.turns,
+            &access.owner_id,
+            &mut visible,
+        )
+        .await?;
         Ok(visible)
     }
 
@@ -559,10 +576,13 @@ impl Store {
     /// it, each with the launch that creates its Intern. A team's Interns
     /// are listed for every member; a personal Intern only for its owner.
     pub async fn intern_computers(&self, access: &Access) -> Result<Vec<Value>, ApiError> {
-        let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND state<>'deleted' AND (request_config->>'computerPurpose' IN ('zapper','intern') OR idempotency_key LIKE 'zapper:%' OR idempotency_key LIKE 'intern:%') ORDER BY created_at, workspace_id")
-            .bind(&access.owner_id).fetch_all(&self.pool).await?;
+        let rows = self
+            .account_computers
+            .rows(&self.pool, &access.owner_id)
+            .await?;
         Ok(rows
             .into_iter()
+            .filter(|row| row["state"] != "deleted")
             .filter_map(|row| intern_computer_entry(access, row))
             .collect())
     }
@@ -618,9 +638,20 @@ impl Store {
     }
 
     pub async fn workspace(&self, access: &Access, id: &str) -> Result<Workspace, ApiError> {
-        let row: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND workspace_id=$2 AND (state<>'deleted' OR (to_jsonb(w)->>'deletion_tombstone_expires_at')::bigint>(extract(epoch from clock_timestamp())*1000)::bigint)")
-            .bind(&access.owner_id).bind(id).fetch_optional(&self.pool).await?;
-        let row = row.ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row = crate::db::chat_row::optional(
+            &self.pool,
+            id,
+            Some(&access.owner_id),
+            crate::db::chat_row::Lock::None,
+        )
+        .await?
+        // A deleted chat answers until its tombstone expires.
+        .filter(|row| {
+            row["state"] != "deleted"
+                || row["deletion_tombstone_expires_at"].as_i64().unwrap_or(0)
+                    > chrono::Utc::now().timestamp_millis()
+        })
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         access.workspace_permission(&access.owner_id, &row["request_config"])?;
         Ok(Workspace { row })
     }

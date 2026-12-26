@@ -2,7 +2,6 @@
 //! or, for a computer's shell task, the command an owner approves before it runs.
 use super::{
     bridge_approvals::{Member, Who, chat_member, person},
-    bridge_proof::host_key,
     *,
 };
 use zuse_protocol::computer_tasks::{self as protocol, UNKNOWN_AFTER_SECS};
@@ -40,6 +39,7 @@ fn owned_chat(account: &str) -> String {
 }
 
 mod connector;
+pub(crate) mod quiet;
 pub(super) use connector::host;
 #[cfg(test)]
 pub(super) use connector::{Action, host_action, wait_claimable};

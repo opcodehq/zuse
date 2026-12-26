@@ -19,6 +19,7 @@ impl Shell {
     pub(super) fn on_onboarding_request(&mut self, request: &Request, cx: &mut Context<Self>) {
         match request {
             Request::AddFolder => self.add_folder_from_onboarding(cx),
+            Request::ImportT3 => self.open_t3_import(cx),
             Request::ConnectLinear => {
                 let plugins = settings::plugins::PluginsCard::shared(self.state.clone(), cx);
                 plugins.update(cx, |plugins, cx| {

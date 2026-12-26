@@ -375,13 +375,10 @@ impl RuntimeControl {
         credential: &str,
         now: i64,
     ) -> Result<(Value, Access, Option<crate::access::ChatRevision>), ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         super::mailbox::runtime_auth(&row, credential, now)?;
         let creator = Self::computer_access(&row)?;
         let fresh = self

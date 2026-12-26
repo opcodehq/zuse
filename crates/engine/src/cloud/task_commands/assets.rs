@@ -8,6 +8,7 @@
 //! service without links takes the chunks itself, as before.
 use super::*;
 use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Mutex};
 use zeroize::Zeroizing;
 use zuse_protocol::cloud_assets as wire;

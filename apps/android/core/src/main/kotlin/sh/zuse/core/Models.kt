@@ -168,6 +168,14 @@ data class PendingMessage(
     /** The reasoning level and other model settings picked in the chat for this message. */
     val modelOptions: Map<String, String>? = null,
 ) {
+    /** Where its files are on the chat's computer. */
+    fun files(): List<String> =
+        attachments.map {
+            requireNotNull((it.text("path") ?: it.text("id"))?.takeIf { path -> path.startsWith("/") }) {
+                "Upload this attachment to the connected host again."
+            }
+        }
+
     val payload
         get() =
             obj(
@@ -195,6 +203,8 @@ data class SessionMetadata(
     val formRevision: Long = 0,
     val draft: String = "",
     val pending: List<PendingMessage> = emptyList(),
+    /** A cloud chat's messages on their way to the server: see [MessageOutbox]. */
+    val outbox: List<OutboxRow> = emptyList(),
     val attachments: List<JsonElement> = emptyList(),
     val responses: Map<String, String> = emptyMap(),
     val uiDrafts: Map<String, Map<String, JsonElement>> = emptyMap(),
@@ -262,7 +272,13 @@ open class ClientException(message: String) : Exception(message)
 class CodedClientException(message: String, val code: String) : ClientException(message)
 
 /** A refused HTTP request, with the server's error [code] when it gave one. */
-class HttpRequestFailure(val status: Int, message: String, val code: String? = null) : Exception(message)
+class HttpRequestFailure(
+    val status: Int,
+    message: String,
+    val code: String? = null,
+    /** The code as the server sent it: [code] reads any lost access the same way. */
+    val serverCode: String? = code,
+) : Exception(message)
 
 /** A definite server response, distinct from an unknown transport outcome. */
 class RpcRequestFailure(val tag: String?, message: String) : Exception(message)

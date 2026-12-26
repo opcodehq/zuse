@@ -129,6 +129,9 @@ impl Host for NativeHost {
     fn acknowledge_notifications(&self, agent: &str, ids: &[String]) {
         self.inner.acknowledge_notifications(agent, ids);
     }
+    fn awaits_answer(&self, message: &str) -> bool {
+        self.inner.awaits_answer(message)
+    }
     async fn load(&self) -> Result<Option<Checkpoint>, Error> {
         let root = self.storage().as_ref().ok_or(Error::Storage)?.clone();
         let guard = root.gate.clone().lock_owned().await;

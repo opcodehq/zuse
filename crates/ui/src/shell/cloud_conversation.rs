@@ -15,7 +15,7 @@ mod monitor;
 mod open_menu;
 mod reconnect;
 
-pub(super) use computer::Tone;
+pub(super) use computer::{ComputerSummary, Tone, issue as computer_issue, setup_retry};
 mod history;
 mod load;
 pub(super) use load::{MachineLoad, machine_load};
@@ -142,8 +142,8 @@ fn latest_message_answered(transcript: &[zuse_model::SessionMessageEntry]) -> bo
 }
 
 /// The latest message has its outcome on screen: a reply, or the error its
-/// run ended with. A run that failed is not waiting for its computer, so no
-/// "Waiting for computer…" shows under its error.
+/// run ended with. A run that failed is over, so no thinking line shows under
+/// its error.
 fn latest_message_settled(transcript: &[zuse_model::SessionMessageEntry]) -> bool {
     if latest_message_answered(transcript) {
         return true;
@@ -418,29 +418,15 @@ impl CloudConversation {
                 }),
                 _ => {}
             }),
-            cx.subscribe(&transcript, |this: &mut Self, _, event, cx| match event {
-                crate::transcript::TranscriptEvent::LoadEarlierHistory => this.load_older(cx),
-                crate::transcript::TranscriptEvent::StageContext(context) => {
-                    this.composer.update(cx, |composer, cx| {
-                        composer.stage_context(context.clone(), cx)
-                    });
-                }
-                crate::transcript::TranscriptEvent::RetryNotSent => {
-                    this.composer.update(cx, |composer, cx| {
-                        composer.retry_cloud_messages_not_sent(cx)
-                    });
-                }
-                crate::transcript::TranscriptEvent::RemoveNotSent => {
-                    this.composer.update(cx, |composer, cx| {
-                        composer.remove_cloud_message_not_sent(cx)
-                    });
-                }
-                crate::transcript::TranscriptEvent::FocusRefusedDraft => {
-                    this.composer
-                        .update(cx, |composer, cx| composer.focus_cloud_draft(cx));
-                }
-                _ => {}
-            }),
+            cx.subscribe(
+                &transcript,
+                |this: &mut Self, transcript, event, cx| match event {
+                    crate::transcript::TranscriptEvent::LoadEarlierHistory => this.load_older(cx),
+                    event => this.composer.update(cx, |composer, cx| {
+                        composer.on_transcript_event(&transcript, event, cx)
+                    }),
+                },
+            ),
             cx.observe(&composer, |_: &mut Self, _, cx| cx.notify()),
             cx.observe(&state, |this: &mut Self, state, cx| {
                 if !this.availability.revoked()
@@ -590,26 +576,16 @@ impl CloudConversation {
             return None;
         }
         let state = self.state.read(cx);
-        let launch = self
-            .composer
-            .read(cx)
-            .cloud_admissions()
-            .as_array()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|row| row["commandId"] == format!("launch:{}", self.target.workspace))
-            });
+        let launch = activity::launch_message(self.composer.read(cx).cloud_records());
         // Before the first history receipt, this newly admitted session's first
         // canonical user is its launch message. Never credit an older assistant.
-        let initial_id = launch
-            .and_then(|row| row["messageId"].as_str())
-            .or_else(|| {
-                state
-                    .transcript
-                    .iter()
-                    .find(|entry| entry.role == zuse_model::MessageRole::User)
-                    .map(|entry| entry.id.as_str())
-            });
+        let initial_id = launch.map(|record| record.message_id.as_str()).or_else(|| {
+            state
+                .transcript
+                .iter()
+                .find(|entry| entry.role == zuse_model::MessageRole::User)
+                .map(|entry| entry.id.as_str())
+        });
         // The computer may record the first message under its own id: a reply
         // to the transcript's first user message counts as well.
         let first_user = state
@@ -622,13 +598,7 @@ impl CloudConversation {
             .flatten()
             .any(|id| zuse_viewport::cloud_response_started(&state.transcript, id));
         let initial = !response_started
-            && (self.first_message.is_some()
-                || launch.is_some_and(|row| {
-                    matches!(
-                        row["executionState"].as_str(),
-                        Some("queued" | "accepted" | "admitted")
-                    )
-                }));
+            && (self.first_message.is_some() || launch.is_some_and(activity::not_delivered));
         activity::preparation(&self.computer.metadata, initial)
     }
     /// What this conversation reports for its chat's sidebar row and tab:
@@ -681,17 +651,23 @@ impl CloudConversation {
     }
     /// Id of the stand-in for the launch prompt until history delivers it.
     fn launch_echo_id(&self) -> String {
-        format!("launch-echo:{}", self.target.workspace)
+        format!(
+            "{}{}",
+            crate::turn_activity::cloud::LAUNCH_ECHO,
+            self.target.workspace
+        )
     }
     /// Put progress where an ordinary chat shows it: the prompt as the first
     /// message right away and an issue with the computer or the agent in the
     /// composer's status line. (The working line reads the turn activity.)
     /// Every setter ignores unchanged values, so this is safe on each frame.
     fn sync_progress(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
         let pending = activity::pending_initial_prompt(
             self.first_message.as_deref(),
-            self.composer.read(cx).cloud_admissions(),
-            &self.state.read(cx).transcript,
+            self.composer.read(cx).cloud_records(),
+            &state.transcript,
+            state.pending_echoes(),
         );
         let echo = self.launch_echo_id();
         let session = self.state.read(cx).selected_chat.clone();
@@ -813,11 +789,15 @@ impl CloudConversation {
             .or_else(|| self.config["model"].as_str().map(str::to_owned))
     }
 
-    /// Adopt the agent the chat's config now names, and remember it for the
+    /// Adopt the agent the chat's settings now name, and remember it for the
     /// next time this workspace opens. A config without one changes nothing.
     fn learn_harness(&mut self, cx: &mut Context<Self>) {
-        let Some(agent) = cloud_harness(&self.config) else {
-            return;
+        let agent = match self.current_choice(cx) {
+            Some(choice) => choice.harness,
+            None => match cloud_harness(&self.config) {
+                Some(agent) => agent,
+                None => return,
+            },
         };
         if self.learned_harness != Some(agent) {
             self.learned_harness = Some(agent);
@@ -1061,6 +1041,12 @@ impl CloudConversation {
     /// own history seeds its picker rather than this conversation's.
     pub(super) fn sibling_row(&self, session: &str, cx: &App) -> Value {
         let mut row = self.config.clone();
+        // The computer as it is now, not as it was when this chat opened.
+        if let (Some(row), Some(current)) =
+            (row.as_object_mut(), self.computer.metadata.as_object())
+        {
+            row.extend(current.clone());
+        }
         // The server's record follows every message; the computer's copy
         // is the one the chat was created with.
         let config = self
@@ -1222,6 +1208,7 @@ impl CloudConversation {
             if let Some(title) = state
                 .transcript
                 .iter()
+                .chain(state.unrun(false))
                 .chain(state.pending_echoes())
                 .filter(|entry| entry.role == zuse_model::MessageRole::User)
                 .flat_map(|entry| &entry.parts)
@@ -1496,11 +1483,6 @@ impl CloudConversation {
         if decoded.as_ref().is_ok_and(|head| self.history.stale(head)) {
             return;
         }
-        self.composer.update(cx, |composer, cx| {
-            composer.apply_cloud_admissions(&value["commandAdmissions"], cx);
-            // The server answered: a message waiting for the connection goes now.
-            composer.cloud_connection_restored(cx);
-        });
         self.apply_computer_metadata(&value["workspace"], cx);
         let Ok(head) = decoded else {
             self.error = Some(
@@ -1515,10 +1497,16 @@ impl CloudConversation {
             self.revoke(cx);
             return;
         }
-        let Some((head, projection_changed)) = self.history.latest(head) else {
+        let shown = crate::cloud_history::computer_rows(&self.state.read(cx).transcript);
+        let Some(history::Accepted {
+            head,
+            replaced,
+            behind,
+        }) = self.history.latest(head, &shown)
+        else {
             return;
         };
-        if projection_changed {
+        if replaced {
             // The conversation itself carries over to the new runtime: a row
             // its computer has not listed yet stays held.
             let session = self.target.initial_session.clone();
@@ -1546,35 +1534,6 @@ impl CloudConversation {
             value["registeredConversations"].clone(),
         )
         .ok();
-        // The computer keeps the settings the chat was created with; the
-        // server's record follows every message, so a switched model stays.
-        let saved = registered
-            .iter()
-            .flatten()
-            .find(|chat| chat.id == self.target.initial_session)
-            .and_then(|chat| chat.config.as_ref())
-            .filter(|config| {
-                config
-                    .model
-                    .as_deref()
-                    .is_some_and(|m| !m.trim().is_empty())
-            })
-            .or(head.chat.config.as_ref())
-            .cloned();
-        if let Some(config) = &saved {
-            self.config["agent"] = serde_json::to_value(config.harness).unwrap_or_default();
-            self.config["model"] = json!(config.model);
-            self.config["reasoning"] = serde_json::to_value(config.reasoning).unwrap_or_default();
-            self.config["sandbox"] = serde_json::to_value(config.sandbox).unwrap_or_default();
-            self.config["modelOptions"] = json!(config.model_options);
-            self.config["runtimeMode"] = json!(match config.sandbox {
-                zuse_protocol::SandboxLevel::DangerFullAccess => "full-access",
-                zuse_protocol::SandboxLevel::Auto => "auto",
-                _ => "approval-required",
-            });
-            self.learn_harness(cx);
-        }
-        self.config["queueRunSelectionVersion"] = value["queueRunSelectionVersion"].clone();
         self.config["managedInferenceModelIds"] = value["managedInferenceModelIds"].clone();
         self.config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
             value[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD].clone();
@@ -1594,16 +1553,17 @@ impl CloudConversation {
             });
         }
         // Never inject saved pages into the live watch's delta baseline.
-        self.project_saved_history(&head, cx);
+        self.project_saved_history(&head, behind, cx);
         self.composer.update(cx, |composer, cx| {
-            composer.set_cloud_task(self.target.clone(), self.config.clone(), cx)
+            composer.set_cloud_task(self.target.clone(), self.config.clone(), cx);
+            composer.seed_cloud_settings(head.chat.config.clone(), cx);
         });
+        self.learn_harness(cx);
         self.apply(availability::Event::HistoryApplied, cx);
         cx.notify();
     }
     fn detach_execution(&mut self, cx: &mut Context<Self>) {
         self.history.observe_live(self.state.read(cx));
-        self.history.materialize_live(self.state.read(cx));
         self.execution = None;
         self.state.update(cx, |state, cx| {
             state.detach_cloud_conversation_execution(cx)
@@ -1824,6 +1784,40 @@ impl CloudConversation {
         }));
     }
 }
+/// What the agent said after the user's latest message holding `tag`, up to
+/// the next message of the user; `None` while the message does not show.
+#[cfg(test)]
+pub(super) fn reply_after(
+    transcript: &[zuse_model::SessionMessageEntry],
+    tag: &str,
+) -> Option<String> {
+    let texts = |entry: &zuse_model::SessionMessageEntry| {
+        entry
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                zuse_model::MessagePart::Text { text, .. } => Some(text.trim().to_owned()),
+                _ => None,
+            })
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let message = transcript.iter().rposition(|entry| {
+        entry.role == zuse_model::MessageRole::User && texts(entry).contains(tag)
+    })?;
+    Some(
+        transcript[message + 1..]
+            .iter()
+            .take_while(|entry| entry.role != zuse_model::MessageRole::User)
+            .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+            .map(texts)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 /// What the desktop release gate (`super::release_gate`) reads of a cloud
 /// chat: what the user sees, not the engine's own answers.
 #[cfg(all(test, feature = "release-gate"))]
@@ -1834,29 +1828,6 @@ impl CloudConversation {
         self.connection_notice(cx).map(|notice| match notice {
             notice => (notice.offers_reconnect(), notice.text().to_string()),
         })
-    }
-    /// The agent's text reply to the latest message, once there is one.
-    pub(super) fn gate_reply(&self, cx: &App) -> Option<String> {
-        let transcript = &self.state.read(cx).transcript;
-        if !latest_message_answered(transcript) {
-            return None;
-        }
-        let last_user = transcript
-            .iter()
-            .rposition(|entry| entry.role == zuse_model::MessageRole::User)?;
-        Some(
-            transcript[last_user + 1..]
-                .iter()
-                .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
-                .flat_map(|entry| entry.parts.iter())
-                .filter_map(|part| match part {
-                    zuse_model::MessagePart::Text { text, .. } => Some(text.trim()),
-                    _ => None,
-                })
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
     }
     /// Messages in the transcript, by role, for failure output.
     pub(super) fn gate_transcript_summary(&self, cx: &App) -> String {
@@ -1901,18 +1872,14 @@ impl CloudConversation {
     pub(super) fn gate_history_settled(&self) -> bool {
         self.history.fresh_received && self.history_read.is_none() && !self.read_again
     }
-    /// The model in this chat's settings, which seed its composer, and the
-    /// model in the server's record of the conversation as the last history
-    /// read listed it (`registeredConversations`).
-    pub(super) fn gate_models(&self) -> (Option<String>, Option<String>) {
-        let settings = self.config["model"].as_str().map(str::to_owned);
-        let server = self
-            .registered
+    /// The model in the server's record of the conversation as the last
+    /// history read listed it (`registeredConversations`).
+    pub(super) fn gate_server_model(&self) -> Option<String> {
+        self.registered
             .iter()
             .find(|chat| chat.id == self.target.initial_session)
             .and_then(|chat| chat.config.as_ref())
-            .and_then(|config| config.model.clone());
-        (settings, server)
+            .and_then(|config| config.model.clone())
     }
 }
 
@@ -1951,9 +1918,9 @@ impl CloudConversation {
                 self.live_down_since = Some(std::time::Instant::now());
                 let executor = cx.background_executor().clone();
                 self.live_down_poll = Some(cx.spawn(async move |this, cx| {
-                    // The computer publishes its saved transcript within ~2 s,
-                    // so the first read is already at least as new as the
-                    // last live frame; an immediate one could step back.
+                    // Most drops end within these seconds. A read that finds
+                    // a copy from before what is on screen changes nothing
+                    // (`history::State::latest`).
                     let mut reads = 0;
                     loop {
                         reconnect::wait(executor.clone(), saved_read_delay(reads)).await;
@@ -2294,7 +2261,9 @@ impl ChatSurface {
                                         div()
                                             .text_size(crate::typography::text_xs())
                                             .text_color(theme.text_muted)
-                                            .child("Waiting for computer…"),
+                                            .child(crate::transcript::working_word(
+                                                false, false, 0, None, 0,
+                                            )),
                                     ),
                             )
                         }),
@@ -2461,7 +2430,7 @@ mod tests {
     use gpui::{AppContext, TestAppContext};
 
     /// Owner screenshot, prod 2026-12-17 11:46Z: "Run failed" with Retry,
-    /// and "Waiting for computer…" still under it. A message whose run ended
+    /// and the working line still under it. A message whose run ended
     /// with an error is settled; only a reply counts as the gate's answer.
     #[test]
     fn a_failed_run_settles_its_message_without_a_reply() {
@@ -2494,6 +2463,35 @@ mod tests {
         ));
         assert!(latest_message_settled(&transcript), "the error settles it");
         assert!(!latest_message_answered(&transcript), "but is no reply");
+    }
+
+    /// 2026-12-24: flow 3 took the reply on screen for the answer to a
+    /// message the conversation did not show yet, in every run.
+    #[test]
+    fn a_reply_is_what_the_agent_said_after_its_own_message() {
+        let entry = |role, text: &str| zuse_model::SessionMessageEntry {
+            id: text.into(),
+            role,
+            parts: vec![zuse_model::MessagePart::Text {
+                id: "t".into(),
+                text: text.into(),
+            }],
+            created_at: 0,
+            device_id: "runtime".into(),
+            status: Some(zuse_model::MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        };
+        use zuse_model::MessageRole::{Assistant, User};
+        let mut transcript = vec![entry(User, "first"), entry(Assistant, "e2e-ok")];
+        assert_eq!(reply_after(&transcript, "second"), None, "not shown yet");
+        transcript.push(entry(User, "say second"));
+        assert_eq!(reply_after(&transcript, "second").as_deref(), Some(""));
+        transcript.push(entry(Assistant, "again"));
+        transcript.push(entry(User, "third"));
+        transcript.push(entry(Assistant, "later"));
+        assert_eq!(reply_after(&transcript, "second").as_deref(), Some("again"));
+        assert_eq!(reply_after(&transcript, "first").as_deref(), Some("e2e-ok"));
     }
     fn initialize(cx: &mut App) {
         gpui_base::init(cx);
@@ -2569,12 +2567,12 @@ mod tests {
                         },
                     ))
                 }
-                methods::CLOUD_TASK_COMMAND => {
+                methods::OUTBOX_SEND => {
                     self.requests.lock().unwrap().push(params.clone());
                     self.admit.acquire().await.unwrap().forget();
                     self.awake.store(true, std::sync::atomic::Ordering::SeqCst);
                     Ok(zuse_rpc::RpcReply::Value(
-                        json!({"accountId":"owner","organizationId":null,"data":{"commandId":params["request"]["commandId"],"durablyAdmitted":true}}),
+                        crate::composer::cloud::test_chat::taken(&params),
                     ))
                 }
                 methods::CLOUD_RPC => {
@@ -2658,8 +2656,12 @@ mod tests {
             let requests = service.requests.lock().unwrap();
             assert_eq!(requests.len(), 1);
             assert_eq!(
-                requests[0]["request"]["wake"], "explicit-resume",
-                "real foreground Send must wake despite blocked transport"
+                (
+                    &requests[0]["submit"]["content"]["text"],
+                    &requests[0]["submit"]["intent"]
+                ),
+                (&json!("Continue retained work"), &json!("run")),
+                "Send hands the message over despite blocked transport"
             );
         }
         view.update(cx, |view, cx| {
@@ -2808,6 +2810,76 @@ mod tests {
         assert_eq!(params["targetRelease"], "latest");
         assert_eq!(params["workspaceId"], "task");
     }
+    /// A computer still being set up takes no pause, though its early
+    /// connection is open: the computer card has no such row then.
+    #[gpui::test]
+    fn sleep_is_offered_only_when_the_server_takes_it(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let service = std::sync::Arc::new(RecordingController(Default::default()));
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller: controller.into(),
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first","agent":"codex","model":"fixture"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+            view.apply(
+                availability::Event::Environment {
+                    status: &json!({"state":"ready"}),
+                    interactive: false,
+                },
+                cx,
+            );
+        });
+        for (state, offered) in [
+            ("queued", false),
+            ("provisioning", false),
+            ("setup", false),
+            ("ready", true),
+            ("paused", true),
+            ("failed", false),
+        ] {
+            view.update(cx, |view, cx| {
+                view.computer.metadata = json!({"workspaceId":"task","state":state});
+                let summary = view.computer_summary(cx);
+                let rows = super::super::session_info::cloud_menu_rows(&summary, false);
+                let row = super::super::session_info::CloudMenuRow::Sleep;
+                assert_eq!(rows.contains(&row), offered, "{state}");
+                assert_eq!(summary.sleeping, state == "paused");
+            });
+        }
+    }
+
     /// While Update computer from the menu runs, the computer reads
     /// "Updating computer" with its step, never "Sleeping" or "not
     /// available", though the old machine is stopped; the composer shows
@@ -2973,29 +3045,30 @@ mod tests {
             assert!(list.iter().all(|d| d.online && d.supported));
         });
     }
+    /// Zuse cloud that never answers.
+    struct NoAnswer;
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for NoAnswer {
+        async fn handle(
+            &self,
+            _method: &str,
+            _params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
     /// A computer action asks in a dialog over the app: the menu closes,
     /// Enter confirms only when the server allows the action, Escape cancels.
     #[gpui::test]
     fn computer_actions_confirm_in_a_dialog_outside_the_menu(cx: &mut TestAppContext) {
-        struct Pending;
-        #[async_trait::async_trait]
-        impl zuse_rpc::RpcService for Pending {
-            async fn handle(
-                &self,
-                _method: &str,
-                _params: Value,
-            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-                Ok(zuse_rpc::RpcReply::Stream(Box::pin(
-                    futures::stream::pending(),
-                )))
-            }
-        }
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         let directory = tempfile::tempdir().unwrap();
         cx.update(initialize);
         let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
-            std::sync::Arc::new(Pending),
+            std::sync::Arc::new(NoAnswer),
         ));
         let view = cx.new(|cx| {
             CloudConversation::new(
@@ -3029,7 +3102,7 @@ mod tests {
                 view.render_computer_dialog(gpui::size(px(1000.), px(800.)), cx)
                     .is_some()
             );
-            // Not allowed by the server yet: Enter does nothing.
+            // Not allowed by the server yet: Enter runs nothing.
             assert!(view.computer_dialog_key(&key("enter"), cx));
             assert!(view.operation.is_none());
             view.computer.metadata = json!({"workspaceId":"task","state":"ready",
@@ -3040,6 +3113,122 @@ mod tests {
             assert!(view.computer_dialog_key(&key("escape"), cx));
             assert_eq!(view.computer.dialog, None, "Escape cancels");
             assert!(!view.computer_dialog_key(&key("escape"), cx));
+        });
+    }
+    /// A confirm that can't run says why in the dialog, and is pale under
+    /// the pointer too; once the server takes the action, it runs.
+    #[gpui::test]
+    fn a_computer_dialog_that_cannot_run_says_why(cx: &mut TestAppContext) {
+        struct Dialog(Entity<CloudConversation>);
+        impl Render for Dialog {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let size = window.viewport_size();
+                div().size_full().children(
+                    self.0
+                        .update(cx, |view, cx| view.render_computer_dialog(size, cx)),
+                )
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(initialize);
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(NoAnswer),
+        ));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller: controller.into(),
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+        });
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Dialog(shown));
+        let ready = json!({"workspaceId":"task","state":"ready","taskCommandCanEdit":true,
+            "runtimeRepairCanEdit":true,"runtimeRepairAvailable":true,
+            "computerRecreationCanEdit":true,"computerRecreationAvailable":true});
+        let short = json!({"workspaceId":"task","state":"ready"});
+        for action in [
+            computer::Action::Restart,
+            computer::Action::Recreate,
+            computer::Action::Delete,
+            computer::Action::RetryRestart,
+            computer::Action::RetryRecreate,
+            computer::Action::RetryStart,
+            computer::Action::Continue,
+            computer::Action::Discard,
+        ] {
+            view.update(cx, |view, cx| {
+                view.computer.metadata = short.clone();
+                view.ask_computer_action(action, cx);
+            });
+            cx.run_until_parked();
+            assert!(
+                cx.debug_bounds("computer-dialog-why").is_some(),
+                "{action:?} says nothing"
+            );
+        }
+        view.update(cx, |view, cx| {
+            view.computer.metadata = ready;
+            view.ask_computer_action(computer::Action::Restart, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("computer-dialog-why").is_none());
+        let confirm = cx.debug_bounds("computer-dialog-confirm").expect("shown");
+        cx.simulate_click(confirm.center(), gpui::Modifiers::none());
+        view.update(cx, |view, _| {
+            assert!(view.operation.is_some(), "a click restarts")
+        });
+    }
+    /// "+" opens the new conversation on what is known of the computer now,
+    /// not on the row this conversation was opened with.
+    #[gpui::test]
+    fn a_new_conversation_starts_from_the_computers_current_state(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(initialize);
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(NoAnswer),
+        ));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller: controller.into(),
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","state":"provisioning","chatId":"thread",
+                    "title":"First","model":"m"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.apply_computer_metadata(
+                &json!({"workspaceId":"task","state":"ready","title":"First","model":"m"}),
+                cx,
+            );
+            let row = view.sibling_row("second", cx);
+            assert_eq!(row["state"], "ready");
+            assert_eq!(row["chatId"], "thread");
+            assert!(row["title"].is_null() && row["model"].is_null());
         });
     }
     struct ProvisionalHistoryController {
@@ -3121,7 +3310,6 @@ mod tests {
                     if cached {
                         value["provisional"] = json!(true);
                         value["workspace"] = json!({"state":"ready"});
-                        value["commandAdmissions"] = json!([{"id":"cached-admission"}]);
                         value["head"]["chat"]["config"] = json!({"harness":"grok","model":"grok-4.7","sandbox":"danger-full-access","modelOptions":{}});
                     }
                     Ok(zuse_rpc::RpcReply::Value(value))
@@ -3406,7 +3594,7 @@ mod tests {
                     if scenario == "workspace-missing" {
                         assert_eq!(view.error.as_deref(), Some("This conversation is no longer available. Choose another conversation or start a new chat."));
                     }
-                    assert!(service.all_requests.lock().unwrap().iter().all(|(method, _)| matches!(method.as_str(), methods::CLOUD_ACCOUNT_STATUS | methods::CLOUD_HISTORY | methods::CLOUD_EVENTS | methods::CLOUD_ENVIRONMENT)), "revocation must not admit lifecycle or inference commands");
+                    assert!(service.all_requests.lock().unwrap().iter().all(|(method, _)| matches!(method.as_str(), methods::CLOUD_ACCOUNT_STATUS | methods::CLOUD_HISTORY | methods::CLOUD_EVENTS | methods::CLOUD_ENVIRONMENT | methods::OUTBOX_WATCH)), "revocation must not admit lifecycle or inference commands");
                 }
             });
             return;
@@ -3424,7 +3612,6 @@ mod tests {
                     "cached head should paint while fresh API is held"
                 );
                 assert!(view.state.read(cx).transcript_baseline("session").is_none());
-                assert!(view.composer.read(cx).cloud_admissions().is_null());
                 assert_eq!(view.config["model"], "gpt-6.1-sol");
                 assert_eq!(view.computer.metadata["state"], "paused");
                 assert!(view.state.read(cx).engine().is_none());
@@ -3496,6 +3683,8 @@ mod tests {
         status_calls: std::sync::atomic::AtomicUsize,
         event_calls: std::sync::atomic::AtomicUsize,
         history_calls: std::sync::atomic::AtomicUsize,
+        /// What the server has saved, once a test says so.
+        saved: std::sync::Mutex<Option<Value>>,
     }
     impl AccessController {
         fn status(&self) -> tokio::sync::mpsc::UnboundedSender<Value> {
@@ -3536,7 +3725,10 @@ mod tests {
                 }
                 methods::CLOUD_HISTORY => {
                     self.history_calls.fetch_add(1, SeqCst);
-                    Ok(zuse_rpc::RpcReply::Value(retained_history(false)))
+                    let saved = self.saved.lock().unwrap().clone();
+                    Ok(zuse_rpc::RpcReply::Value(
+                        saved.unwrap_or_else(|| retained_history(false)),
+                    ))
                 }
                 methods::CLOUD_ENVIRONMENT => Ok(zuse_rpc::RpcReply::Stream(Box::pin(
                     futures::stream::pending(),
@@ -3710,6 +3902,333 @@ mod tests {
         fixture.assert_intact(cx, "status back");
     }
 
+    /// A row of the transcript as the computer writes it.
+    fn said(id: &str, role: &str, text: &str, status: Option<&str>) -> Value {
+        let mut row = json!({"id":id,"role":role,"createdAt":1,"deviceId":"cloud:task",
+            "parts":[{"id":format!("text:{id}"),"kind":"text","text":text}]});
+        if let Some(status) = status {
+            row["status"] = json!(status);
+        }
+        row
+    }
+    /// The question every test below starts from.
+    fn asked() -> Value {
+        json!({"id":"saved-user","role":"user","createdAt":1,"deviceId":"cloud:task",
+            "parts":[{"id":"saved-text","kind":"text","text":"Earlier saved work"}]})
+    }
+    fn answered() -> Vec<Value> {
+        vec![
+            asked(),
+            said("answer", "assistant", "KIWI 58", Some("complete")),
+        ]
+    }
+    /// The server's saved copy at `version`, of a computer that runs.
+    fn saved(version: i64, rows: Vec<Value>) -> Value {
+        let mut value = retained_history(true);
+        value["head"]["cursor"]["version"] = json!(version);
+        value["head"]["transcript"]["reset"] = json!(rows);
+        value
+    }
+    /// The computer's live session while a turn runs.
+    fn working(since: chrono::DateTime<chrono::Utc>) -> zuse_protocol::Session {
+        serde_json::from_value(json!({
+            "chatId":"session","deviceId":"cloud:task","status":"working",
+            "startedAt":since,"updatedAt":since,
+            "lastCompletedTurn":"answer","lastCompletedTurnAt":since,
+        }))
+        .unwrap()
+    }
+    impl AccessFixture {
+        /// The live connection is up and showed `rows`; the turn has just
+        /// completed.
+        fn live(&self, cx: &mut TestAppContext, rows: Vec<Value>) {
+            self.view.update(cx, |view, cx| {
+                let engine = view.target.controller.engine();
+                view.history
+                    .start_live(view.state.read(cx).transcript_revision);
+                view.state.update(cx, |state, cx| {
+                    state.set_test_engine(engine);
+                    state.connection = ConnectionStatus::Ready;
+                    let update = serde_json::from_value(json!({"reset": rows})).unwrap();
+                    state.receive_transcript_update(update, cx).unwrap();
+                    let now = chrono::Utc::now();
+                    let session = serde_json::from_value(json!({
+                        "chatId":"session","deviceId":"cloud:task","status":"idle",
+                        "startedAt":null,"updatedAt":now,
+                        "lastCompletedTurn":"answer","lastCompletedTurnAt":now,
+                    }))
+                    .unwrap();
+                    state.apply_sessions(vec![session]);
+                    cx.notify();
+                });
+            });
+            self.pump(cx);
+        }
+        fn sessions(&self, cx: &mut TestAppContext, sessions: Vec<zuse_protocol::Session>) {
+            self.view.update(cx, |view, cx| {
+                view.state
+                    .update(cx, |state, _| state.apply_sessions(sessions));
+            });
+        }
+        /// The server's record of the message "second" says `state`: what
+        /// the chat reads then.
+        fn recorded(
+            &self,
+            cx: &mut TestAppContext,
+            text: &str,
+            state: &str,
+        ) -> crate::turn_activity::TurnActivity {
+            let records = serde_json::from_value(json!([{
+                "messageId":"second","sessionId":"session","state":state,"attempt":1,
+                "revision":1,"acceptedAt":2,"startedAt":2,"input":{"text":text},
+            }]))
+            .unwrap();
+            self.view.update(cx, |view, cx| {
+                view.composer
+                    .update(cx, |composer, _| composer.set_cloud_records(records));
+                view.turn_activity(cx)
+            })
+        }
+        /// The computer's connection drops (an update, a server deploy, a
+        /// lost network): the attachment stays and waits for the next one.
+        fn cut(&self, cx: &mut TestAppContext) {
+            self.view.update(cx, |view, cx| {
+                view.state.update(cx, |state, cx| {
+                    state.connection = ConnectionStatus::Failed("Reconnecting".into());
+                    state.remote_reconnecting = true;
+                    cx.notify();
+                })
+            });
+            self.pump(cx);
+        }
+        /// The server has `value` saved and says something changed.
+        fn server_saved(
+            &self,
+            cx: &mut TestAppContext,
+            events: &tokio::sync::mpsc::UnboundedSender<Value>,
+            value: Value,
+        ) {
+            use std::sync::atomic::Ordering::SeqCst;
+            *self.service.saved.lock().unwrap() = Some(value);
+            let reads = self.service.history_calls.load(SeqCst);
+            events
+                .send(feed_frame(json!({"type":"revalidate"})))
+                .unwrap();
+            self.pump(cx);
+            assert!(self.service.history_calls.load(SeqCst) > reads, "read");
+        }
+        fn rows(&self, cx: &mut TestAppContext) -> Vec<String> {
+            self.view.read_with(cx, |view, cx| {
+                let rows = &view.state.read(cx).transcript;
+                rows.iter().map(|row| row.id.clone()).collect()
+            })
+        }
+        /// The answer is on screen and nothing says a turn runs.
+        fn assert_answered(&self, cx: &mut TestAppContext, why: &str) {
+            let rows = self.rows(cx);
+            let activity = self.view.read_with(cx, |view, cx| view.turn_activity(cx));
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            assert_eq!(
+                (rows, activity),
+                (vec!["saved-user", "answer"], Default::default()),
+                "{why}: the answer, no thinking line and no running turn"
+            );
+        }
+    }
+
+    /// Staging, 2026-12-24: a computer updated itself three seconds after
+    /// its answer. The server's saved copy, still from before the answer,
+    /// took its place and the thinking line came back under the question.
+    #[gpui::test]
+    fn an_answer_stays_when_its_computer_updates(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.live(cx, answered());
+        fixture.assert_answered(cx, "live");
+        fixture.cut(cx);
+        fixture.assert_answered(cx, "cut");
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.assert_answered(cx, "the copy read before");
+        fixture.server_saved(cx, &events, saved(3, vec![asked()]));
+        fixture.assert_answered(cx, "a later copy, still without the answer");
+        let begun = said("answer", "assistant", "KIW", Some("streaming"));
+        fixture.server_saved(cx, &events, saved(4, vec![asked(), begun]));
+        fixture.assert_answered(cx, "a copy with the start of the answer");
+        fixture.view.read_with(cx, |view, cx| {
+            let zuse_model::MessagePart::Text { text, .. } =
+                &view.state.read(cx).transcript[1].parts[0]
+            else {
+                panic!("text")
+            };
+            assert_eq!(text, "KIWI 58");
+        });
+        fixture.server_saved(cx, &events, saved(5, answered()));
+        fixture.assert_answered(cx, "the copy with the answer");
+    }
+
+    /// The same when the computer goes to sleep right after its answer, and
+    /// when a server deploy also drops the account's events (opening them
+    /// again reads the saved copy at once).
+    #[gpui::test]
+    fn an_answer_stays_through_a_sleep_and_a_deploy(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.live(cx, answered());
+        fixture.cut(cx);
+        *fixture.service.saved.lock().unwrap() = Some(saved(3, vec![asked()]));
+        let reopened = fixture.service.events();
+        drop(events);
+        fixture.wait(cx, 3);
+        fixture.assert_answered(cx, "a deploy");
+        let mut asleep = saved(4, vec![asked()]);
+        asleep["workspace"]["state"] = json!("paused");
+        asleep["workspace"]["desiredState"] = json!("paused");
+        fixture.server_saved(cx, &reopened, asleep);
+        fixture.view.read_with(cx, |view, cx| {
+            assert!(view.state.read(cx).engine().is_none(), "asleep: detached");
+        });
+        fixture.assert_answered(cx, "asleep");
+        fixture.server_saved(cx, &reopened, saved(5, vec![asked()]));
+        fixture.assert_answered(cx, "read again");
+    }
+
+    /// Another device went on in the chat, or the computer finished its
+    /// answer, while this app was cut off: the newer saved copy shows.
+    #[gpui::test]
+    fn a_newer_saved_copy_shows_while_cut_off(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        let begun = said("answer", "assistant", "KIW", Some("streaming"));
+        fixture.live(cx, vec![asked(), begun]);
+        fixture.cut(cx);
+        fixture.server_saved(cx, &events, saved(3, answered()));
+        fixture.assert_answered(cx, "finished while cut off");
+        let mut rows = answered();
+        rows.push(said("elsewhere", "user", "And this?", None));
+        rows.push(said("later", "assistant", "PEAR 4", Some("complete")));
+        fixture.server_saved(cx, &events, saved(4, rows.clone()));
+        assert_eq!(
+            fixture.rows(cx),
+            ["saved-user", "answer", "elsewhere", "later"]
+        );
+        // Copies that differ from the screen never hold back what is new,
+        // now or in any later read.
+        rows[1] = said("answer", "assistant", "KIWI", Some("streaming"));
+        rows.remove(3);
+        rows.push(said("newest", "user", "Still there?", None));
+        fixture.server_saved(cx, &events, saved(5, rows));
+        assert_eq!(
+            fixture.rows(cx),
+            ["saved-user", "answer", "elsewhere", "newest"]
+        );
+    }
+
+    /// Staging, 2026-12-24: a turn failed, and its computer updated itself
+    /// before it was read. The restarted computer lists no session, and for
+    /// 30 s after it was sent the message read as waiting for its turn,
+    /// with Stop, under the error on screen.
+    #[gpui::test]
+    fn a_turn_that_failed_before_a_drop_does_not_read_as_working_after_it(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, answered()));
+        let now = chrono::Utc::now();
+        let mut rows = answered();
+        let mut second = said("second", "user", "What happened?", None);
+        second["createdAt"] = json!(now.timestamp_millis());
+        rows.push(second);
+        fixture.live(cx, rows.clone());
+        fixture.sessions(cx, vec![working(now)]);
+        let record =
+            |cx: &mut TestAppContext, state: &str| fixture.recorded(cx, "What happened?", state);
+        assert!(record(cx, "started").running(), "live");
+        fixture.cut(cx);
+        // It is back, and restarted.
+        fixture.live(cx, rows.clone());
+        fixture.sessions(cx, Vec::new());
+        assert!(record(cx, "started").running(), "still its turn");
+        assert_eq!(record(cx, "failed"), Default::default(), "its record");
+        assert_eq!(record(cx, "cancelled"), Default::default(), "stopped");
+        // The error is in the transcript before the record was read.
+        rows.push(
+            json!({"id":"failed","role":"assistant","createdAt":2,"status":"complete",
+            "deviceId":"cloud:task","parts":[{"id":"e0","kind":"error","message":"It broke."}]}),
+        );
+        fixture.live(cx, rows);
+        fixture.sessions(cx, Vec::new());
+        assert_eq!(record(cx, "started"), Default::default(), "its error");
+    }
+
+    /// The computer went to sleep in the middle of a turn: its last live
+    /// word was "working", and the server's record says the turn is over.
+    /// While it is cut off that record decides, for a turn the server still
+    /// counts as running just as for one that ended.
+    #[gpui::test]
+    fn a_turn_cut_off_by_a_sleep_does_not_read_as_working(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        let mut rows = answered();
+        rows.push(said("second", "user", "Now sleep", None));
+        fixture.server_saved(cx, &events, saved(2, answered()));
+        fixture.live(cx, rows.clone());
+        let now = chrono::Utc::now();
+        fixture.sessions(cx, vec![working(now)]);
+        let record =
+            |cx: &mut TestAppContext, state: &str| fixture.recorded(cx, "Now sleep", state);
+        let live = record(cx, "started");
+        assert!(live.running(), "live");
+        fixture.cut(cx);
+        assert_eq!(record(cx, "started"), live, "a short drop: the same clock");
+        let mut asleep = saved(3, rows);
+        asleep["workspace"]["state"] = json!("paused");
+        asleep["workspace"]["desiredState"] = json!("paused");
+        fixture.server_saved(cx, &events, asleep);
+        assert!(record(cx, "started").running(), "not over yet");
+        for over in ["interrupted", "cancelled", "failed"] {
+            assert_eq!(record(cx, over), Default::default(), "{over}");
+        }
+    }
+
+    /// A computer that was replaced starts a history of its own. When that
+    /// is shorter, it is what the chat holds now.
+    #[gpui::test]
+    fn a_replaced_computers_shorter_history_shows(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.live(cx, answered());
+        fixture.cut(cx);
+        let mut replaced = saved(1, vec![asked()]);
+        replaced["head"]["runtimeGeneration"] = json!(2);
+        replaced["head"]["cursor"]["epoch"] = json!("replacement");
+        fixture.server_saved(cx, &events, replaced);
+        assert_eq!(fixture.rows(cx), ["saved-user"]);
+    }
+
+    /// A long chat keeps the earlier messages it showed when a newer saved
+    /// page, which holds only the latest ones, takes over.
+    #[gpui::test]
+    fn a_saved_page_keeps_the_earlier_messages_shown(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, vec![asked()]));
+        fixture.live(cx, answered());
+        fixture.cut(cx);
+        let mut page = saved(
+            3,
+            vec![
+                answered().remove(1),
+                said("elsewhere", "user", "And this?", None),
+            ],
+        );
+        page["head"]["olderMessageSequence"] = json!(1);
+        fixture.server_saved(cx, &events, page);
+        assert_eq!(fixture.rows(cx), ["saved-user", "answer", "elsewhere"]);
+    }
+
     #[gpui::test]
     fn another_account_withdraws_the_chat_and_the_owner_gets_it_back_in_place(
         cx: &mut TestAppContext,
@@ -3753,5 +4272,200 @@ mod tests {
         status.send(owner_status()).unwrap();
         fixture.pump(cx);
         fixture.assert_intact(cx, "scope back");
+    }
+
+    /// A cloud chat on a computer that answers nothing, whose agent just
+    /// showed a form.
+    fn chat_with_a_form(
+        config: Value,
+        cx: &mut TestAppContext,
+    ) -> (
+        tokio::runtime::Runtime,
+        std::sync::Arc<RecordingController>,
+        Entity<CloudConversation>,
+        tempfile::TempDir,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        });
+        let service = std::sync::Arc::new(RecordingController(Default::default()));
+        let view = {
+            let _entered = runtime.enter();
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                service.clone(),
+            ));
+            cx.new(|cx| {
+                CloudConversation::new(
+                    CloudTarget {
+                        controller: controller.into(),
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    config,
+                    Value::Null,
+                    boot(directory.path()),
+                    cx,
+                )
+            })
+        };
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+            let mut history = retained_history(false);
+            history["head"]["transcript"]["reset"] = crate::transcript::shown_form::rows();
+            view.apply_history(history, cx);
+            view.composer.update(cx, |composer, cx| {
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("half a thought", cx))
+            });
+        });
+        (runtime, service, view, directory)
+    }
+    /// The texts handed to this computer's engine as messages of the chat.
+    fn messages(
+        runtime: &tokio::runtime::Runtime,
+        service: &RecordingController,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        for _ in 0..12 {
+            cx.run_until_parked();
+            runtime.block_on(async { tokio::task::yield_now().await });
+        }
+        let calls = service.0.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(method, _)| method == methods::OUTBOX_SEND)
+            .map(|(_, params)| {
+                assert_eq!(params["conversation"]["workspaceId"], "task");
+                let text = params["submit"]["content"]["text"].as_str();
+                text.unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    /// Staging, 2026-12-24: Submit on a form the agent showed in a cloud chat
+    /// turned the form grey and sent nothing; the answer was lost.
+    #[gpui::test]
+    fn a_forms_answer_is_a_message_of_the_cloud_chat(cx: &mut TestAppContext) {
+        use crate::transcript::shown_form;
+        let config = json!({"workspaceId":"task","agent":"codex","model":"gpt-6.1-sol",
+            "runtimeMode":"full-access"});
+        let (runtime, service, view, _directory) = chat_with_a_form(config, cx);
+        let _entered = runtime.enter();
+        let transcript = view.read_with(cx, |view, _| view.transcript.clone());
+        let cx = shown_form::window(&transcript, cx);
+        assert!(shown_form::submit(cx));
+        assert_eq!(messages(&runtime, &service, cx), [shown_form::ANSWER]);
+        view.read_with(cx, |view, cx| {
+            let echoed = view.state.read(cx).pending_echoes().len();
+            assert_eq!(echoed, 1, "it is in the chat at once");
+            let draft = view.composer.read(cx).input.read(cx).text().to_owned();
+            assert_eq!(draft, "half a thought", "the draft is untouched");
+        });
+        shown_form::submit(cx);
+        assert_eq!(messages(&runtime, &service, cx).len(), 1, "sent once");
+    }
+
+    /// An answer that can't go out leaves the form as it was: the same press
+    /// sends it once the chat takes messages.
+    fn refused_answer_can_be_sent_again(config: Value, cx: &mut TestAppContext) {
+        use crate::transcript::shown_form;
+        let (runtime, service, view, _directory) = chat_with_a_form(config, cx);
+        let _entered = runtime.enter();
+        let transcript = view.read_with(cx, |view, _| view.transcript.clone());
+        let cx = shown_form::window(&transcript, cx);
+        assert!(shown_form::submit(cx));
+        assert!(messages(&runtime, &service, cx).is_empty());
+        view.update(cx, |view, cx| {
+            let target = view.target.clone();
+            view.composer.update(cx, |composer, cx| {
+                let config = json!({"agent":"codex","model":"gpt-6.1-sol",
+                    "runtimeMode":"full-access"});
+                composer.set_cloud_task(target, config, cx);
+            });
+        });
+        assert!(shown_form::submit(cx));
+        assert_eq!(messages(&runtime, &service, cx), [shown_form::ANSWER]);
+    }
+    #[gpui::test]
+    fn a_forms_answer_waits_for_the_chats_settings(cx: &mut TestAppContext) {
+        refused_answer_can_be_sent_again(json!({}), cx);
+    }
+    #[gpui::test]
+    fn a_refused_form_answer_can_be_sent_again(cx: &mut TestAppContext) {
+        refused_answer_can_be_sent_again(json!({"agent":"codex"}), cx);
+    }
+
+    /// The saved copy of a chat sends a form's answer as typed text goes
+    /// there; an archived one takes none, and its form says so.
+    #[gpui::test]
+    fn a_saved_copys_form_sends_and_an_archived_ones_takes_no_input(cx: &mut TestAppContext) {
+        use crate::{cloud_history, transcript::shown_form};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        });
+        for (state, answers) in [("paused", vec![shown_form::ANSWER]), ("archived", vec![])] {
+            let mut saved = retained_history(false);
+            saved["head"]["transcript"]["reset"] = shown_form::rows();
+            let workspace = json!({"workspaceId":"task","chatId":"session",
+                "initialSessionId":"session","branch":"main","state":state,
+                "desiredState":state,"statusCode":state,"revision":1});
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                std::sync::Arc::new(RecordingController(Default::default())),
+            ));
+            let history = cx.new(|cx| {
+                cloud_history::CloudHistory::new(
+                    controller.into(),
+                    serde_json::from_value(workspace).unwrap(),
+                    serde_json::from_value(saved["head"].clone()).unwrap(),
+                    "owner".into(),
+                    cx,
+                )
+            });
+            let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let heard = sent.clone();
+            let _events = cx.update(|cx| {
+                cx.subscribe(&history, move |_, event, _| {
+                    if let cloud_history::Event::Resume { text, send, .. } = event {
+                        assert!(send);
+                        heard.borrow_mut().push(text.clone());
+                    }
+                })
+            });
+            let transcript = history.read_with(cx, |history, _| history.transcript_for_test());
+            let cx = shown_form::window(&transcript, cx);
+            assert!(shown_form::submit(cx));
+            assert_eq!(*sent.borrow(), answers, "{state}");
+        }
+    }
+
+    /// Closing the find bar puts the cursor back in the chat's own composer.
+    #[gpui::test]
+    fn closing_find_returns_to_the_cloud_chats_composer(cx: &mut TestAppContext) {
+        let (runtime, _service, view, _directory) = chat_with_a_form(json!({}), cx);
+        let _entered = runtime.enter();
+        view.update(cx, |view, cx| {
+            view.composer.update(cx, |c, _| c.focus_pending = false);
+            view.transcript.update(cx, |_, cx| {
+                cx.emit(crate::transcript::TranscriptEvent::FindClosed)
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| assert!(view.composer.read(cx).focus_pending));
     }
 }

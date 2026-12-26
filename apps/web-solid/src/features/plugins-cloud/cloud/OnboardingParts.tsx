@@ -5,6 +5,24 @@ import { type JSX } from "@solidjs/web";
 import { onCleanup, Show } from "solid-js";
 import "./onboarding.css";
 
+/** The page every way into Zuse is shown on: the question beside the art. */
+export function Entrance(props: { label: string; actions?: JSX.Element; wide?: boolean; children: JSX.Element }) {
+  return (
+    <main class="ob" aria-label={props.label} data-art={props.wide ? "false" : undefined}>
+      <section class="ob-pane">
+        <header class="ob-top">
+          <Icon name="zuse-logo" size={18} />
+          <span class="ob-brand">Zuse</span>
+          <span class="ob-spacer" />
+          {props.actions}
+        </header>
+        <div class="ob-column" data-wide={props.wide ? "true" : undefined}>{props.children}</div>
+      </section>
+      <Show when={!props.wide}><div class="ob-art" aria-hidden="true" /></Show>
+    </main>
+  );
+}
+
 export function Step(props: { title: string; sub?: JSX.Element; children?: JSX.Element; footer?: JSX.Element; wide?: boolean }) {
   return (
     <div class="ob-step" data-wide={props.wide ? "true" : undefined}>

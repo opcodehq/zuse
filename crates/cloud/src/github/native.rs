@@ -40,6 +40,8 @@ pub(crate) use pull_request_reads::PullRequestRead;
 mod repository_access;
 mod reviews;
 pub use reviews::ReviewPlan;
+mod settings;
+pub use settings::ScopedAppGitCredential;
 mod tests;
 pub use pull_requests::PullRequestWorker;
 pub use pull_requests::worker::wake as wake_pull_request_worker;

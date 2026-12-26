@@ -59,6 +59,7 @@ runtime superseded it within the hour.
 
 | 2026-12-20 | ZUSE-79, ZUSE-81, swarajbachu/base-follows-runtime-agy | The rollout carrying #1148 (ZUSE-81) needed a base that bakes it: a 0.28.5 base refuses a 0.28.6 runtime in place (`runtime_update_requires_recreation`), and even an admitted swap lands only after the first turn. Promoting a runtime to stable without such a base was still possible by hand (the 12-15 and 12-19 occurrences). Antigravity (#765) ran on cloud computers only where someone installed `agy`: no base baked it. | Promotion to stable now requires a verified base that boots the runtime (ROLL-10), in the server's operator commands and in `promote.py`. `agy` 1.6.1 is baked into the base, pinned by SHA-512, auto-update off (ROLL-16). Proved on staging with a new base baking the main runtime; see the rollout record on the host. |
 | 2026-12-20 | ZUSE-84, swarajbachu/antigravity-in-base-release | Staging base 0c29160f had agy 1.6.1 installed (#1166), but its release listed harness catalogs only for claude, codex and grok, so admission refused every Antigravity chat on it with `managed_base_unavailable_for_agent`. Caught before prod. | The base release now lists an antigravity harness (version and executable digest pinned in `managed-base-install.sh`, curated catalog); the base was rebaked before any prod rollout (ROLL-16). |
+| 2026-12-24 | runtime built from 53682b2bb, registered on staging 15:20Z and taken back about 15:25Z | It ran against server fec7152b5, which lacks #1282. The runtime names the model an Intern chose when it creates a thread; that server refuses unknown fields, so every thread an Intern started failed with `runtime_authority_unavailable` (2 of 2). Caught on staging, never on prod. | Rollout order, not code: the server ships first (see the checklist below). The runtime gets no fallback for a server older than itself. |
 
 ## Root causes
 
@@ -227,6 +228,12 @@ Didn't, or only partly:
       it was missing. A first turn reads it about 2 s after boot.
 - [ ] Do not trust "certify 19/19" as evidence that first start works. Read
       `crates/cloud/src/certification/checks.sh`: it never launches the runtime.
+- [ ] Registering a runtime, on staging or prod? **Server first, then
+      runtime.** The server refuses request fields it doesn't know, so it must
+      contain every protocol change the runtime was built with
+      (`git diff <server> <runtime> -- crates/protocol`). A server rollback
+      behind a registered runtime breaks the same way: take the runtime back
+      first.
 - [ ] After the server deploy that embeds `managed-base-install.sh` changes,
       bake the base; the server must ship first (#1026 ordering).
 - [ ] Wait for the full cloud CI job before merging anything that touches

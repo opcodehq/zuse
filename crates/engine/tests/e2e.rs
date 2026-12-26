@@ -334,7 +334,7 @@ async fn update_deferred_steering_preserves_the_active_turn_and_queued_prompt() 
     // Explicit queued-row steering must also preserve the row and active turn.
     assert!(
         core.doc_host
-            .steer_queued_now(CHAT, "follow-up")
+            .send_queued_now(CHAT, "follow-up")
             .await
             .is_err()
     );
@@ -987,6 +987,154 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
     );
 }
 
+/// Says 300 words, asks without waiting for the answer, and ends as `end`
+/// says. All of it is there before the engine reads the first word, or, not
+/// `at_once`, each comes when the engine has read the one before.
+struct SaysThenAsks {
+    end: End,
+    at_once: bool,
+}
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// Once the question is answered.
+    Answered,
+    /// The turn ends right behind the question.
+    Done,
+    /// The agent is gone right behind the question.
+    Gone,
+}
+#[async_trait]
+impl Harness for SaysThenAsks {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Says then asks"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (end, at_once) = (self.end, self.at_once);
+        let says = async move {
+            let read = || async {
+                if !at_once {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            };
+            for word in 0..300 {
+                let text = format!("{word} ");
+                tx.send(Ok(AgentEvent::TextDelta { text })).unwrap();
+            }
+            read().await;
+            let answer = (controls.request_input)(vec![zuse_protocol::UserInputQuestion {
+                approval_prompt: None,
+                approval: None,
+                id: "q1".into(),
+                header: "Pick".into(),
+                question: "Which one?".into(),
+                options: vec!["a".into(), "b".into()],
+                prefill: None,
+                multiline: false,
+                multi_select: false,
+            }]);
+            read().await;
+            if matches!(end, End::Done) {
+                tx.send(Ok(done(DoneStatus::Completed))).unwrap();
+            }
+            let alive = (!matches!(end, End::Gone)).then_some(tx);
+            // It holds the question open for as long as the run lives.
+            tokio::spawn(async move {
+                let _alive = alive;
+                let _ = answer.await;
+                controls.interrupt.cancelled().await;
+            });
+        };
+        if at_once {
+            says.await;
+        } else {
+            tokio::spawn(says);
+        }
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
+    }
+}
+
+/// The question card reaches the engine beside the agent's stream. Where the
+/// engine was busy while the agent finished its sentence and asked, the card
+/// comes after the whole sentence (seen on 2026-12-24 as "Hi", the card,
+/// ", I'm …"), and before the end of the turn, where one is there already.
+/// It is as if the engine had read each in its time.
+#[tokio::test]
+async fn a_question_card_comes_after_all_the_agent_said_before_it() {
+    let said: String = (0..300).map(|word| format!("{word} ")).collect();
+    let mut wrong = vec![];
+    for end in [End::Answered, End::Done, End::Gone] {
+        for at_once in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = assemble(dir.path(), Arc::new(SaysThenAsks { end, at_once }));
+            let handle = core.doc_host.open(CHAT).unwrap();
+            queue_as_viewer(
+                handle.doc(),
+                "cmd-run-ask",
+                SessionCommandPayload::Run {
+                    request: run_request("ask me"),
+                    message_id: "m-1".into(),
+                },
+            );
+            let expected = match end {
+                End::Answered => SessionStatus::AwaitingInput,
+                End::Done => SessionStatus::Idle,
+                End::Gone => SessionStatus::Errored,
+            };
+            let status = || core.sessions.session_status(CHAT).map(|s| s.status);
+            let what = format!("{end:?}, at once: {at_once}");
+            let said_all = || {
+                let mut parts = entries(&core).into_iter().flat_map(|entry| entry.parts);
+                parts.any(
+                    |part| matches!(part, MessagePart::Text { text, .. } if text.contains(" 299 ")),
+                )
+            };
+            wait_for(|| status() == Some(expected) && said_all(), &what).await;
+            // The chat shows it a moment later.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            // What the agent said, and its card, open or closed.
+            let parts = entries(&core).into_iter().flat_map(|entry| entry.parts);
+            let shown = parts.filter_map(|part| match part {
+                MessagePart::Text { text, .. } => Some(text),
+                MessagePart::Input { resolved, .. } => Some(format!("| {resolved}")),
+                _ => None,
+            });
+            let shown = shown.collect::<String>();
+            // An open question ends with its turn, so an agent that wants the
+            // answer keeps its turn open.
+            let closed = !matches!(end, End::Answered);
+            if !shown.ends_with(&format!("{said}| {closed}")) {
+                let tail = shown.chars().rev().take(20).collect::<Vec<_>>();
+                wrong.push((what, tail.into_iter().rev().collect::<String>()));
+            }
+            core.shutdown().await;
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[tokio::test]
 async fn respond_input_resolves_pending_question() {
     // Harness that asks a question through RunControls and echoes the answer.
@@ -1098,6 +1246,50 @@ async fn respond_input_resolves_pending_question() {
             })
         })
         .unwrap();
+    // Released apps answer a clicked option with nothing. The agent never
+    // gets that: the question is asked again at once, as a new card with why.
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-answer-empty",
+        SessionCommandPayload::RespondInput {
+            request_id: request_id.clone(),
+            answers: vec![zuse_protocol::UserInputAnswer {
+                question_id: "q1".into(),
+                labels: vec!["".into()],
+            }],
+        },
+    );
+    let open = || {
+        entries(&core).iter().find_map(|e| {
+            e.parts.iter().find_map(|p| match p {
+                MessagePart::Input {
+                    request_id,
+                    questions,
+                    resolved: false,
+                    ..
+                } => Some((request_id.clone(), questions[0].clone())),
+                _ => None,
+            })
+        })
+    };
+    let first = request_id;
+    wait_for(
+        || open().is_some_and(|(id, _)| id != first),
+        "the question to be asked again",
+    )
+    .await;
+    let (request_id, question) = open().unwrap();
+    assert!(question.question.starts_with("Which one?"));
+    assert!(question.question.contains("Your answer arrived empty."));
+    assert_eq!(question.options, ["a", "b"]);
+    wait_for(
+        || {
+            core.sessions.session_status(CHAT).map(|s| s.status)
+                == Some(SessionStatus::AwaitingInput)
+        },
+        "awaiting input again",
+    )
+    .await;
     queue_as_viewer(
         handle.doc(),
         "cmd-answer-1",

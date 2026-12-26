@@ -114,7 +114,7 @@ impl Saved {
                         match (row,head) {
                             (Ok(row),Ok(head)) if row.workspace_id==target.workspace && head.workspace_id==target.workspace && head.session_id==target.initial_session => {
                                 this.authorized=true;
-                                let history=cx.new(|cx|CloudHistory::new(target.controller.clone(),row,head,target.subject.clone(),cx).with_scope(target.organization.clone(),value.clone(),cx));
+                                let history=cx.new(|cx|CloudHistory::new(target.controller.clone(),row,head,target.subject.clone(),cx).with_scope(target.organization.clone(),cx));
                                 this.subscription=Some(cx.subscribe(&history,|this,_,event:&Event,cx|match event {
                                     Event::Back=>this.close(cx),
                                     Event::Connect(session)=>this.connect(session.clone(),cx),

@@ -29,15 +29,11 @@ pub(super) async fn exercise(
     let intent = json!({"runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":"","title":"Agent switch fixture","attachments":[]});
     actual["initialTaskCommand"] = serde_json::to_value(
         control
-            .prepare_initial_task_command(&row, access, &intent, &release, now)
+            .prepare_initial_task_command(&row, access, &intent, &release)
             .unwrap(),
     )
     .unwrap();
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(actual)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    new_computer(control, pool, access, actual, &intent).await;
     for agent in ["claude", "grok"] {
         sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES($1,$2,$1,'fixture',$3,'api-key','connected','synthetic-not-opened',$4,$4)")
             .bind(format!("switch-{agent}")).bind(&access.owner_id).bind(agent).bind(now).execute(pool).await.unwrap();
@@ -143,6 +139,14 @@ async fn antigravity_runs_only_its_owners_turns(
 ) {
     sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES('switch-antigravity',$1,'switch-antigravity','fixture','antigravity','google-sign-in','connected','synthetic-not-opened',$2,$2)")
         .bind(&access.owner_id).bind(now).execute(pool).await.unwrap();
+    // Nothing of the earlier steps waits before this owner's turn.
+    sqlx::query(
+        "DELETE FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND state='queued'",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
     let run = |index: usize| {
         let payload:SessionCommandPayload=serde_json::from_value(json!({"kind":"run","messageId":format!("agy-message-{index}"),"request":{"prompt":"Continue","harness":"antigravity","model":"fixture","reasoning":null,"modelOptions":{},"cwd":".","sandbox":"workspace-write","autoApprove":false,"resume":null,"worktree":null,"mcp":null,"attachments":[]}})).unwrap();
         w::Request {
@@ -296,6 +300,7 @@ async fn queued_selection(
                     message_id: "selected-mid".into(),
                     input: input(Some(selected.clone())),
                     hold_for_turn_end: true,
+                    join_turn: false,
                 },
             ),
             now,
@@ -415,6 +420,7 @@ async fn queued_selection(
                         message_id: format!("mid-{q}"),
                         input: input(Some(choice)),
                         hold_for_turn_end: true,
+                        join_turn: false,
                     },
                 ),
                 now + 3,
@@ -480,7 +486,8 @@ async fn queued_selection(
             sqlx::query("UPDATE cloud_agent_connections SET state='connected' WHERE connection_id='switch-grok'").execute(pool).await.unwrap();
         }
     }
-    // Exact active evidence wins over later mutable registered defaults.
+    // A message with other settings joins the running turn like one with the
+    // same: the turn keeps what it runs with.
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
     )
@@ -505,13 +512,14 @@ async fn queued_selection(
                     message_id: "steer-selected-mid".into(),
                     input: input(Some(different)),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             now + 6,
         )
         .await
         .unwrap();
-    let denied = control
+    control
         .task_command_submit(
             id,
             access,
@@ -526,22 +534,20 @@ async fn queued_selection(
             ),
             now + 7,
         )
-        .await;
-    assert_eq!(
-        denied.err().unwrap().code,
-        "cloud_task_steer_selection_changed"
-    );
+        .await
+        .unwrap();
     control
         .task_command_submit(
             id,
             access,
             req(
-                "steer-selected-edit",
-                w::Action::Edit {
-                    queue_id: "steer-selected".into(),
-                    revision: 1,
+                "steer-same-q",
+                w::Action::Queue {
+                    queue_id: "steer-same".into(),
+                    message_id: "steer-same-mid".into(),
                     input: input(Some(selected.clone())),
-                    lease_id: None,
+                    hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             now + 8,
@@ -556,8 +562,8 @@ async fn queued_selection(
                 "steer-selection-same",
                 w::Action::SteerNow {
                     explicit: false,
-                    queue_id: "steer-selected".into(),
-                    revision: 2,
+                    queue_id: "steer-same".into(),
+                    revision: 1,
                     based_on: None,
                 },
             ),

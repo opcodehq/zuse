@@ -20,6 +20,7 @@ pub(super) fn lease(id: &str) -> LeaseRequest {
         max_items: None,
         wait_ms: Some(0),
         after_revision: None,
+        settings_after: None,
     }
 }
 pub(super) fn caps() -> Option<Vec<Value>> {

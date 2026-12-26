@@ -180,9 +180,6 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
     col("api_cloud_snapshot_leases", "account_id", Cutover),
     col("api_cloud_workspace_launch_intents", "account_id", Cutover),
     col("api_cloud_github_installations", "account_id", Cutover),
-    col("api_cloud_workspace_usage", "account_id", Cutover),
-    col("api_cloud_catalog_heads", "account_id", Cutover),
-    col("api_cloud_catalog_changes", "account_id", Cutover),
     col("api_entitlements", "account_id", Cutover),
     col("api_cloud_billing_periods", "account_id", Cutover),
     col("api_cloud_billing_usage", "account_id", Cutover),
@@ -190,7 +187,6 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
     col("api_cloud_billing_reservations", "account_id", Cutover),
     col("api_cloud_billing_outbox", "account_id", Cutover),
     col("api_stripe_customers", "account_id", Cutover),
-    col("api_stripe_subscription_migrations", "account_id", Cutover),
     col("zuse_brokeboy_accounts", "account_id", Cutover),
     col("zuse_brokeboy_model_requests", "account_id", Cutover),
     col("zuse_brokeboy_checkout_requests", "account_id", Cutover),
@@ -228,22 +224,12 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
     col("api_bridge_tasks", "owner_id", IDENTITY),
     col("api_bridge_request_ids", "owner_id", IDENTITY),
     col("api_environments", "account_id", IDENTITY),
-    col("api_api_keys", "account_id", IDENTITY),
-    col("api_api_webhooks", "account_id", IDENTITY),
-    col("api_api_webhook_deliveries", "account_id", IDENTITY),
     col("api_devices", "account_id", IDENTITY),
     col("api_link_challenges", "account_id", IDENTITY),
     col("api_environment_credentials", "account_id", IDENTITY),
     col("api_github_enrollments", "account_id", IDENTITY),
     col("api_github_identities", "account_id", IDENTITY),
-    col("api_cloud_github_users", "account_id", IDENTITY),
     col("api_cloud_auth_authorities", "account_id", IDENTITY),
-    col("api_master_ownership", "account_id", IDENTITY),
-    col(
-        "api_organization_domain_enrollments",
-        "account_id",
-        IDENTITY,
-    ),
     // Short-lived queues, receipts and history.
     col("zuse_rust_account_events", "owner_id", HISTORY),
     col("zuse_rust_account_event_outbox", "owner_id", HISTORY),
@@ -269,25 +255,12 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
     col("zuse_rust_provider_grant_receipts", "owner_id", HISTORY),
     col("zuse_rust_deletions", "account_id", HISTORY),
     col("zuse_rust_launch_staging", "account_id", HISTORY),
-    col("api_agent_activity", "account_id", HISTORY),
     col(
         "zuse_rust_control_owners",
         "resource_id",
         Stays("writer fence; the workspace gets its own on first write"),
     ),
     // Legacy tables without a reader.
-    col("cloud_tasks", "owner_id", LEGACY),
-    col("cloud_computers", "owner_id", LEGACY),
-    col("cloud_operations", "owner_id", LEGACY),
-    col("cloud_messages", "owner_id", LEGACY),
-    col("cloud_tool_results", "owner_id", LEGACY),
-    col("cloud_events", "owner_id", LEGACY),
-    col("cloud_outbox", "owner_id", LEGACY),
-    col("api_model_connections", "account_id", LEGACY),
-    col("api_model_connection_leases", "account_id", LEGACY),
-    col("api_workspace_settings", "owner_id", LEGACY),
-    col("api_slack_sessions", "owner_id", LEGACY),
-    col("api_cloud_provider_connections", "account_id", LEGACY),
     col("api_cloud_workspace_api_messages", "account_id", LEGACY),
     col("api_machines", "account_id", LEGACY),
 ];
@@ -414,28 +387,38 @@ impl Survey {
 /// The account still owns rows under its legacy personal owner that a move
 /// would carry, so its personal space is a workspace worth listing. A brand
 /// new account, or one already moved, owns none and names a workspace instead.
+/// Asked with every workspace list, so it is two statements whatever the number
+/// of tables (EGRESS-9).
 pub async fn has_legacy_data(pool: &sqlx::PgPool, account: &str) -> Result<bool, ApiError> {
+    let columns: Vec<&OwnerColumn> = OWNER_COLUMNS
+        .iter()
+        .filter(|column| !matches!(column.treatment, Stays(_)))
+        .collect();
     let mut tx = pool.begin().await?;
-    for column in OWNER_COLUMNS {
-        if matches!(column.treatment, Stays(_))
-            || !present(&mut tx, column.table, column.column).await?
-        {
-            continue;
-        }
-        let sql = format!(
-            "SELECT EXISTS(SELECT 1 FROM {} WHERE {}=$1)",
+    let present: Vec<i64> = sqlx::query_scalar("SELECT COALESCE(array_agg(u.place),'{}') FROM unnest($1::text[],$2::text[]) WITH ORDINALITY u(tab,col,place) JOIN pg_attribute a ON a.attrelid=to_regclass(u.tab) AND a.attname=u.col::name AND NOT a.attisdropped")
+        .bind(columns.iter().map(|c| c.table).collect::<Vec<_>>())
+        .bind(columns.iter().map(|c| c.column).collect::<Vec<_>>())
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut sql = "SELECT $1::text IS NULL OR $2::text IS NULL".to_owned();
+    for place in present {
+        let column = columns[place as usize - 1];
+        sql += &format!(
+            " OR EXISTS(SELECT 1 FROM {} WHERE {}={})",
             identifier(column.table)?,
-            identifier(column.column)?
+            identifier(column.column)?,
+            match column.form {
+                Form::Account => "$1",
+                Form::Tenant => "$2",
+            }
         );
-        let found: bool = sqlx::query_scalar(&sql)
-            .bind(column.form.legacy(account))
-            .fetch_one(&mut *tx)
-            .await?;
-        if found {
-            return Ok(true);
-        }
     }
-    Ok(false)
+    sqlx::query_scalar(&sql)
+        .bind(Form::Account.legacy(account))
+        .bind(Form::Tenant.legacy(account))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(Into::into)
 }
 
 /// Count every legacy owner row of `account` and find what blocks its move.

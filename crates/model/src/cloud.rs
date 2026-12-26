@@ -2,7 +2,7 @@
 mod retained_history;
 use crate::schema::SessionMessageEntry;
 use crate::transcript_delta::TranscriptUpdate;
-pub use retained_history::merge_loaded_prefix;
+pub use retained_history::{merge_loaded_prefix, precedes_shown};
 use serde::{Deserialize, Serialize};
 use zuse_protocol::Chat;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

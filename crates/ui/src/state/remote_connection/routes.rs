@@ -57,7 +57,8 @@ impl Route {
     }
 }
 
-/// How long one route may take to answer before the next is tried.
+/// How long one route may take to answer before the next is tried, unless it
+/// says otherwise ([`Source::connect_limit`]).
 const ROUTE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// How often a higher route is tried again while a lower one is in use.
 const PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -178,6 +179,13 @@ impl Routes {
         if route.ended.load(Ordering::Acquire) {
             return Err(RpcError::Closed);
         }
+        let limit = {
+            let source = route.source.try_lock().ok();
+            source
+                .as_ref()
+                .and_then(|source| source.as_ref()?.connect_limit())
+                .unwrap_or(ROUTE_LIMIT)
+        };
         let attempt = async {
             let source = match self.source(index).await {
                 Ok(source) => source,
@@ -203,7 +211,7 @@ impl Routes {
                 }
             }
         };
-        let (mut channel, info, origin) = tokio::time::timeout(ROUTE_LIMIT, attempt)
+        let (mut channel, info, origin) = tokio::time::timeout(limit, attempt)
             .await
             .map_err(|_| RpcError::Transport("The computer did not answer".into()))??;
         {
@@ -368,6 +376,12 @@ impl Source for Routes {
             source.connected(origin).await;
         }
     }
+    fn connect_limit(&self) -> Option<std::time::Duration> {
+        self.routes
+            .iter()
+            .filter_map(|route| route.source.try_lock().ok()?.as_ref()?.connect_limit())
+            .max()
+    }
     fn link_status(&self) -> Option<LinkWatch> {
         self.routes.iter().find_map(|route| route.link.clone())
     }
@@ -398,6 +412,9 @@ pub(in crate::state) async fn connect(
                         closed: CancellationToken::new(),
                     }),
                 )
+            }
+            crate::state::RouteTarget::Wsl(distro) => {
+                Route::ready("wsl", crate::state::wsl_connection::route(distro))
             }
             crate::state::RouteTarget::Account(target) => Route::lazy("account", move || {
                 let target = target.clone();

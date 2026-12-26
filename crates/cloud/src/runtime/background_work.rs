@@ -163,13 +163,10 @@ impl RuntimeControl {
         {
             return Err(ApiError::bad_request("cloud_background_work_invalid"));
         }
-        let early: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let early: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         super::mailbox::runtime_auth(&early, credential, now)?;
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, id).await?;

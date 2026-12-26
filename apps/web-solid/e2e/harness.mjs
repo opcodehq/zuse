@@ -1,7 +1,7 @@
 // Disposable engine plus headless Chromium for end-to-end checks. Never touches real profiles.
 // Requires Node 22+. Usage: import { startEngine, openBrowser, buildApp } from "./harness.mjs".
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -149,30 +149,40 @@ async function serve(root, { assets, server, extraArgs, agent, prepare, extraEnv
 }
 
 /** Headless Chromium driven over CDP. The app is DOM, so screenshots and queries work headless. */
-export async function openBrowser(url, { width = 1440, height = 900, port = 29000 + Math.floor(Math.random() * 900), args = [] } = {}) {
+export async function openBrowser(url, { width = 1440, height = 900, args = [] } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "zuse-chrome-"));
-  const chrome = spawn(CHROME, ["--headless=new", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-proxy-server", "--no-first-run", `--window-size=${width},${height}`, ...args, "about:blank"], { stdio: "ignore", detached: true });
-  let failed;
-  const exited = new Promise((resolve) => chrome.once("exit", resolve).once("error", (error) => resolve((failed = error))));
+  const chrome = spawn(CHROME, ["--headless=new", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-proxy-server", "--no-first-run", `--window-size=${width},${height}`, ...args, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], detached: true });
+  let failed, said = "";
+  chrome.stderr.on("data", (data) => (said = (said + data).slice(-4000)));
+  const exited = new Promise((resolve) => chrome
+    .once("exit", (code, signal) => resolve((failed ??= new Error(`Chromium exited (${signal ?? code})`))))
+    .once("error", (error) => resolve((failed = error))));
   const untrack = track(() => { process.kill(-chrome.pid, "SIGKILL"); rmSync(profile, { recursive: true, force: true }); });
   const stop = async () => { try { process.kill(-chrome.pid); } catch {} await exited; untrack(); rmSync(profile, { recursive: true, force: true }); };
   let ws;
   try {
-    return await drive(url, { width, height, port }, () => failed, (socket) => (ws = socket), stop);
+    return await drive(url, { width, height, profile }, () => failed, (socket) => (ws = socket), stop);
   } catch (error) {
     ws?.close();
     await stop();
+    if (said) error.message += `\nChromium said:\n${said}`;
     throw error;
   }
 }
 
-async function drive(url, { width, height, port }, failed, opened, stop) {
+async function drive(url, { width, height, profile }, failed, opened, stop) {
   let target;
-  for (let i = 0; i < 60 && !target && !failed(); i++) {
+  // The first start on a fresh machine reads Chromium from a cold disk, which can take most of a minute.
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline && !target && !failed()) {
     await sleep(200);
-    try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch {}
+    try {
+      // Chromium picks a free port and writes it here once it listens.
+      const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
+      target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page");
+    } catch {}
   }
-  if (!target) throw failed() ?? new Error("Chromium did not start");
+  if (!target) throw failed() ?? new Error("Chromium did not start in 90 seconds");
   const ws = opened(new WebSocket(target.webSocketDebuggerUrl));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;

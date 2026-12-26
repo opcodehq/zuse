@@ -222,14 +222,7 @@ pub fn apply(staged: &Path, directory: &Path, relaunch: bool) -> anyhow::Result<
         refresh_installer_version(version.trim());
     }
     if relaunch {
-        std::process::Command::new(&installed)
-            .args(["--wait-for-exit", &std::process::id().to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .context("relaunching updated application")?;
+        relaunch_after_exit(&installed).context("relaunching updated application")?;
     }
     let _ = std::fs::remove_file(staged);
     let _ = std::fs::remove_file(staged.with_file_name("sha256"));
@@ -238,6 +231,18 @@ pub fn apply(staged: &Path, directory: &Path, relaunch: bool) -> anyhow::Result<
         let _ = std::fs::remove_dir(parent);
     }
     Ok(())
+}
+
+/// Start `program` so that it opens the app once this process has exited.
+pub(crate) fn relaunch_after_exit(program: &Path) -> std::io::Result<()> {
+    std::process::Command::new(program)
+        .args(["--wait-for-exit", &std::process::id().to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(drop)
 }
 
 /// Settle leftovers from a previous swap: restore the backup when the

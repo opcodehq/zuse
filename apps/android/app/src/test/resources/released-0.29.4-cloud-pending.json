@@ -1,0 +1,37 @@
+{
+  "_about": "What released 0.29.4 keeps in its vault for a cloud chat with messages still waiting to be sent: the record `archive:<account>|workspace:<workspace id>|<session id>` is `WireJson.encodeToString(SessionMetadata)` (v0.29.4 apps/android/core/src/main/kotlin/sh/zuse/core/Models.kt: SessionMetadata, PendingMessage; defaults are written). `value` is that record.",
+  "workspace": "w",
+  "session": "s",
+  "value": {
+    "draftRevision": 3,
+    "formRevision": 0,
+    "draft": "",
+    "pending": [
+      {
+        "id": "6f0e3c1a-52c8-4a55-9d0b-0c1f8f2f7a01",
+        "messageId": "0d9a2f6e-7b0e-4f43-8a56-3a1c7c1d5b11",
+        "sessionId": "s",
+        "text": "Written before the update",
+        "attempted": true,
+        "attachments": [],
+        "rejected": null,
+        "followUp": false,
+        "modelOptions": {"reasoning": "low", "thinking": "on"}
+      },
+      {
+        "id": "a3d1b7c4-0f7e-4b0a-9f3e-5e2d6c8b9a02",
+        "messageId": "5b7c9e1f-2a3d-4c6b-8e0f-1a2b3c4d5e22",
+        "sessionId": "s",
+        "text": "And this one after it",
+        "attempted": false,
+        "attachments": [],
+        "rejected": null,
+        "followUp": true,
+        "modelOptions": null
+      }
+    ],
+    "attachments": [],
+    "responses": {},
+    "uiDrafts": {}
+  }
+}

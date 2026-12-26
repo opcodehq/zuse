@@ -19,12 +19,8 @@ impl RuntimeControl {
             .membership
             .as_ref()
             .ok_or_else(|| ApiError::forbidden("workspace_membership_required"))?;
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await?;
+        let row: Value =
+            crate::db::chat_row::one(&self.pool, id, None, crate::db::chat_row::Lock::None).await?;
         let runtime_hash = hash(runtime_credential);
         if row["runtime_credential_hash"] != runtime_hash
             || blocked(&row)
@@ -68,12 +64,8 @@ impl RuntimeControl {
             .scope_access(id, Some(required(&claims, "actor")?), true)
             .await?
             .ok_or_else(|| ApiError::forbidden("workspace_model_scope_required"))?;
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await?;
+        let row: Value =
+            crate::db::chat_row::one(&self.pool, id, None, crate::db::chat_row::Lock::None).await?;
         if access.owner_id != claims["owner"]
             || access.membership.as_ref().map(|m| m.id.as_str()) != claims["membership"].as_str()
             || blocked(&row)

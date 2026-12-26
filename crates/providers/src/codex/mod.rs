@@ -17,6 +17,9 @@
 //!   `thread/tokenUsage/updated` → Usage, turn/completed|failed|aborted → Done.
 //! - Approvals and sandbox follow the selected run posture. Restricted
 //!   requests use the engine's input bridge; read-only denies escalation.
+//! - Questions Codex does not wait for ([`questions`], read in the source of
+//!   0.177.3) keep the run open until they are answered, whatever becomes of
+//!   Codex's own turn; the answer joins that turn or starts the next one.
 //! - Subagents are full child app-server threads. Parent spawn items establish
 //!   their stable ownership; content arriving before the spawn is buffered.
 //!   A registered child's notifications route through an EXPLICIT table
@@ -44,6 +47,7 @@ pub mod auth;
 pub(crate) mod catalog;
 pub mod memory;
 mod normalize;
+mod questions;
 mod raw_tools;
 pub mod realtime;
 mod startup;
@@ -1252,6 +1256,20 @@ async fn send(tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>, ev: AgentEven
     tx.send(Ok(ev)).await.is_ok()
 }
 
+/// The end of a turn that waited for a person after Codex's own was over.
+async fn send_completed(
+    tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
+    thread_id: &str,
+) -> bool {
+    let done = AgentEvent::Done {
+        status: DoneStatus::Completed,
+        result: None,
+        error: None,
+        session_id: Some(thread_id.to_owned()),
+    };
+    send(tx, done).await
+}
+
 /// Preserve the selected path in the app-server's native skill input. Text
 /// stays first for command routing; repeated selections do not load a skill twice.
 fn prompt_input(text: &str) -> Value {
@@ -1609,7 +1627,7 @@ async fn run_session(session: Session) {
                         session_id: None,
                     }))
                     .await;
-                shutdown_child(&mut child, kill_grace).await;
+                crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
                 return;
             }
         },
@@ -1622,7 +1640,7 @@ async fn run_session(session: Session) {
                     session_id: None,
                 }))
                 .await;
-            shutdown_child(&mut child, kill_grace).await;
+            crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
             return;
         }
     };
@@ -1680,14 +1698,14 @@ async fn run_session(session: Session) {
     )
     .await
     {
-        shutdown_child(&mut child, kill_grace).await;
+        crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
         return;
     }
 
     if let Some(event) = goal_event
         && !send(&event_tx, event).await
     {
-        shutdown_child(&mut child, kill_grace).await;
+        crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
         return;
     }
 
@@ -1709,10 +1727,26 @@ async fn run_session(session: Session) {
         )
         .await
         {
-            shutdown_child(&mut child, kill_grace).await;
+            crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
             return;
         }
-        match start_turn(&client, turn_params(&live, &request.prompt)).await {
+        let started = tokio::select! {
+            biased;
+            _ = interrupt.cancelled() => {
+                let _ = event_tx
+                    .send(Ok(AgentEvent::Done {
+                        status: DoneStatus::Interrupted,
+                        result: None,
+                        error: None,
+                        session_id: Some(thread_id.clone()),
+                    }))
+                    .await;
+                crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
+                return;
+            }
+            started = start_turn(&client, turn_params(&live, &request.prompt)) => started,
+        };
+        match started {
             Ok(id) => router.adopt_started(id),
             Err(e) => {
                 let _ = event_tx
@@ -1723,7 +1757,7 @@ async fn run_session(session: Session) {
                         session_id: Some(thread_id.clone()),
                     }))
                     .await;
-                shutdown_child(&mut child, kill_grace).await;
+                crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
                 return;
             }
         }
@@ -1774,6 +1808,7 @@ async fn run_session(session: Session) {
         .flatten()
         .is_some();
     let mut capacity_retry = CapacityRetry::default();
+    let mut questions = questions::Questions::new(request_input.clone());
     let mut done_after_interrupt = false;
     let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
     // The runtime's process tree when its teardown began (see
@@ -1900,6 +1935,26 @@ async fn run_session(session: Session) {
                                 turn.set_background(open_commands.len());
                                 turn.set_background_tasks(background_commands(&open_commands, router.active.as_deref()));
                             }
+                        }
+                        if questions.only_sleeps(phase, item, !queued_steers.is_empty())
+                            && open_commands.is_empty()
+                            && !children.at_work()
+                            && !stopping
+                            && !interrupted
+                            && !questions.parked
+                            && let Some(active) = router.active.clone()
+                        {
+                            questions.parked = true;
+                            send_turn_interrupt(&client, &thread_id, active);
+                        }
+                        if isolated.is_none()
+                            && let Some(asked) = questions::asked(item)
+                        {
+                            // The card shows it; as text it would stand there twice.
+                            if phase == Phase::Completed {
+                                questions.ask(asked);
+                            }
+                            continue 'main;
                         }
                         if matches!(item_type(item), "userMessage" | "user_message")
                             && let Some(at) = item
@@ -2052,6 +2107,23 @@ async fn run_session(session: Session) {
                             continue 'main;
                         }
                         capacity_retry = CapacityRetry::default();
+                        // A message that waited for this end closes the card.
+                        if !queued_steers.is_empty() {
+                            questions.pass_over();
+                        }
+                        questions.turn_ended();
+                        if error.is_some() || interrupted || stopping {
+                            questions.close();
+                        } else if questions.hold_the_run() {
+                            if let Some(reply) = questions.reply() {
+                                if !start_next_turn(
+                                    &client, turn_params(&live, &reply), credentials.as_deref(),
+                                    &mut router, &event_tx,
+                                ).await { break 'main; }
+                                questions.delivered();
+                            }
+                            continue 'main;
+                        }
                         if error.as_deref().is_some_and(|message| {
                             let text = message.to_lowercase();
                             ["usage limit", "rate limit", "limit reached", "hit your limit", "quota"].iter().any(|s| text.contains(s))
@@ -2319,8 +2391,23 @@ async fn run_session(session: Session) {
                     if let Some(handle) = suggestion_task.take() {
                         handle.abort();
                     }
-                    let text = msg.prompt;
-                    if capacity_retry.at.is_some() {
+                    // Only a person's message gets here with a card open: what
+                    // a thread or a chat app sent waits for the turn's end.
+                    if questions.is_open() {
+                        questions.pass_over();
+                        // Codex's own turn is over: with the card closed so
+                        // is this one, and the message starts the next.
+                        if router.active.is_none() {
+                            done_current = true;
+                            if !send_completed(&event_tx, &thread_id).await { break 'main; }
+                        }
+                    }
+                    let text = if matches!(command_request(&msg.prompt, &thread_id), Ok(None)) {
+                        questions.along_with(msg.prompt)
+                    } else {
+                        msg.prompt
+                    };
+                    if capacity_retry.at.is_some() || questions.parked {
                         queued_steers.push_back((text, msg.config));
                         continue 'main;
                     }
@@ -2400,11 +2487,57 @@ async fn run_session(session: Session) {
                 }
             },
 
+            _ = questions.answered(), if questions.is_open() && !interrupted => {
+                // A Stop empties the card just before it gets here itself.
+                if interrupt.is_cancelled() || !turn.stop_settled(turn.steering_epoch()) {
+                    questions.close();
+                    continue 'main;
+                }
+                // The end of a turn that is parked takes the answer along.
+                if questions.parked {
+                    continue 'main;
+                }
+                let Some(reply) = questions.reply() else {
+                    // Closed without an answer, and Codex's own turn is over.
+                    if !questions.is_open() && router.active.is_none() {
+                        done_current = true;
+                        if !send_completed(&event_tx, &thread_id).await || !steering_open {
+                            break 'main;
+                        }
+                    }
+                    continue 'main;
+                };
+                if let Some(expected) = router.active.clone() {
+                    let steer = json!({
+                        "threadId": thread_id,
+                        "expectedTurnId": expected,
+                        "clientUserMessageId": new_message_id(),
+                        "input": prompt_input(&reply),
+                    });
+                    match steer_turn(&client, steer).await {
+                        Ok(_) => questions.delivered(),
+                        // That turn is over: its end, next in line, starts
+                        // the one that gets the answer.
+                        Err(error) => tracing::debug!(
+                            target: "zuse_providers::codex",
+                            "answer not taken by the running turn: {error}"
+                        ),
+                    }
+                } else {
+                    if !start_next_turn(
+                        &client, turn_params(&live, &reply), credentials.as_deref(),
+                        &mut router, &event_tx,
+                    ).await { break 'main; }
+                    questions.delivered();
+                }
+            },
+
             // End the in-flight turn, not the app-server: its threads (child
             // agents included) keep running. Steers still waiting for this
             // turn's end go with it — a stopped turn never continues.
             _ = turn.stop_requested(), if !interrupted => {
                 queued_steers.clear();
+                questions.close();
                 capacity_retry = CapacityRetry::default();
                 match router.active.clone() {
                     Some(active) if !done_current => {
@@ -2643,17 +2776,14 @@ fn turn_usage_event(
     }
 }
 
-/// Deliver a steer as a fresh `turn/start` on the same thread (the fallback
-/// leg of the steer race, and the between-turns delivery path). Returns false
-/// when the loop should end (turn/start failed or the consumer hung up).
-async fn steer_as_new_turn(
+/// Start the thread's next turn. Returns false when the loop should end
+/// (turn/start failed or the consumer hung up).
+async fn start_next_turn(
     client: &RpcClient,
     params: Value,
     credentials: Option<&dyn auth::CredentialResolver>,
     router: &mut TurnRouter,
     event_tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
-    assistant_message_id: &mut String,
-    done_current: &mut bool,
 ) -> bool {
     // A retained app-server keeps its in-memory auth across machine sleep.
     // Refresh the explicitly selected connection before starting the next
@@ -2675,17 +2805,7 @@ async fn steer_as_new_turn(
     match start_turn(client, params).await {
         Ok(id) => {
             router.adopt_started(id);
-            *done_current = false;
-            let (prev, next) = rotate(assistant_message_id);
-            send(
-                event_tx,
-                AgentEvent::Steered {
-                    assistant_message_id: Some(prev),
-                    next_assistant_message_id: Some(next),
-                    message_id: None,
-                },
-            )
-            .await
+            true
         }
         Err(e) => {
             let _ = send(
@@ -2698,6 +2818,34 @@ async fn steer_as_new_turn(
             false
         }
     }
+}
+
+/// Deliver a steer as a fresh `turn/start` on the same thread (the fallback
+/// leg of the steer race, and the between-turns delivery path). Returns false
+/// when the loop should end.
+async fn steer_as_new_turn(
+    client: &RpcClient,
+    params: Value,
+    credentials: Option<&dyn auth::CredentialResolver>,
+    router: &mut TurnRouter,
+    event_tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
+    assistant_message_id: &mut String,
+    done_current: &mut bool,
+) -> bool {
+    if !start_next_turn(client, params, credentials, router, event_tx).await {
+        return false;
+    }
+    *done_current = false;
+    let (prev, next) = rotate(assistant_message_id);
+    send(
+        event_tx,
+        AgentEvent::Steered {
+            assistant_message_id: Some(prev),
+            next_assistant_message_id: Some(next),
+            message_id: None,
+        },
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------

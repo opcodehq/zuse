@@ -3,7 +3,8 @@
 //! ([`AppState::conversation_gone`]) closes every tab of it: the
 //! conversation in front, the cloud tabs kept behind it, its sidebar thread
 //! tabs and its Intern's panel. The user lands where closing the last tab
-//! lands: the next sidebar tab, else the new-chat canvas.
+//! lands: the next sidebar tab, else the new-chat canvas. On another page
+//! (New Intern, Settings) nothing moves: the tabs close on the way back.
 use super::*;
 use crate::state::{Conversation, Ended};
 
@@ -15,6 +16,11 @@ impl Shell {
         let revision = self.state.read(cx).ended_revision();
         let front_gone = self.front_conversation_gone(cx);
         if revision == self.ended_seen && front_gone.is_none() {
+            return;
+        }
+        // Closing it here would take the page on screen away, with what was
+        // typed there. [`Shell::set_route`] asks again back on the chat.
+        if front_gone.is_some() && !matches!(self.route, Route::Chat) {
             return;
         }
         self.ended_seen = revision;
@@ -284,6 +290,61 @@ mod tests {
                 assert!(open_workspaces(shell, cx).is_empty());
             })
             .unwrap();
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+
+    /// REGRESSION GUARD (2026-12-25): the chat behind New Intern was deleted
+    /// and closing it took the page away: the form was gone, and an Intern
+    /// created just then was never opened. The page stays, and the chat is
+    /// closed on the way back, whether that is Cancel or the next chat.
+    #[gpui::test]
+    fn a_page_on_screen_outlives_the_chat_behind_it(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            let mut settings = crate::settings::UiSettings::default();
+            settings.experimental_interns.insert("user:owner".into());
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let window = shell(cx, dir.path());
+        for (chat, next) in [("task", None), ("task-2", Some("created"))] {
+            window
+                .update(cx, |shell, _, cx| open(shell, chat, "session", cx))
+                .unwrap();
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.open_new_intern(cx);
+                    assert!(matches!(shell.route, Route::Intern));
+                    shell.state.update(cx, |state, cx| {
+                        assert!(state.end_cloud_conversation(chat, Ended::Deleted));
+                        cx.notify();
+                    });
+                })
+                .unwrap();
+            window
+                .update(cx, |shell, _, cx| {
+                    assert!(matches!(shell.route, Route::Intern), "the page stays");
+                    assert!(shell.intern_ui.page.is_some());
+                    match next {
+                        Some(next) => open(shell, next, "session", cx),
+                        None => shell.leave_intern_page(cx),
+                    }
+                })
+                .unwrap();
+            window
+                .update(cx, |shell, _, cx| {
+                    assert!(matches!(shell.route, Route::Chat));
+                    let left = open_workspaces(shell, cx);
+                    assert!(left.iter().all(|w| Some(w.as_str()) == next), "{left:?}");
+                    let front = shell.chat(cx).front.cloud().cloned();
+                    let front = front.map(|view| view.read(cx).target.workspace.clone());
+                    assert_eq!(front.as_deref(), next);
+                })
+                .unwrap();
+        }
         window
             .update(cx, |_, window, _| window.remove_window())
             .unwrap();

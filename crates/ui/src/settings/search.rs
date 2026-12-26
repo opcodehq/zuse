@@ -147,6 +147,13 @@ pub const ENTRIES: &[SettingEntry] = &[
         description: "Bring over settings and data from an older Zuse installation.",
         keywords: &["migrate", "import", "legacy"],
     },
+    SettingEntry {
+        section: SettingsSection::General,
+        group: "Import",
+        title: "Import from T3 Code",
+        description: "Bring over projects and threads from every connected computer.",
+        keywords: &["migrate", "import", "t3", "threads"],
+    },
     // ---- Appearance ----
     SettingEntry {
         section: SettingsSection::Appearance,
@@ -515,6 +522,22 @@ pub const ENTRIES: &[SettingEntry] = &[
             "tailscale",
             "devices",
         ],
+    },
+    #[cfg(windows)]
+    SettingEntry {
+        section: SettingsSection::Devices,
+        group: "Windows Subsystem for Linux",
+        title: "Run in WSL",
+        description: "Run agents, terminals and git inside a Linux distribution on this computer.",
+        keywords: &["wsl", "wsl2", "linux", "ubuntu", "debian", "subsystem"],
+    },
+    #[cfg(windows)]
+    SettingEntry {
+        section: SettingsSection::Devices,
+        group: "Windows Subsystem for Linux",
+        title: "WSL only",
+        description: "Run only in WSL, with nothing on Windows but the window.",
+        keywords: &["wsl", "wsl2", "linux", "only", "windows", "restart"],
     },
     // ---- Cloud ----
     SettingEntry {

@@ -2,10 +2,10 @@
 //! Built from the same verified releases, connections and credit catalog as
 //! the legacy catalogs, but never merges one payer's models into another's.
 use std::collections::BTreeMap;
-use zuse_protocol::cloud_catalog::{CloudAgentModels, native_catalog};
+use zuse_protocol::cloud_catalog::{CloudAgentCatalog, CloudAgentModels, native_catalog};
 use zuse_protocol::cloud_computers::AgentId;
 use zuse_protocol::cloud_connections::{AgentConnection, ConnectionOwner, ConnectionState};
-use zuse_protocol::cloud_launch::{Offer, OfferPayer, Offers};
+use zuse_protocol::cloud_launch::{Billing, Offer, OfferPayer, Offers};
 use zuse_protocol::{HarnessId, Model};
 
 /// What one provider's newest verified releases can run for this owner.
@@ -32,10 +32,7 @@ pub(crate) fn build(
 /// Offers for an existing chat: what its computer has installed (its sealed
 /// catalogs), paid by the member's connections in the chat's workspace or by
 /// credits. The same rules as a new chat, narrowed to that computer.
-pub(crate) fn for_chat(
-    installed: &zuse_protocol::cloud_catalog::CloudAgentCatalog,
-    connections: &[AgentConnection],
-) -> Offers {
+pub(crate) fn for_chat(installed: &CloudAgentCatalog, connections: &[AgentConnection]) -> Offers {
     let mut source = Source::default();
     let mut add = |agent: AgentId, catalog: CloudAgentModels| match source
         .harnesses
@@ -103,6 +100,55 @@ pub(crate) fn for_chat(
         }
     }
     offers(source, connections, &BTreeMap::new(), false)
+}
+
+/// What a thread an Intern starts can run on now, by harness: every usable
+/// offer of a new computer, listed as the picker lists it. A ChatGPT or Grok
+/// sign-in also runs its models in that agent's own CLI (`catalog`), and
+/// keeps the ones the Intern's computer already runs (`known`) when the
+/// provider's live list could not be read. Credit models, and the models an
+/// agent lists itself, are only ever the current ones.
+pub(crate) fn for_thread<'a>(
+    offers: &Offers,
+    catalog: Option<&'a CloudAgentCatalog>,
+    known: impl IntoIterator<Item = &'a CloudAgentModels>,
+) -> CloudAgentCatalog {
+    let mut usable = offers
+        .picker_catalog()
+        .unwrap_or(CloudAgentCatalog { providers: vec![] });
+    let connected = |agent: HarnessId| {
+        offers.usable().any(|offer| {
+            offer.agent == agent && matches!(offer.payer, OfferPayer::Connection { .. })
+        })
+    };
+    for more in catalog
+        .into_iter()
+        .flat_map(|catalog| &catalog.providers)
+        .chain(known)
+    {
+        for model in &more.models {
+            let agent = Billing::of(more.id, &model.id).and_then(Billing::agent);
+            if !agent.is_some_and(|agent| {
+                matches!(agent, HarnessId::Codex | HarnessId::Grok) && connected(agent)
+            }) {
+                continue;
+            }
+            let entry = match usable.providers.iter().position(|p| p.id == more.id) {
+                Some(index) => &mut usable.providers[index],
+                None => {
+                    usable.providers.push(CloudAgentModels {
+                        models: vec![],
+                        ..more.clone()
+                    });
+                    usable.providers.last_mut().expect("pushed")
+                }
+            };
+            if !entry.models.iter().any(|m| m.id == model.id) {
+                entry.models.push(model.clone());
+            }
+        }
+    }
+    usable
 }
 
 fn agent_of(harness: HarnessId) -> Option<AgentId> {
@@ -221,6 +267,56 @@ mod tests {
             "version": 1, "errorCode": null
         }))
         .unwrap()
+    }
+    /// The Intern's list and the server's check read this: every usable offer,
+    /// and nothing an old computer remembers but no sign-in or plan covers.
+    #[test]
+    fn a_threads_models_are_what_a_new_computer_runs_now() {
+        let source = Source {
+            harnesses: vec![
+                (
+                    AgentId::Claude,
+                    catalog(HarnessId::ClaudeCode, &["opus-now"]),
+                ),
+                (AgentId::Codex, catalog(HarnessId::Codex, &["gpt-now"])),
+                (AgentId::Grok, catalog(HarnessId::Grok, &["grok-now"])),
+            ],
+            credits: Some(catalog(HarnessId::Zuse, &["managed/now"])),
+        };
+        let connections = [
+            connection(AgentId::Claude, "a", ConnectionOwner::Member),
+            connection(AgentId::Codex, "c", ConnectionOwner::Member),
+        ];
+        let offers = offers(source, &connections, &BTreeMap::new(), true);
+        let cli = CloudAgentCatalog {
+            providers: vec![catalog(HarnessId::Codex, &["gpt-now"])],
+        };
+        let known = [
+            catalog(HarnessId::ClaudeCode, &["opus-retired"]),
+            catalog(HarnessId::Codex, &["gpt-discovered"]),
+            catalog(HarnessId::Grok, &["grok-now"]),
+            catalog(
+                HarnessId::Zuse,
+                &["managed/retired", "chatgpt/gpt-discovered"],
+            ),
+        ];
+        let usable = for_thread(&offers, Some(&cli), &known);
+        let ids = |harness: HarnessId| -> Vec<&str> {
+            usable
+                .providers
+                .iter()
+                .filter(|p| p.id == harness)
+                .flat_map(|p| p.models.iter().map(|m| m.id.as_str()))
+                .collect()
+        };
+        assert_eq!(ids(HarnessId::ClaudeCode), ["opus-now"]);
+        assert_eq!(ids(HarnessId::Codex), ["gpt-now", "gpt-discovered"]);
+        // No Grok sign-in: nothing of it runs, whatever the computer has.
+        assert!(ids(HarnessId::Grok).is_empty());
+        assert_eq!(
+            ids(HarnessId::Zuse),
+            ["chatgpt/gpt-now", "managed/now", "chatgpt/gpt-discovered"]
+        );
     }
     fn team_source() -> Source {
         Source {

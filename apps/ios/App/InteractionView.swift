@@ -166,11 +166,14 @@ struct InteractionView: View {
           try await workspace.cancelQuestion(id)
         } else {
           let answers: [JSONValue] = interaction["questions"].array.indices.map { index in
+            // What was typed is the answer, whatever was tapped; a choose-all question has both.
+            let text = (other[index] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let both = text.isEmpty || interaction["questions"].array[index]["multiSelect"].bool
+            let chosen = both ? (selected[index] ?? []).sorted() : []
             var value: [String: JSONValue] = [
               "questionIndex": .number(Double(index)),
-              "selected": .array((selected[index] ?? []).sorted().map { .number(Double($0)) }),
+              "selected": .array(chosen.map { .number(Double($0)) }),
             ]
-            let text = (other[index] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { value["other"] = .string(text) }
             return .object(value)
           }

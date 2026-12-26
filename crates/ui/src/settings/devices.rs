@@ -71,6 +71,7 @@ pub struct DevicesPage {
     scroll: widgets::PageScroll,
     pairing: Entity<crate::settings::pairing::PairingCard>,
     managed: Entity<crate::settings::managed_access::ManagedAccessCard>,
+    wsl: Entity<super::wsl::WslCard>,
     rename: Option<RenameDialog>,
     /// Device id whose id-chip shows "Copied" right now.
     copied: Option<String>,
@@ -116,6 +117,8 @@ impl DevicesPage {
         );
         let managed_paint = cx.observe(&managed, |_, _, cx| cx.notify());
         let pairing_paint = cx.observe(&pairing, |_, _, cx| cx.notify());
+        let wsl = cx.new(super::wsl::WslCard::new);
+        cx.observe(&wsl, |_, _, cx| cx.notify()).detach();
         // A tailnet computer that allowed this one opens like any paired computer.
         cx.subscribe(
             &pairing,
@@ -139,6 +142,7 @@ impl DevicesPage {
             _pairing_paint: pairing_paint,
             managed,
             pairing,
+            wsl,
             state,
             scroll: widgets::PageScroll::default(),
             rename: None,
@@ -154,6 +158,7 @@ impl DevicesPage {
     pub(crate) fn refresh_computers(&mut self, cx: &mut Context<Self>) {
         self.pairing.update(cx, |pairing, cx| pairing.refresh(cx));
         self.managed.update(cx, |managed, cx| managed.refresh(cx));
+        self.wsl.update(cx, |wsl, cx| wsl.refresh(cx));
     }
 
     pub(crate) fn open_rename(
@@ -186,6 +191,7 @@ impl DevicesPage {
             || self
                 .managed
                 .update(cx, |card, cx| card.dismiss_on_escape(cx))
+            || self.wsl.update(cx, |card, cx| card.dismiss_on_escape(cx))
         {
             return true;
         }
@@ -361,6 +367,19 @@ impl Render for DevicesPage {
             .managed
             .update(cx, |card, cx| card.computer_rows(paired, cx));
         let account_dialog = self.managed.update(cx, |card, cx| card.dialog(cx));
+        let wsl = window
+            .root::<crate::shell::Shell>()
+            .flatten()
+            .and_then(|shell| {
+                let active = shell.read(cx).active_wsl(cx);
+                let viewport = window.viewport_size();
+                self.wsl
+                    .update(cx, |card, cx| card.parts(active, shell, viewport, cx))
+            });
+        let (wsl_section, wsl_dialog) = match wsl {
+            Some(parts) => (Some(parts.section), parts.dialog),
+            None => (None, None),
+        };
         let saved_rows: Vec<AnyElement> = match window.root::<crate::shell::Shell>().flatten() {
             None => Vec::new(),
             Some(shell) => shell
@@ -608,6 +627,7 @@ impl Render for DevicesPage {
                                     };
                                     widgets::section_stack()
                                         .child(widgets::group(&theme, "This computer", "").child(pairing.hero))
+                                        .children(wsl_section)
                                         .when_some(pairing.requests, |v, requests| {
                                             v.child(widgets::group(&theme, "Asking to connect", "").child(requests))
                                         })
@@ -641,6 +661,7 @@ impl Render for DevicesPage {
             .children(scrollbar)
             .children(pairing.dialog)
             .children(account_dialog)
+            .children(wsl_dialog)
             .when_some(dialog, |el, dialog| el.child(dialog))
     }
 }

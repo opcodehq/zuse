@@ -276,27 +276,32 @@ const CLOUD_PERFORMANCE_WIDTH: f32 = 232.0;
 
 /// The cloud card's rows that take the pointer and keys, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CloudMenuRow {
+pub(super) enum CloudMenuRow {
     Performance,
     Sleep,
     Folder,
     Details,
 }
 
-fn cloud_menu_rows(has_folder: bool) -> Vec<CloudMenuRow> {
-    let mut rows = vec![CloudMenuRow::Performance, CloudMenuRow::Sleep];
-    if has_folder {
-        rows.push(CloudMenuRow::Folder);
-    }
-    rows.push(CloudMenuRow::Details);
-    rows
+pub(super) fn cloud_menu_rows(
+    summary: &super::cloud_conversation::ComputerSummary,
+    has_folder: bool,
+) -> Vec<CloudMenuRow> {
+    let sleep = summary.sleeping || summary.can_sleep;
+    [
+        (CloudMenuRow::Performance, true),
+        (CloudMenuRow::Sleep, sleep),
+        (CloudMenuRow::Folder, has_folder),
+        (CloudMenuRow::Details, true),
+    ]
+    .into_iter()
+    .filter_map(|(row, shown)| shown.then_some(row))
+    .collect()
 }
 
-fn cloud_menu_index(row: CloudMenuRow, has_folder: bool) -> usize {
-    cloud_menu_rows(has_folder)
-        .iter()
-        .position(|known| *known == row)
-        .unwrap_or_default()
+fn cloud_menu_index(row: CloudMenuRow, rows: &[CloudMenuRow]) -> usize {
+    let index = rows.iter().position(|known| *known == row);
+    index.unwrap_or_default()
 }
 
 /// The cloud card as a cascading menu: its rows sit inside the card's
@@ -311,12 +316,12 @@ fn cloud_menu_level() -> popover::SubmenuLevel<ChatSurface> {
 /// What each menu of the cloud card holds, for keyboard navigation.
 fn cloud_menu_shape(
     path: &[SharedString],
-    has_folder: bool,
+    rows: &[CloudMenuRow],
     running: bool,
 ) -> Vec<popover::SubmenuRow> {
     match path {
-        [] => cloud_menu_rows(has_folder)
-            .into_iter()
+        [] => rows
+            .iter()
             .map(|row| match row {
                 CloudMenuRow::Performance => popover::SubmenuRow::Submenu(CLOUD_PERFORMANCE.into()),
                 _ => popover::SubmenuRow::Item,
@@ -465,14 +470,16 @@ impl ChatSurface {
     ) {
         match row {
             CloudMenuRow::Performance => {
-                let has_folder = conversation.read(cx).synced_folder().is_some();
-                let index = cloud_menu_index(row, has_folder);
+                let view = conversation.read(cx);
+                let has_folder = view.synced_folder().is_some();
+                let rows = cloud_menu_rows(&view.computer_summary(cx), has_folder);
+                let index = cloud_menu_index(row, &rows);
                 self.chat.cloud_menu.open(0, index, CLOUD_PERFORMANCE);
                 cx.notify();
             }
             CloudMenuRow::Sleep => {
                 self.close_session_info_overlay(cx);
-                conversation.update(cx, |view, cx| view.toggle_sleep(cx));
+                conversation.update(cx, |view, cx| view.sleep_or_wake(cx));
             }
             CloudMenuRow::Folder => {
                 let path = conversation.read(cx).synced_folder();
@@ -529,26 +536,23 @@ impl ChatSurface {
         {
             return false;
         }
-        let (has_folder, running) = {
+        let (rows, running) = {
             let view = conversation.read(cx);
+            let summary = view.computer_summary(cx);
             (
-                view.synced_folder().is_some(),
-                matches!(
-                    view.computer_summary(cx).tone,
-                    super::cloud_conversation::Tone::Running
-                ),
+                cloud_menu_rows(&summary, view.synced_folder().is_some()),
+                matches!(summary.tone, super::cloud_conversation::Tone::Running),
             )
         };
         match self
             .chat
             .cloud_menu
-            .key(key, |path| cloud_menu_shape(path, has_folder, running))
+            .key(key, |path| cloud_menu_shape(path, &rows, running))
         {
             popover::SubmenuOutcome::Handled => cx.notify(),
             popover::SubmenuOutcome::Dismiss => self.close_session_info_overlay(cx),
             popover::SubmenuOutcome::Activate { path, index } => {
-                if let (true, Some(row)) = (path.is_empty(), cloud_menu_rows(has_folder).get(index))
-                {
+                if let (true, Some(row)) = (path.is_empty(), rows.get(index)) {
                     self.run_cloud_menu_row(*row, &conversation, cx);
                 }
             }
@@ -875,10 +879,10 @@ impl ChatSurface {
         // Performance: one row with CPU at a glance; its submenu opens
         // beside the card with the dithered CPU, memory and disk bars.
         let load = super::cloud_conversation::machine_load(&resources);
-        let has_folder = synced.is_some();
+        let rows = cloud_menu_rows(&summary, synced.is_some());
         let menu = cloud_menu_level();
         let item_row = |row: CloudMenuRow, menus: &popover::Submenus| {
-            let index = cloud_menu_index(row, has_folder);
+            let index = cloud_menu_index(row, &rows);
             let highlighted = menus.is_highlighted(0, index);
             let id = match row {
                 CloudMenuRow::Performance => "session-info-section-cloud-performance",
@@ -930,7 +934,7 @@ impl ChatSurface {
                 );
             menu.trigger(index, CLOUD_PERFORMANCE, row, panel, cx)
         };
-        let sleep = {
+        let sleep = rows.contains(&CloudMenuRow::Sleep).then(|| {
             let conversation = conversation.clone();
             let (index, row) = item_row(CloudMenuRow::Sleep, &self.chat.cloud_menu);
             let row = row
@@ -951,7 +955,7 @@ impl ChatSurface {
                     "Put computer to sleep"
                 }));
             menu.item(index, row, cx)
-        };
+        });
         let details = {
             let conversation = conversation.clone();
             let (index, row) = item_row(CloudMenuRow::Details, &self.chat.cloud_menu);
@@ -994,7 +998,7 @@ impl ChatSurface {
             .child(fade_rule(&theme))
             .child(performance)
             .child(fade_rule(&theme))
-            .child(sleep)
+            .children(sleep)
             .children(folder)
             .child(details);
         let card = popover::popover_card(&theme)
@@ -1244,20 +1248,20 @@ impl ChatSurface {
         task_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = self.source().read(cx).engine().cloned() else {
+        let Some(route) = crate::submit::Route::of(self.source().read(cx), cx) else {
             return;
         };
         if !self.chat.background_stops.insert(task_id.to_owned()) {
             return;
         }
         cx.notify();
-        let params = serde_json::json!({
-            "chatId": chat_id,
-            "command": { "kind": "stopBackgroundTask", "taskId": task_id },
-        });
+        let command = zuse_doc::SessionCommandPayload::StopBackgroundTask {
+            task_id: task_id.to_owned(),
+        };
+        let chat_id = chat_id.to_owned();
         let task_id = task_id.to_owned();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = engine.client().call(methods::QUEUE_COMMAND, params).await {
+            if let Err(error) = route.control(&chat_id, command).await {
                 tracing::warn!(%error, "background task stop failed");
                 this.update(cx, |this, cx| {
                     this.chat.background_stops.remove(&task_id);

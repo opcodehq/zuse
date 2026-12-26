@@ -1,9 +1,11 @@
 import { frameId, frameRecipe, inComputerFrame, notePrimaryRecipe, savedPrimaryRecipe, type Recipe } from "./multi/model";
 import { computerTransport } from "./multi/transports";
 import { CloudTransport, readCloudTarget } from "./cloud";
+import { pageLink } from "./page-link";
+import { startFromSaved } from "./hosted-start";
 // Chooses what this tab connects to before the connection loop starts. A `#pair=` capability is
 // removed from the address bar immediately, before anything else can read or record it.
-import { checkSession } from "@/core/auth";
+import { checkSession, setHostedBrowser } from "@/core/auth";
 import { ConnectionBlocked, setTransportFactory } from "@/core/connection";
 import { OwnerTransport, type Transport } from "@/core/transport";
 import { AccountTransport, takeAccountTarget } from "./account";
@@ -88,7 +90,9 @@ function install() {
   if (location.hash.startsWith("#cloud=")) {
     try {
       const target = readCloudTarget()!;
-      setTransportFactory(() => new CloudTransport(target));
+      const page = pageLink();
+      if (page) setHostedBrowser(page.hosted);
+      setTransportFactory(() => new CloudTransport(target), { ownerSession: !page });
     } catch {
       setTransportFactory(() => Promise.reject(new ConnectionBlocked({ kind: "accountRequired", message: "Invalid cloud workspace link. Open it again from Cloud settings." })));
     }
@@ -110,6 +114,7 @@ function install() {
     const computer = selectedLink() ?? (computerMode() ? latest() : null);
     if (!computer) {
       notePrimaryRecipe({ kind: "owner" });
+      startFromSaved();
       return;
     }
     if (!describeLink(computer)) {

@@ -7,3 +7,19 @@
 /docs/zuse-skill https://docs.zuse.sh/reference/bundled-skill 308
 /docs https://docs.zuse.sh/ 308
 /docs/* https://docs.zuse.sh/:splat 308
+
+# /product/zappers became /product/interns when Zappers were renamed Interns.
+/product/zappers /product/interns 301
+/product/zappers/ /product/interns 301
+/de/product/zappers /de/product/interns 301
+/de/product/zappers/ /de/product/interns 301
+/fr/product/zappers /fr/product/interns 301
+/fr/product/zappers/ /fr/product/interns 301
+/ja/product/zappers /ja/product/interns 301
+/ja/product/zappers/ /ja/product/interns 301
+/ko/product/zappers /ko/product/interns 301
+/ko/product/zappers/ /ko/product/interns 301
+/zh-Hans/product/zappers /zh-Hans/product/interns 301
+/zh-Hans/product/zappers/ /zh-Hans/product/interns 301
+/zh-Hant/product/zappers /zh-Hant/product/interns 301
+/zh-Hant/product/zappers/ /zh-Hant/product/interns 301

@@ -389,8 +389,34 @@ pub(crate) fn detect_targets(cache_dir: &Path) -> Vec<OpenTarget> {
 
 /// The command that opens `path` with `target`, or `None` to reveal it in
 /// the file manager.
-fn open_command(target: &OpenTarget, path: &str) -> Option<std::process::Command> {
+///
+/// With `wsl`, `path` is inside that distribution. Editors open it there with
+/// their own WSL support, so their terminals, language servers and git run in
+/// Linux as well; terminals start the distribution's shell in it.
+fn open_command(
+    target: &OpenTarget,
+    path: &str,
+    wsl: Option<&str>,
+) -> Option<std::process::Command> {
     let launcher = target.launcher.as_ref()?;
+    if let Some(distro) = wsl {
+        let mut command = std::process::Command::new(launcher);
+        if target.id == "terminal" {
+            let file = Path::new(&zuse_wsl::to_unc(distro, path)).is_file();
+            let folder = match path.rsplit_once('/') {
+                Some((parent, _)) if file => parent,
+                _ => path,
+            };
+            let folder = if folder.is_empty() { "/" } else { folder };
+            command.args(["wsl.exe", "-d", distro, "--cd", folder]);
+        } else {
+            command
+                .arg("--remote")
+                .arg(format!("wsl+{distro}"))
+                .arg(path);
+        }
+        return Some(detached(command));
+    }
     // Terminals open a file's containing directory; editors receive the file.
     let path = if matches!(target.id, "terminal" | "ghostty") && Path::new(path).is_file() {
         Path::new(path)
@@ -428,11 +454,15 @@ fn open_command(target: &OpenTarget, path: &str) -> Option<std::process::Command
             }
         }
     }
+    Some(detached(command))
+}
+
+fn detached(mut command: std::process::Command) -> std::process::Command {
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    Some(command)
+    command
 }
 
 /// Brand artwork for platforms without macOS bundle icons, and for a
@@ -607,15 +637,27 @@ impl ChatSurface {
         self.open_path_in(target, path, cx);
     }
 
-    /// Open a folder on this computer in `target`, off the UI thread.
+    /// The WSL distribution the computer in front is, if it is one.
+    fn front_wsl(&self) -> Option<String> {
+        let key = self.front_computer_key();
+        if key == crate::computers::LOCAL {
+            return self.boot.wsl_only_distro().map(str::to_owned);
+        }
+        key.strip_prefix("wsl:").map(str::to_owned)
+    }
+
+    /// Open a folder on this computer in `target`, off the UI thread. A chat
+    /// in WSL names its folders the Linux way.
     pub(super) fn open_path_in(
         &mut self,
         target: OpenTarget,
         path: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut command) = open_command(&target, &path) else {
-            cx.reveal_path(Path::new(&path));
+        let wsl = self.front_wsl().filter(|_| path.starts_with('/'));
+        let Some(mut command) = open_command(&target, &path, wsl.as_deref()) else {
+            let shown = wsl.map_or_else(|| path.clone(), |distro| zuse_wsl::to_unc(&distro, &path));
+            cx.reveal_path(Path::new(&shown));
             return;
         };
         let label = target.label;
@@ -933,5 +975,40 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.with_chat(cx, |chat, cx| chat.render_open_in(theme, cx))
+    }
+}
+
+#[cfg(test)]
+mod wsl_tests {
+    use super::*;
+
+    fn arguments(id: &'static str, path: &str) -> Option<Vec<String>> {
+        let target = OpenTarget {
+            id,
+            label: id,
+            launcher: (id != "files").then(|| "launcher".into()),
+            icon: None,
+        };
+        let command = open_command(&target, path, Some("Ubuntu"))?;
+        Some(
+            command
+                .get_args()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn apps_open_a_wsl_folder_inside_linux() {
+        assert_eq!(
+            arguments("vscode", "/home/me/api").unwrap(),
+            ["--remote", "wsl+Ubuntu", "/home/me/api"]
+        );
+        assert_eq!(
+            arguments("terminal", "/home/me/api").unwrap(),
+            ["wsl.exe", "-d", "Ubuntu", "--cd", "/home/me/api"]
+        );
+        // The file manager is revealed by the system, not launched.
+        assert_eq!(arguments("files", "/home/me/api"), None);
     }
 }

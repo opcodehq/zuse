@@ -154,12 +154,56 @@ impl<'a> App<'a> {
         self.pump(cx);
     }
 
+    /// Interns are on, and this account's are watched.
+    fn watch_interns(&mut self, cx: &mut TestAppContext) {
+        self.update(cx, |shell, _, cx| {
+            settings::update(settings::SavePolicy::Immediate, cx, |settings| {
+                settings.experimental_interns.insert("user:alice".into());
+            });
+            shell
+                .state
+                .update(cx, |state, cx| state.reconcile_intern_watches(cx));
+        });
+        self.pump(cx);
+    }
+
+    /// Answer the last read of the account's Intern computers: `organization`
+    /// has none.
+    fn no_interns_in(&mut self, cx: &mut TestAppContext, organization: Option<&str>) {
+        self.pump(cx);
+        let read = self.asked(zuse_protocol::methods::CLOUD_INTERN_COMPUTERS);
+        let id = read.last().expect("the Interns are read").id;
+        self.seen.clear();
+        self.rpc.reply(ServerFrame {
+            id,
+            ok: Some(json!({"accountId":"alice","organizationId":organization,
+                "internComputers":[]})),
+            ..Default::default()
+        });
+        self.pump(cx);
+    }
+
+    /// Click the Intern `name`-intern in the list.
+    fn open_intern(&self, cx: &mut TestAppContext, name: &str) {
+        let chat = cloud_intern(&format!("{name}-intern")).coordinator_chat_id;
+        self.update(cx, |shell, _, cx| {
+            shell.open_intern_chat_on(crate::computers::LOCAL, chat, cx)
+        });
+    }
+
+    /// The state of the computer `name`-intern lives on, once opened.
+    fn intern_computer(&self, cx: &mut TestAppContext, name: &str) -> Option<Entity<AppState>> {
+        let key = crate::computers::cloud_key(&format!("{name}-computer"));
+        self.update(cx, |shell, _, _| shell.computers.client_of(&key))
+    }
+
     /// The open workspace's lists arrived, each row named after it.
     fn list(&mut self, cx: &mut TestAppContext, name: &str) {
         let (chat, intern) = (
             chat(&format!("{name}-chat")),
             cloud_intern(&format!("{name}-intern")),
         );
+        let computer = format!("{name}-computer");
         self.update(cx, |shell, _, cx| {
             shell.state.update(cx, |state, cx| {
                 state.workspace_scope = Some(WorkspaceScope::Local);
@@ -167,8 +211,11 @@ impl<'a> App<'a> {
                 state.chats_synced = true;
                 state.spaces_synced = true;
                 state
+                    .cloud_intern_computers
+                    .insert(intern.id.clone(), json!({"workspaceId":computer}));
+                state
                     .cloud_intern_workspaces
-                    .insert(intern.id.clone(), "computer".into());
+                    .insert(intern.id.clone(), computer);
                 state.interns = vec![intern];
                 cx.notify();
             })
@@ -266,6 +313,107 @@ fn the_first_frame_after_a_switch_is_the_target_snapshot(cx: &mut TestAppContext
 
     app.pick(cx, "team");
     assert_eq!(app.screen(cx), screen_of(Some("team"), "team"));
+}
+
+/// An Intern's chat opened before is on screen in the first frame after the
+/// return, also when Interns of the other workspace were opened meanwhile.
+#[gpui::test]
+fn an_opened_intern_is_there_after_a_switch_and_back(cx: &mut TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let mut app = App::open(&runtime, cx);
+    app.watch_interns(cx);
+    app.switch(cx, "team");
+    app.list(cx, "team");
+    app.open_intern(cx, "team");
+    app.pump(cx);
+    let opened = app.intern_computer(cx, "team").expect("its computer");
+    let said: zuse_model::SessionMessageEntry = serde_json::from_value(json!({
+        "id":"said","role":"user","parts":[{"kind":"text","id":"t","text":"Hello"}],
+        "createdAt":1,"deviceId":"local"}))
+    .unwrap();
+    opened.update(cx, |state, cx| {
+        state.apply_transcript(vec![said]);
+        cx.notify();
+    });
+
+    app.switch(cx, "personal");
+    app.open_intern(cx, "home");
+    app.pump(cx);
+    assert!(app.intern_computer(cx, "home").is_some());
+
+    app.pick(cx, "team");
+    app.open_intern(cx, "team");
+    assert_eq!(app.intern_computer(cx, "team"), Some(opened.clone()));
+    opened.read_with(cx, |state, _| {
+        assert_eq!(state.transcript.len(), 1, "nothing loads again");
+        assert!(state.selected_chat.is_some());
+    });
+}
+
+/// An Intern clicked before the engine agreed to the switch opens on its own
+/// computer, never as an empty chat on this one, and asks for nothing until
+/// the engine has its workspace open.
+#[gpui::test]
+fn an_intern_clicked_during_a_switch_opens_on_its_computer(cx: &mut TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let mut app = App::open(&runtime, cx);
+    app.watch_interns(cx);
+    app.switch(cx, "team");
+    app.list(cx, "team");
+    app.switch(cx, "personal");
+
+    app.pick(cx, "team");
+    app.open_intern(cx, "team");
+    app.pump(cx);
+    app.update(cx, |shell, _, cx| {
+        let front = shell.front_chat(cx).expect("a chat is in front");
+        assert_eq!(front.computer, crate::computers::cloud_key("team-computer"));
+    });
+    let saved = |app: &App| {
+        let read = app.asked(methods::CLOUD_HISTORY).into_iter();
+        read.map(|frame| frame.params["expectedOrganizationId"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(saved(&app).is_empty(), "the engine has personal open");
+
+    let (request, _) = app.selections().pop().unwrap();
+    app.answer(cx, request, Ok(()));
+    app.attach(cx);
+    app.report(cx, Some("team"));
+    assert_eq!(saved(&app).first(), Some(&json!("team")));
+}
+
+/// Only the open workspace's own list takes an Intern off the screen: not an
+/// answer for another workspace, nor an account status that names nobody.
+#[gpui::test]
+fn interns_go_only_when_their_own_workspace_says_so(cx: &mut TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let mut app = App::open(&runtime, cx);
+    app.watch_interns(cx);
+    app.no_interns_in(cx, Some("team"));
+    assert_eq!(app.screen(cx), screen_of(None, "home"));
+
+    // Saved as it looks, then the account names nobody for a moment.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    app.pump(cx);
+    for status in [json!({"login":null,"error":null}), status(None)] {
+        app.update(cx, |shell, _, cx| {
+            shell.state.update(cx, |state, cx| {
+                state.apply_cloud_account(status);
+                state.reconcile_intern_watches(cx);
+            })
+        });
+    }
+    assert_eq!(app.screen(cx), screen_of(None, "home"));
+
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(15));
+    app.no_interns_in(cx, None);
+    assert!(app.screen(cx).2.is_empty(), "its own list is the truth");
 }
 
 /// The engine names the new workspace twice, in its account status and in

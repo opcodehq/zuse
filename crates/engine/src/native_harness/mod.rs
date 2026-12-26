@@ -357,6 +357,9 @@ impl Harness for NativeHarness {
             .await;
         self.models.remove_root(&root);
         let text = output.map_err(failure)?.text;
+        if text.trim().is_empty() {
+            return Err(failure(Error::unanswered()));
+        }
         Ok(Box::pin(futures::stream::iter([
             Ok(AgentEvent::TextDelta { text }),
             Ok(AgentEvent::Done {

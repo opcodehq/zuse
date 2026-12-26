@@ -153,6 +153,7 @@ impl Fixture {
             pool: pool.clone(),
             locks: crate::db::session_lock::SessionLocks::shared(&pool),
             lock_key: Default::default(),
+            swept: Default::default(),
             master: Arc::new(master),
             http,
             api_origin,
@@ -601,6 +602,7 @@ async fn a_request_reaches_the_coordinator_queue_once() {
         include_str!("../../migrations/0015_github.sql"),
         include_str!("../../migrations/0017_account_events.sql"),
         crate::runtime::task_commands::MIGRATION,
+        crate::runtime::messages::MIGRATION,
     ] {
         sqlx::raw_sql(sql).execute(&f.pool).await.unwrap();
     }
@@ -1186,6 +1188,7 @@ async fn in_thread_agent_question_is_posted_and_answered_with_reactions() {
         include_str!("../../migrations/0015_github.sql"),
         include_str!("../../migrations/0017_account_events.sql"),
         crate::runtime::task_commands::MIGRATION,
+        crate::runtime::messages::MIGRATION,
     ] {
         sqlx::raw_sql(sql).execute(&f.pool).await.unwrap();
     }

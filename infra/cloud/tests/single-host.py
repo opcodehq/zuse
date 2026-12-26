@@ -24,6 +24,25 @@ def provider_keys():
     return keys
 
 
+def model_settings():
+    """Every setting `inference::Models::from_env` reads, from the Rust source."""
+    source = Path(__file__).resolve().parents[3] / "crates/cloud/src"
+    credits = (source / "inference/mod.rs").read_text()
+    credits = credits[credits.index("fn from_env() -> anyhow::Result<Option<Self>>"):]
+    names = re.findall(r'env::var\("([A-Z0-9_]+)"\)', credits[:credits.index("\n    }\n")])
+    for path in ("boundless/mod.rs", "boundless/coverage.rs"):
+        names += re.findall(r'pub const \w+_ENV: &str = "([A-Z0-9_]+)"', (source / path).read_text())
+    assert "ZUSE_INFERENCE_MODELS" in names and "BOUNDLESS_UNLIMITED_MODELS" in names, names
+    return names
+
+
+def services(path):
+    """The text of each service in a Compose file."""
+    body = path.read_text().split("\nservices:\n" if "\nservices:\n" in path.read_text() else "services:\n")[1]
+    body = re.split(r"\n(?=\S)", body)[0]
+    parts = re.split(r"(?m)^  ([a-z-]+):$", body)
+    return dict(zip(parts[1::2], parts[2::2]))
+
 
 class SingleHostTests(unittest.TestCase):
     def setUp(self):
@@ -167,6 +186,43 @@ class SingleHostTests(unittest.TestCase):
                                                "ZUSE_AUTOMATIONS_ENABLED=1\n"))
         with self.assertRaisesRegex(ValueError, "ZUSE_AUTOMATIONS_ENABLED"):
             deploy.compose(self.root, "staging")
+
+    def test_every_process_gets_the_same_model_settings(self):
+        # 2026-12-24: only the API had them. Whenever the worker was the first
+        # to take a waiting message on a credit model, it refused it for good.
+        self.assertEqual(sorted(deploy.MODEL_SETTINGS), sorted(model_settings()))
+        hosted = services(deploy.HERE / "compose.yaml")
+        self.assertLessEqual({"api", "worker", "automation-worker"}, set(hosted))
+        for name, text in hosted.items():
+            self.assertIn("path: ${ZUSE_CONFIG_DIR:?}/runtime.env\n        format: raw", text, name)
+        for name, text in services(deploy.HERE.parent / "compose.yaml").items():
+            self.assertIn("env_file:\n      - path: .env\n", text, name)
+        self.assertIn("\n# BOUNDLESS_INFERENCE_KEY=\n", (self.root / "staging" / "runtime.env").read_text())
+
+        def run(action):
+            with patch("sys.argv", [str(MODULE), "--config-root", str(self.root), action, "staging"]), \
+                    patch.object(deploy.subprocess, "run") as ran:
+                deploy.main()
+            return ran
+        runtime = self.root / "staging" / "runtime.env"
+        for key in deploy.MODEL_SETTINGS:
+            for filename in ("api.env", "worker.env", "storage.env"):
+                path = self.root / "staging" / filename
+                before = path.read_text() if path.exists() else ""
+                path.write_text(before + f"{key}=not-to-be-printed\n")
+                for action in ("check", "up"):
+                    with self.subTest(key=key, file=filename, action=action), \
+                            patch.object(deploy.subprocess, "run") as ran, \
+                            patch("sys.argv", [str(MODULE), "--config-root", str(self.root), action, "staging"]), \
+                            self.assertRaisesRegex(ValueError, f"Move {key} from {filename} to runtime.env") as refused:
+                        deploy.main()
+                    ran.assert_not_called()
+                    self.assertNotIn("not-to-be-printed", str(refused.exception))
+                # What runs already can still be looked at and stopped.
+                run("status").assert_called_once()
+                path.write_text(before)
+        runtime.write_text(runtime.read_text() + "".join(f"{key}=fixture\n" for key in deploy.MODEL_SETTINGS))
+        run("check").assert_called_once()
 
 
 if __name__ == "__main__":

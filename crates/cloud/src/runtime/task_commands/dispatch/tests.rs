@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
-async fn lease_and_execution_binding_commit_together_and_roll_back_on_every_fence() {
+async fn a_command_is_leased_only_with_its_attempt_bound_to_the_computer_that_asks() {
     let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
     assert!(matches!(
         reqwest::Url::parse(&url).unwrap().host_str(),
@@ -43,7 +43,7 @@ async fn lease_and_execution_binding_commit_together_and_roll_back_on_every_fenc
         .next()
         .unwrap();
     sqlx::raw_sql(&format!(
-        "CREATE TABLE zuse_rust_task_command_execution{execution}"
+        "CREATE TABLE zuse_rust_task_command_execution{execution}; ALTER TABLE zuse_rust_task_command_execution ADD COLUMN acted boolean"
     ))
     .execute(&pool)
     .await
@@ -62,7 +62,12 @@ async fn lease_and_execution_binding_commit_together_and_roll_back_on_every_fenc
         ("queued", Some(2), Some("disk"), false),
         ("queued", Some(3), Some("other"), false),
         ("queued", Some(3), None, false),
-        ("running", Some(3), Some("disk"), false),
+        // Its computer started again, kept it and reported it first.
+        ("starting", Some(3), Some("disk"), true),
+        ("running", Some(3), Some("disk"), true),
+        ("waiting-input", Some(3), Some("disk"), true),
+        ("running", Some(2), Some("disk"), false),
+        ("running", None, None, false),
         ("completed", Some(3), Some("disk"), false),
         ("missing", None, None, false),
     ] {
@@ -73,19 +78,13 @@ async fn lease_and_execution_binding_commit_together_and_roll_back_on_every_fenc
         let mut tx = pool.begin().await.unwrap();
         let result = control
             .task_lease_dispatch_tx(
-                &mut tx, "ws", "command", "token", 200, 3, "machine", "disk", 100,
+                &mut tx, "ws", "command", "token", 200, 3, "machine", "disk", true, 100,
             )
             .await;
-        if allowed {
-            result.unwrap();
-            tx.commit().await.unwrap();
-        } else {
-            assert_eq!(
-                result.unwrap_err().code,
-                "cloud_task_dispatch_execution_fenced"
-            );
-            tx.rollback().await.unwrap();
-        }
+        // Refused is no error: nothing was written, and the rest of the
+        // lease goes on in the same transaction.
+        assert_eq!(result.unwrap(), allowed, "{state} {generation:?} {disk:?}");
+        tx.commit().await.unwrap();
         let row:Value=sqlx::query_scalar("SELECT jsonb_build_object('revision',m.revision,'commandRevision',c.revision,'state',c.state,'leased',c.ever_leased,'token',c.lease_token,'generation',c.runtime_generation,'sandbox',c.provider_sandbox_id,'disk',c.storage_incarnation_id) FROM zuse_rust_mailboxes m JOIN zuse_rust_mailbox_commands c USING(workspace_id)").fetch_one(&pool).await.unwrap();
         if allowed {
             assert_eq!(

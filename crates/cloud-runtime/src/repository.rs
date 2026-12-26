@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub mod git_output;
+mod leftover_locks;
 use git_output::GitFailure;
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -285,6 +286,28 @@ fn prepare_with_fetch(
     fetch: &dyn Fn(&Path, &CheckoutPlan) -> Result<String>,
     sleep: &dyn Fn(Duration) -> Result<()>,
 ) -> Result<()> {
+    prepare_with(
+        directory,
+        checkout,
+        workspace,
+        incarnation,
+        plan,
+        fetch,
+        sleep,
+        &leftover_locks::git_running,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn prepare_with(
+    directory: &Path,
+    checkout: &Path,
+    workspace: &str,
+    incarnation: &str,
+    plan: &CheckoutPlan,
+    fetch: &dyn Fn(&Path, &CheckoutPlan) -> Result<String>,
+    sleep: &dyn Fn(Duration) -> Result<()>,
+    git_running: &dyn Fn() -> bool,
+) -> Result<()> {
     if install_pending(directory, plan) {
         // A failed attempt removes its private staging checkout before the
         // install receipt exists, so each retry starts from a clean slate.
@@ -316,6 +339,8 @@ fn prepare_with_fetch(
         if prior.ready {
             return Ok(());
         }
+        // An earlier attempt got this far and didn't finish.
+        leftover_locks::clear(&checkout, &plan.branch, git_running, sleep)?;
         prior
     } else {
         git(&checkout, &["check-ref-format", "--branch", &plan.branch])?;
@@ -431,6 +456,81 @@ mod tests {
         );
         assert!(checkout.join("untracked").exists());
         assert!(prepare(&data, &checkout, "different-workspace", "storage", &plan).is_err());
+    }
+    /// A git that holds the index lock until it is killed: a commit waiting
+    /// for its editor.
+    #[cfg(unix)]
+    fn hold_index_lock(checkout: &Path) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let child = Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(["commit", "--all", "--allow-empty"])
+            .env("GIT_EDITOR", "sleep 600 #")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while !checkout.join(".git/index.lock").exists() {
+            assert!(Instant::now() < until, "git never took the lock");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child
+    }
+    #[cfg(unix)]
+    #[test]
+    fn retry_clears_a_dead_gits_lock_and_never_a_live_ones() {
+        let (_root, checkout, data) = repository();
+        let _lock = crate::DataLock::acquire(&data, None).unwrap();
+        let plan = CheckoutPlan {
+            fetch_remote: false,
+            branch: "cloud/feature".into(),
+            base_ref: "main".into(),
+            cache_path: None,
+            source_commit: None,
+            repository_url: None,
+        };
+        let holder = std::cell::RefCell::new(hold_index_lock(&checkout));
+        let attempt = || {
+            prepare_with(
+                &data,
+                &checkout,
+                "workspace",
+                "storage",
+                &plan,
+                &|_, _| bail!("nothing to fetch"),
+                &|_| Ok(()),
+                &|| holder.borrow_mut().try_wait().unwrap().is_none(),
+            )
+        };
+        let index_lock = checkout.join(".git/index.lock");
+        // The first attempt meets the lock; so does a retry while its owner
+        // lives, and the owner keeps it.
+        for _ in 0..2 {
+            let error = attempt().unwrap_err();
+            assert!(
+                git_output::failure_stderr(&error).is_some_and(|e| e.contains("index.lock")),
+                "{error:#}"
+            );
+            assert!(index_lock.exists());
+        }
+        let group = holder.borrow().id() as i32;
+        assert_eq!(unsafe { libc::kill(-group, libc::SIGKILL) }, 0);
+        holder.borrow_mut().wait().unwrap();
+        assert!(index_lock.exists(), "a killed git leaves its lock");
+        // What a switch cut off a moment later leaves as well.
+        std::fs::create_dir_all(checkout.join(".git/refs/heads/cloud")).unwrap();
+        std::fs::write(checkout.join(".git/HEAD.lock"), "").unwrap();
+        std::fs::write(checkout.join(".git/refs/heads/cloud/feature.lock"), "").unwrap();
+        attempt().unwrap();
+        assert_eq!(
+            git(&checkout, &["branch", "--show-current"]).unwrap(),
+            "cloud/feature"
+        );
+        assert!(!index_lock.exists());
     }
     #[test]
     fn a_prepared_checkout_is_recognized_only_for_its_own_plan() {

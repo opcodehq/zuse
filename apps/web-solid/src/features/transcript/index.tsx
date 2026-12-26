@@ -6,7 +6,7 @@ import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
-import { DitherRing } from "@/ui/loaders";
+import { MessageShapes } from "@/ui/MessageShapes";
 import { createVirtualizer, defaultRangeExtractor } from "@/ui/virtualizer";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, snapshot as snapshotStore, untrack } from "solid-js";
 import { conversationTabs } from "./actions";
@@ -22,6 +22,8 @@ import { ConversationTabs } from "./Tabs";
 import { Annotations } from "./Annotations";
 import { AT_BOTTOM_PX, nextPinned } from "./pin";
 import { entryForNode, selectionWindow } from "./selection";
+import { pendingEntries, unrunEntries } from "@/features/composer/messages";
+import { placed } from "@/features/composer/messages/unrun";
 import "./transcript.css";
 
 const JUMP_SHOW_PX = 320;
@@ -84,7 +86,9 @@ function ChatTranscript(props: { chatId: string }) {
   // Hold the displayed document while selecting; engine frames keep arriving in the store.
   // Replacing a streamed part or folding a completed turn must not remove selected nodes.
   const [selectionSnapshot, setSelectionSnapshot] = createSignal<readonly SessionMessageEntry[] | null>(null);
-  const messages = () => selectionSnapshot() ?? state.transcript?.messages ?? [];
+  /** The transcript, with the messages that ended without a row of their own where they were sent. */
+  const merged = createMemo(() => { const extra = unrunEntries(props.chatId); const held = state.transcript?.messages ?? []; return extra.length ? placed(held, extra) : held; });
+  const messages = () => selectionSnapshot() ?? merged();
   const freezeSelection = () => {
     if (!selectionSnapshot()) setSelectionSnapshot(snapshotStore(messages()));
   };
@@ -336,7 +340,10 @@ function ChatTranscript(props: { chatId: string }) {
     void list[list.length - 1]?.id;
     return railTicks(snapshotStore(list));
   });
-  const empty = () => state.transcript?.ready && messages().length === 0;
+  /** Sent to a cloud computer and not in its transcript yet. */
+  const pending = createMemo(() => pendingEntries(props.chatId));
+  const pendingCtx = ctxFor(() => messages().length);
+  const empty = () => state.transcript?.ready && messages().length === 0 && !pending().length;
   const intern = () => view.route.kind === "interns";
   const awaiting = createMemo(() => intern() && pendingInput());
   const width_ = () => {
@@ -397,6 +404,16 @@ function ChatTranscript(props: { chatId: string }) {
                 }}
               </For>
             </div>
+            <For each={pending().map(entry => entry.id)}>
+              {id => (
+                <div class="t-row" data-pending={id}>
+                  <div class="t-column"><Show when={pending().find(entry => entry.id === id)}>{entry => <Entry entry={entry()} ctx={pendingCtx} />}</Show></div>
+                </div>
+              )}
+            </For>
+            <Show when={pending().length && state.sessions[props.chatId]?.status !== "working"}>
+              <div class="t-row"><div class="t-column"><WorkingTrailer chatId={props.chatId} sending /></div></div>
+            </Show>
             <Show when={intern()}>
               <div class="t-row zp-requests">
                 <div class="t-column">
@@ -413,8 +430,8 @@ function ChatTranscript(props: { chatId: string }) {
               <WorkingTrailer chatId={props.chatId} />
             </div>
           </Show>
-          <Show when={!state.transcript?.ready && messages().length === 0}>
-            <div class="t-loading"><DitherRing size={12} tone="faint" label="Loading conversation" /></div>
+          <Show when={!state.transcript?.ready && messages().length === 0 && !pending().length}>
+            <MessageShapes />
           </Show>
         </div>
         <TurnStatus chatId={props.chatId} />

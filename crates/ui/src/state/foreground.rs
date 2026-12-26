@@ -139,7 +139,7 @@ fn encode(workspace: &WorkspaceKey, snapshot: &Snapshot) -> Option<Vec<u8>> {
 }
 
 impl AppState {
-    fn workspace_key(&self) -> Option<WorkspaceKey> {
+    pub(super) fn workspace_key(&self) -> Option<WorkspaceKey> {
         Some(WorkspaceKey {
             user: self.cloud_user_id()?.to_owned(),
             organization: self.cloud_organization_id().map(str::to_owned),
@@ -284,17 +284,9 @@ impl AppState {
             self.refresh_attention_entries();
         }
         self.align_cloud_intern_scope();
-        if !self.cloud_interns_listed {
-            self.cloud_intern_workspaces = snapshot.cloud_intern_workspaces.clone();
-            self.cloud_intern_computers = snapshot.cloud_intern_computers.clone();
-            self.cloud_intern_snapshots = snapshot.cloud_intern_snapshots.clone();
-        }
-        let arrived = !self.interns_loaded.is_empty();
-        for intern in &snapshot.interns {
-            let cloud = self.cloud_intern_workspaces.contains_key(&intern.id);
-            if (cloud || !arrived) && !self.interns.iter().any(|shown| shown.id == intern.id) {
-                self.interns.push(intern.clone());
-            }
+        self.show_saved_cloud_interns();
+        if self.interns_loaded.is_empty() {
+            self.show_saved_interns(&snapshot, false);
         }
         zuse_viewport::intern_avatar::remember_interns(&self.interns);
         if let Some(subscribed) = snapshot.subscribed {
@@ -305,6 +297,34 @@ impl AppState {
         }
         self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
         cx.notify();
+    }
+
+    /// The open workspace's cloud Interns as they were last listed, until its
+    /// list arrives.
+    pub(super) fn show_saved_cloud_interns(&mut self) {
+        let known = self.workspace_key();
+        let known = known.and_then(|key| self.foreground.known.get(&key).cloned());
+        let Some(snapshot) = known.filter(|_| !self.cloud_interns_listed) else {
+            return;
+        };
+        self.cloud_intern_workspaces = snapshot.cloud_intern_workspaces.clone();
+        self.cloud_intern_computers = snapshot.cloud_intern_computers.clone();
+        self.cloud_intern_snapshots = snapshot.cloud_intern_snapshots.clone();
+        self.show_saved_interns(&snapshot, true);
+    }
+
+    /// Add `snapshot`'s cloud Interns, or those on devices, to the list.
+    fn show_saved_interns(&mut self, snapshot: &Snapshot, cloud: bool) {
+        let mut interns = std::mem::take(&mut self.interns);
+        for intern in &snapshot.interns {
+            if snapshot.cloud_intern_workspaces.contains_key(&intern.id) == cloud
+                && !interns.iter().any(|shown| shown.id == intern.id)
+            {
+                interns.push(intern.clone());
+            }
+        }
+        self.order_interns(&mut interns);
+        self.interns = interns;
     }
 
     fn snapshot(&self, cx: &App) -> Snapshot {

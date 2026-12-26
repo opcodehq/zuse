@@ -5,8 +5,8 @@ use serde_json::{Map, Value};
 pub enum QueueAction {
     Move,
     Remove,
+    /// Into the running turn, or next: never stops a turn.
     Steer,
-    SendNow,
 }
 impl QueueAction {
     pub fn method(self) -> &'static str {
@@ -14,14 +14,13 @@ impl QueueAction {
             Self::Move => crate::methods::MOVE_QUEUED_MESSAGE,
             Self::Remove => crate::methods::REMOVE_QUEUED_MESSAGE,
             Self::Steer => crate::methods::STEER_QUEUED_MESSAGE_NOW,
-            Self::SendNow => crate::methods::SEND_QUEUED_MESSAGE_NOW,
         }
     }
     pub fn confirmed(self, reply: &Value) -> Option<bool> {
         reply[match self {
             Self::Move => "changed",
             Self::Remove => "removed",
-            Self::Steer | Self::SendNow => "sent",
+            Self::Steer => "sent",
         }]
         .as_bool()
     }
@@ -38,8 +37,7 @@ pub enum QueuePrimaryAction {
 impl QueuePrimaryAction {
     pub fn action(self) -> QueueAction {
         match self {
-            Self::Steer | Self::SendNext => QueueAction::Steer,
-            Self::SendNow => QueueAction::SendNow,
+            Self::Steer | Self::SendNext | Self::SendNow => QueueAction::Steer,
         }
     }
     pub fn label(self) -> &'static str {
@@ -54,13 +52,13 @@ impl QueuePrimaryAction {
         match self {
             Self::Steer => "Steer (keep current work running)",
             Self::SendNext => "Send at the next turn (this agent cannot steer mid-turn)",
-            Self::SendNow => "Send now (interrupt)",
+            Self::SendNow => "Send now",
         }
     }
 }
 
-/// Text uses the live mailbox, including providers that consume at turn boundaries.
-/// Attachments still require a new request and advertise the interruption.
+/// Every action hands the row to the live mailbox, including providers that
+/// consume at turn boundaries; none stops the turn. They differ in words.
 pub fn queue_primary_action(
     delivery_blocked: bool,
     host_supports_actions: bool,
@@ -96,8 +94,7 @@ impl QueueRowDetails {
         self.valid_id
             && match action {
                 QueueAction::Move | QueueAction::Remove => true,
-                QueueAction::SendNow => self.blocked.is_none(),
-                QueueAction::Steer => self.blocked.is_none() && self.attachment_count == 0,
+                QueueAction::Steer => self.blocked.is_none(),
             }
     }
 }

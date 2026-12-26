@@ -29,6 +29,8 @@ export const manualOnboarding = manualOpen;
 
 // A reload part-way continues where this tab was.
 const progressKey = (id: string) => `zuse.web.onboarding.progress:${id}`;
+const elsewhereKey = (id: string) => `zuse.web.onboarding.elsewhere:${id}`;
+const setUpElsewhere = (id: string) => { try { return !!id && localStorage.getItem(elsewhereKey(id)) === "1"; } catch { return false; } };
 function savedFlow(id: string): rules.Flow | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(progressKey(id)) ?? "null") as rules.Flow | null;
@@ -53,7 +55,8 @@ createRoot(() => {
   createEffect(account, id => {
     if (id === state.account) return;
     const saved = id ? savedFlow(id) : null;
-    setState(draft => { Object.assign(draft, { account: id, started: !!saved && !saved.finished, elsewhere: false, flow: saved && !saved.finished ? saved : rules.newFlow() }); });
+    const elsewhere = !saved && setUpElsewhere(id);
+    setState(draft => { Object.assign(draft, { account: id, started: elsewhere || (!!saved && !saved.finished), elsewhere, flow: saved && !saved.finished ? saved : rules.newFlow() }); });
   });
   createEffect(() => (hostedBrowser() && account() === state.account && signedIn() && !state.started ? known() : false), ready => {
     if (!ready) return;
@@ -61,9 +64,12 @@ createRoot(() => {
     // Existing users who already belong to a workspace skip first-run onboarding
     // and land directly in their workspace; only brand-new accounts go through it.
     setState(draft => { draft.started = true; draft.elsewhere = now.hasWorkspace; });
+    // This browser need not wait to learn it again.
+    if (now.hasWorkspace) try { localStorage.setItem(elsewhereKey(account()), "1"); } catch { /* The next visit asks again. */ }
   });
   // Steps the account already did are walked past as their answers arrive.
-  createEffect(() => [state.started, snapshot(state.flow), facts()] as const, ([started, current, now]) => {
+  // An account set up elsewhere is in no flow; keeping one would open it on the next reload.
+  createEffect(() => [state.started && !state.elsewhere, snapshot(state.flow), facts()] as const, ([started, current, now]) => {
     if (!started || current.finished || !now.signedIn) return;
     const next = rules.sync(current, now);
     if (next !== current) apply(next);

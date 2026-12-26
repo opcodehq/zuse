@@ -8,6 +8,7 @@ import plistlib
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -188,6 +189,36 @@ class PackagingTests(unittest.TestCase):
         self.assertFalse((self.destination / "bin/zuse-review").exists())
         manifest = (self.destination / "manifest.json").read_text()
         self.assertIn("libexec/zuse-review", manifest)
+
+    def test_windows_carries_the_linux_engine_with_its_digest(self):
+        engine = self.source / "wsl-engine"
+        engine.mkdir()
+        elf = self.binaries[0].read_bytes()
+        (engine / "zuse-cli").write_bytes(elf)
+        (engine / "zuse-review").write_bytes(elf)
+        windows = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<H", 0x8664)
+        for binary in self.binaries:
+            binary.write_bytes(windows)
+        package.assemble(self.destination, self.binaries, self.assets, "windows", "x86_64", "0.25.0",
+                         {"inputs": "test fixture"}, wsl_engine=engine)
+        archive = self.destination / "wsl/engine.tar.gz"
+        digest = (self.destination / "wsl/engine.tar.gz.sha256").read_text().strip()
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), digest)
+        with tarfile.open(archive) as bundle:
+            self.assertEqual({entry.name: entry.mode for entry in bundle},
+                             {"zuse": 0o755, "zuse-review": 0o755, "release.json": 0o644})
+        self.assertIn("wsl/engine.tar.gz", json.loads((self.destination / "manifest.json").read_text())["files"])
+        # The digest names the installed engine, so repackaging must not change it.
+        again = self.root / "again"
+        package.bundle_wsl_engine(again, engine, "0.25.0")
+        self.assertEqual((again / "engine.tar.gz").read_bytes(), archive.read_bytes())
+
+    def test_wsl_engine_must_be_linux(self):
+        engine = self.source / "wsl-engine"
+        engine.mkdir()
+        (engine / "zuse-cli").write_bytes(b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<H", 0x8664))
+        with self.assertRaisesRegex(ValueError, "Linux x86_64"):
+            package.bundle_wsl_engine(self.root / "wsl", engine, "0.25.0")
 
     def test_reviewer_for_another_target_is_rejected(self):
         reviewer = self.source / "zuse-review"

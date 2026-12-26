@@ -8,10 +8,10 @@ mkdir -p "$portable_dir/Sources/ZuseCore" "$portable_dir/Tests/ZuseCoreTests"
 for source in "$portable_dir"/Sources/ZuseCore/*.swift "$portable_dir"/Tests/ZuseCoreTests/*.swift; do
   [[ ! -L "$source" ]] || rm "$source"
 done
-for source in CloudGateway AccountTransport PairedTransport NativePairing CanonicalTranscript CanonicalWorkspace JSONValue ModelCatalog Transcript Diff MarkdownBlocks PairingLink ConnectionProfile ChatCreation WorkspaceCatalog SessionArchive InteractionResponse WorkspaceLocation CloudLifecycle AccountWorkspace CloudClient CloudContracts CloudLaunchFiles CloudChatChoices CloudTaskCommands MessageQueue CloudHistory NewChatChoices CloudStartup RemoteAccess PairingHTTPDelegate RPCReply RPCClient LiveList Attachments AccountAuthorization SessionActivity ConnectionOwner ServeCommand ComputerAccess ServeConfiguration ToolPresentation TranscriptPresentation ComputerRoutes ComputerStatus RemoteSSH ChatList ChatListProjects ChatListPaging ChatPanes IssueBoard Interns ZuseTrace TailnetConnect TailnetClient DictatedText; do
+for source in CloudGateway AccountTransport PairedTransport NativePairing CanonicalTranscript CanonicalWorkspace JSONValue ModelCatalog Transcript Diff MarkdownBlocks PairingLink ConnectionProfile ChatCreation WorkspaceCatalog SessionArchive InteractionResponse WorkspaceLocation CloudLifecycle AccountWorkspace CloudClient CloudContracts CloudLaunchFiles CloudChatChoices CloudTaskCommands CloudMessages SenderHeader MessageCodes MessageOutbox MessageQueue CloudHistory NewChatChoices CloudStartup RemoteAccess PairingHTTPDelegate RPCReply RPCClient LiveList Attachments AccountAuthorization SessionActivity ConnectionOwner ServeCommand ComputerAccess ServeConfiguration ToolPresentation TranscriptPresentation ComputerRoutes ComputerStatus RemoteSSH ChatList ChatListProjects ChatListPaging ChatPanes IssueBoard Interns ZuseTrace TailnetConnect TailnetClient DictatedText; do
   ln -sf "$root/Sources/ZuseCore/$source.swift" "$portable_dir/Sources/ZuseCore/$source.swift"
 done
-for source in CloudGatewayTests AccountTransportTests TranscriptTests MarkdownBlockTests ConnectionProfileTests ChatCreationTests NewChatChoicesTests CloudChatChoicesTests RPCTransportTests ProfileBindingTests LiveListTests ArchiveTests ConnectionTests ChatSessionTests CloudTaskCommandTests MessageQueueTests CloudClientTests AccountWorkspaceTests CloudContractTests CloudStartupTests WorkspaceLocationTests AccountAuthorizationTests ConnectionOwnerTests ServeCommandTests RemoteSSHTests TailnetConnectTests TailnetTests DictatedTextTests; do
+for source in CloudGatewayTests AccountTransportTests TranscriptTests MarkdownBlockTests ConnectionProfileTests ChatCreationTests NewChatChoicesTests CloudChatChoicesTests RPCTransportTests ProfileBindingTests LiveListTests ArchiveTests ConnectionTests ChatSessionTests CloudTaskCommandTests CloudMessageTests MessageOutboxTests MessageQueueTests CloudClientTests AccountWorkspaceTests CloudContractTests CloudStartupTests WorkspaceLocationTests AccountAuthorizationTests ConnectionOwnerTests ServeCommandTests RemoteSSHTests TailnetConnectTests TailnetTests DictatedTextTests; do
   ln -sf "$root/Tests/ZuseCoreTests/$source.swift" "$portable_dir/Tests/ZuseCoreTests/$source.swift"
 done
 cat > "$portable_dir/Package.swift" <<'MANIFEST'
@@ -29,5 +29,6 @@ let package = Package(name: "ZusePortableChecks", platforms: [.macOS(.v15)], dep
   .testTarget(name: "ZuseCoreTests", dependencies: ["ZuseCore"])
 ])
 MANIFEST
+export ZUSE_IOS_FIXTURES="$root/Tests/Fixtures"
 # Timer and subprocess regressions need isolation from other suites on small CI runners.
 swift test --no-parallel --jobs "${ZUSE_SWIFT_JOBS:-4}" --package-path "$portable_dir"

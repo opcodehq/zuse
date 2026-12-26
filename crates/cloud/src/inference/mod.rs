@@ -20,8 +20,8 @@ pub use catalog::Model;
 use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
-use route::Route;
 pub use route::{CLOUD_ONLY, PLAN_ONLY, PLAN_UNAVAILABLE, PlanCredential, PlanUpstream};
+use route::{Covered, Route};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -63,10 +63,44 @@ pub struct Inference {
     /// Serves the models an account's plan covers ([`route`]).
     plan: Option<Arc<dyn PlanUpstream>>,
 }
+/// The credit models a new chat may start on.
+#[derive(Default)]
+pub(crate) struct LaunchCredits {
+    pub catalog: Option<zuse_protocol::cloud_catalog::CloudAgentModels>,
+    /// A plan-only model may be missing only because the plan could not be
+    /// read just now.
+    pub unread: bool,
+}
+/// The models this service pays for: on credits, and the plan that covers some
+/// of them. A process that takes, prepares or starts a message decides with
+/// them whether it may run, so [`crate::runtime::RuntimeControl::open`] asks
+/// for them, and every such process reads the same settings (`runtime.env`,
+/// `infra/cloud/single-host/compose.yaml`). A process without them refuses
+/// each message of a chat on credits that it is the first to look at.
+#[derive(Clone, Default)]
+pub struct Models {
+    pub credits: Option<Arc<Inference>>,
+    pub plan: Option<Arc<crate::boundless::BoundlessControl>>,
+}
+impl Models {
+    pub fn from_env(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        let plan = crate::boundless::BoundlessControl::from_env(pool)?.map(Arc::new);
+        let mut credits = Inference::from_env()?;
+        // Plan-covered models of accounts with the add-on run on the plan;
+        // every other request stays on credits.
+        if let Some(plan) = &plan {
+            credits = credits.map(|credits| credits.with_plan(plan.clone()));
+        }
+        Ok(Self {
+            credits: credits.map(Arc::new),
+            plan,
+        })
+    }
+}
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
-    pub fn from_env() -> anyhow::Result<Option<Self>> {
-        let Some(key) = std::env::var("EXPLABS_API_KEY")
+    fn from_env() -> anyhow::Result<Option<Self>> {
+        let Some(key) = std::env::var(crate::boundless::INFERENCE_KEY_ENV)
             .ok()
             .filter(|k| !k.is_empty())
         else {
@@ -89,7 +123,11 @@ impl Inference {
             Err(std::env::VarError::NotPresent) => None,
             Err(error) => return Err(error.into()),
         };
-        Self::new(key, models, accounts).map(Some)
+        let mut inference = Self::new(key, models, accounts)?;
+        if cfg!(not(feature = "local-acceptance")) {
+            inference.endpoint = crate::boundless::inference_url()?;
+        }
+        Ok(Some(inference))
     }
     pub(crate) fn new(
         key: String,
@@ -110,7 +148,7 @@ impl Inference {
             models,
             accounts,
             #[cfg(not(feature = "local-acceptance"))]
-            endpoint: "https://api.experientiallabs.ai/v1/responses".into(),
+            endpoint: format!("{}/v1/responses", crate::boundless::DEFAULT_API_URL),
             #[cfg(feature = "local-acceptance")]
             endpoint: crate::local_acceptance::fixture_url("/fixture-models/v1/responses")?,
             http: reqwest::Client::builder()
@@ -140,8 +178,9 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
-    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
-        self.catalog(connection, owner, true).await
+        plan: &Covered,
+    ) -> Result<LaunchCredits, ApiError> {
+        self.catalog(connection, owner, plan, true).await
     }
     /// Every Zuse-credit model the plan offers, ignoring the workspace model
     /// policy, so the policy editor can allow models the policy excludes.
@@ -150,39 +189,40 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
     ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
-        self.catalog(connection, owner, false).await
+        Ok(self.catalog(connection, owner, plan, false).await?.catalog)
     }
     async fn catalog(
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
         apply_policy: bool,
-    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+    ) -> Result<LaunchCredits, ApiError> {
         if self.authorize(owner).is_err()
             || !credit_eligible(connection, owner, chrono::Utc::now().timestamp_millis()).await?
         {
-            return Ok(None);
+            return Ok(LaunchCredits::default());
         }
         let allowed = if apply_policy {
             workspace_allowed_models(connection, owner).await?
         } else {
             vec![]
         };
-        let models: Vec<_> = self
-            .offered(owner, &allowed, Placement::Cloud)
-            .await
+        let (offered, unread) = self.offered_now(plan, &allowed, Placement::Cloud);
+        let models: Vec<_> = offered
             .into_iter()
             .map(|(model, unlimited)| model.launch_model(unlimited))
             .collect();
-        Ok(
+        let catalog =
             (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
                 id: zuse_protocol::HarnessId::Zuse,
                 name: "Zuse".into(),
                 default_model: String::new(),
                 models,
-            }),
-        )
+            });
+        Ok(LaunchCredits { catalog, unread })
     }
     /// The models a chat on `owner`'s own computer may run: only those the
     /// account's plan covers, narrowed by the workspace model policy
@@ -192,16 +232,16 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
     ) -> Result<Vec<Model>, ApiError> {
         if self.authorize(owner).is_err() {
             return Ok(vec![]);
         }
         let allowed = workspace_allowed_models(connection, owner).await?;
-        Ok(self.local_offer(owner, &allowed).await)
+        Ok(self.local_offer(plan, &allowed))
     }
-    async fn local_offer(&self, owner: &str, allowed: &[String]) -> Vec<Model> {
-        self.offered(owner, allowed, Placement::Local)
-            .await
+    fn local_offer(&self, plan: &Covered, allowed: &[String]) -> Vec<Model> {
+        self.offered(plan, allowed, Placement::Local)
             .into_iter()
             .map(|(model, _)| model.clone())
             .collect()
@@ -247,7 +287,10 @@ impl Inference {
         self.authorize(&owner)?;
         let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
         let (plan, endpoint, bearer) = match self.route(&owner, &model, placement).await? {
-            Route::Credits => (false, self.endpoint.clone(), self.key.clone()),
+            Route::Credits => {
+                body["model"] = json!(model.upstream());
+                (false, self.endpoint.clone(), self.key.clone())
+            }
             Route::Plan(credential) => {
                 // Name the billing owner upstream, so a shared team key's
                 // usage can still be told apart per account.
@@ -393,6 +436,12 @@ impl Inference {
             ledger.upstream_id(owner, id, upstream).await?;
         }
         if !response.status().is_success() {
+            tracing::warn!(
+                status = response.status().as_u16(),
+                model = %model.id,
+                request = %id,
+                "Model provider refused a request"
+            );
             // Only explicit request/auth/payment rejection proves no
             // generation was admitted. Provider billing details never reach
             // the chat: a 402 is its own code, nothing more.
@@ -416,10 +465,10 @@ impl Inference {
         }
         ledger.streaming(owner, id).await?;
         let mut stream = response.bytes_stream();
-        let mut accounting = stream::Accounting::new(*plan);
+        let mut accounting = stream::Accounting::default();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
-            let chunk = accounting.push_chunk(chunk)?;
+            let chunk = axum::body::Bytes::from(accounting.push(&chunk)?);
             if !chunk.is_empty() {
                 // Backpressure, never a drop: upstream is read only as fast as the
                 // consumer takes chunks, so a slow consumer still gets the whole
@@ -544,11 +593,11 @@ pub(crate) async fn models_relay(
         return Ok(Json(json!({"data":[]})));
     };
     inference.authorize(&owner)?;
+    let plan = inference.covered(&owner).await;
     let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
     // The runtime of a cloud computer lists these.
     let models: Vec<_> = inference
-        .offered(&owner, &allowed, Placement::Cloud)
-        .await
+        .offered(&plan, &allowed, Placement::Cloud)
         .into_iter()
         .map(|(model, _)| model)
         .collect();
@@ -619,8 +668,10 @@ pub async fn local_models(
     let Some(inference) = &state.store.inference else {
         return Ok(Json(json!({"data":[],"object":"list"})));
     };
+    let plan = inference.covered(&access.owner_id).await;
+    let mut connection = state.store.pool.acquire().await?;
     let models = inference
-        .local_catalog(&mut *state.store.pool.acquire().await?, &access.owner_id)
+        .local_catalog(&mut connection, &access.owner_id, &plan)
         .await?;
     Ok(Json(json!({"data": models, "object":"list"})))
 }
@@ -740,9 +791,20 @@ impl Store {
     pub(super) fn inference_pool(&self) -> &sqlx::PgPool {
         self.inference_writer.as_ref().unwrap_or(&self.pool)
     }
-    pub fn with_inference(mut self, inference: Inference, writer: sqlx::PgPool) -> Self {
-        self.inference_writer = Some(writer);
-        self.inference = Some(Arc::new(inference));
+    pub fn with_models(mut self, models: &Models, writer: sqlx::PgPool) -> Self {
+        self.boundless = models.plan.clone();
+        if let Some(credits) = &models.credits {
+            self.inference_writer = Some(writer);
+            self.inference = Some(credits.clone());
+        }
         self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_inference(self, inference: Inference, writer: sqlx::PgPool) -> Self {
+        let models = Models {
+            credits: Some(Arc::new(inference)),
+            plan: None,
+        };
+        self.with_models(&models, writer)
     }
 }

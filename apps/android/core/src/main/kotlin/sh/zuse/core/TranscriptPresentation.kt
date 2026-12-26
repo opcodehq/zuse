@@ -67,7 +67,14 @@ data class TimelineAttachment(val id: String, val name: String, val mimeType: St
 }
 
 /** What you sent: the words and the files that went with them. */
-data class TimelineUserText(val text: String, val attachments: List<TimelineAttachment>)
+data class TimelineUserText(
+    val text: String,
+    val attachments: List<TimelineAttachment>,
+    /** Who sent it, when that was an Intern, its thread or another chat. */
+    val sender: String? = null,
+    /** Set for an activity notice: the one line that shows instead of the message. */
+    val report: String? = null,
+)
 
 /** One file a settled turn changed, with its line counts. */
 data class TurnChange(val path: String, val additions: Int, val deletions: Int)
@@ -123,6 +130,22 @@ object TranscriptTimeline {
             "image" -> message.role == "user"
             else -> false
         }
+
+    /**
+     * [messages] with each of [extra], oldest first, before the first turn that began after it was
+     * sent; and those no turn follows.
+     */
+    fun placing(extra: List<Message>, messages: List<Message>): Pair<List<Message>, List<Message>> {
+        if (extra.isEmpty()) return messages to extra
+        val placed = ArrayList<Message>(messages.size + extra.size)
+        val left = ArrayDeque(extra)
+        for (message in messages) {
+            val began = if (startsTurn(message)) date(message) else null
+            while (began != null && left.isNotEmpty() && (date(left.first()) ?: Long.MAX_VALUE) < began) placed += left.removeFirst()
+            placed += message
+        }
+        return placed to left.toList()
+    }
 
     /** The agent's answer, as opposed to its work or an event. */
     fun isProse(message: Message): Boolean =
@@ -192,14 +215,16 @@ object TranscriptTimeline {
         val raw = message.content.text("text") ?: message.text
         val (text, files) =
             if (message.kind == "user_rich") raw to emptyList() else TimelineAttachment.split(raw)
-        return TimelineUserText(text, (references + files).distinctBy { it.id })
+        val sent = SentMessage.of(text)
+        return TimelineUserText(sent?.text ?: text, (references + files).distinctBy { it.id }, sent?.name, sent?.report)
     }
 
-    /** A message you sent that draws nothing: an image note, or empty words with no files. */
+    /** A message that draws nothing: an image note, empty words with no files, or what asked an Intern to speak first. */
     fun isHiddenUserMessage(message: Message): Boolean {
         if (!startsTurn(message) || message.kind == "image") return false
+        if (SentMessage.isIntroduction(message.content.text("_entryId") ?: message.id)) return true
         val user = userText(message)
-        return user.attachments.isEmpty() && (user.text.isBlank() || isImageNote(user.text))
+        return user.attachments.isEmpty() && user.report == null && (user.text.isBlank() || isImageNote(user.text))
     }
 
     /**

@@ -41,6 +41,12 @@ impl EngineExecutor {
 }
 #[async_trait::async_trait]
 impl crate::mailbox::Executor for EngineExecutor {
+    async fn never_launched(&self, command: &str) -> Result<bool> {
+        match &self.progress {
+            Some(progress) => progress.never_launched(command),
+            None => Ok(false),
+        }
+    }
     async fn quarantine(&self, session: &str, command: &str, fingerprint: &str) -> Result<()> {
         let Some(chat) = self.core.workspace.chat(session)? else {
             return Ok(());
@@ -53,6 +59,38 @@ impl crate::mailbox::Executor for EngineExecutor {
             .chat_runtime
             .quarantine(session, command, fingerprint)?;
         Ok(())
+    }
+
+    async fn stopped_unsent(
+        &self,
+        payload: &zuse_protocol::cloud_commands::CloudSessionCommand,
+        fingerprint: &str,
+        created_at: i64,
+    ) -> Result<bool> {
+        let zuse_protocol::session_commands::SessionCommandPayload::Run {
+            request,
+            message_id,
+        } = &payload.payload
+        else {
+            return Ok(false);
+        };
+        // Without the turn's own report nothing would say how it ended.
+        let Some(progress) = &self.progress else {
+            return Ok(false);
+        };
+        // A conversation this computer has no row of has no queue either.
+        let unsent = self.core.workspace.chat(&payload.session_id)?.is_none()
+            || self.core.chat_runtime.stop_unsent(
+                &payload.session_id,
+                &payload.command_id,
+                message_id,
+                &request.prompt,
+                created_at,
+            )?;
+        if unsent {
+            progress.stopped_unsent(payload, fingerprint)?;
+        }
+        Ok(unsent)
     }
 
     async fn native_admitted(
@@ -72,6 +110,9 @@ impl crate::mailbox::Executor for EngineExecutor {
             &payload.command_id,
             fingerprint,
         )?)
+    }
+    async fn place(&self, session: &str, command: &str, place: i64) -> Result<()> {
+        Ok(self.core.chat_runtime.place(session, command, place)?)
     }
     async fn admit_native(
         &self,
@@ -125,9 +166,35 @@ impl crate::mailbox::Executor for EngineExecutor {
                 "runtime_test_harness_disabled"
             );
         }
+        let mut run = payload.payload.clone();
+        if payload
+            .runtime_binding
+            .as_ref()
+            .is_some_and(|binding| binding.cut_off)
+            && let zuse_protocol::session_commands::SessionCommandPayload::Run { request, .. } =
+                &mut run
+        {
+            request.prompt = zuse_protocol::cloud_task_commands::mark_cut_off(&request.prompt);
+        }
+        // The agent launches only for a start the server has taken
+        // ([`crate::task_progress::Publisher::started`]).
+        if matches!(
+            payload.payload,
+            zuse_protocol::session_commands::SessionCommandPayload::Run { .. }
+        ) && let (Some(progress), Some(context)) = (&self.progress, &self.task_context)
+        {
+            let (authority, updates) = context.server();
+            if !progress
+                .started(&payload.command_id, authority, updates)
+                .await?
+            {
+                tracing::info!(command = %payload.command_id, "Not launched: the server says this attempt is over");
+                return Ok(());
+            }
+        }
         let entry = zuse_doc::SessionCommandEntry {
             id: payload.command_id.clone(),
-            payload: payload.payload.clone(),
+            payload: run,
             issued_by: format!("cloud-mailbox:{fingerprint}"),
             issued_at: created_at,
             based_on: payload.based_on.clone(),

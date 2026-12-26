@@ -73,7 +73,7 @@ impl WorkspaceView {
                     cx.notify();
                 }
                 // The browser never offers this computer's agents or folders.
-                Event::SetLocalAgent { .. } | Event::AddFolder => {}
+                Event::SetLocalAgent { .. } | Event::AddFolder | Event::ImportT3 => {}
             },
         )
         .detach();

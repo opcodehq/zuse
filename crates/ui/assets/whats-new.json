@@ -1,4 +1,31 @@
 {
+	"0.30.0": {
+		"summary": "Messages that stay put",
+		"scene": "running-turn",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "chat",
+				"title": "Nothing goes missing",
+				"body": "A message that wakes a sleeping Intern stays on screen until its reply. Stopped work stays stopped."
+			},
+			{
+				"icon": "bot",
+				"title": "Interns listen while they work",
+				"body": "A message reaches a working Intern at once instead of waiting for the end."
+			},
+			{
+				"icon": "sparkle",
+				"title": "Pick your Intern's model",
+				"body": "Choose the model when you create an Intern, in a wider and shorter dialog."
+			},
+			{
+				"icon": "settings",
+				"title": "Git & pull requests, your way",
+				"body": "Choose who commits are from, how branches are named and how pull requests open."
+			}
+		]
+	},
 	"0.29.4": {
 		"summary": "Switch, attach, keep typing",
 		"scene": "fast-attachments",

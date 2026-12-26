@@ -5,7 +5,6 @@ import { ErrorStrip } from "@/features/plugins-cloud/ui";
 import { frameUrl } from "@/features/plugins-cloud/cloud/CloudTask";
 import { PageBar } from "@/features/workspace/PageBar";
 import { Icon } from "@/ui/Icon";
-import { GlyphSpinner } from "@/ui/loaders";
 import { Button, Dialog, IconButton } from "@/ui/primitives";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { Avatar, avatarOf } from "./Avatar";
@@ -52,7 +51,7 @@ function Waiting(props: { row: CloudIntern }) {
       <Avatar avatar={avatarOf(props.row.intern)} image={props.row.intern.config.avatarImage} size={56} mood={cloudMood(props.row)} />
       <h1>{props.row.intern.config.name}</h1>
       <p class="zp-waiting-status" role={failed() ? "alert" : "status"} data-danger={failed() ? "true" : undefined}>
-        <Show when={!failed()}><GlyphSpinner box={14} cell={1.5} decorative /></Show>{computerLabel(props.row.status)}
+        {computerLabel(props.row.status)}
       </p>
       <Show when={props.row.intern.config.purpose.trim()}><p class="zp-muted">{props.row.intern.config.purpose}</p></Show>
       <Button size="sm" onClick={() => setConfirm(true)}>Delete Intern</Button>

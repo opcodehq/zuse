@@ -81,10 +81,13 @@ fun ModelPickerSheet(
     remembers: Boolean = false,
     options: Map<String, String> = emptyMap(),
     onOptions: ((Map<String, String>) -> Unit)? = null,
+    /** Why there is no list, when it couldn't be read. */
+    problem: String? = null,
+    onRetry: () -> Unit = {},
     onSelect: (agent: String, model: String) -> Unit,
 ) {
-    var shownAgent by remember { mutableStateOf(agent) }
-    var shownModel by remember { mutableStateOf(model) }
+    var shownAgent by remember(agent) { mutableStateOf(agent) }
+    var shownModel by remember(agent, model) { mutableStateOf(model) }
     var search by rememberSaveable { mutableStateOf("") }
     val provider = catalog.firstOrNull { it.id == shownAgent }
     val rows =
@@ -134,6 +137,21 @@ fun ModelPickerSheet(
                     CompactField("Search models", search, { search = it })
                 }
             LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                if (catalog.isEmpty())
+                    item("empty") {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                problem ?: "Loading models…",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (problem != null) TextButton(onRetry) { Text("Retry") }
+                        }
+                    }
                 items(rows, key = { "${shownAgent}:${it.id}" }) { row ->
                     val on = row.id == shownModel
                     Row(

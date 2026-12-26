@@ -144,6 +144,15 @@ pub struct Authority {
     origin: reqwest::Url,
     /// Attachment parts fetched at once, across every file being fetched.
     parts: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Held while a renewal is on its way, so a request refused meanwhile
+    /// waits for the new credential.
+    renewed: std::sync::Arc<tokio::sync::Mutex<Option<Renewed>>>,
+}
+/// This process's latest renewal. Another process of the same computer never
+/// learns the new credential here, so it stays refused.
+struct Renewed {
+    previous: zeroize::Zeroizing<String>,
+    current: zeroize::Zeroizing<String>,
 }
 /// Object storage takes ~0.5 s to answer any read, so a file arrives as fast
 /// as its parts overlap that wait: 32 fetches eight screenshots in one round
@@ -159,6 +168,7 @@ impl Authority {
     /// separate runtime must not share this one's pool.
     pub(crate) fn own_connections(&self) -> Result<Self> {
         let mut own = Self::new(self.origin.as_str())?;
+        own.renewed = self.renewed.clone();
         #[cfg(unix)]
         {
             own.update_wake = self.update_wake.clone();
@@ -186,7 +196,34 @@ impl Authority {
             update_checks: Default::default(),
             origin: parsed,
             parts: std::sync::Arc::new(tokio::sync::Semaphore::new(PARTS_IN_FLIGHT)),
+            renewed: Default::default(),
         })
+    }
+    /// Sends a request under the runtime credential. The server refuses the
+    /// previous credential the moment it renews, also for a request already
+    /// on its way: that one is repeated once with the credential this process
+    /// renewed it to. Every other refusal is returned as it is.
+    pub(crate) async fn send_as_runtime(
+        &self,
+        request: reqwest::RequestBuilder,
+        credential: &str,
+    ) -> reqwest::Result<reqwest::Response> {
+        let again = request.try_clone();
+        let response = request.bearer_auth(credential).send().await?;
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(response);
+        }
+        let current = self
+            .renewed
+            .lock()
+            .await
+            .as_ref()
+            .filter(|renewed| renewed.previous.as_str() == credential)
+            .map(|renewed| renewed.current.clone());
+        match (again, current) {
+            (Some(request), Some(current)) => request.bearer_auth(current.as_str()).send().await,
+            _ => Ok(response),
+        }
     }
     pub async fn plugin_tools(
         &self,
@@ -201,13 +238,13 @@ impl Authority {
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("runtime_api_origin_invalid"))?
             .extend(["v1", "plugins", "runtime", &bootstrap.workspace_id, "tools"]);
-        let mut response = self
+        let request = self
             .client
             .post(url)
-            .bearer_auth(&bootstrap.runtime_credential)
             .timeout(Duration::from_secs(60))
-            .json(request)
-            .send()
+            .json(request);
+        let mut response = self
+            .send_as_runtime(request, &bootstrap.runtime_credential)
             .await
             .map_err(|_| plugins_busy("runtime_plugins_unavailable"))?;
         let status = response.status();
@@ -267,10 +304,7 @@ impl Authority {
         url.query_pairs_mut()
             .append_pair(zuse_protocol::cloud_assets::LINKS_QUERY, "1");
         let mut response = self
-            .client
-            .get(url)
-            .bearer_auth(&bootstrap.runtime_credential)
-            .send()
+            .send_as_runtime(self.client.get(url), &bootstrap.runtime_credential)
             .await
             .map_err(|_| anyhow::anyhow!("runtime_asset_unavailable"))?;
         ensure!(response.status().is_success(), "runtime_asset_unavailable");
@@ -474,13 +508,19 @@ impl Authority {
                 } else {
                     10
                 },
-            ))
-            .bearer_auth(credential);
+            ));
         let request = match body {
             Some(body) => request.json(body),
             None => request,
         };
-        let mut response = request.send().await.map_err(|_| Failure {
+        // The renewal itself is never repeated here: it holds `renewed`, and
+        // its own request id makes it safe to replay.
+        let sent = if suffix == ["runtime", "credentials", "renew"] {
+            request.bearer_auth(credential).send().await
+        } else {
+            self.send_as_runtime(request, credential).await
+        };
+        let mut response = sent.map_err(|_| Failure {
             code: "runtime_authority_unreachable",
             retryable: true,
         })?;
@@ -507,6 +547,7 @@ impl Authority {
                 "cloud_command_mailbox_disabled",
                 "cloud_workspace_runtime_not_ready",
                 "stale-runtime-lease",
+                "cloud_task_progress_runtime_fenced",
                 "runtime-storage-replaced",
                 "workspace_runtime_fenced",
                 "workspace_runtime_revoked",
@@ -590,6 +631,13 @@ impl Authority {
                 .iter()
                 .chain(DRIVE_REJECTIONS)
                 .chain(ORCHESTRATION_REJECTIONS)
+                // Elsewhere a refused sign-in fences this runtime's own use.
+                .chain(
+                    zuse_protocol::thread_launch::REFUSALS
+                        .iter()
+                        .chain([&zuse_protocol::thread_launch::UNREAD])
+                        .filter(|_| suffix.last() == Some(&"orchestration")),
+                )
                 .copied()
                 .find(|code| body["error"].as_str() == Some(*code))
                 .unwrap_or(if [401, 403, 409].contains(&status.as_u16()) {
@@ -703,6 +751,7 @@ impl Authority {
         Ok(())
     }
     pub async fn renew(&self, identity: &mut Identity) -> Result<()> {
+        let mut renewed = self.renewed.lock().await;
         let request = identity.begin_renewal()?;
         let proof = identity.renewal_proof(&request, now_ms())?;
         let boot = identity
@@ -716,7 +765,13 @@ impl Authority {
                 &json!({"requestId":request,"proof":proof}),
             )
             .await?;
-        identity.commit_renewal(&response)
+        let previous = boot.runtime_credential.clone().into();
+        identity.commit_renewal(&response)?;
+        *renewed = identity.bootstrap().map(|boot| Renewed {
+            previous,
+            current: boot.runtime_credential.clone().into(),
+        });
+        Ok(())
     }
     pub async fn prepare_storage(&self, bootstrap: &CloudRuntimeBootstrap) -> Result<String> {
         if bootstrap.extra.get("startupBindingVersion") == Some(&json!(2)) {
@@ -1093,3 +1148,5 @@ fn plugin_failure_code(body: &[u8]) -> &'static str {
         .find(|code| value["error"].as_str() == Some(*code))
         .unwrap_or("runtime_plugins_rejected")
 }
+#[cfg(all(test, unix, feature = "engine"))]
+mod renewal_tests;

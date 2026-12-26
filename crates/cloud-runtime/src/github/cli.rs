@@ -339,11 +339,30 @@ impl GithubAuth {
         Ok(path)
     }
 }
+/// Decide which GitHub identity a `gh` invocation should use:
+/// - `gh pr create`: follows the user's Commit author setting (`"commit"`).
+/// - `gh auth ...`: uses the user's own token (`"user"`).
+/// - Comments, PR edits, reviews, issues and reads: default to the Zuse GitHub
+///   App installation token (`"app"`), falling back to the user token only if
+///   the server does not support App grants yet.
+pub(crate) fn classify_cli_identity(args: &[OsString]) -> &'static str {
+    let first = args.first().and_then(|a| a.to_str());
+    let second = args.get(1).and_then(|a| a.to_str());
+    match (first, second) {
+        (Some("pr"), Some("create")) => "commit",
+        (Some("auth"), _) => "user",
+        _ => "app",
+    }
+}
+
 pub fn run_cli(socket: &Path, repository: &str, args: &[OsString]) -> Result<i32> {
     ensure!(supported_args(args), "github_cli_managed_auth_required");
     ensure!(valid_repository(repository), "github_repository_invalid");
     managed_cli_version()?;
-    let input = format!("protocol=https\nhost=github.com\npath={repository}.git\n\n");
+    let identity = classify_cli_identity(args);
+    let input = format!(
+        "protocol=https\nhost=github.com\npath={repository}.git\nzuse_identity={identity}\n\n"
+    );
     let response = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -479,6 +498,26 @@ mod tests {
             OsString::from("--draft")
         ]));
         assert!(token(b"password=first\npassword=second\n").is_err());
+        assert_eq!(
+            classify_cli_identity(&[OsString::from("pr"), OsString::from("create")]),
+            "commit"
+        );
+        assert_eq!(
+            classify_cli_identity(&[OsString::from("pr"), OsString::from("comment")]),
+            "app"
+        );
+        assert_eq!(
+            classify_cli_identity(&[OsString::from("pr"), OsString::from("edit")]),
+            "app"
+        );
+        assert_eq!(
+            classify_cli_identity(&[OsString::from("issue"), OsString::from("comment")]),
+            "app"
+        );
+        assert_eq!(
+            classify_cli_identity(&[OsString::from("auth"), OsString::from("status")]),
+            "user"
+        );
     }
 }
 

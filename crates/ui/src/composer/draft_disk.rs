@@ -4,13 +4,25 @@
 //! ```text
 //! <data dir>/drafts/<account>/<workspace>/<chat>/draft.json    text, files, settings
 //!                                               /<sha256>      a copy of a pasted file
+//!                                        /<chat>-<uuid>/       a second draft of it
+//!
+//! send ─▶ the draft's folder goes with its DraftTake ─▶ message saved: deleted
+//!   │                                               └─▶ not sent: back in the draft, then deleted
+//!   └─ the next draft of the chat gets a folder of its own
+//!
+//! send to a cloud chat ─▶ sending.json written into the folder: one write, and
+//!     the folder is the message, no draft, from then on ─▶ handed to this
+//!     computer's engine (the same id is the same message) ─▶ folder deleted
+//!   └─ the app quit in between: the next run hands it over again
 //! ```
 //!
 //! A file attached from this computer is kept by path and content hash, never
 //! copied; only bytes with no file behind them (a pasted image) are. Back
 //! after a restart, a file that is gone or has changed stays on the draft as
 //! missing and says why. Nothing here knows how a message is sent: a draft
-//! taken for a send stays on disk until its [`DraftTake`] is dropped.
+//! taken for a send stays on disk until its [`DraftTake`] is dropped or
+//! settled, whatever is written after it. Drafts of one chat that a crash left
+//! apart come back as one.
 //!
 //! Kept like the workspace snapshots (`state/foreground.rs`): per account and
 //! workspace, private to the user, and deleted when the account signs out or
@@ -23,14 +35,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Weak;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use gpui::{App, Context, Entity, Image};
+use gpui::{App, Context, Entity, Image, Task};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::draft_store::{CarriedDraft, DraftStore, Held};
+use super::draft_store::{self, CarriedDraft, DraftStore, DraftTake, Held};
 use super::{Composer, ComposerList};
 use crate::appshots::{AccessibilitySnapshot, CapturedAppshot};
 use crate::attachments::{
@@ -38,12 +51,19 @@ use crate::attachments::{
 };
 use crate::pickers::DraftSettings;
 use crate::state::AppState;
+use zuse_protocol::methods::outbox;
 
 const DIRECTORY: &str = "drafts";
 const FILE: &str = "draft.json";
+/// What a cloud chat is sent, once the draft in this folder became a message.
+const SENDING: &str = "sending.json";
+/// The message's files, beside it.
+const SENT_FILES: &str = "out";
 const VERSION: u32 = 1;
 const CANVAS: &str = "canvas-";
 /// How long typing goes on before it is saved.
+/// How often the start looks for this computer's engine.
+const ENGINE_LOOK: Duration = Duration::from_secs(1);
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 /// The pasted files one draft keeps copies of; the rest come back as missing.
@@ -59,24 +79,44 @@ struct DraftDisk {
     shared: Arc<Shared>,
     /// New-chat drafts some composer has open, so no other one offers them.
     claimed: HashSet<PathBuf>,
+    /// Folders of drafts out for a send, and which send. No draft is read
+    /// from or written to one.
+    out: HashMap<PathBuf, u64>,
     /// Accounts whose drafts this run opened.
     accounts: HashSet<String>,
     sequence: u64,
+    /// The messages an earlier run left here are being handed over.
+    handing_left: bool,
 }
 
 impl gpui::Global for DraftDisk {}
 
 #[derive(Default)]
 struct Shared {
-    /// The newest change each draft's folder saw: a save that runs late never
+    /// The newest changes each draft's folder saw: one that runs late never
     /// undoes a newer one. Held while a change is made.
-    done: Mutex<HashMap<PathBuf, u64>>,
+    done: Mutex<HashMap<PathBuf, Done>>,
     /// Accounts and workspaces that left, and when: what was saved for them
     /// before that is gone and stays gone.
     forgotten: Mutex<Vec<(PathBuf, u64)>>,
     /// Content hashes by file id and size: a file is hashed once, not on
     /// every pause in typing.
     hashes: Mutex<HashMap<(String, usize), String>>,
+}
+
+/// The newest changes made to a folder.
+#[derive(Clone, Copy, Default)]
+struct Done {
+    /// To the draft in it.
+    draft: u64,
+    /// That made the draft a message.
+    message: u64,
+}
+
+impl Done {
+    fn newest(self) -> u64 {
+        self.draft.max(self.message)
+    }
 }
 
 impl Shared {
@@ -102,12 +142,22 @@ pub(crate) fn init(data_dir: &Path, cx: &mut App) {
         root: root.clone(),
         shared: shared.clone(),
         claimed: HashSet::new(),
+        out: HashMap::new(),
         accounts: HashSet::new(),
         sequence: 0,
+        handing_left: false,
     });
     cx.background_executor()
         .spawn(async move { sweep(&root, &shared, std::time::SystemTime::now()) })
         .detach();
+    // What an earlier run left goes out whether or not its chat is opened.
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        while !cx.update(hand_over_left) {
+            executor.timer(ENGINE_LOOK).await;
+        }
+    })
+    .detach();
 }
 
 /// Whose drafts they are: an account's (empty when signed out) in one of its
@@ -138,7 +188,13 @@ pub(crate) fn home_of(state: &Entity<AppState>, cx: &App) -> Option<Home> {
             Some(_) => crate::state::workspace_name(read.cloud_organization_id()),
             None => "local".into(),
         },
-        computer: if crate::computers::is_this_computer(state.entity_id(), cx) {
+        // An engine in WSL is the same computer whether or not Windows runs
+        // one beside it.
+        computer: if crate::computers::is_this_computer(state.entity_id(), cx)
+            && read
+                .engine()
+                .is_none_or(|engine| engine.wsl_only().is_none())
+        {
             String::new()
         } else {
             read.local_device_id.clone()?
@@ -172,6 +228,7 @@ fn forget(folder: PathBuf, cx: &mut App) {
     disk.sequence += 1;
     let sequence = disk.sequence;
     disk.claimed.retain(|claimed| !claimed.starts_with(&folder));
+    disk.out.retain(|out, _| !out.starts_with(&folder));
     let shared = disk.shared.clone();
     lock(&shared.forgotten).push((folder.clone(), sequence));
     cx.background_executor()
@@ -179,7 +236,10 @@ fn forget(folder: PathBuf, cx: &mut App) {
             let done = lock(&shared.done);
             for draft in draft_folders(&folder) {
                 // Saved since: the account is back.
-                if done.get(&draft).is_some_and(|done| *done > sequence) {
+                if done
+                    .get(&draft)
+                    .is_some_and(|done| done.newest() > sequence)
+                {
                     continue;
                 }
                 if let Err(error) = remove(&draft) {
@@ -219,14 +279,33 @@ pub(super) struct Kept {
     /// When it opened: forgetting its account later ends it.
     opened: u64,
     places: HashMap<String, Place>,
+    /// Drafts out for a send.
+    out: Vec<Out>,
     /// The draft last in front, for bringing its settings back with it.
     front: Option<String>,
+}
+
+/// The copy on disk of a draft taken for a send.
+#[derive(Clone, Debug)]
+pub(super) struct KeptTake {
+    folder: PathBuf,
+    send: u64,
+}
+
+struct Out {
+    kept: KeptTake,
+    take: Weak<()>,
+    /// Its message is being saved elsewhere, whether or not this composer is
+    /// still there.
+    handing: bool,
 }
 
 #[derive(Default)]
 struct Place {
     /// Its folder, once it has one.
     folder: Option<PathBuf>,
+    /// Folders whose drafts joined this one: gone once it is saved.
+    joined: Vec<PathBuf>,
     /// The read under way. Until it ends nothing is saved over the file.
     reading: Option<u64>,
     /// What the file holds.
@@ -351,24 +430,45 @@ enum What {
         files: Vec<(StagedAttachment, String)>,
         captures: Vec<CapturedAppshot>,
         settings: Option<DraftSettings>,
+        /// Folders whose content it has from now on.
+        joined: Vec<PathBuf>,
     },
     Remove,
+    /// The draft becomes `send`, whose files are at `from` until then.
+    Message {
+        send: Box<outbox::Send>,
+        from: Vec<PathBuf>,
+    },
 }
 
 impl Change {
     fn run(self, shared: &Shared) -> std::io::Result<()> {
         let mut done = lock(&shared.done);
-        if done
-            .get(&self.folder)
-            .is_some_and(|done| *done >= self.sequence)
-        {
+        let made = done.get(&self.folder).copied().unwrap_or_default();
+        let late = match self.what {
+            What::Remove => made.newest() >= self.sequence,
+            // The draft is there for its message to be one again.
+            What::Write { .. } => made.draft >= self.sequence,
+            What::Message { .. } => false,
+        };
+        if late {
+            let draft = &mut done.entry(self.folder).or_default().draft;
+            *draft = self.sequence.max(*draft);
             return Ok(());
         }
         if shared.forgot(&self.folder, self.sequence) {
-            return Ok(());
+            return match self.what {
+                What::Message { .. } => Err(std::io::Error::other("its account signed out")),
+                _ => Ok(()),
+            };
         }
         match self.what {
             What::Remove => remove(&self.folder)?,
+            What::Message { send, from } => {
+                write_message(&self.folder, &send, &from)?;
+                done.entry(self.folder).or_default().message = self.sequence;
+                return Ok(());
+            }
             What::Write {
                 home,
                 chat,
@@ -376,6 +476,7 @@ impl Change {
                 files,
                 captures,
                 settings,
+                joined,
             } => {
                 make_private(&self.folder)?;
                 let mut copies = Copies {
@@ -415,20 +516,52 @@ impl Change {
                     captures,
                     settings,
                 })?;
-                crate::computers::saved::write_private(&self.folder, FILE, &record)
-                    .map_err(std::io::Error::other)?;
+                crate::computers::saved::write_private(&self.folder, FILE, &record)?;
                 // The record no longer names the copies of removed files.
                 for entry in std::fs::read_dir(&self.folder)?.flatten() {
                     let name = entry.file_name();
-                    if name != FILE && !copies.names.contains(&*name.to_string_lossy()) {
+                    if name != FILE
+                        && name != SENDING
+                        && !copies.names.contains(&*name.to_string_lossy())
+                    {
                         let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+                for folder in joined {
+                    let made = done.entry(folder.clone()).or_default();
+                    if made.newest() >= self.sequence {
+                        continue;
+                    }
+                    made.draft = self.sequence;
+                    if let Err(error) = remove(&folder) {
+                        tracing::warn!(%error, "a draft that joined another wasn't removed");
                     }
                 }
             }
         }
-        done.insert(self.folder, self.sequence);
+        done.entry(self.folder).or_default().draft = self.sequence;
         Ok(())
     }
+    fn removes(&self) -> bool {
+        matches!(self.what, What::Remove)
+    }
+}
+
+/// Make `changes`; the folders of those that failed. Nothing is removed after
+/// a failed write: what it holds may be what couldn't be written.
+fn run_all(mut changes: Vec<Change>, shared: &Shared) -> Vec<PathBuf> {
+    changes.sort_by_key(Change::removes);
+    let mut failed = Vec::new();
+    for change in changes {
+        let folder = change.folder.clone();
+        if change.removes() && !failed.is_empty() {
+            failed.push(folder);
+        } else if let Err(error) = change.run(shared) {
+            tracing::warn!(%error, "a draft wasn't saved");
+            failed.push(folder);
+        }
+    }
+    failed
 }
 
 struct Copies<'a> {
@@ -483,8 +616,7 @@ impl Copies<'_> {
         }
         let copy = self.folder.join(&record.sha256);
         if std::fs::metadata(&copy).map_or(true, |copy| copy.len() != record.size) {
-            crate::computers::saved::write_private(self.folder, &record.sha256, file.bytes())
-                .map_err(std::io::Error::other)?;
+            crate::computers::saved::write_private(self.folder, &record.sha256, file.bytes())?;
         }
         self.bytes += record.size;
         self.names.insert(record.sha256.clone());
@@ -518,6 +650,10 @@ fn remove(folder: &Path) -> std::io::Result<()> {
 }
 
 fn read_record(folder: &Path, home: &Home) -> Option<Record> {
+    if folder.join(SENDING).exists() {
+        // A message on its way: no draft.
+        return None;
+    }
     let path = folder.join(FILE);
     let metadata = std::fs::symlink_metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
@@ -591,6 +727,8 @@ struct Found {
     settings: Option<DraftSettings>,
     /// Why files on it are missing.
     missing: Vec<String>,
+    /// Folders that hold nothing it doesn't.
+    copies: Vec<PathBuf>,
 }
 
 fn restore(record: Record, folder: PathBuf) -> Found {
@@ -630,6 +768,7 @@ fn restore(record: Record, folder: PathBuf) -> Found {
             .collect(),
         carried: CarriedDraft::restored(record.text, files, captures),
         settings: record.settings,
+        copies: Vec::new(),
         folder,
     }
 }
@@ -647,10 +786,69 @@ fn newest_canvas(workspace: &Path, home: &Home, claimed: &HashSet<PathBuf>) -> O
     Some(restore(record, folder))
 }
 
+/// The folders of the chat whose own one is `folder`.
+fn chat_folders(folder: &Path) -> Vec<PathBuf> {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    let second = format!("{name}-");
+    let beside = folder.parent().and_then(|all| std::fs::read_dir(all).ok());
+    beside
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let entry = entry.file_name();
+            let entry = entry.to_string_lossy();
+            entry == name || entry.starts_with(&second)
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// A chat's drafts, oldest first: the one it had, and those a crash kept from
+/// being sent. A copy of what a later one says too goes with it.
+fn chat_drafts(folder: &Path, home: &Home, out: &HashSet<PathBuf>) -> Vec<Found> {
+    let mut drafts: Vec<_> = chat_folders(folder)
+        .into_iter()
+        .filter(|folder| !out.contains(folder))
+        .filter_map(|folder| Some((read_record(&folder, home)?, folder)))
+        .collect();
+    drafts.sort_by_key(|(record, _)| std::cmp::Reverse(record.saved_at));
+    let mut kept: Vec<(Record, PathBuf)> = Vec::new();
+    let mut copies = Vec::new();
+    for (record, folder) in drafts {
+        let same = |later: &Record| {
+            let has = |id: &String| later.files.iter().any(|file| file.id == *id);
+            draft_store::says(&later.text, &record.text)
+                && record.files.iter().all(|file| has(&file.id))
+                && record
+                    .captures
+                    .iter()
+                    .all(|shot| later.captures.iter().any(|it| it.id == shot.id))
+        };
+        if kept.iter().any(|(later, _)| same(later)) {
+            copies.push(folder);
+        } else {
+            kept.push((record, folder));
+        }
+    }
+    let mut found: Vec<Found> = kept
+        .into_iter()
+        .rev()
+        .map(|(record, folder)| restore(record, folder))
+        .collect();
+    if let Some(last) = found.last_mut() {
+        last.copies = copies;
+    }
+    found
+}
+
 /// Drop drafts past their age and the oldest past the store's size.
 fn sweep(root: &Path, shared: &Shared, now: std::time::SystemTime) {
     let mut drafts = Vec::new();
     for folder in draft_folders(root) {
+        if folder.join(SENDING).exists() {
+            continue;
+        }
         let saved = std::fs::metadata(folder.join(FILE)).and_then(|file| file.modified());
         let bytes: u64 = std::fs::read_dir(&folder)
             .into_iter()
@@ -720,6 +918,16 @@ fn changes(
         if place.reading.is_some() {
             continue;
         }
+        place.joined.retain(|it| !disk.out.contains_key(it));
+        // Another composer showing this chat sent what was in it.
+        if place
+            .folder
+            .as_ref()
+            .is_some_and(|it| disk.out.contains_key(it))
+        {
+            place.folder = None;
+            place.saved = None;
+        }
         let what = match held {
             Some(held) => {
                 let look = Look::of(&held, place.settings.clone());
@@ -752,32 +960,191 @@ fn changes(
                         .collect(),
                     captures: held.captures.to_vec(),
                     settings: place.settings.clone(),
+                    joined: std::mem::take(&mut place.joined),
                 }
             }
-            // Out for a send that may still hand it back.
-            None if drafts.sending(&key) => continue,
             None => {
                 place.saved = None;
                 place.settings = None;
-                What::Remove
+                let gone = place.folder.take().into_iter();
+                for folder in gone.chain(std::mem::take(&mut place.joined)) {
+                    disk.claimed.remove(&folder);
+                    changes.push(disk.change(folder, What::Remove));
+                }
+                continue;
             }
         };
-        let folder = match what {
-            What::Remove => place.folder.take(),
-            What::Write { .. } => place.folder.clone(),
-        };
-        let Some(folder) = folder else { continue };
-        if matches!(what, What::Remove) {
-            disk.claimed.remove(&folder);
+        if let Some(folder) = place.folder.clone() {
+            changes.push(disk.change(folder, what));
         }
-        disk.sequence += 1;
-        changes.push(Change {
-            folder,
-            sequence: disk.sequence,
-            what,
+    }
+    // A send that settled: gone, or back in a draft written above. One that
+    // came back to a draft still being read waits for that.
+    let reading = kept.places.values().any(|place| place.reading.is_some());
+    if !reading && unread.is_empty() {
+        kept.out.retain(|out| {
+            if out.take.strong_count() > 0 {
+                return true;
+            }
+            if disk.release(&out.kept) {
+                changes.push(disk.change(out.kept.folder.clone(), What::Remove));
+            }
+            false
         });
     }
     (changes, unread)
+}
+
+/// The folder of `take`'s draft on disk, when it has one.
+pub(super) fn folder_of(take: &DraftTake) -> Option<PathBuf> {
+    take.kept.as_ref().map(|kept| kept.folder.clone())
+}
+
+/// The draft in `folder` becomes the message `send`: its files are copied
+/// beside it and it is written in one step. Before that write the folder is
+/// a draft, after it a message for this computer's engine, whenever the app
+/// stops. A change of its folder like any other: one asked for earlier never
+/// undoes it. Returns the message with its files where they are now.
+pub(super) fn becomes_message(
+    folder: &Path,
+    mut send: outbox::Send,
+    cx: &mut App,
+) -> Task<std::io::Result<outbox::Send>> {
+    let from = send_from(folder, &mut send);
+    let disk = cx.global_mut::<DraftDisk>();
+    let shared = disk.shared.clone();
+    let what = What::Message {
+        send: Box::new(send.clone()),
+        from,
+    };
+    let change = disk.change(folder.to_owned(), what);
+    cx.background_executor()
+        .spawn(async move { change.run(&shared).map(|()| send) })
+}
+
+/// Point `send` at its files beside it in `folder`; where they are now.
+fn send_from(folder: &Path, send: &mut outbox::Send) -> Vec<PathBuf> {
+    let files = folder.join(SENT_FILES);
+    let place = |(index, file): (usize, &mut outbox::LocalFile)| {
+        let name = file.name.replace(['/', '\\'], "_");
+        let to = files.join(format!("{index}-{name}"));
+        std::mem::replace(&mut file.path, to.to_string_lossy().into_owned()).into()
+    };
+    send.files.iter_mut().enumerate().map(place).collect()
+}
+
+fn write_message(folder: &Path, send: &outbox::Send, from: &[PathBuf]) -> std::io::Result<()> {
+    make_private(folder)?;
+    if !from.is_empty() {
+        make_private(&folder.join(SENT_FILES))?;
+    }
+    for (from, file) in from.iter().zip(&send.files) {
+        // The copy made for this send moves here.
+        if std::fs::rename(from, &file.path).is_err() {
+            std::fs::copy(from, &file.path)?;
+        }
+    }
+    let bytes = serde_json::to_vec(send)?;
+    crate::computers::saved::write_private(folder, SENDING, &bytes)
+}
+
+/// The engine did not take the message in `folder`: it is a draft again.
+pub(super) fn stays_draft(folder: PathBuf, cx: &mut App) -> Task<()> {
+    let shared = cx.global::<DraftDisk>().shared.clone();
+    cx.background_executor().spawn(async move {
+        let _done = lock(&shared.done);
+        let _ = std::fs::remove_file(folder.join(SENDING));
+        let _ = std::fs::remove_dir_all(folder.join(SENT_FILES));
+    })
+}
+
+/// The messages under `root` that no send of this run has.
+fn left_messages(root: &Path, out: &HashSet<PathBuf>) -> Vec<(PathBuf, outbox::Send)> {
+    draft_folders(root)
+        .into_iter()
+        .filter(|folder| !out.contains(folder))
+        .filter_map(|folder| {
+            let bytes = std::fs::read(folder.join(SENDING)).ok()?;
+            match serde_json::from_slice(&bytes) {
+                Ok(send) => Some((folder, send)),
+                Err(error) => {
+                    tracing::error!(%error, "a message left on this device can't be read");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Hand this computer's engine the messages an earlier run wrote and could
+/// not hand over before it stopped. Once per run, as soon as the engine is
+/// there, with or without a window; the same id is the same message, however
+/// often it is handed over. `false`: the engine is not there yet.
+fn hand_over_left(cx: &mut App) -> bool {
+    if !cx.has_global::<DraftDisk>() || cx.global::<DraftDisk>().handing_left {
+        return true;
+    }
+    let Some(controller) = crate::computers::local_controller(cx) else {
+        return false;
+    };
+    let disk = cx.global_mut::<DraftDisk>();
+    disk.handing_left = true;
+    let root = disk.root.clone();
+    let out: HashSet<PathBuf> = disk.out.keys().cloned().collect();
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let left = executor
+            .spawn(async move { left_messages(&root, &out) })
+            .await;
+        for (folder, send) in left {
+            let id = send.submit.message_id.clone();
+            match crate::submit::hand_to_outbox(&controller, &executor, &send).await {
+                Ok(()) => {
+                    tracing::info!(message_id = %id, "a message an earlier run left was handed over");
+                    cx.update(|cx| remove_soon(folder, cx));
+                }
+                // It stays a message: the next run hands it over.
+                Err(error) => {
+                    tracing::error!(message_id = %id, %error, "a message an earlier run left was not taken");
+                }
+            }
+        }
+    })
+    .detach();
+    true
+}
+
+/// The message of `take` is saved elsewhere: its draft leaves the disk now,
+/// not at the next pause in typing, or a crash would bring back both. Its
+/// composer may be gone by now.
+pub(super) fn sent(take: &DraftTake, cx: &mut App) {
+    let Some(kept) = &take.kept else { return };
+    if !cx.has_global::<DraftDisk>() {
+        return;
+    }
+    if cx.global_mut::<DraftDisk>().release(kept) {
+        remove_soon(kept.folder.clone(), cx);
+    }
+}
+
+/// The message in `folder` is the engine's now.
+fn remove_soon(folder: PathBuf, cx: &mut App) {
+    let disk = cx.global_mut::<DraftDisk>();
+    let change = disk.change(folder, What::Remove);
+    let shared = disk.shared.clone();
+    cx.background_executor()
+        .spawn(async move { run_all(vec![change], &shared) })
+        .detach();
+}
+
+/// `take` was not sent and its composer is gone: whoever opens the chat next
+/// finds it on disk.
+pub(super) fn left(take: &DraftTake, cx: &mut App) {
+    if let Some(kept) = &take.kept
+        && cx.has_global::<DraftDisk>()
+    {
+        cx.global_mut::<DraftDisk>().release(kept);
+    }
 }
 
 impl DraftDisk {
@@ -794,15 +1161,49 @@ impl DraftDisk {
             .is_some_and(|home| self.shared.forgot(&self.workspace(home), kept.opened))
     }
 
-    /// A chat's folder follows from its key, so any later run finds it. A new
-    /// chat has no lasting key: its folder is found by looking.
+    fn change(&mut self, folder: PathBuf, what: What) -> Change {
+        self.sequence += 1;
+        Change {
+            folder,
+            sequence: self.sequence,
+            what,
+        }
+    }
+
+    /// The send that had this folder is over. `false` when it was already.
+    fn release(&mut self, kept: &KeptTake) -> bool {
+        let had = self.out.get(&kept.folder) == Some(&kept.send);
+        if had {
+            self.out.remove(&kept.folder);
+            self.claimed.remove(&kept.folder);
+        }
+        had
+    }
+
+    /// A folder for a new draft. A chat's follows from its key, so any later
+    /// run finds it. A new chat has no lasting key: its folder is found by
+    /// looking.
     fn folder(&self, home: &Home, key: &str) -> PathBuf {
-        let name = if is_canvas(key) {
-            format!("{CANVAS}{}", uuid::Uuid::new_v4())
+        if is_canvas(key) {
+            let name = format!("{CANVAS}{}", uuid::Uuid::new_v4());
+            return self.workspace(home).join(name);
+        }
+        let own = self.chat_folder(home, key);
+        // A message is in it: on its way, or left by an earlier run.
+        if self.out.contains_key(&own) || own.join(SENDING).exists() {
+            self.second_folder(home, key)
         } else {
-            hashed(&format!("{}\n{key}", home.computer))
-        };
-        self.workspace(home).join(name)
+            own
+        }
+    }
+    fn chat_folder(&self, home: &Home, key: &str) -> PathBuf {
+        self.workspace(home)
+            .join(hashed(&format!("{}\n{key}", home.computer)))
+    }
+    fn second_folder(&self, home: &Home, key: &str) -> PathBuf {
+        let mut name = self.chat_folder(home, key).into_os_string();
+        name.push(format!("-{}", uuid::Uuid::new_v4()));
+        name.into()
     }
 }
 
@@ -992,37 +1393,27 @@ impl Composer {
         for key in unread {
             self.read_draft(key, cx);
         }
-        self.run_changes(changes, cx);
-        if self
-            .kept
-            .places
-            .iter()
-            .any(|(key, place)| place.folder.is_some() && self.drafts.sending(key))
-        {
+        self.run_changes(changes, cx).detach();
+        if !self.kept.out.is_empty() {
             // Look again: the send may settle without another edit.
             self.draft_changed(cx);
         }
     }
 
-    fn run_changes(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+    /// Whether all of `changes` were made.
+    fn run_changes(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) -> Task<bool> {
         if changes.is_empty() {
-            return;
+            return Task::ready(true);
         }
         let shared = cx.global::<DraftDisk>().shared.clone();
-        let running = cx.background_executor().spawn(async move {
-            changes
-                .into_iter()
-                .filter_map(|change| {
-                    let folder = change.folder.clone();
-                    let error = change.run(&shared).err()?;
-                    tracing::warn!(%error, "a draft wasn't saved");
-                    Some(folder)
-                })
-                .collect::<Vec<_>>()
-        });
+        let running = cx
+            .background_executor()
+            .spawn(async move { run_all(changes, &shared) });
+        self.draft_saves += 1;
         cx.spawn(async move |this, cx| {
             let failed = running.await;
             let _ = this.update(cx, |composer, _| {
+                composer.draft_saves -= 1;
                 // The next change tries again.
                 for place in composer.kept.places.values_mut() {
                     if place.folder.as_ref().is_some_and(|it| failed.contains(it)) {
@@ -1030,8 +1421,142 @@ impl Composer {
                     }
                 }
             });
+            failed.is_empty()
         })
-        .detach();
+    }
+
+    /// Save the drafts of `scope` now. Whether they are all on disk after it:
+    /// what they say is then safe to forget elsewhere.
+    pub(super) fn drafts_are_safe(&mut self, scope: &str, cx: &mut Context<Self>) -> Task<bool> {
+        if !cx.has_global::<DraftDisk>() {
+            return Task::ready(true);
+        }
+        let saving = self.draft_saves > 0;
+        let live = self.live_draft_text(cx);
+        let live = live
+            .as_deref()
+            .map(|text| (self.current_key.as_str(), text));
+        let front = self.profile_scope == scope;
+        let (drafts, kept, live) = if front {
+            (&self.drafts, &mut self.kept, live)
+        } else if let Some(bin) = self.profile_drafts.get_mut(scope) {
+            (&bin.drafts, &mut bin.kept, None)
+        } else {
+            return Task::ready(false);
+        };
+        let known = kept.home.is_some();
+        let disk = cx.global_mut::<DraftDisk>();
+        let (changes, unread) = changes(drafts, kept, live, !self.side_chat, disk);
+        let read = unread.is_empty() && kept.places.values().all(|place| place.reading.is_none());
+        for key in unread.into_iter().filter(|_| front) {
+            self.read_draft(key, cx);
+        }
+        let saved = self.run_changes(changes, cx);
+        cx.spawn(async move |_, _| saved.await && known && read && !saving)
+    }
+
+    /// Whether `key`'s draft in front says what the disk has for it too.
+    pub(super) fn draft_is_read(&self, key: &str, cx: &App) -> bool {
+        !cx.has_global::<DraftDisk>()
+            || self
+                .kept
+                .places
+                .get(key)
+                .is_some_and(|place| place.reading.is_none())
+    }
+
+    /// The draft of `key` just became `take`: so does its copy on disk, and
+    /// what is written from now on gets another. Typed right before it was
+    /// sent, it may not be there yet: write it now.
+    pub(super) fn keep_taken(&mut self, key: &str, take: &mut DraftTake, cx: &mut Context<Self>) {
+        let empty =
+            take.text().trim().is_empty() && take.files().is_empty() && take.captures().is_empty();
+        if empty || (is_canvas(key) && self.side_chat) || !cx.has_global::<DraftDisk>() {
+            return;
+        }
+        let Some(home) = self.kept.home.clone() else {
+            return;
+        };
+        let disk = cx.global_mut::<DraftDisk>();
+        if disk.forgot(&self.kept) {
+            return;
+        }
+        let place = self
+            .kept
+            .places
+            .get_mut(key)
+            .filter(|place| place.reading.is_none());
+        let settings = place.as_ref().and_then(|place| place.settings.clone());
+        let look = Look::of(
+            &Held {
+                text: take.text(),
+                files: take.files(),
+                captures: take.captures(),
+            },
+            settings.clone(),
+        );
+        let (folder, saved, joined) = match place {
+            Some(place) => {
+                let folder = place
+                    .folder
+                    .take()
+                    .filter(|folder| !disk.out.contains_key(folder))
+                    .unwrap_or_else(|| disk.folder(&home, key));
+                let saved = place.saved.take();
+                (folder, saved, std::mem::take(&mut place.joined))
+            }
+            // What the disk has for this chat isn't known yet.
+            None if is_canvas(key) => (disk.folder(&home, key), None, Vec::new()),
+            None => (disk.second_folder(&home, key), None, Vec::new()),
+        };
+        disk.sequence += 1;
+        let kept = KeptTake {
+            folder: folder.clone(),
+            send: disk.sequence,
+        };
+        disk.claimed.insert(folder.clone());
+        disk.out.insert(folder.clone(), kept.send);
+        self.kept.out.push(Out {
+            kept: kept.clone(),
+            take: take.hold(),
+            handing: false,
+        });
+        take.kept = Some(kept);
+        if saved.as_ref() != Some(&look) {
+            let files = take.files().iter().map(|file| {
+                let name = self.drafts.original_name(&file.id);
+                let name = name.map_or_else(|| file.name.clone(), ToString::to_string);
+                (file.clone(), name)
+            });
+            let what = What::Write {
+                home,
+                chat: if is_canvas(key) {
+                    String::new()
+                } else {
+                    key.to_owned()
+                },
+                text: take.text().to_owned(),
+                files: files.collect(),
+                captures: take.captures().to_vec(),
+                settings,
+                joined,
+            };
+            let change = cx.global_mut::<DraftDisk>().change(folder, what);
+            self.run_changes(vec![change], cx).detach();
+        }
+        self.draft_changed(cx);
+    }
+
+    /// The message of `take` is about to be saved elsewhere. From here on it
+    /// is no draft, even if this composer goes away.
+    pub(super) fn handing_over(&mut self, take: &DraftTake) {
+        let Some(kept) = &take.kept else { return };
+        let bins = self.profile_drafts.values_mut().map(|bin| &mut bin.kept);
+        for out in bins.chain([&mut self.kept]).flat_map(|kept| &mut kept.out) {
+            if out.kept.send == kept.send {
+                out.handing = true;
+            }
+        }
     }
 
     /// A failed send handed its draft back to a profile not in front.
@@ -1050,7 +1575,7 @@ impl Composer {
             canvases,
             cx.global_mut::<DraftDisk>(),
         );
-        self.run_changes(changes, cx);
+        self.run_changes(changes, cx).detach();
     }
 
     /// The app quits or this composer goes away: save on this thread, and let
@@ -1062,20 +1587,18 @@ impl Composer {
         self.note_draft_settings(cx);
         let (changes, _) = self.draft_changes(cx);
         let shared = cx.global::<DraftDisk>().shared.clone();
-        for change in changes {
-            if let Err(error) = change.run(&shared) {
-                tracing::warn!(%error, "a draft wasn't saved");
-            }
-        }
+        run_all(changes, &shared);
         if leaving {
             let bins = self.profile_drafts.values().map(|bin| &bin.kept);
             let disk = cx.global_mut::<DraftDisk>();
-            for place in bins
-                .chain([&self.kept])
-                .flat_map(|kept| kept.places.values())
-            {
-                if let Some(folder) = &place.folder {
+            for kept in bins.chain([&self.kept]) {
+                for folder in kept.places.values().filter_map(|it| it.folder.as_ref()) {
                     disk.claimed.remove(folder);
+                }
+                // Nothing sends these without their composer: whoever opens
+                // the chat next finds them in the draft.
+                for out in kept.out.iter().filter(|out| !out.handing) {
+                    disk.release(&out.kept);
                 }
             }
         }
@@ -1087,10 +1610,11 @@ impl Composer {
             return;
         };
         if cx.has_global::<DraftDisk>() {
-            let folder = cx.global::<DraftDisk>().folder(&home, key);
+            let folder = cx.global::<DraftDisk>().chat_folder(&home, key);
             let place = self.kept.places.entry(key.to_owned()).or_default();
             place.reading = None;
-            place.folder = Some(folder);
+            place.joined = chat_folders(&folder);
+            place.folder = None;
             self.draft_changed(cx);
         }
     }
@@ -1107,8 +1631,9 @@ impl Composer {
         disk.sequence += 1;
         let ticket = disk.sequence;
         let workspace = disk.workspace(&home);
-        let chat = (!is_canvas(&key)).then(|| disk.folder(&home, &key));
+        let chat = (!is_canvas(&key)).then(|| disk.chat_folder(&home, &key));
         let claimed = disk.claimed.clone();
+        let out: HashSet<PathBuf> = disk.out.keys().cloned().collect();
         self.kept.places.insert(
             key,
             Place {
@@ -1118,8 +1643,10 @@ impl Composer {
         );
         let reading = cx.background_executor().spawn(async move {
             match chat {
-                Some(folder) => Some(restore(read_record(&folder, &home)?, folder)),
-                None => newest_canvas(&workspace, &home, &claimed),
+                Some(folder) => chat_drafts(&folder, &home, &out),
+                None => newest_canvas(&workspace, &home, &claimed)
+                    .into_iter()
+                    .collect(),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -1129,7 +1656,7 @@ impl Composer {
         .detach();
     }
 
-    fn draft_read(&mut self, ticket: u64, found: Option<Found>, cx: &mut Context<Self>) {
+    fn draft_read(&mut self, ticket: u64, mut found: Vec<Found>, cx: &mut Context<Self>) {
         let of_ticket = |kept: &Kept| {
             kept.places
                 .iter()
@@ -1145,7 +1672,17 @@ impl Composer {
             }
             return;
         };
-        if found.is_some() && self.drafts.editor_borrowed() {
+        // Sent meanwhile, or written since: not what was read.
+        let disk = cx.global::<DraftDisk>();
+        let since = lock(&disk.shared.done);
+        found.retain(|draft| {
+            !disk.out.contains_key(&draft.folder)
+                && since
+                    .get(&draft.folder)
+                    .is_none_or(|done| done.newest() <= ticket)
+        });
+        drop(since);
+        if !found.is_empty() && self.drafts.editor_borrowed() {
             self.kept.places.remove(&key);
             self.draft_changed(cx);
             return;
@@ -1153,31 +1690,55 @@ impl Composer {
         self.draft_changed(cx);
         let place = self.kept.places.entry(key.clone()).or_default();
         place.reading = None;
-        let Some(found) = found else { return };
+        if found.is_empty() {
+            return;
+        }
+        let own = self
+            .kept
+            .home
+            .as_ref()
+            .filter(|_| !is_canvas(&key))
+            .map(|home| cx.global::<DraftDisk>().chat_folder(home, &key));
+        let mut folders: Vec<PathBuf> = found
+            .iter_mut()
+            .flat_map(|draft| {
+                let copies = std::mem::take(&mut draft.copies);
+                copies.into_iter().chain([draft.folder.clone()])
+            })
+            .collect();
+        // It stays in the chat's own folder if that is one of them.
+        let at = folders
+            .iter()
+            .position(|folder| Some(folder) == own.as_ref());
+        let folder = folders.swap_remove(at.unwrap_or(folders.len() - 1));
         // Another composer may have opened the same new-chat draft first. A
         // chat's own draft has one place, whoever shows it.
-        let claimed = cx
-            .global_mut::<DraftDisk>()
-            .claimed
-            .insert(found.folder.clone());
+        let claimed = cx.global_mut::<DraftDisk>().claimed.insert(folder.clone());
         if !claimed && is_canvas(&key) {
             return;
         }
-        place.folder = Some(found.folder);
-        place.settings = found.settings.clone();
-        self.place_restored_draft(&key, found.carried, cx);
+        let settings = found.iter().rev().find_map(|draft| draft.settings.clone());
+        let place = self.kept.places.entry(key.clone()).or_default();
+        place.folder = Some(folder);
+        place.joined = folders;
+        place.settings = settings.clone();
+        let mut missing = Vec::new();
+        for draft in found {
+            missing.extend(draft.missing);
+            self.place_restored_draft(&key, draft.carried, cx);
+        }
         if key == self.current_key
-            && let Some(settings) = found.settings
+            && let Some(settings) = settings
         {
             self.pickers.update(cx, |pickers, cx| {
                 pickers.restore_draft_settings(settings, cx)
             });
         }
-        if !found.missing.is_empty() {
+        if !missing.is_empty() {
             self.failure = Some(
                 format!(
                     "{} Attach it again or remove it to send.",
-                    found.missing.join(" ")
+                    missing.join(" ")
                 )
                 .into(),
             );

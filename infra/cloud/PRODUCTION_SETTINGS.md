@@ -80,7 +80,17 @@ WORKOS_CLIENT_ID=... / WORKOS_API_KEY=...
 ZUSE_CLOUD_ALLOWED_ORIGINS=...
 ZUSE_CLOUD_PROVIDER_TEMPLATE_VERSIONS=... # verified managed bases
 # Leave every *_ACCOUNTS list empty; never set ZUSE_CLOUD_STAGING_BASE_PIN.
+# The service's own models (internal-docs/managed-inference.md), only here:
+ZUSE_INFERENCE_MODELS=[...] / ZUSE_INFERENCE_ACCOUNTS   # the last one normally unset
+BOUNDLESS_PROVISIONING_KEY / BOUNDLESS_INFERENCE_KEY / BOUNDLESS_API_URL / BOUNDLESS_INFERENCE_URL
+BOUNDLESS_UNLIMITED_MODELS / ZUSE_BOUNDLESS_PLAN_MAP
 ```
+
+The model settings decide whether a message may run, and the API, the worker
+and the automation worker each take messages. `deploy.py check` and `up` refuse
+an environment that has one of these names in `api.env`, `worker.env` or
+`storage.env`. "Moving the model settings" in
+`internal-docs/managed-inference.md` says how to move them.
 
 `api.env` (API only, also read by the billing worker):
 

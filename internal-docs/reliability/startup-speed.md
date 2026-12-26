@@ -30,6 +30,7 @@ Dates are UTC merge dates from `gh pr view`.
 | 2026-12-15 | #931 | `pollster::block_on(Gpu::new())` on the UI thread. A 24 MiB background image was decoded on the main thread. | `try_available()` does not block. Decoding moved to the background executor. No startup timing was measured. |
 | 2026-12-15 | #953 (`07b709196`) | The first credit turn on a new computer failed because the runtime socket had not attached yet. | Wait up to 20 s for the socket, with a clear retry message. |
 | 2026-12-16 | #1014 (`eeee27af4`) | The setup checklist hid while the sidebar reloaded, so the screen flickered during load. | Keep drawing the last tasks while their signals reload. |
+| 2026-12-25 | `swarajbachu/web-app-fast-loading` | The hosted web app took about 4.5 s to show a sleeping cloud chat and 1.8 s to return to one just left. Every click loaded the whole app again in a frame, with its own sign-in check, socket and account read, and then waited for the computer. A reload did the same for the page. Each wait had the same full-screen loader. | One connection for the page, which its chat frames work over; the lists and account of the last visit draw first; a chat shows its server-saved messages before its computer answers; recent chats stay loaded. Over a 230 ms line: 0.3 s and under 0.02 s. |
 
 ## Root causes
 
@@ -64,6 +65,8 @@ Didn't work, or not proven:
 | START-7 | Runtime and CLI updates never sit between Send and the turn starting. | `crates/cloud-runtime/src/harness_updates/tests.rs`, `wake_reconfirms_staged_codex_and_continues_image_session_at_idle_boundary`, plus the #871 swap-ordering tests. Covered in depth by updates.md. | TESTED |
 | START-8 | The setup checklist keeps its drawn tasks while signals reload after launch. | `crates/ui/src/shell/setup_checklist.rs`, `a_refresh_keeps_drawn_tasks_while_their_signals_reload` | TESTED |
 | START-9 | Cloud Send to agent accepting its first prompt has p95 under 5 s (fresh) and under 2 s (resume). | Missing. Last measured as failing (`cloud-prepared-startup-verification.md`, 2026-11-02). Spec: a staging job that sends 10 fresh and 10 resume messages through the real desktop (desktop release gate, flow 2) and records Send to first token. Fail on p95 over budget. Needs the ongoing investigation to set current numbers first. | MISSING |
+| START-10 | The hosted web app draws its chat list and the open chat from what it already has: a reload does not wait for the cloud, a sleeping computer's chat shows its messages and takes one, and a recent chat returns at once. Signing out leaves none of it in the browser. | `apps/web-solid/e2e/hosted-chats.mjs` (web workflow), `apps/web-solid/src/core/saved-start.test.ts` | ADDED |
+| START-11 | On the web, an open cloud chat lists its models from the server, never from its computer: they are there while it sleeps, a pick goes with the next message, and a list that did not come says so with Retry. | `apps/web-solid/e2e/hosted-chats.mjs` step "a sleeping computer's chat lists its models, and the next message runs with the one picked" (web workflow). |
 
 ## Before you touch startup, engine assembly, or the cloud send path, read this
 
