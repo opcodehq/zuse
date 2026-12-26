@@ -3,6 +3,9 @@ use crate::runtime::messages::{NewMessage, Origin};
 use sqlx::Row;
 use zuse_protocol::{cloud_task_commands as wire, slack::MessageSource};
 
+/// How often what expired is cleared away.
+const SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl Slack {
     async fn member(&self, team: &str, user: &str) -> Result<Option<Member>, ApiError> {
         let row=sqlx::query("SELECT m.account_id,m.actor_id,m.organization_id,m.settings,m.revision FROM zuse_rust_slack_members m JOIN zuse_rust_slack_installs i USING(team_id) WHERE m.team_id=$1 AND m.user_id=$2 AND m.account_id=i.scope_owner").bind(team).bind(user).fetch_optional(&self.pool).await?;
@@ -39,24 +42,26 @@ impl Slack {
         else {
             return Ok(false);
         };
-        sqlx::query("DELETE FROM zuse_rust_slack_oauth WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_oauth WHERE expires_at<$1 LIMIT 100)")
+        if self.swept.due(SWEEP) {
+            sqlx::query("DELETE FROM zuse_rust_slack_oauth WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_oauth WHERE expires_at<$1 LIMIT 100)")
             .bind(now())
             .execute(&self.pool)
             .await?;
-        sqlx::query("DELETE FROM zuse_rust_slack_pending WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_pending WHERE expires_at<$1 LIMIT 100)")
+            sqlx::query("DELETE FROM zuse_rust_slack_pending WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_pending WHERE expires_at<$1 LIMIT 100)")
             .bind(now())
             .execute(&self.pool)
             .await?;
-        sqlx::query("DELETE FROM zuse_rust_slack_inbox WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_inbox WHERE created_at<$1 LIMIT 100)")
+            sqlx::query("DELETE FROM zuse_rust_slack_inbox WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_inbox WHERE created_at<$1 LIMIT 100)")
             .bind(now() - super::links::INBOX_TTL_MS)
             .execute(&self.pool)
             .await?;
-        sqlx::query(
+            sqlx::query(
             "DELETE FROM zuse_rust_slack_jobs WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_jobs WHERE phase IN ('done','dead') AND created_at<$1 LIMIT 100)",
         )
         .bind(now() - 30 * 24 * 60 * 60 * 1000)
         .execute(&self.pool)
         .await?;
+        }
 
         let row=sqlx::query("SELECT team_id,event_id,payload,phase,attempts,created_at FROM zuse_rust_slack_jobs WHERE phase NOT IN ('done','dead') AND next_at<=$1 AND NOT EXISTS(SELECT 1 FROM zuse_rust_slack_jobs earlier WHERE earlier.team_id=zuse_rust_slack_jobs.team_id AND earlier.channel_id=zuse_rust_slack_jobs.channel_id AND earlier.thread_ts=zuse_rust_slack_jobs.thread_ts AND earlier.sequence<zuse_rust_slack_jobs.sequence AND earlier.phase IN ('queued','context','dispatch','enqueue')) ORDER BY next_at,sequence LIMIT 1").bind(now()).fetch_optional(&self.pool).await?;
         let Some(row) = row else {

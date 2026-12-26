@@ -319,13 +319,8 @@ fn only_the_wake_rule_starts_a_computer_for_a_message() {
         ),
         (
             "start_task_wake_tx(",
-            // Where it is defined, and the computer's own controller, which
-            // reads no message.
-            &[
-                RULE,
-                "runtime/lifecycle/task_wake.rs",
-                "runtime/controller.rs",
-            ],
+            // Where it is defined.
+            &[RULE, "runtime/lifecycle/task_wake.rs"],
         ),
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

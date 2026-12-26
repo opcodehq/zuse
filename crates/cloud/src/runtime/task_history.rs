@@ -4,7 +4,6 @@ use crate::{access::Access, transcript::Upload};
 use sqlx::Row;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0016_task_history.sql");
-const MAX_PAGE_BYTES: usize = 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -241,7 +240,7 @@ impl RuntimeControl {
             return Ok(0);
         }
         super::tool_output::allow_refs(tx, id, &upload.session_id, &entries).await?;
-        let mut messages = Vec::with_capacity(entries.len());
+        let mut messages: Vec<(i64, String)> = Vec::with_capacity(entries.len());
         let mut oversized = Vec::new();
         let cursor = format!(
             "{generation}:{}:{}",
@@ -262,14 +261,25 @@ impl RuntimeControl {
                     &plain,
                 )
                 .map_err(|_| invalid())?;
-            messages.push(json!({"sequence":sequence,"ciphertext":ciphertext}));
+            messages.push((sequence, ciphertext));
         }
         if !messages.is_empty() || !oversized.is_empty() {
+            let rows: Vec<Value> = messages
+                .iter()
+                .map(|(sequence, ciphertext)| json!({"sequence":sequence,"ciphertext":ciphertext}))
+                .collect();
             // Sequences are unique and the two sets are disjoint. Publish the
             // whole bounded page in one round trip while retaining the caller's
             // authenticated cursor transaction and workspace lock.
             sqlx::query("WITH removed AS (DELETE FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence=ANY($5::bigint[])) INSERT INTO zuse_rust_task_history_messages(workspace_id,session_id,message_sequence,projection_cursor,ciphertext) SELECT $1,$2,m.sequence,$3,m.ciphertext FROM jsonb_to_recordset($4::jsonb) AS m(sequence bigint,ciphertext text) ON CONFLICT(workspace_id,session_id,message_sequence) DO UPDATE SET projection_cursor=EXCLUDED.projection_cursor,ciphertext=EXCLUDED.ciphertext")
-                .bind(id).bind(&upload.session_id).bind(&cursor).bind(json!(messages)).bind(oversized).execute(&mut **tx).await?;
+                .bind(id).bind(&upload.session_id).bind(&cursor).bind(json!(rows)).bind(oversized).execute(&mut **tx).await?;
+            crate::db::chat_messages::wrote(
+                id,
+                &upload.session_id,
+                messages
+                    .iter()
+                    .map(|(sequence, ciphertext)| (*sequence, ciphertext.as_str())),
+            );
         }
         let mut preserved = 0i64;
         if upload.before_sequence.is_none()
@@ -364,12 +374,12 @@ impl RuntimeControl {
             sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 .execute(&mut *tx)
                 .await?;
-            let row: Value = sqlx::query_scalar(
-                "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+            let row: Value = crate::db::chat_row::optional(
+                &mut *tx,
+                id,
+                Some(&access.owner_id),
+                crate::db::chat_row::Lock::None,
             )
-            .bind(id)
-            .bind(&access.owner_id)
-            .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
             access.workspace_permission(&access.owner_id, &row["request_config"])?;
@@ -480,7 +490,7 @@ impl RuntimeControl {
                 let known_page_complete = if orig_before.is_none()
                     && known_cursor_matches(&options, generation, &epoch, version)
                 {
-                    let expected = (before - 1).min(64);
+                    let expected = (before - 1).min(crate::db::chat_messages::PAGE);
                     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence>=$3 AND message_sequence<$4 AND projection_cursor=$5")
                         .bind(id).bind(session).bind(before - expected).bind(before).bind(&cursor).fetch_one(&mut *tx).await?;
                     stored == expected
@@ -500,32 +510,26 @@ impl RuntimeControl {
                     if let Some(config) = &saved_config {
                         overlay_saved_config(&mut head, session, config);
                     }
-                    let records = sqlx::query("SELECT message_sequence,ciphertext FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence<$3 AND projection_cursor=$4 ORDER BY message_sequence DESC LIMIT 64")
-                        .bind(id).bind(session).bind(before).bind(cursor).fetch_all(&mut *tx).await?;
+                    let records =
+                        crate::db::chat_messages::page(&mut *tx, id, session, before - 1, &cursor)
+                            .await?;
                     let mut next = before - 1;
-                    let mut bytes = 0;
                     let mut entries = Vec::new();
                     let mut missing_page = false;
-                    for record in records {
-                        let sequence: i64 = record.get("message_sequence");
+                    for (sequence, ciphertext) in records {
                         if sequence != next {
                             missing_page = true;
-                            break;
-                        }
-                        let ciphertext: &str = record.get("ciphertext");
-                        if !entries.is_empty() && bytes + ciphertext.len() > MAX_PAGE_BYTES {
                             break;
                         }
                         let plain = self
                             .master
                             .open_api(
                                 &history_context(&access.owner_id, id, session, Some(sequence)),
-                                ciphertext,
+                                &ciphertext,
                             )
                             .map_err(|_| invalid())?;
                         entries
                             .push(serde_json::from_slice::<Value>(&plain).map_err(|_| invalid())?);
-                        bytes += ciphertext.len();
                         next -= 1;
                     }
                     if missing_page || (entries.is_empty() && next > 0) {

@@ -485,13 +485,10 @@ impl RuntimeControl {
         self.scope_admission(access).await?;
         self.scope_access(id, Some(&access.actor.account_id), true)
             .await?;
-        let observed: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let observed: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         self.candidate_row_allowed(&observed, now).await?;
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locked_workspace(&mut tx, id).await?;

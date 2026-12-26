@@ -29,7 +29,6 @@ pub(crate) mod capabilities;
 pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
 mod computer_updates;
-mod controller;
 pub mod creation;
 pub mod deletion;
 mod drive_cleanup;
@@ -202,6 +201,8 @@ pub struct RuntimeControl {
     bridge_changes: tokio::sync::broadcast::Sender<()>,
     /// Set once database NOTIFY forwards bridge changes from other processes.
     bridge_push: std::sync::atomic::AtomicBool,
+    /// What connectors with nothing to do are answered from.
+    bridge_quiet: crate::routes::Quiet,
     runtime_releases: runtime_updates::RuntimeReleaseConfig,
     harness_bundles: harness_updates::HarnessBundleConfig,
     /// Whether this worker runs the provider reconciliation pass (its due time
@@ -428,6 +429,7 @@ impl RuntimeControl {
             mailbox_push: std::sync::atomic::AtomicBool::new(false),
             bridge_changes: tokio::sync::broadcast::channel(128).0,
             bridge_push: std::sync::atomic::AtomicBool::new(false),
+            bridge_quiet: Default::default(),
             runtime_releases: runtime_updates::RuntimeReleaseConfig::default(),
             harness_bundles: harness_updates::HarnessBundleConfig::default(),
             provider_reconciliation: std::sync::atomic::AtomicBool::new(false),
@@ -610,11 +612,6 @@ impl RuntimeControl {
     pub fn shared_pool(&self) -> PgPool {
         self.pool.clone()
     }
-    /// The one controller per computer, with this deployment's idle time.
-    pub fn computer_controller(&self) -> crate::computer::Controller {
-        crate::computer::Controller::new(self.pool.clone())
-            .with_idle(self.idle_ms.saturating_add(activity::COALESCE_MS))
-    }
     /// Forwards mailbox changes committed by other processes (database
     /// `NOTIFY`) to command long-polls waiting in this process, and with
     /// automations on, automation notifications as well.
@@ -667,11 +664,11 @@ impl RuntimeControl {
                         let _ = control.mailbox_changes.send(Arc::from(""));
                     }
                     Ok(Work::Bridge) => {
-                        let _ = control.bridge_changes.send(());
+                        control.bridge_changed();
                     }
                     Ok(Work::All) | Err(RecvError::Lagged(_)) => {
                         let _ = control.mailbox_changes.send(Arc::from(""));
-                        let _ = control.bridge_changes.send(());
+                        control.bridge_changed();
                     }
                     Ok(_) => {}
                     Err(RecvError::Closed) => {
@@ -687,7 +684,15 @@ impl RuntimeControl {
     /// Wake this process's bridge long-polls after a committed change. Other
     /// processes hear it through the tables' NOTIFY triggers.
     pub(crate) fn bridge_changed(&self) {
+        self.bridge_quiet.changed();
         let _ = self.bridge_changes.send(());
+    }
+    pub(crate) fn bridge_quiet(&self) -> &crate::routes::Quiet {
+        &self.bridge_quiet
+    }
+    /// Whether changes made by other processes are heard here.
+    pub(crate) fn bridge_pushed(&self) -> bool {
+        self.bridge_push.load(std::sync::atomic::Ordering::Acquire)
     }
     pub(crate) fn bridge_changes(&self) -> tokio::sync::broadcast::Receiver<()> {
         self.bridge_changes.subscribe()
@@ -696,7 +701,7 @@ impl RuntimeControl {
     /// its deadline with pushed changes, otherwise at the connector's old
     /// polling cadence.
     pub(crate) fn bridge_recheck(&self) -> Duration {
-        if self.bridge_push.load(std::sync::atomic::Ordering::Acquire) {
+        if self.bridge_pushed() {
             Duration::from_millis(u64::from(zuse_protocol::computer_tasks::MAX_WAIT_MS) + 1000)
         } else {
             Duration::from_secs(zuse_protocol::computer_tasks::HEARTBEAT_SECS)
@@ -733,13 +738,10 @@ impl RuntimeControl {
             .map_err(|_| ApiError::bad_request("invalid_workspace_key"))?;
         let signing_thumbprint = signing_thumbprint(&request.signing_public_jwk)?;
         let token_hash = hash(token);
-        let early: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(rejected)?;
+        let early: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(rejected)?;
         if early["runtime_boot_token_hash"]
             .as_str()
             .is_none_or(|h| !equal(h, &token_hash))
@@ -1420,12 +1422,8 @@ impl RuntimeControl {
                 .execute(&mut *tx)
                 .await?;
         }
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+        let row: Value =
+            crate::db::chat_row::one(&mut *tx, id, None, crate::db::chat_row::Lock::None).await?;
         Self::reconcile_abandoned_allocation(&mut tx, &row, generation, now).await?;
         tx.commit().await?;
         Ok(crate::store::Workspace { row }.public())
@@ -1488,13 +1486,10 @@ impl RuntimeControl {
         now: i64,
         storage: Option<zuse_protocol::cloud::CloudStorageEnrollment>,
     ) -> Result<crate::gateway::Grant, ApiError> {
-        let early: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let early: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         let signed = self
             .signer
             .verify_gateway(credential, id, protocol, now)
@@ -1873,22 +1868,24 @@ async fn locked_workspace_with(
     // Materialize the ownership row first: the dependent workspace CTE cannot
     // lock a workspace before its Rust ownership/generation fence is held.
     // Keep both original lock modes while paying one network round trip.
-    let statement = match mode {
-        WorkspaceLock::Exclusive => {
-            "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), workspace AS MATERIALIZED (SELECT to_jsonb(w) AS row FROM api_cloud_workspaces w WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM owner) FOR UPDATE) SELECT (SELECT generation FROM owner),(SELECT row FROM workspace)"
-        }
-        WorkspaceLock::Command => {
-            "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), workspace AS MATERIALIZED (SELECT to_jsonb(w) AS row FROM api_cloud_workspaces w WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM owner) FOR NO KEY UPDATE) SELECT (SELECT generation FROM owner),(SELECT row FROM workspace)"
-        }
-        WorkspaceLock::Artifact => {
-            "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), workspace AS MATERIALIZED (SELECT to_jsonb(w) AS row FROM api_cloud_workspaces w WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM owner) FOR KEY SHARE) SELECT (SELECT generation FROM owner),(SELECT row FROM workspace)"
-        }
+    let lock = match mode {
+        WorkspaceLock::Exclusive => "UPDATE",
+        WorkspaceLock::Command => "NO KEY UPDATE",
+        WorkspaceLock::Artifact => "KEY SHARE",
     };
-    let (generation, row): (Option<i64>, Option<Value>) = sqlx::query_as(statement)
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(lock_busy)?;
+    let columns = crate::db::chat_row::COLUMNS;
+    let statement = format!(
+        "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), workspace AS MATERIALIZED (SELECT {columns} FROM api_cloud_workspaces w WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM owner) FOR {lock}) SELECT (SELECT generation FROM owner),(SELECT version FROM workspace),(SELECT row FROM workspace)"
+    );
+    let known = crate::db::chat_row::known(id);
+    let (generation, version, row): (Option<i64>, Option<String>, Option<String>) =
+        sqlx::query_as(&statement)
+            .bind(id)
+            .bind(crate::db::chat_row::Known::version(&known))
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(lock_busy)?;
+    let row = crate::db::chat_row::received(id, known, version, row)?;
     let owner_generation =
         generation.ok_or_else(|| ApiError::unauthorized("workspace_runtime_fenced"))?;
     let row = row.ok_or_else(rejected)?;
@@ -2197,11 +2194,12 @@ impl RuntimeControl {
         credential: &str,
         at: i64,
     ) -> Result<String, ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        let row: Value = crate::db::chat_row::optional(
+            &self.pool,
+            workspace,
+            None,
+            crate::db::chat_row::Lock::None,
         )
-        .bind(workspace)
-        .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))?;
         mailbox::runtime_auth(&row, credential, at)?;
@@ -2390,9 +2388,7 @@ async fn active_chat_senders(
     session: Option<&str>,
 ) -> Result<Vec<Option<String>>, ApiError> {
     let row: Option<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
-            .bind(workspace)
-            .fetch_optional(&mut *conn)
+        crate::db::chat_row::optional(&mut *conn, workspace, None, crate::db::chat_row::Lock::None)
             .await?;
     let Some(row) = row else {
         return active_message_senders(&mut *conn, workspace, session).await;

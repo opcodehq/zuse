@@ -66,12 +66,8 @@ impl RuntimeControl {
         };
         let mut ended = transitions::cancel_tx(tx, id, behind, now).await?;
         ended.push(ack.command_id.clone());
-        let workspace: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await?;
+        let workspace: Value =
+            crate::db::chat_row::one(&mut **tx, id, None, crate::db::chat_row::Lock::None).await?;
         self.ended_tx(tx, &workspace, &ended, now).await?;
         let session:Option<String>=sqlx::query_scalar("SELECT session_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&ack.command_id).fetch_optional(&mut **tx).await?;
         if let Some(session) = session {

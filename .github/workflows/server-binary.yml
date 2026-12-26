@@ -1,0 +1,50 @@
+# The release build of the cloud server, as an artifact to deploy. Same
+# toolchain and Debian as infra/cloud/browser.Dockerfile, so its glibc fits the
+# image it is mounted into.
+name: Server binary
+on:
+  workflow_dispatch:
+  push:
+    branches: ["swarajbachu/production-*"]
+permissions:
+  contents: read
+concurrency:
+  group: server-binary-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: rust:1.99-bookworm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Build tools
+        run: |
+          git config --global --add safe.directory '*'
+          apt-get update && apt-get install -y --no-install-recommends cmake libclang-dev libasound2-dev pkg-config unzip
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add wasm32-unknown-unknown --toolchain stable
+          wbg=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"/\1/p;}' Cargo.lock)
+          cargo install wasm-bindgen-cli --locked --version "$wbg"
+      - run: cargo build --locked --release -p zuse-cloud-api --features hosted-browser
+      - name: Name it by its content
+        run: |
+          mkdir out && cp target/release/zuse-cloud-api out/
+          cd out && sha256sum zuse-cloud-api | tee SHA256SUMS && echo "$GITHUB_SHA" > COMMIT
+          objdump -T zuse-cloud-api | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zuse-cloud-api-${{ github.sha }}
+          path: out
+          retention-days: 14

@@ -367,11 +367,12 @@ impl RuntimeControl {
         tx: &mut Transaction<'_, Postgres>,
         workspace: &str,
     ) -> Result<Option<Value>, ApiError> {
-        Ok(sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR NO KEY UPDATE",
+        Ok(crate::db::chat_row::optional(
+            &mut **tx,
+            workspace,
+            None,
+            crate::db::chat_row::Lock::NoKeyUpdate,
         )
-        .bind(workspace)
-        .fetch_optional(&mut **tx)
         .await?)
     }
 

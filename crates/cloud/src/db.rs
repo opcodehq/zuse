@@ -39,6 +39,8 @@ use sqlx::{
 };
 use std::{str::FromStr, task::Poll, time::Duration};
 
+pub(crate) mod chat_messages;
+pub(crate) mod chat_row;
 pub(crate) mod held;
 pub mod schema;
 #[cfg(test)]
@@ -446,6 +448,21 @@ async fn end_unknown_transaction(connection: &mut sqlx::PgConnection) -> Result<
         // No transaction is open after it, as wanted.
         Poll::Pending | Poll::Ready(Ok(_) | Err(sqlx::Error::BeginFailed)) => Ok(true),
         Poll::Ready(Err(error)) => Err(error),
+    }
+}
+
+/// Something a loop does once in a while, not every time it looks for work.
+#[derive(Clone, Default)]
+pub struct Every(std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>);
+impl Every {
+    /// Whether `period` passed since this last said so.
+    pub fn due(&self, period: Duration) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let due = last.is_none_or(|at| at.elapsed() >= period);
+        if due {
+            *last = Some(std::time::Instant::now());
+        }
+        due
     }
 }
 

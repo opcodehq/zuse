@@ -7,6 +7,9 @@ pub(crate) mod computers;
 #[derive(Clone)]
 pub struct Store {
     pub(crate) account_computers: std::sync::Arc<computers::AccountComputers>,
+    pub(crate) machines: std::sync::Arc<
+        crate::db::held::Held<std::sync::Arc<crate::computers::machine::SharedMachine>>,
+    >,
     pub(crate) inference_writer: Option<PgPool>,
     pub(crate) inference: Option<std::sync::Arc<crate::inference::Inference>>,
     pub(crate) boundless: Option<std::sync::Arc<crate::boundless::BoundlessControl>>,
@@ -347,6 +350,7 @@ impl Store {
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
             account_computers: Default::default(),
+            machines: std::sync::Arc::new(crate::db::held::Held::new(8 << 20)),
             account_deletions: None,
             workspace_writer: Some(pool.clone()),
             workspace_directory: None,
@@ -634,9 +638,20 @@ impl Store {
     }
 
     pub async fn workspace(&self, access: &Access, id: &str) -> Result<Workspace, ApiError> {
-        let row: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND workspace_id=$2 AND (state<>'deleted' OR (to_jsonb(w)->>'deletion_tombstone_expires_at')::bigint>(extract(epoch from clock_timestamp())*1000)::bigint)")
-            .bind(&access.owner_id).bind(id).fetch_optional(&self.pool).await?;
-        let row = row.ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row = crate::db::chat_row::optional(
+            &self.pool,
+            id,
+            Some(&access.owner_id),
+            crate::db::chat_row::Lock::None,
+        )
+        .await?
+        // A deleted chat answers until its tombstone expires.
+        .filter(|row| {
+            row["state"] != "deleted"
+                || row["deletion_tombstone_expires_at"].as_i64().unwrap_or(0)
+                    > chrono::Utc::now().timestamp_millis()
+        })
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         access.workspace_permission(&access.owner_id, &row["request_config"])?;
         Ok(Workspace { row })
     }
