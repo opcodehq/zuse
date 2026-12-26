@@ -100,7 +100,7 @@ impl Models {
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
     fn from_env() -> anyhow::Result<Option<Self>> {
-        let Some(key) = std::env::var("EXPLABS_API_KEY")
+        let Some(key) = std::env::var(crate::boundless::INFERENCE_KEY_ENV)
             .ok()
             .filter(|k| !k.is_empty())
         else {
@@ -123,7 +123,11 @@ impl Inference {
             Err(std::env::VarError::NotPresent) => None,
             Err(error) => return Err(error.into()),
         };
-        Self::new(key, models, accounts).map(Some)
+        let mut inference = Self::new(key, models, accounts)?;
+        if cfg!(not(feature = "local-acceptance")) {
+            inference.endpoint = crate::boundless::inference_url()?;
+        }
+        Ok(Some(inference))
     }
     pub(crate) fn new(
         key: String,
@@ -144,7 +148,7 @@ impl Inference {
             models,
             accounts,
             #[cfg(not(feature = "local-acceptance"))]
-            endpoint: "https://api.experientiallabs.ai/v1/responses".into(),
+            endpoint: format!("{}/v1/responses", crate::boundless::DEFAULT_API_URL),
             #[cfg(feature = "local-acceptance")]
             endpoint: crate::local_acceptance::fixture_url("/fixture-models/v1/responses")?,
             http: reqwest::Client::builder()
@@ -283,7 +287,10 @@ impl Inference {
         self.authorize(&owner)?;
         let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
         let (plan, endpoint, bearer) = match self.route(&owner, &model, placement).await? {
-            Route::Credits => (false, self.endpoint.clone(), self.key.clone()),
+            Route::Credits => {
+                body["model"] = json!(model.upstream());
+                (false, self.endpoint.clone(), self.key.clone())
+            }
             Route::Plan(credential) => {
                 // Name the billing owner upstream, so a shared team key's
                 // usage can still be told apart per account.
@@ -452,10 +459,10 @@ impl Inference {
         }
         ledger.streaming(owner, id).await?;
         let mut stream = response.bytes_stream();
-        let mut accounting = stream::Accounting::new(*plan);
+        let mut accounting = stream::Accounting::default();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
-            let chunk = accounting.push_chunk(chunk)?;
+            let chunk = axum::body::Bytes::from(accounting.push(&chunk)?);
             if !chunk.is_empty() {
                 // Backpressure, never a drop: upstream is read only as fast as the
                 // consumer takes chunks, so a slow consumer still gets the whole
