@@ -100,6 +100,24 @@ impl Model {
     }
 }
 
+/// Removes every `maximum` above `i64::MAX`. It limits nothing, and some
+/// models refuse the whole request for it (INF-17): the file tools declare
+/// `u64::MAX` for their offsets.
+fn drop_unbounded_maximums(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            if fields
+                .get("maximum")
+                .is_some_and(|max| max.is_u64() && !max.is_i64())
+            {
+                fields.remove("maximum");
+            }
+            fields.values_mut().for_each(drop_unbounded_maximums);
+        }
+        Value::Array(items) => items.iter_mut().for_each(drop_unbounded_maximums),
+        _ => {}
+    }
+}
 pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model, i64), ApiError> {
     let object = body
         .as_object()
@@ -167,7 +185,8 @@ pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model
     {
         return Err(ApiError::bad_request("unsupported_inference_input"));
     }
-    if let Some(tools) = body.get("tools") {
+    if let Some(tools) = body.get_mut("tools") {
+        drop_unbounded_maximums(tools);
         let tools = tools
             .as_array()
             .ok_or_else(|| ApiError::bad_request("invalid_inference_tools"))?;
