@@ -87,7 +87,7 @@ fn main() -> anyhow::Result<()> {
                 cx.background_executor().timer(std::time::Duration::from_millis(2000)).await;
                 let any: gpui::AnyWindowHandle = window.into();
                 any.update(cx, |_, window, cx| {
-                    window.draw(cx).clear();
+                    window.draw(cx).clear(cx);
                     window.present_if_needed();
                     match window.render_to_image() {
                         Ok(image) => image.save(&out).expect("save"),

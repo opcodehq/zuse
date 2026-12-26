@@ -92,7 +92,7 @@ impl Render for InputFixture {
                     .top(px(260.))
                     .w(px(200.))
                     .h(px(32.))
-                    .on_click(|_, window, _| window.blur())
+                    .on_click(|_, window, cx| window.blur(cx))
                     .child("Clear focus"),
             )
             .child(
@@ -104,7 +104,7 @@ impl Render for InputFixture {
                     .w(px(200.))
                     .h(px(32.))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        window.blur();
+                        window.blur(cx);
                         for field in [&this.first, &this.second] {
                             field.update(cx, |field, cx| {
                                 field.set_readonly(false, cx);

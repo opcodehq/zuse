@@ -263,7 +263,7 @@ fn main() -> anyhow::Result<()> {
                 let status = state.read_with(cx, |s, _| format!("{:?}", s.connection));
                 eprintln!("connection: {status}");
                 let captured = gpui::AnyWindowHandle::from(window).update(cx, |_, w, cx| {
-                    w.draw(cx).clear();
+                    w.draw(cx).clear(cx);
                     w.present_if_needed();
                     match w.render_to_image() {
                         Ok(image) => image.save(&out).map_err(anyhow::Error::from),

@@ -58,7 +58,7 @@ impl Scenario {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.window
             .update(cx, |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 window.present_if_needed();
                 window.on_next_frame(move |_, _| {
                     let _ = tx.send(());
@@ -268,7 +268,11 @@ impl Scenario {
             .update(cx, |_, w, cx| {
                 for ch in text.chars() {
                     assert!(
-                        w.dispatch_keystroke(gpui::Keystroke::parse(&ch.to_string()).unwrap(), cx)
+                        w.dispatch_keystroke(
+                            gpui::Keystroke::parse_with_os(&ch.to_string(), cx.platform_info().os)
+                                .unwrap(),
+                            cx
+                        )
                     );
                 }
             })
@@ -292,7 +296,7 @@ impl Scenario {
                 else {
                     panic!("The website fixture requires its native Windows handle");
                 };
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 window.present_if_needed();
                 unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }
                     .expect("Could not present the website fixture");
@@ -313,7 +317,7 @@ impl Scenario {
         let captured = self
             .window
             .update(cx, |_, w, cx| {
-                w.draw(cx).clear();
+                w.draw(cx).clear(cx);
                 w.present_if_needed();
                 if let Ok(image) = w.render_to_image() {
                     image.save(&path).unwrap();
@@ -371,7 +375,7 @@ impl Scenario {
     async fn key(&self, key: &str, cx: &mut AsyncApp) {
         self.window
             .update(cx, |_, w, cx| {
-                let keystroke = gpui::Keystroke::parse(key).unwrap();
+                let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
                 w.dispatch_keystroke(keystroke.clone(), cx);
                 w.dispatch_event(
                     gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
@@ -441,7 +445,7 @@ impl Scenario {
             .unwrap();
         let draw = |cx: &mut AsyncApp| {
             self.window
-                .update(cx, |_, window, cx| window.draw(cx).clear())
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
                 .unwrap();
         };
         draw(cx);

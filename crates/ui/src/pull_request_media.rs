@@ -209,13 +209,6 @@ struct PreviewImage {
     declared: Option<gpui::Size<gpui::Pixels>>,
 }
 
-impl IntoElement for PreviewImage {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for PreviewImage {
     type RequestLayoutState = Option<Result<PrImage, SharedString>>;
     type PrepaintState = AnyElement;

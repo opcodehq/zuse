@@ -2215,8 +2215,12 @@ impl VisualFrame {
                 },
                 move |bounds, image, window, _| {
                     if let Some(image) = image {
-                        let _ =
-                            window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
+                        let _ = zuse_viewport::assets::paint_image(
+                            window,
+                            bounds,
+                            gpui::Corners::default(),
+                            image,
+                        );
                     }
                 },
             )
@@ -2464,12 +2468,11 @@ impl VisualFrame {
                     let Some((image, hovered)) = rendered else {
                         return;
                     };
-                    let _ = window.paint_image(
+                    let _ = zuse_viewport::assets::paint_image(
+                        window,
                         bounds,
                         gpui::Corners::default(),
                         image.image.clone(),
-                        0,
-                        false,
                     );
                     for label in image.labels.iter() {
                         paint_text(

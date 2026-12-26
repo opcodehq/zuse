@@ -210,6 +210,19 @@ impl EventEmitter<machine::StartSetupChat> for RepositoryPanel {}
 impl RepositoryPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         images::bind_keys(cx);
+        let save_binding = KeyBinding::load(
+            "secondary-s",
+            Box::new(SaveChanges),
+            Some(
+                gpui::KeyBindingContextPredicate::parse("CloudSettingsPanel")
+                    .expect("CloudSettingsPanel predicate")
+                    .into(),
+            ),
+            false,
+            None,
+            cx,
+        )
+        .expect("secondary-s keybinding is valid");
         cx.bind_keys([
             KeyBinding::new(
                 "escape",
@@ -217,7 +230,7 @@ impl RepositoryPanel {
                 Some("CloudRepositoryPicker"),
             ),
             KeyBinding::new("escape", CloseImageHistory, Some("CloudImageHistory")),
-            KeyBinding::new("secondary-s", SaveChanges, Some("CloudSettingsPanel")),
+            save_binding,
         ]);
         let search = cx.new(|cx| {
             TextInput::new("Search repositories", window, cx).with_single_line_metrics(13., 18.)

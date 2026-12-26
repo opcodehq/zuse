@@ -504,7 +504,7 @@ impl NativePage {
         parent.addSubview(&clip);
         // Keep every native tab beneath the shared GPUI overlay plane.
         for sibling in parent.subviews() {
-            if sibling.class().name() == c"GPUIOverlayView" {
+            if is_overlay_view(&sibling) {
                 parent.addSubview_positioned_relativeTo(
                     &clip,
                     NSWindowOrderingMode::Below,
@@ -607,17 +607,16 @@ impl NativePage {
                 combo.push_str("shift-");
             }
             combo.push_str(super::model::native_shortcut_key(&key));
-            let Ok(keystroke) = gpui::Keystroke::parse(&combo) else {
+            let Ok(keystroke) = crate::settings::keybindings::parse_keystroke(&combo) else {
                 return event.as_ptr();
             };
             let browser_key = matches!(
                 combo.as_str(),
                 "cmd-l" | "cmd-t" | "cmd-w" | "cmd-[" | "cmd-]" | "cmd-shift-r" | "cmd-k" | "cmd-,"
             );
-            let app_key = monitor_shortcuts
-                .borrow()
-                .iter()
-                .any(|s| gpui::Keystroke::parse(s).is_ok_and(|s| s == keystroke));
+            let app_key = monitor_shortcuts.borrow().iter().any(|s| {
+                crate::settings::keybindings::parse_keystroke(s).is_ok_and(|s| s == keystroke)
+            });
             if browser_key || app_key {
                 if monitor_tx.try_send(NativeEvent::Key(keystroke)).is_ok() {
                     std::ptr::null_mut()
@@ -879,6 +878,11 @@ impl NativePage {
             );
         }
     }
+}
+
+fn is_overlay_view(view: &NSView) -> bool {
+    let name = view.class().name();
+    name == c"GPUISceneOverlayView" || name == c"GPUIOverlayView"
 }
 
 fn has_focus(view: &NSView) -> bool {
@@ -1151,7 +1155,7 @@ impl NativePage {
             .clone()
             .subviews()
             .iter()
-            .any(|v| v.class().name() == c"GPUIOverlayView" && !v.isHidden())
+            .any(|v| is_overlay_view(&v) && !v.isHidden())
     }
     pub fn fixture_visibility_changes(&self) -> u64 {
         let host = self.0.borrow();
@@ -1176,7 +1180,7 @@ impl NativePage {
         );
         parent
             .hitTest(point)
-            .is_some_and(|hit| hit.class().name() == c"GPUIOverlayView")
+            .is_some_and(|hit| is_overlay_view(&hit))
     }
     pub fn fixture_click(&self, x: f64, y: f64) {
         self.fixture_move_cursor(x, y);

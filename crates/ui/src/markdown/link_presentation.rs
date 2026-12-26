@@ -400,12 +400,6 @@ fn paragraph_is_sole_file_link(flat: &FlatText, workspace_root: Option<&str>) ->
         && flat.text[range.end..].trim().is_empty()
         && crate::workspace_links::resolve_workspace_file_link(target, root).is_some()
 }
-impl IntoElement for ResponsiveText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl Element for ResponsiveText {
     type RequestLayoutState = ();
     type PrepaintState = AnyElement;
@@ -505,13 +499,6 @@ pub(crate) struct FileLinkGlyphs {
     pub slots: Vec<(Range<usize>, String)>,
     /// Leading favicon slots of web links, with their URLs.
     pub favicons: Vec<(Range<usize>, String)>,
-}
-
-impl IntoElement for FileLinkGlyphs {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for FileLinkGlyphs {

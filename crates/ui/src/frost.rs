@@ -117,14 +117,6 @@ impl Element for Frosted {
     }
 }
 
-impl IntoElement for Frosted {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// Paint `child` in its own scene layer, giving it a fresh draw order above
 /// everything painted so far in the enclosing layer.
 ///
@@ -188,13 +180,5 @@ impl Element for Layered {
         cx: &mut App,
     ) {
         window.paint_layer(bounds, |window| self.child.paint(window, cx));
-    }
-}
-
-impl IntoElement for Layered {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }

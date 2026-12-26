@@ -8,7 +8,7 @@ pub(super) fn bind(cx: &mut App, keymap: &KeymapConfig) {
             continue;
         }
         let combo = platform_combo(&rule.key);
-        if Keystroke::parse(&combo).is_err() {
+        if parse_keystroke(&combo).is_err() {
             continue;
         }
         let command = rule.command;
@@ -29,57 +29,58 @@ pub(super) fn bind(cx: &mut App, keymap: &KeymapConfig) {
         let context = command.context();
         let binding = match command {
             Command::ComposerSubmit if customized => {
-                KeyBinding::new(&combo, crate::composer::Submit, context)
+                key_binding(cx, &combo, crate::composer::Submit, context)
             }
             Command::ComposerForceSubmit if customized => {
-                KeyBinding::new(&combo, crate::composer::ModifiedSubmit, context)
+                key_binding(cx, &combo, crate::composer::ModifiedSubmit, context)
             }
             Command::ComposerNewline if customized => {
-                KeyBinding::new(&combo, crate::composer::Newline, context)
+                key_binding(cx, &combo, crate::composer::Newline, context)
             }
             Command::ComposerSubmit | Command::ComposerForceSubmit | Command::ComposerNewline => {
                 continue;
             }
             Command::ComposerPreviousMessage => {
-                KeyBinding::new(&combo, crate::composer::PreviousMessage, context)
+                key_binding(cx, &combo, crate::composer::PreviousMessage, context)
             }
             Command::ComposerNextMessage => {
-                KeyBinding::new(&combo, crate::composer::NextMessage, context)
+                key_binding(cx, &combo, crate::composer::NextMessage, context)
             }
             Command::ComposerQueueSubmit => {
-                KeyBinding::new(&combo, crate::composer::QueueSubmit, context)
+                key_binding(cx, &combo, crate::composer::QueueSubmit, context)
             }
             Command::ComposerDeleteToStart => {
-                KeyBinding::new(&combo, crate::composer::DeleteToLineStart, context)
+                key_binding(cx, &combo, crate::composer::DeleteToLineStart, context)
             }
             Command::ComposerDeleteToEnd => {
-                KeyBinding::new(&combo, crate::composer::DeleteToLineEnd, context)
+                key_binding(cx, &combo, crate::composer::DeleteToLineEnd, context)
             }
             Command::ComposerDeleteWord => {
-                KeyBinding::new(&combo, crate::composer::DeleteWordLeft, context)
+                key_binding(cx, &combo, crate::composer::DeleteWordLeft, context)
             }
-            Command::ComposerYank => KeyBinding::new(&combo, crate::composer::Yank, context),
-            Command::ComposerYankPop => KeyBinding::new(&combo, crate::composer::YankPop, context),
-            Command::ComposerStash => KeyBinding::new(&combo, crate::composer::StashDraft, context),
+            Command::ComposerYank => key_binding(cx, &combo, crate::composer::Yank, context),
+            Command::ComposerYankPop => key_binding(cx, &combo, crate::composer::YankPop, context),
+            Command::ComposerStash => key_binding(cx, &combo, crate::composer::StashDraft, context),
             Command::ComposerSearchHistory => {
-                KeyBinding::new(&combo, crate::composer::SearchHistory, context)
+                key_binding(cx, &combo, crate::composer::SearchHistory, context)
             }
-            Command::ComposerInterrupt => KeyBinding::new(
+            Command::ComposerInterrupt => key_binding(
+                cx,
                 &combo,
                 crate::composer::InterruptAgent {
                     double_press: rule.key == "escape",
                 },
                 context,
             ),
-            Command::NewChat => KeyBinding::new(&combo, NewSession, context),
-            Command::OpenProject => KeyBinding::new(&combo, AddSpacePalette, context),
-            Command::Settings => KeyBinding::new(&combo, OpenSettings, context),
-            Command::ToggleLeftSidebar => KeyBinding::new(&combo, ToggleSidebar, context),
-            Command::ToggleRightSidebar => KeyBinding::new(&combo, ToggleChanges, context),
-            Command::ToggleTerminal => KeyBinding::new(&combo, ToggleTerminal, context),
-            Command::EditorSave => KeyBinding::new(&combo, SaveFile, context),
-            Command::OpenModelPicker => KeyBinding::new(&combo, OpenModelPicker, context),
-            _ => KeyBinding::new(&combo, DesktopCommand(command), context),
+            Command::NewChat => key_binding(cx, &combo, NewSession, context),
+            Command::OpenProject => key_binding(cx, &combo, AddSpacePalette, context),
+            Command::Settings => key_binding(cx, &combo, OpenSettings, context),
+            Command::ToggleLeftSidebar => key_binding(cx, &combo, ToggleSidebar, context),
+            Command::ToggleRightSidebar => key_binding(cx, &combo, ToggleChanges, context),
+            Command::ToggleTerminal => key_binding(cx, &combo, ToggleTerminal, context),
+            Command::EditorSave => key_binding(cx, &combo, SaveFile, context),
+            Command::OpenModelPicker => key_binding(cx, &combo, OpenModelPicker, context),
+            _ => key_binding(cx, &combo, DesktopCommand(command), context),
         };
         cx.bind_keys([binding]);
     }

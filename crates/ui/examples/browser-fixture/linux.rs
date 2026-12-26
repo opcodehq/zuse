@@ -496,7 +496,7 @@ pub async fn exercise(
     );
     dispatch(
         window,
-        PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        PlatformInput::Scroll(gpui::ScrollEvent {
             position: bounds.origin + point(px(300.), px(300.)),
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-250.))),
             ..Default::default()

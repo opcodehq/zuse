@@ -11,20 +11,26 @@ use zuse_protocol::message_attachments::AttachmentBytes;
 const MAX_PREVIEWS: usize = 8;
 const MAX_PARALLEL: usize = 2;
 
+type PreviewImage = gpui::RenderImage;
+
+fn evict_preview(image: Arc<PreviewImage>, cx: &mut gpui::App) {
+    ImageSource::from(image).evict(None, cx);
+}
+
 pub(super) enum Preview {
     Loading {
         bytes: AttachmentBytes,
     },
     Decoding,
     Ready {
-        image: Arc<Image>,
+        image: Arc<PreviewImage>,
         width: u32,
         height: u32,
     },
     Error(String),
 }
 
-fn thumbnail(bytes: Vec<u8>) -> Result<(Arc<Image>, u32, u32), String> {
+fn thumbnail(bytes: Vec<u8>) -> Result<(Arc<PreviewImage>, u32, u32), String> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| "Could not identify this image.")?;
@@ -58,15 +64,25 @@ fn thumbnail(bytes: Vec<u8>) -> Result<(Arc<Image>, u32, u32), String> {
     decoded.apply_orientation(orientation);
     let image = decoded.thumbnail(1024, 768);
     let (width, height) = (image.width(), image.height());
+    let mut pixels = image.into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    let render = gpui::RenderImage::new([image::Frame::new(pixels)]);
+    Ok((Arc::new(render), width, height))
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn fast_preview_preserves_bgra() {
+    let pixel = image::Rgba([17u8, 42, 91, 128]);
     let mut png = Cursor::new(Vec::new());
-    image
+    image::RgbaImage::from_pixel(1024, 1, pixel)
         .write_to(&mut png, image::ImageFormat::Png)
-        .map_err(|_| "Could not prepare image preview.")?;
-    Ok((
-        Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())),
-        width,
-        height,
-    ))
+        .unwrap();
+    let (image, width, height) = thumbnail(png.into_inner()).unwrap();
+    assert_eq!((width, height), (1024, 1));
+    assert_eq!(&image.as_bytes(0).unwrap()[..4], &[91, 42, 17, 128]);
 }
 
 impl WorkspaceView {
@@ -83,7 +99,7 @@ impl WorkspaceView {
         }
         for preview in std::mem::take(&mut self.previews).into_values() {
             if let Preview::Ready { image, .. } = preview {
-                ImageSource::Image(image).evict(None, cx);
+                evict_preview(image, cx);
             }
         }
     }
@@ -141,7 +157,7 @@ impl WorkspaceView {
                 .collect();
             for path in retired {
                 if let Some(Preview::Ready { image, .. }) = self.previews.remove(&path) {
-                    ImageSource::Image(image).evict(None, cx);
+                    evict_preview(image, cx);
                 }
             }
         }
@@ -185,7 +201,7 @@ impl WorkspaceView {
                 return;
             };
             if let Some(Preview::Ready { image, .. }) = self.previews.remove(&evict) {
-                ImageSource::Image(image).evict(None, cx);
+                evict_preview(image, cx);
             }
         }
         self.previews.insert(

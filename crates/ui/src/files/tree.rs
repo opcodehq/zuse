@@ -214,7 +214,7 @@ impl FilesSurface {
                     // deselects; a modified click there keeps the selection.
                     let modifiers = event.modifiers;
                     if !modifiers.shift
-                        && !modifiers.secondary()
+                        && !modifiers.secondary(cx)
                         && this.is_tree_empty_space(event.position)
                         && this.tree.clear_selection()
                     {
@@ -366,9 +366,9 @@ impl FilesSurface {
                             this.tree_focus.focus(window, cx);
                             let modifiers = event.modifiers();
                             if modifiers.shift {
-                                this.tree.select_range_to(&path, modifiers.secondary());
+                                this.tree.select_range_to(&path, modifiers.secondary(cx));
                                 cx.notify();
-                            } else if modifiers.secondary() {
+                            } else if modifiers.secondary(cx) {
                                 this.tree.toggle_selected(path.clone());
                                 cx.notify();
                             } else {

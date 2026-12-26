@@ -18,7 +18,7 @@ async fn capture(
 ) -> anyhow::Result<()> {
     window.update(cx, |_, w, cx| {
         w.refresh();
-        w.draw(cx).clear();
+        w.draw(cx).clear(cx);
         w.present_if_needed();
     })?;
     pause(cx).await;
@@ -105,12 +105,12 @@ fn main() -> anyhow::Result<()> {
             gpui::AnyWindowHandle::from(window).update(cx, |_, w, cx| {
                 w.blur();
                 w.replace_root(cx, |_, _| gpui::EmptyView);
-                w.draw(cx).clear();
+                w.draw(cx).clear(cx);
                 w.present_if_needed();
             }).ok();
             pause(cx).await;
             gpui::AnyWindowHandle::from(window).update(cx, |_, w, cx| {
-                w.draw(cx).clear();
+                w.draw(cx).clear(cx);
                 w.remove_window();
             }).ok();
             pause(cx).await;

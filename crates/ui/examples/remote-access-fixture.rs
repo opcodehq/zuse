@@ -237,7 +237,7 @@ fn main() {
             let any: gpui::AnyWindowHandle = window.into();
             any.update(cx, |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 window.present_if_needed();
             }).unwrap();
             cx.background_executor().timer(std::time::Duration::from_millis(600)).await;

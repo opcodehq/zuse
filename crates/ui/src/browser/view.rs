@@ -177,7 +177,7 @@ impl BrowserSurface {
             match keystroke.key.as_str() {
                 "escape" => self.close_markup(window, cx),
                 "enter" => self.save_markup(window, cx),
-                "z" if keystroke.modifiers.secondary() => {
+                "z" if keystroke.modifiers.secondary(cx) => {
                     if let Some(markup) = &mut self.markup {
                         markup.undo();
                         cx.notify();
@@ -1581,7 +1581,7 @@ impl BrowserSurface {
                         // Keep the previous frame at its original scale while
                         // WebKit reflows; clipping never stretches the page.
                         let viewport=gpui::Bounds::new(bounds.origin,gpui::size(px(dimensions.width.0 as f32/image_scale),px(dimensions.height.0 as f32/image_scale)));
-                        let _=window.paint_image(viewport,gpui::Corners::default(),image.clone(),0,false);
+                        let _=window.paint_image(viewport,viewport,gpui::Corners::default(),image.clone(),0,false);
                     }
                 }).absolute().inset_0())
                 .on_mouse_down(MouseButton::Left,cx.listener(|this,event: &gpui::MouseDownEvent,w,cx| {

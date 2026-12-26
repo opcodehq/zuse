@@ -45,7 +45,7 @@ async fn capture(
 ) -> anyhow::Result<()> {
     pause(cx).await;
     window.update(cx, |_, window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         window.present_if_needed();
         match window.render_to_image() {
             Ok(image) => image.save(output.join(name))?,
@@ -66,7 +66,10 @@ async fn capture(
 fn press(window: gpui::AnyWindowHandle, cx: &mut AsyncApp, key: &str) -> anyhow::Result<()> {
     window.update(cx, |_, window, cx| {
         assert!(
-            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx),
+            window.dispatch_keystroke(
+                gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap(),
+                cx,
+            ),
             "model picker did not handle {key}"
         );
     })?;

@@ -84,11 +84,3 @@ impl Element for GlassMenu {
         }
     }
 }
-
-impl IntoElement for GlassMenu {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}

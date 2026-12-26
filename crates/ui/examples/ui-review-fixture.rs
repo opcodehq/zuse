@@ -204,7 +204,7 @@ fn main() -> anyhow::Result<()> {
                             w.refresh();
                             let arena = w.draw(cx);
                             w.present_if_needed();
-                            arena.clear();
+                            arena.clear(cx);
                         });
                         pause(cx, 33).await;
                     }
@@ -241,7 +241,7 @@ async fn capture_frame(
             w.refresh();
             let arena = w.draw(cx);
             w.present_if_needed();
-            arena.clear();
+            arena.clear(cx);
         })?;
         pause(cx, 200).await;
         return cx.update(|_| {
@@ -263,7 +263,7 @@ async fn capture_frame(
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         return gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             window
                 .render_to_image()?
                 .save(directory.join(format!("{name}.png")))?;
@@ -276,7 +276,7 @@ async fn capture_frame(
             w.refresh();
             let arena = w.draw(cx);
             w.present_if_needed();
-            arena.clear();
+            arena.clear(cx);
         })?;
         pause(cx, 120).await;
         let windows = std::process::Command::new("xdotool")

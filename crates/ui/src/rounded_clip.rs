@@ -75,11 +75,3 @@ impl Element for RoundedClip {
         });
     }
 }
-
-impl IntoElement for RoundedClip {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}

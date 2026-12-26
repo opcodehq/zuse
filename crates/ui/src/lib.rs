@@ -1102,3 +1102,8 @@ pub fn cloud_saved_history_fixture(
 ) -> gpui::AnyWindowHandle {
     cloud_history::saved_fixture(client, cx)
 }
+
+#[cfg(test)]
+pub(crate) fn draw_test(window: &mut gpui::Window, cx: &mut gpui::App) {
+    window.draw(cx).clear(cx);
+}

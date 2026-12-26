@@ -138,7 +138,7 @@ async fn capture(
         w.refresh();
         let arena = w.draw(cx);
         w.present_if_needed();
-        arena.clear();
+        arena.clear(cx);
     })?;
     pause(cx, 150).await;
     let status = std::process::Command::new("python3")
@@ -242,7 +242,7 @@ fn main() -> anyhow::Result<()> {
             if let Err(e)=result {*failed.lock().unwrap()=Some(format!("{e:#}"));}
             let _=gpui::AnyWindowHandle::from(window).update(cx,|_,window,cx| {
                 window.disable_focus();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 window.remove_window();
             });
             pause(cx,100).await;

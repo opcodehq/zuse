@@ -552,7 +552,7 @@ impl Gate<'_> {
             // them a scroll or a glide stays where it began.
             window.simulate_next_frame(cx);
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         let toasts = self
             .cx

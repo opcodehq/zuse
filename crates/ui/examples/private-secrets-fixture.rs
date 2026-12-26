@@ -80,7 +80,7 @@ fn main() -> anyhow::Result<()> {
                 if name == "question-request-light.png" { cx.update(|cx|appearance::set_mode(appearance::AppearanceMode::Light,cx)); }
                 window.update(cx,|view,_,cx|{ if filled { view.composer.update(cx,|c,cx|if name.starts_with("secret") {c.fixture_private_secret_token(cx)} else if name == "question-request-picked.png" {c.fixture_question_pick(cx)} else {c.fixture_question_answer(cx)}); } cx.notify(); }).unwrap();
                 pause(cx).await;
-                gpui::AnyWindowHandle::from(window).update(cx,|_,w,_cx|{w.refresh();let arena=w.draw(_cx);w.present_if_needed();arena.clear();}).unwrap();
+                gpui::AnyWindowHandle::from(window).update(cx,|_,w,_cx|{w.refresh();let arena=w.draw(_cx);w.present_if_needed();arena.clear(_cx);}).unwrap();
                 pause(cx).await;
                 let status = std::process::Command::new("python3")
                     .arg(concat!(env!("CARGO_MANIFEST_DIR"),"/examples/private-secrets-fixture/capture.py"))

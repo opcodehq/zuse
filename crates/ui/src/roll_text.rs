@@ -175,14 +175,6 @@ struct Shaped {
     line_height: Pixels,
 }
 
-impl IntoElement for RollText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl RollText {
     fn elapsed(&self) -> f32 {
         Instant::now()

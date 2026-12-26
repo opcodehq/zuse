@@ -126,7 +126,7 @@ fn main() -> anyhow::Result<()> {
             observed.set(observed.get() + 1);
         })
     });
-    let dispatcher = executor.dispatcher().as_bench().unwrap();
+    let dispatcher = executor.dispatcher().as_threaded().unwrap();
     let start = Instant::now();
     let first_at = frames[0].at;
     let mut frames = frames.into_iter().peekable();
@@ -233,11 +233,12 @@ fn main() -> anyhow::Result<()> {
                         }
                         "scrolled" => {
                             window.dispatch_event(
-                                gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
                                     position: gpui::point(px(700.), px(400.)),
                                     delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(500.))),
                                     modifiers: gpui::Modifiers::default(),
                                     touch_phase: gpui::TouchPhase::Moved,
+                                    ..Default::default()
                                 }),
                                 cx,
                             );

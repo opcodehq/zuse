@@ -1001,7 +1001,7 @@ mod tests {
         });
         // The first draw measures the content, the second places the card.
         for _ in 0..2 {
-            cx.update(|window, cx| window.draw(cx).clear());
+            cx.update(|window, cx| crate::draw_test(window, cx));
         }
         let message = cx.debug_bounds("toast-message-1").unwrap();
         let action = cx.debug_bounds("toast-action-1").unwrap();

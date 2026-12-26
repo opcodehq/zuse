@@ -104,13 +104,6 @@ struct ContainedMenu {
     align: MenuAlign,
 }
 
-impl IntoElement for ContainedMenu {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ContainedMenu {
     type RequestLayoutState = LayoutId;
     type PrepaintState = ();

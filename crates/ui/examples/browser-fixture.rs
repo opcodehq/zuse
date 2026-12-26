@@ -84,7 +84,7 @@ async fn capture_frame(
             w.refresh();
             let arena = w.draw(cx);
             w.present_if_needed();
-            arena.clear();
+            arena.clear(cx);
         })?;
         // Let the nested compositor present the submitted native frame.
         pause(cx, 50).await;

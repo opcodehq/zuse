@@ -439,7 +439,7 @@ pub fn fill_color(color: Hsla, radius: f32) -> impl IntoElement {
                 window,
                 cx,
             );
-            let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
+            let _ = crate::assets::paint_image(window, bounds, gpui::Corners::default(), image);
         },
     )
     .absolute()
@@ -530,7 +530,8 @@ pub fn meter(fraction: f32, on: Hsla, off: Hsla) -> impl IntoElement {
                 origin,
                 size(px(columns as f32 * CELL), px(rows as f32 * CELL)),
             );
-            let _ = window.paint_image(paint_bounds, gpui::Corners::default(), image, 0, false);
+            let _ =
+                crate::assets::paint_image(window, paint_bounds, gpui::Corners::default(), image);
         },
     )
     .absolute()
@@ -610,7 +611,8 @@ pub fn stack(segments: Vec<(f32, Hsla)>, off: Hsla) -> impl IntoElement {
                 origin,
                 size(px(columns as f32 * CELL), px(rows as f32 * CELL)),
             );
-            let _ = window.paint_image(paint_bounds, gpui::Corners::default(), image, 0, false);
+            let _ =
+                crate::assets::paint_image(window, paint_bounds, gpui::Corners::default(), image);
         },
     )
     .absolute()
@@ -668,7 +670,7 @@ pub fn ramp(color: Hsla, radius: f32) -> impl IntoElement {
                 window,
                 cx,
             );
-            let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
+            let _ = crate::assets::paint_image(window, bounds, gpui::Corners::default(), image);
         },
     )
     .absolute()
@@ -712,7 +714,7 @@ pub fn corner(color: Hsla, radius: f32) -> impl IntoElement {
                 window,
                 cx,
             );
-            let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
+            let _ = crate::assets::paint_image(window, bounds, gpui::Corners::default(), image);
         },
     )
     .absolute()
@@ -1411,7 +1413,7 @@ pub fn paint_raster(
         .round()
         .clamp(1.0, 8192.0) as u32;
     let image = cache.image(raster, (width, height), window, cx);
-    let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
+    let _ = crate::assets::paint_image(window, bounds, gpui::Corners::default(), image);
 }
 
 /// An absolutely positioned element filling its parent with `raster`.

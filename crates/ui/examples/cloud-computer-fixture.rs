@@ -759,7 +759,7 @@ fn capture(
     cx: &mut gpui::App,
     output: &std::path::Path,
 ) -> anyhow::Result<()> {
-    window.draw(cx).clear();
+    window.draw(cx).clear(cx);
     window.present_if_needed();
     match window.render_to_image() {
         Ok(image) => image.save(output)?,
