@@ -1227,6 +1227,26 @@ pub struct UserInputAnswer {
 }
 
 impl UserInputAnswer {
+    /// What an agent is told of a question that was closed without an answer.
+    /// The message that closed it may be another person's.
+    pub const UNANSWERED: &str = "Nobody has answered this question yet. A new message may be waiting for you: read it before you ask again, and end your turn if there is nothing else to do. Do not assume an answer, and do nothing irreversible because of it.";
+
+    /// Closes `questions` without an answer, so that the agent goes on. No
+    /// answers at all would be a dismissal, which ends some agents' turn.
+    pub fn unanswered(questions: &[UserInputQuestion]) -> Vec<Self> {
+        questions
+            .iter()
+            .map(|question| Self {
+                question_id: question.id.clone(),
+                labels: vec![Self::UNANSWERED.into()],
+            })
+            .collect()
+    }
+
+    pub fn is_unanswered(&self) -> bool {
+        self.labels.iter().any(|label| label == Self::UNANSWERED)
+    }
+
     /// The answers a transcript may keep: everything but private-secret
     /// values, which never leave the secret broker.
     pub fn for_transcript(answers: &[UserInputAnswer]) -> Vec<UserInputAnswer> {

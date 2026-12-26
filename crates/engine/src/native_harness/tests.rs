@@ -3061,6 +3061,71 @@ async fn a_stop_on_an_open_question_leaves_an_intern_usable() {
     a_stop_closes_an_open_question(intern_request).await;
 }
 
+/// INVARIANT ZAP-86: a person's message closed the question. The turn goes on,
+/// knows that nobody answered, and reads the message in its next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_closed_for_a_message_goes_on_with_the_message() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![
+        output(
+            "asking",
+            vec![call(
+                "first",
+                "request_user_input",
+                json!({"question":"Which one?","options":["Left","Right"]}),
+            )],
+        ),
+        output("heard it", vec![]),
+    ]);
+    let harness = harness(root.path(), fixture.clone());
+    let (mut controls, steering, _) = run_controls();
+    let (asked, mut asks) = mpsc::unbounded_channel();
+    controls.request_input = Box::new(move |questions| {
+        let (reply, answer) = oneshot::channel();
+        asked.send((questions, reply)).unwrap();
+        answer
+    });
+    let mut stream = harness
+        .run(intern_request(root.path()), controls)
+        .await
+        .unwrap();
+    let (questions, reply) = tokio::time::timeout(Duration::from_secs(5), asks.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    steering
+        .send(SteerMessage::text("Something else first"))
+        .await
+        .unwrap();
+    // The engine closes the question once the agent's mailbox has the message.
+    while steering.capacity() < steering.max_capacity() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let closed = zuse_protocol::UserInputAnswer::unanswered(&questions);
+    reply.send(closed).unwrap();
+    let events = turn(&mut stream).await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    {
+        let seen = lock(&fixture.seen);
+        assert_eq!(seen.len(), 2, "one step after the question");
+        let told = serde_json::to_string(&seen[1].messages).unwrap();
+        assert!(told.contains("Nobody has answered this question"), "{told}");
+        assert!(told.contains("Something else first"), "{told}");
+    }
+    drop(stream);
+    retired(&fixture).await;
+}
+
 /// How the process that asked ends before its question is answered.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Ending {

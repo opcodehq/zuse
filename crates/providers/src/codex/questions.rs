@@ -15,10 +15,6 @@ use zuse_protocol::{UserInputAnswer, UserInputQuestion};
 use super::normalize::{Phase, item_type};
 use super::{RequestInputFn, new_message_id};
 
-/// What Codex is told of a question that was closed without an answer. The
-/// message that closed it may be another person's.
-const UNANSWERED: &str = "Nobody has answered this question yet, and another message may come first. Do not assume an answer, and do nothing irreversible because of it. Ask again if you still need to know.";
-
 pub(super) struct Questions {
     request_input: Arc<RequestInputFn>,
     /// The card a person sees. One at a time: every answer sets the chat to
@@ -78,7 +74,9 @@ impl Questions {
         let Some(Ok((questions, answers))) = self.card.join_next().await else {
             return;
         };
-        let said = |answer: &UserInputAnswer| answer.labels.iter().any(|l| !l.trim().is_empty());
+        let said = |answer: &UserInputAnswer| {
+            !answer.is_unanswered() && answer.labels.iter().any(|l| !l.trim().is_empty())
+        };
         if answers.iter().any(said) {
             self.replies.push(reply(&questions, &answers));
             if let Some(next) = self.next.pop_front() {
@@ -196,7 +194,7 @@ fn reply(questions: &[UserInputQuestion], answers: &[UserInputAnswer]) -> String
             .cloned()
             .collect::<Vec<_>>();
         if labels.is_empty() {
-            UNANSWERED.to_owned()
+            UserInputAnswer::UNANSWERED.to_owned()
         } else {
             labels.join(", ")
         }

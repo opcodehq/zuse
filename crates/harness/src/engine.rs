@@ -19,6 +19,9 @@ const INSTRUCTIONS: &str = "You are Zuse, a coding assistant. Work in the user's
 /// Several messages can join one request, and a model left to itself answers
 /// the last. Every conversation's standing instructions end with this.
 const EVERY_MESSAGE: &str = "When several messages arrive in a row without a reply from you between them, deal with every one of them, in order. A later one replaces an earlier one only if it says so.";
+/// Goes in front of a message that a person sends while the agent works. Without
+/// it a small model now and then finishes its work and never answers.
+const WHILE_WORKING: &str = "[This note is not from the person. The next message was sent while you were working. Answer it or do what it asks, then go on with whatever is still wanted.]";
 /// The result of a call that started and was never seen to finish. The saved
 /// state does not say whether a person or the computer stopped it.
 const CUT_OFF: &str = "This call was cut off before it returned, because the turn or the computer was stopped. It may or may not have taken effect. Check before you repeat it.";
@@ -858,6 +861,7 @@ impl Engine {
         let mut failures = 0;
         let mut asked = 0;
         let mut ask = false;
+        let mut working = false;
         loop {
             check(cancel)?;
             let calls = {
@@ -996,10 +1000,12 @@ impl Engine {
                             .insert(message.id.clone(), agent_id.into());
                         consumed.push(message.id.clone());
                     }
-                    state
-                        .agent_mut(agent_id)?
-                        .history
-                        .push(message.message().into());
+                    let joins = working && agent_id == state.root_id && self.waits(&message.text);
+                    let history = &mut state.agent_mut(agent_id)?.history;
+                    if joins {
+                        history.push(Message::text(Role::User, WHILE_WORKING).into());
+                    }
+                    history.push(message.message().into());
                 }
                 if has_mail || !observed_ids.is_empty() {
                     self.persist(&state).await?;
@@ -1075,6 +1081,7 @@ impl Engine {
             check(cancel)?;
             let has_calls = !response.calls.is_empty();
             let silent = !has_calls && response.text.trim().is_empty();
+            working = has_calls;
             {
                 let mut state = self.0.state.lock().await;
                 let mut ids = std::collections::BTreeSet::new();
@@ -1177,18 +1184,17 @@ impl Engine {
             return Ok(());
         }
     }
+    /// Whether this message waits for an answer. A report or a notice doesn't.
+    fn waits(&self, text: &str) -> bool {
+        !text.starts_with(PROCESS_EVENT) && !child_result(text) && self.0.host.awaits_answer(text)
+    }
     /// The result of a turn that ended without a word: what it wrote on the
     /// way, if anything. A message that waits for an answer and got neither
     /// one nor any work is a failure.
     fn silent_end(&self, agent: &Agent) -> Result<String, Error> {
-        let evidence = |text: &str| {
-            text.starts_with(PROCESS_EVENT)
-                || child_result(text)
-                || !self.0.host.awaits_answer(text)
-        };
         let since =
             agent.history.iter().rev().find(|m| {
-                m.role != Role::System && !(m.role == Role::User && evidence(&m.plain()))
+                m.role != Role::System && (m.role != Role::User || self.waits(&m.plain()))
             });
         if since.is_some_and(|m| m.role == Role::User && !m.is_called_off()) {
             return Err(Error::unanswered());
