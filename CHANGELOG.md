@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- Chat lists and live updates no longer load every cloud computer's full settings from the database again and again, only what changed.
 - A message to an Intern shows the moment you send it, and stays on screen while the Intern wakes.
 - Interns no longer load again when you switch workspaces.
 - Work you stopped stays stopped, and a stopped message stays in the chat with Retry.

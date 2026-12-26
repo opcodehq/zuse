@@ -32,7 +32,7 @@ def model_settings():
     names = re.findall(r'env::var\("([A-Z0-9_]+)"\)', credits[:credits.index("\n    }\n")])
     for path in ("boundless/mod.rs", "boundless/coverage.rs"):
         names += re.findall(r'pub const \w+_ENV: &str = "([A-Z0-9_]+)"', (source / path).read_text())
-    assert "EXPLABS_API_KEY" in names and "BOUNDLESS_UNLIMITED_MODELS" in names, names
+    assert "ZUSE_INFERENCE_MODELS" in names and "BOUNDLESS_UNLIMITED_MODELS" in names, names
     return names
 
 
@@ -197,7 +197,7 @@ class SingleHostTests(unittest.TestCase):
             self.assertIn("path: ${ZUSE_CONFIG_DIR:?}/runtime.env\n        format: raw", text, name)
         for name, text in services(deploy.HERE.parent / "compose.yaml").items():
             self.assertIn("env_file:\n      - path: .env\n", text, name)
-        self.assertIn("\n# EXPLABS_API_KEY=\n", (self.root / "staging" / "runtime.env").read_text())
+        self.assertIn("\n# BOUNDLESS_INFERENCE_KEY=\n", (self.root / "staging" / "runtime.env").read_text())
 
         def run(action):
             with patch("sys.argv", [str(MODULE), "--config-root", str(self.root), action, "staging"]), \
