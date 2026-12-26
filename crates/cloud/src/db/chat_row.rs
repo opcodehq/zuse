@@ -160,15 +160,16 @@ mod tests {
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
             &mut files,
         );
+        // Tests check what the database has: they unwrap the answer.
         let past: Vec<_> = files
             .iter()
-            .filter(|path| !path.to_string_lossy().contains("test"))
             .filter(|path| {
                 let source = std::fs::read_to_string(path).unwrap();
-                let code = source.split("#[cfg(test)]\nmod ").next().unwrap();
-                [format!("{read}\""), format!("{read} AND account_id=$2\"")]
-                    .iter()
-                    .any(|statement| code.contains(statement))
+                source.split(&read).skip(1).any(|rest| {
+                    let rest = rest.strip_prefix(" AND account_id=$2").unwrap_or(rest);
+                    let statement = rest.split(';').next().unwrap();
+                    rest.starts_with('"') && !statement.contains(".unwrap()")
+                })
             })
             .collect();
         assert!(past.is_empty(), "use db::chat_row in {past:#?}");
