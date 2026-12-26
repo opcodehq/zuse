@@ -13,6 +13,7 @@
 ### Fixed
 
 - A repository checked out on several computers shows once in the sidebar, matched by its remote URL, even when one of the clones is shallow.
+- Steering a queued message in a long chat no longer throws the view to the top and back down.
 
 ## 0.30.0 - 2026-12-26
 

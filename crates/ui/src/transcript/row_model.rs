@@ -1759,6 +1759,42 @@ mod tests {
     }
 
     #[test]
+    fn only_rows_that_came_or_went_are_spliced() {
+        let entries = |ids: &[&str]| -> Vec<Row> {
+            let entries: Vec<_> = ids
+                .iter()
+                .map(|id| assistant(id, MessageStatus::Complete, vec![text_part("p", id)]))
+                .collect();
+            let mut model = RowModel::default();
+            apply(
+                &mut model,
+                Frame {
+                    entries: &entries,
+                    ..Frame::default()
+                },
+            );
+            model.rows().to_vec()
+        };
+        let splices = |old: &[&str], new: &[&str]| {
+            let old: Vec<_> = entries(old).iter().map(|row| row.id.clone()).collect();
+            structural_splices(5, &old, &entries(new))
+        };
+        // Same rows, and a row swapped for another, stay in place.
+        assert!(splices(&["a", "b"], &["a", "b"]).is_empty());
+        assert!(splices(&["a", "b"], &["a", "c"]).is_empty());
+        // Added at the end, added between, and removed.
+        assert_eq!(splices(&["a", "b"], &["a", "b", "c"]), [(7..7, 1)]);
+        assert_eq!(splices(&["a", "b"], &["a", "x", "y", "b"]), [(6..6, 2)]);
+        assert_eq!(splices(&["a", "b", "c"], &["a", "c"]), [(6..7, 0)]);
+        // Several places at once, and a row that moved.
+        assert_eq!(
+            splices(&["a", "b", "c"], &["x", "a", "c", "d"]),
+            [(5..5, 1), (6..7, 0), (8..8, 1)]
+        );
+        assert_eq!(splices(&["a", "b"], &["b", "a"]), [(5..6, 0), (7..7, 1)]);
+    }
+
+    #[test]
     fn echoes_follow_the_transcript_and_show_once() {
         let mut model = RowModel::default();
         let entries = vec![assistant(
