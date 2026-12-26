@@ -93,7 +93,7 @@ export function installComputerBridge() {
   let catalogBusy = false;
   const refreshCatalog = async () => {
     const subject = ((state.account?.user ?? {}) as { id?: string }).id;
-    if (!subject || state.connection.kind !== "connected" || catalogBusy) return;
+    if (!subject || state.connection.kind !== "connected" || catalogBusy || document.hidden || location.hash.startsWith("#cloud=")) return;
     const epoch = state.epoch;
     catalogBusy = true;
     try {
@@ -102,7 +102,7 @@ export function installComputerBridge() {
     } catch { /* A failed read never removes a saved computer. */ }
     finally { catalogBusy = false; }
   };
-  setInterval(() => void refreshCatalog(), 15000);
+  setInterval(() => void refreshCatalog(), 60_000);
   let activityWake: ReturnType<typeof setTimeout> | undefined;
   createRoot(() => {
     createEffect(() => [state.connection.kind, state.epoch, ((state.account?.user ?? {}) as { id?: string }).id] as const, () => { void refreshCatalog(); });

@@ -3,6 +3,7 @@
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { bound, boundReply, errorText, owner, ownerKey, type Owner } from "../account";
+import { changesLive, followChanges } from "../changes";
 import { createEffect, createRoot, createSignal, createStore } from "solid-js";
 import { edit, merged, receive, resolve, settle, type Draft } from "./drafts-model";
 import { machineErrorText, personalFields, personalProblem, personalRecipe, revisionConflict, savedNotice, sharedFields, sharedProblem, type MachineRecipe, type MachineVersion, type PersonalFields, type SharedFields } from "./machine-model";
@@ -48,7 +49,7 @@ function poll() {
   });
 }
 function schedule(mine: number) {
-  if (live(machine.value) || (machine.requested && machine.value?.imageState === "none")) timer = setTimeout(() => { if (mine === generation) void loadMachine(); }, 3000);
+  if (live(machine.value) || (machine.requested && machine.value?.imageState === "none")) timer = setTimeout(() => { if (mine === generation) void loadMachine(); }, changesLive() ? 30_000 : 3_000);
 }
 
 async function call(method: string, params: Record<string, unknown>, who: Owner): Promise<{ value: unknown } | { error: string } | null> {
@@ -89,6 +90,8 @@ async function read() {
   if ("error" in result) { setMachine(draft => { draft.error = result.error; }); poll(); }
   else if (!receiveMachine(result.value)) setMachine(draft => { draft.error = "Your machine couldn't be loaded. Refresh to try again."; });
 }
+
+if (typeof window !== "undefined") followChanges(["machine-image"], () => { if (machine.loaded) void loadMachine(true); }, 5 * 60_000);
 
 async function change(busy: "save" | "rebuild", method: string, params: Record<string, unknown>, accept: (value: unknown) => void = value => { if (!receiveMachine(value)) void loadMachine(); }) {
   const who = owner();

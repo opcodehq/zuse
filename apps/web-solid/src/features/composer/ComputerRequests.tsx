@@ -3,6 +3,7 @@ import { rpc } from "@/core/connection";
 import { state } from "@/core/store";
 import { cloudParams } from "./cloudCatalog";
 import { readCloudTarget } from "@/features/connection/cloud";
+import { followChanges } from "@/features/plugins-cloud/changes";
 import { Action as Btn, ErrorStrip } from "@/features/plugins-cloud/ui";
 
 type Run = {
@@ -64,10 +65,10 @@ export function ComputerRequests(props: { chatId: string }) {
         setError(failed && failed.status === "rejected" ? String(failed.reason) : "");
       }
       void load();
-      const timer = setInterval(() => void load(), 5000);
+      const stop = followChanges(["computer-request"], () => void load(), 5_000);
       return () => {
         active = false;
-        clearInterval(timer);
+        stop();
       };
     },
   );

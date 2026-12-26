@@ -20,7 +20,7 @@ import { canInvite, currentWorkspaceName, loadInvitations, loadTeam, loadWorkspa
 import "./workspace.css";
 
 type Open = "invite" | "create" | null;
-const REFRESH = 30_000;
+const REFRESH = 60_000;
 const reload = () => { setTeam(draft => { draft.error = null; }); void loadWorkspaceList(); void loadInvitations(); };
 
 export function WorkspaceSettings() {
