@@ -432,7 +432,8 @@ pub(super) fn answer(
                 gate.note(format!("waiting for the reply: {}", screen.brief()));
             }
             let now = screen.assistant.join("\n");
-            if now.contains(&code) && !screen.working() {
+            // A sentence may start with the word: "Hello…".
+            if now.to_lowercase().contains(&code.to_lowercase()) && !screen.working() {
                 Ok(now
                     .strip_prefix(before.as_str())
                     .map(str::trim)
