@@ -76,6 +76,7 @@ pub mod pair_alert;
 pub mod pickers;
 mod plugin_logos;
 pub mod popover;
+mod port_forward;
 mod pr_watch;
 pub mod project_actions;
 mod project_archive;

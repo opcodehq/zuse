@@ -140,14 +140,16 @@ loop woke (`notify`, `due`, `idle` or `hint`).
 does not poll on a fixed interval. It runs a pass at startup, then sleeps until
 the earliest of these:
 
-- **Hourly tick.** Snapshot storage settlement, provider usage settlement for
-  closed UTC days (every closed day per pass, up to 420; beyond that,
-  consecutive passes take consecutive batches, so no day is skipped), and meter
-  export and reconciliation.
-- **A new closed day.** Each day becomes settleable at 00:30 UTC. The worker
-  wakes then, not up to an hour later. While the newest day's provider report
-  is unavailable or incomplete, it retries after 1, 2, 4 … minutes, at most
-  hourly.
+- **Hourly tick.** Snapshot storage settlement, and meter export and
+  reconciliation.
+- **A new closed day.** Each day becomes settleable at 00:30 UTC, and the
+  worker wakes then. It asks the provider about the day that just closed and
+  about older days that are still open. A day is marked closed on its second
+  visit, when the next day closes, if nothing in it is left to settle; no
+  later pass looks at it. While the newest day's provider report is
+  unavailable or incomplete, the worker asks about that day again after
+  1, 2, 4 … minutes, at most hourly. A machine that no billing period covers,
+  or a report the provider never completes, keeps its day open for 30 days.
 - **Known due times.** The earliest `next_attempt_at` of undelivered outbox
   rows (deliveries keep their own backoff), five minutes after a delivery for
   meter reconciliation, and for embedded billing accounts: engine work

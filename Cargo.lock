@@ -15315,6 +15315,7 @@ dependencies = [
  "uuid",
  "webrtc",
  "zuse-protocol",
+ "zuse-rpc",
 ]
 
 [[package]]
@@ -15677,6 +15678,7 @@ dependencies = [
  "zuse-message-trace",
  "zuse-model",
  "zuse-orb",
+ "zuse-preview",
  "zuse-protocol",
  "zuse-providers",
  "zuse-remote",

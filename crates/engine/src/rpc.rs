@@ -68,6 +68,7 @@ mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
 mod message_search;
+pub(crate) mod port_tunnels;
 mod simulators;
 mod t3_import;
 #[cfg(unix)]
@@ -848,6 +849,7 @@ pub struct EngineRpc {
     automations: Option<crate::automations::Automations>,
     project_creation: Option<crate::project_creation::ProjectCreationService>,
     previews: Option<zuse_preview::PreviewService>,
+    port_tunnels: zuse_preview::tunnel::Tunnels,
     change_requests: CheckoutChangeRequests,
     github: GitHubCli,
     source_control_refresh: crate::source_control_refresh::RefreshHub,
@@ -939,6 +941,7 @@ impl EngineRpc {
             automations: None,
             project_creation: None,
             previews: None,
+            port_tunnels: Default::default(),
             change_requests,
             github,
             source_control_refresh: Default::default(),
@@ -5765,6 +5768,9 @@ impl EngineRpc {
                     },
                 );
                 Ok(RpcReply::Stream(Box::pin(stream)))
+            }
+            methods::OPEN_PORT_TUNNEL | methods::WRITE_PORT_TUNNEL => {
+                self.port_tunnel_rpc(method, params).await
             }
             methods::WATCH_CHAT_CONFIG => {
                 let p: ChatParams = parse_params(params)?;

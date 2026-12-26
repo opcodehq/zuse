@@ -328,7 +328,7 @@ async fn resources(
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Administration).await?;
     access.require_workspace_administration()?;
-    let billing: bool = sqlx::query_scalar("SELECT to_regclass('api_cloud_billing_usage') IS NOT NULL AND to_regclass('api_cloud_billing_periods') IS NOT NULL AND to_regclass('api_cloud_billing_reservations') IS NOT NULL").fetch_one(&state.store.pool).await?;
+    let billing: bool = crate::db::schema::present(&state.store.pool, "SELECT to_regclass('api_cloud_billing_usage') IS NOT NULL AND to_regclass('api_cloud_billing_periods') IS NOT NULL AND to_regclass('api_cloud_billing_reservations') IS NOT NULL").await?;
     let cost = if billing {
         ", 'providerCostMicros', (SELECT COALESCE(SUM(u.provider_cost_micros),0) FROM api_cloud_billing_usage u JOIN api_cloud_billing_periods p USING(period_id) WHERE p.account_id=$1 AND u.resource_kind='workspace' AND u.resource_id=w.workspace_id), 'costProvisional', EXISTS(SELECT 1 FROM api_cloud_billing_reservations r JOIN api_cloud_billing_periods p USING(period_id) WHERE p.account_id=$1 AND r.resource_kind='workspace' AND r.resource_id=w.workspace_id AND r.expires_at>$2)"
     } else {
@@ -682,10 +682,11 @@ impl crate::store::Store {
     /// Whether team setup recorded this organization (tests only: access never
     /// depends on it; WorkOS membership is the gate).
     pub async fn registered_workspace_organization(&self, org: &str) -> Result<bool, ApiError> {
-        let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_workspace_provisioning') IS NOT NULL")
-                .fetch_one(&self.pool)
-                .await?;
+        let installed: bool = crate::db::schema::present(
+            &self.pool,
+            "SELECT to_regclass('zuse_workspace_provisioning') IS NOT NULL",
+        )
+        .await?;
         if !installed {
             return Ok(false);
         }

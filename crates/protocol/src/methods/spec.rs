@@ -355,6 +355,11 @@ pub const METHODS: &[Method] = &[
     m(STOP_VOICE_V2).device().feature("voice stopped"),
     m(CANCEL_VOICE_ATTEMPT_V2).device(),
     m(WATCH_PREVIEWS).stream(),
+    // Page traffic runs on the caller's own connection to the computer, so it
+    // is never forwarded through a relay. Cloud computers share their pages
+    // through private preview links instead.
+    m(OPEN_PORT_TUNNEL).versioned_stream().guest_blocked(),
+    m(WRITE_PORT_TUNNEL).guest_blocked(),
     m(LIST_PREVIEWS).device().read(),
     m(CONFIGURE_PREVIEW).device().activity(),
     m(PUBLISH_OUTPUT)

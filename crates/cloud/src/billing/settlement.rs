@@ -43,26 +43,30 @@ pub struct SettlementReport {
     pub deferred: usize,
     pub errors: Vec<String>,
     /// The newest closed day still has an unavailable or incomplete provider
-    /// report, or a deferred machine; the worker retries it soon.
+    /// report, or a machine that could not be settled yet; the worker retries
+    /// it soon. A machine no billing period covers does not count.
     #[serde(skip)]
     pub latest_pending: bool,
 }
-/// Windows visited per pass. Passes run hourly; this matches the hourly
-/// throughput of the earlier per-minute rotation (7 windows a minute), so a
-/// full sweep of all closed days never takes longer than it used to.
-pub(super) const WINDOWS_PER_PASS: usize = 7 * 60;
+/// How long a closed day waits for a billing period to cover a machine that ran
+/// in it (a renewal can be paid weeks late) or for the provider to finish its
+/// report. After that nothing is left to wait for and the day is closed.
+const GIVE_UP_MS: i64 = 30 * DAY;
 fn pending() -> ApiError {
     ApiError::conflict("provider_cost_settlement_pending")
 }
-/// Closed UTC-day windows to visit in pass number `pass`: every window when
-/// there are at most [`WINDOWS_PER_PASS`], otherwise consecutive passes visit
-/// consecutive batches, so no window is ever skipped. The newest closed day is
-/// always included.
-pub(super) fn windows(cutover: i64, now: i64, pass: u64) -> Result<Vec<(i64, i64)>, ApiError> {
+/// No billing period covers the time a machine ran, so there is nobody to
+/// charge. Asking again soon does not change that.
+const NO_PERIOD: &str = "provider_cost_without_period";
+fn no_period() -> ApiError {
+    ApiError::conflict(NO_PERIOD)
+}
+/// Every closed UTC day since the cutover, oldest first.
+pub(super) fn windows(cutover: i64, now: i64) -> Result<Vec<(i64, i64)>, ApiError> {
     if cutover <= 0 || cutover % 1000 != 0 || now > MAX {
         return Err(invalid());
     }
-    let end = (now - super::schedule::SETTLE_DELAY_MS).div_euclid(DAY) * DAY;
+    let end = super::schedule::closed_until(now);
     let mut all = Vec::new();
     let mut start = cutover;
     while start < end {
@@ -70,39 +74,45 @@ pub(super) fn windows(cutover: i64, now: i64, pass: u64) -> Result<Vec<(i64, i64
         all.push((start, next));
         start = next;
     }
-    if all.is_empty() {
-        return Ok(all);
-    }
-    let batches = all.len().div_ceil(WINDOWS_PER_PASS) as u64;
-    let batch = (pass % batches) as usize;
-    let mut selected = all
-        .iter()
-        .skip(batch * WINDOWS_PER_PASS)
-        .take(WINDOWS_PER_PASS)
-        .copied()
-        .collect::<Vec<_>>();
-    let latest = *all.last().unwrap();
-    if !selected.contains(&latest) {
-        selected.push(latest);
-    }
-    Ok(selected)
+    Ok(all)
+}
+/// The marker a day gets once nothing in it is left to settle. It sits next to
+/// the markers of the machines' own reports.
+fn day_event(start: i64, end: i64) -> String {
+    format!("day:{start}:{end}")
 }
 impl BillingControl {
-    /// One settlement pass. `pass` counts passes of this process; it selects
-    /// the batch of older windows when there are too many for one pass.
+    /// One settlement pass over the closed days that still need one (EGRESS-12).
+    ///
+    /// A day is visited when it closes, again soon while its report is not
+    /// complete (`newest_only`), and once more when the next day closes. If
+    /// nothing is left by then it is marked, and no pass looks at it again.
     pub async fn settle_boxd_once(
         &self,
         provider: &Boxd,
         config: BoxdSettlementConfig,
         now: i64,
-        pass: u64,
+        newest_only: bool,
     ) -> Result<SettlementReport, ApiError> {
         let mut report = SettlementReport::default();
-        let selected = windows(config.cutover_at_ms, now, pass)?;
-        let latest = selected.last().copied();
+        // Machines on the provider account that are not this database's.
+        let mut unknown = std::collections::HashSet::new();
+        let days = windows(config.cutover_at_ms, now)?;
+        let latest = days.last().copied();
+        let selected: Vec<_> = if newest_only {
+            latest.into_iter().collect()
+        } else {
+            let markers: Vec<String> = days.iter().map(|&(a, b)| day_event(a, b)).collect();
+            let open = unsettled(&self.pool, &markers).await?;
+            days.into_iter()
+                .filter(|&(a, b)| open.contains(&day_event(a, b)))
+                .collect()
+        };
         for (start, end) in selected {
             report.windows += 1;
             let is_latest = Some((start, end)) == latest;
+            let waits = now - end < GIVE_UP_MS;
+            let mut finished = !is_latest;
             let machines = match provider.organization_usage(start, end).await {
                 Ok(machines) => machines,
                 Err(_) => {
@@ -114,18 +124,23 @@ impl BillingControl {
                     continue;
                 }
             };
+            let event = |machine: &str| format!("usage:{machine}:{start}:{end}");
+            let events: Vec<String> = machines.iter().map(|m| event(&m.machine_id)).collect();
+            let open = unsettled(&self.pool, &events).await?;
             for machine in machines {
                 if !machine.complete {
                     report.latest_pending |= is_latest;
+                    finished &= !waits;
                     report.skipped += 1;
                     continue;
                 }
-                let event = format!("usage:{}:{start}:{end}", machine.machine_id);
-                if finalized(&self.pool, &event).await? {
+                let event = event(&machine.machine_id);
+                if !open.contains(&event) || unknown.contains(&machine.machine_id) {
                     report.skipped += 1;
                     continue;
                 }
                 let Some(resource) = resource(&self.pool, &machine.machine_id).await? else {
+                    unknown.insert(machine.machine_id);
                     report.skipped += 1;
                     continue;
                 };
@@ -152,14 +167,28 @@ impl BillingControl {
                     Ok(true) => report.settled += 1,
                     Ok(false) => report.skipped += 1,
                     Err(error) => {
-                        report.latest_pending |= is_latest;
+                        let uncovered = error.code == NO_PERIOD;
+                        report.latest_pending |= is_latest && !uncovered;
+                        finished &= uncovered && !waits;
                         report.deferred += 1;
                         report.errors.push(format!("{event}:{}", error.code));
                     }
                 }
             }
+            if finished {
+                self.close_day(start, end, now).await?;
+            }
         }
         Ok(report)
+    }
+    async fn close_day(&self, start: i64, end: i64, now: i64) -> Result<(), ApiError> {
+        sqlx::query("INSERT INTO api_provider_event_finalizations(provider,event_id,provider_execution_id,finalized_at,expires_at) VALUES('boxd',$1,$1,$2,$3) ON CONFLICT DO NOTHING")
+            .bind(day_event(start, end))
+            .bind(now)
+            .bind(now + 7 * 365 * DAY)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
     async fn settle_boxd_execution(
         &self,
@@ -284,6 +313,19 @@ impl BillingControl {
         Ok(true)
     }
 }
+/// Those of `events` no pass has settled yet. A day has about a hundred, almost
+/// all settled long ago, so they are asked about together (EGRESS-10).
+async fn unsettled(
+    pool: &sqlx::PgPool,
+    events: &[String],
+) -> Result<std::collections::HashSet<String>, ApiError> {
+    Ok(sqlx::query_scalar("SELECT u.event FROM unnest($1::text[]) u(event) WHERE NOT EXISTS(SELECT 1 FROM api_provider_event_finalizations f WHERE f.provider='boxd' AND (f.event_id=u.event OR f.provider_execution_id=u.event))")
+        .bind(events)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect())
+}
 async fn finalized<'e, E: sqlx::Executor<'e, Database = Postgres>>(
     db: E,
     event: &str,
@@ -305,13 +347,13 @@ fn segments(periods: &[Value], start: i64, end: i64) -> Result<Vec<(i64, i64)>, 
         let a = number(p, "period_start")?.max(start);
         let b = number(p, "period_end")?.min(end);
         if a != cursor || b <= a || p["currency"] != "USD" {
-            return Err(pending());
+            return Err(no_period());
         }
         result.push((a, b));
         cursor = b;
     }
     if cursor != end {
-        return Err(pending());
+        return Err(no_period());
     }
     Ok(result)
 }

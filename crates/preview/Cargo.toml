@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 zuse-protocol.workspace = true
+zuse-rpc.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 futures.workspace = true

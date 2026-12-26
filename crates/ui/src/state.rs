@@ -702,7 +702,7 @@ impl EngineHandle {
     pub(crate) fn same_connection(&self, other: &Self) -> bool {
         self.same_engine(other) && self.connection_revision == other.connection_revision
     }
-    fn same_engine(&self, other: &Self) -> bool {
+    pub(crate) fn same_engine(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
     /// A fresh binding key for cached view subscriptions, retaining the client.

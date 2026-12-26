@@ -942,10 +942,11 @@ impl BillingControl {
             .bind(owner).fetch_all(&self.pool).await?;
         let mut customers: Vec<String> = sqlx::query_scalar("SELECT customer_id FROM api_stripe_customers WHERE account_id=$1 AND customer_id IS NOT NULL")
             .bind(owner).fetch_all(&self.pool).await?;
-        let embedded: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_accounts') IS NOT NULL")
-                .fetch_one(&self.pool)
-                .await?;
+        let embedded: bool = crate::db::schema::present(
+            &self.pool,
+            "SELECT to_regclass('zuse_brokeboy_accounts') IS NOT NULL",
+        )
+        .await?;
         if embedded {
             let more: Vec<String> = sqlx::query_scalar("SELECT stripe_customer_id FROM zuse_brokeboy_accounts WHERE account_id=$1 AND stripe_customer_id IS NOT NULL")
                 .bind(owner).fetch_all(&self.pool).await?;

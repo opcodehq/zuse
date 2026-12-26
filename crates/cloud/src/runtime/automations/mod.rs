@@ -249,7 +249,7 @@ impl RuntimeControl {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        let teams: Vec<String> = if sqlx::query_scalar::<_,bool>("SELECT to_regclass('api_slack_installations') IS NOT NULL AND to_regclass('api_slack_members') IS NOT NULL").fetch_one(&self.pool).await? {
+        let teams: Vec<String> = if crate::db::schema::present(&self.pool, "SELECT to_regclass('api_slack_installations') IS NOT NULL AND to_regclass('api_slack_members') IS NOT NULL").await? {
             sqlx::query_scalar("SELECT i.team_id FROM api_slack_installations i LEFT JOIN api_slack_members m ON m.team_id=i.team_id AND m.generation=i.generation AND m.user_id=i.owner_id WHERE CASE WHEN m.user_id IS NULL THEN i.account_id ELSE m.account_id END=$1 ORDER BY i.team_id").bind(owner).fetch_all(&self.pool).await?
         } else { vec![] };
         let mut slack_teams = vec![];

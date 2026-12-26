@@ -54,10 +54,10 @@ impl BillingControl {
                 .unwrap_or(0);
             (invoice_status_known, unpaid, Some(financial))
         } else {
-            let customers: Vec<String> = if sqlx::query_scalar::<_, bool>(
+            let customers: Vec<String> = if crate::db::schema::present(
+                &self.pool,
                 "SELECT to_regclass('api_stripe_customers') IS NOT NULL",
             )
-            .fetch_one(&self.pool)
             .await?
             {
                 sqlx::query_scalar(
@@ -85,10 +85,10 @@ impl BillingControl {
         let mut pending = if let Some(financial) = financial {
             sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('models',(SELECT count(*) FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND state NOT IN ('settled','released','failed')),'nativeWork',(SELECT count(*) FROM brokeboy_work WHERE scope IN ('test:c:'||$2,'live:c:'||$2) AND state<>'done'),'walletReservations',(SELECT count(*) FROM brokeboy_reservations WHERE scope IN ('test:c:'||$2,'live:c:'||$2) AND state NOT IN ('settled','released','expired')),'meterExports',(SELECT count(*) FROM api_cloud_billing_outbox WHERE account_id=$1 AND acknowledged_at IS NULL),'storage',(SELECT count(*) FROM api_cloud_snapshots WHERE account_id=$1 AND (state<>'deleted' OR ((record->>'retainedAtMs')::bigint IS NOT NULL AND ((record->>'stoppedAtMs')::bigint IS NULL OR COALESCE((record->>'checkpointAtMs')::bigint,(record->>'retainedAtMs')::bigint)<(record->>'stoppedAtMs')::bigint)))))").bind(owner).bind(financial).fetch_one(&self.pool).await?
         } else {
-            let outbox: i64 = if sqlx::query_scalar::<_, bool>(
+            let outbox: i64 = if crate::db::schema::present(
+                &self.pool,
                 "SELECT to_regclass('api_cloud_billing_outbox') IS NOT NULL",
             )
-            .fetch_one(&self.pool)
             .await?
             {
                 sqlx::query_scalar("SELECT count(*) FROM api_cloud_billing_outbox WHERE account_id=$1 AND acknowledged_at IS NULL")
@@ -98,10 +98,10 @@ impl BillingControl {
             } else {
                 0
             };
-            let storage: i64 = if sqlx::query_scalar::<_, bool>(
+            let storage: i64 = if crate::db::schema::present(
+                &self.pool,
                 "SELECT to_regclass('api_cloud_snapshots') IS NOT NULL",
             )
-            .fetch_one(&self.pool)
             .await?
             {
                 sqlx::query_scalar("SELECT count(*) FROM api_cloud_snapshots WHERE account_id=$1 AND (state<>'deleted' OR ((record->>'retainedAtMs')::bigint IS NOT NULL AND ((record->>'stoppedAtMs')::bigint IS NULL OR COALESCE((record->>'checkpointAtMs')::bigint,(record->>'retainedAtMs')::bigint)<(record->>'stoppedAtMs')::bigint)))")

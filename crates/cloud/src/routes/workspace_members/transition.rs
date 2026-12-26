@@ -664,10 +664,10 @@ impl crate::store::Store {
         let (Some(pool), Some(api)) = (&self.workspace_writer, &self.workspace_directory) else {
             return Ok(0);
         };
-        if !sqlx::query_scalar::<_, bool>(
+        if !crate::db::schema::present(
+            pool,
             "SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL",
         )
-        .fetch_one(pool)
         .await?
         {
             return Ok(0);
@@ -787,19 +787,21 @@ impl AppState {
         &self,
         account: &str,
     ) -> Result<bool, ApiError> {
-        let pending: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL")
-                .fetch_one(&self.store.pool)
-                .await?;
+        let pending: bool = crate::db::schema::present(
+            &self.store.pool,
+            "SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL",
+        )
+        .await?;
         if !pending {
             return Ok(true);
         }
         let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_workspace_member_changes WHERE target_user_id=$1 AND state<>'complete')")
             .bind(account).fetch_one(&self.store.pool).await?;
-        let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL")
-                .fetch_one(&self.store.pool)
-                .await?;
+        let installed: bool = crate::db::schema::present(
+            &self.store.pool,
+            "SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL",
+        )
+        .await?;
         let closing = installed && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM zuse_workspace_deletions WHERE actor_id=$1 AND state<>'closed')",
         ).bind(account).fetch_one(&self.store.pool).await?;
@@ -812,8 +814,7 @@ pub(crate) async fn require_content_membership(
     organization: &str,
     membership: &str,
 ) -> Result<(), ApiError> {
-    if sqlx::query_scalar::<_, bool>("SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL")
-        .fetch_one(pool).await?
+    if crate::db::schema::present(pool, "SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL").await?
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM zuse_workspace_member_changes
              WHERE organization_id=$1 AND membership_id=$2 AND (desired_role IS NULL OR desired_role='billing'))",

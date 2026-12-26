@@ -63,3 +63,39 @@ impl Default for PreviewSnapshot {
 pub struct WatchPreviewsParams {
     pub chat_id: String,
 }
+
+/// Connect to a loopback port of the computer serving the call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenPortTunnelParams {
+    pub port: u16,
+}
+
+/// What an open port tunnel streams: its id once, then the port's bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum PortTunnelItem {
+    Opened {
+        id: String,
+    },
+    Data {
+        data: String,
+    },
+    /// The port sends nothing more. It may still be reading.
+    Eof,
+}
+
+/// Bytes for the port, and how many of its chunks the viewer has consumed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WritePortTunnelParams {
+    pub tunnel_id: String,
+    /// Base64.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
+    /// The viewer sends nothing more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub eof: bool,
+    #[serde(default)]
+    pub ack: u32,
+}

@@ -5511,6 +5511,14 @@ impl ChatSurface {
             self.set_surfaces_open(true, cx);
             self.add_browser_surface(activation.target.navigation.clone().ok(), window, cx);
         }
+        // The system browser reaches another computer's localhost only
+        // through a forward.
+        if let LinkOutcome::External(url) = &outcome {
+            let controller = self.conversation_state(cx).read(cx).controller();
+            if crate::port_forward::open_in_system_browser(controller.as_ref(), &source, url, cx) {
+                return LinkOutcome::Internal;
+            }
+        }
         outcome
     }
 
@@ -5635,10 +5643,10 @@ impl ChatSurface {
                 cx,
             )
         });
-        if let Some(handle) = self.source().read(cx).engine().cloned() {
+        if let Some(controller) = self.source().read(cx).controller() {
             let chat_id = self.chat.active_chat.clone();
             browser.update(cx, |browser, cx| {
-                browser.watch_previews(handle, chat_id, cx)
+                browser.watch_previews(controller, chat_id, cx)
             });
         }
         let owner = key.clone();

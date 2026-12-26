@@ -376,7 +376,12 @@ pub(crate) async fn lock_open(
 
 /// Whether deletion has been requested for `organization`.
 pub(crate) async fn is_closing(pool: &sqlx::PgPool, organization: &str) -> Result<bool, ApiError> {
-    if !table_present(pool, "zuse_workspace_deletions").await? {
+    if !crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL",
+    )
+    .await?
+    {
         return Ok(false);
     }
     Ok(sqlx::query_scalar::<_, bool>(
@@ -389,7 +394,10 @@ pub(crate) async fn is_closing(pool: &sqlx::PgPool, organization: &str) -> Resul
 
 /// Financial recovery and retained content remain accessible after closure.
 pub(crate) async fn require_open(pool: &sqlx::PgPool, organization: &str) -> Result<(), ApiError> {
-    require_open_on(&mut *pool.acquire().await?, organization).await
+    if is_closing(pool, organization).await? {
+        return Err(ApiError::forbidden("workspace_closing"));
+    }
+    Ok(())
 }
 
 /// `require_open` on a connection the caller already holds, for callers that
@@ -654,10 +662,11 @@ pub(crate) async fn reconcile(state: &AppState) -> Result<usize, ApiError> {
     let Some(pool) = &state.store.workspace_writer else {
         return Ok(0);
     };
-    let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let installed: bool = crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL",
+    )
+    .await?;
     if !installed {
         return Ok(0);
     }

@@ -99,11 +99,7 @@ pub(crate) fn decide(
 
 impl NativeGithub {
     async fn pull_request_schema(&self) -> Result<bool, ApiError> {
-        Ok(sqlx::query_scalar(
-            "SELECT to_regclass('zuse_rust_pull_request_owners') IS NOT NULL AND to_regclass('zuse_rust_pull_request_inbox') IS NOT NULL",
-        )
-        .fetch_one(&self.pool)
-        .await?)
+        Ok(crate::db::schema::present(&self.pool, "SELECT to_regclass('zuse_rust_pull_request_owners') IS NOT NULL AND to_regclass('zuse_rust_pull_request_inbox') IS NOT NULL").await?)
     }
 
     async fn require_pull_requests(&self, access: &Access) -> Result<(), ApiError> {

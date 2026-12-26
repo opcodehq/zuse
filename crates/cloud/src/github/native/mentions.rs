@@ -194,11 +194,7 @@ pub(crate) enum Reply<'a> {
 
 impl NativeGithub {
     pub(crate) async fn mention_schema(&self) -> Result<bool, ApiError> {
-        Ok(sqlx::query_scalar(
-            "SELECT to_regclass('zuse_rust_github_mention_jobs') IS NOT NULL AND to_regclass('zuse_rust_github_threads') IS NOT NULL AND to_regclass('zuse_rust_github_replies') IS NOT NULL",
-        )
-        .fetch_one(&self.pool)
-        .await?)
+        Ok(crate::db::schema::present(&self.pool, "SELECT to_regclass('zuse_rust_github_mention_jobs') IS NOT NULL AND to_regclass('zuse_rust_github_threads') IS NOT NULL AND to_regclass('zuse_rust_github_replies') IS NOT NULL").await?)
     }
 
     /// Webhook: record an issue mention as a job, in the delivery's transaction.

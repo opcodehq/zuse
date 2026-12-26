@@ -1135,7 +1135,9 @@ async fn main() -> Result<()> {
             // holds are recomputed by every event that changes them (see
             // infra/cloud/DATABASE.md, "Billing schedule and spending caps").
             use zuse_cloud::billing::schedule;
-            let mut pass: u64 = 0;
+            // The newest closed day whose settlement pass has run, and how many
+            // passes in a row left it incomplete.
+            let mut settled_until: Option<i64> = None;
             let mut retry: Option<u32> = None;
             let mut next_settlement = i64::MIN; // settle at startup
             let mut next_reconcile: Option<i64> = None;
@@ -1155,16 +1157,23 @@ async fn main() -> Result<()> {
                             }
                         }
                     }
-                    if let (Some(provider), Some(config)) = (&provider, settlement) {
-                        let settlement_time = now_ms();
-                        #[cfg(feature = "local-acceptance")]
-                        let settlement_time = fixture_settlement_time.unwrap_or(settlement_time);
+                    let settlement_time = now_ms();
+                    #[cfg(feature = "local-acceptance")]
+                    let settlement_time = fixture_settlement_time.unwrap_or(settlement_time);
+                    let closed_until = schedule::closed_until(settlement_time);
+                    let same_day = settled_until == Some(closed_until);
+                    // Closed days change once a day: with the newest one
+                    // settled there is nothing to ask until the next closes.
+                    if let (Some(provider), Some(config)) = (&provider, settlement)
+                        && (!same_day || retry.is_some())
+                    {
                         match control
-                            .settle_boxd_once(provider, config, settlement_time, pass)
+                            .settle_boxd_once(provider, config, settlement_time, same_day)
                             .await
                         {
                             Ok(report) => {
                                 latest_pending = report.latest_pending;
+                                settled_until = Some(closed_until);
                                 println!("{}", serde_json::to_string(&report)?)
                             }
                             Err(error) if once => anyhow::bail!("{}", error.code),
@@ -1177,7 +1186,6 @@ async fn main() -> Result<()> {
                             }
                         }
                     }
-                    pass = pass.wrapping_add(1);
                     retry = latest_pending.then(|| retry.map_or(0, |n| n.saturating_add(1)));
                     next_settlement = schedule::next_settlement(now_ms(), retry);
                 }
