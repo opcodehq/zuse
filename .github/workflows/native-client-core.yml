@@ -5,24 +5,41 @@ on:
     branches: [main]
     paths:
       - apps/ios/**
+      - apps/android/**
       - crates/engine/src/workspace_files/**
       - crates/engine/src/workspace_files.rs
       - crates/engine/src/rpc.rs
       - crates/engine/tests/workspace_files.rs
       - crates/engine/tests/device_routing.rs
       - crates/protocol/src/**
+      - crates/protocol/fixtures/messages/**
       - .github/workflows/native-client-core.yml
   pull_request:
     paths:
       - apps/ios/**
+      - apps/android/**
       - crates/engine/src/workspace_files/**
       - crates/engine/src/workspace_files.rs
       - crates/engine/src/rpc.rs
       - crates/engine/tests/workspace_files.rs
       - crates/engine/tests/device_routing.rs
       - crates/protocol/src/**
+      - crates/protocol/fixtures/messages/**
       - .github/workflows/native-client-core.yml
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Run the Mac model tests
+        type: boolean
+        default: true
+      full:
+        description: Also run the full Apple SDK and RPC integration build
+        type: boolean
+        default: false
+      suite_repeats:
+        description: How many times the Mac model job runs the whole sender suite
+        type: string
+        default: '1'
 
 concurrency:
   group: native-client-core-${{ github.ref }}
@@ -57,9 +74,135 @@ jobs:
           swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
           swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
 
+  android:
+    # The cloud API of the staging profile is this machine: the tests answer for it, the sender
+    # suite with the contract's own fake-messages.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ZUSE_FAKE_MESSAGES: ${{ github.workspace }}/target/debug/fake-messages
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      # Written from branches too: without it every run of a branch downloads every dependency
+      # again, and Maven Central answers 429 at times (seen as a failed :app:testDebugUnitTest).
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fake-messages
+      - name: Build fake-messages
+        run: cargo build --locked -p zuse-protocol --bin fake-messages
+      # The test runtime (200 MB) is otherwise downloaded from Maven Central on every run, which
+      # answers 429 at times.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-15-12650502-i7
+      # Asked for here, so that a refusal is a failed download and not twenty failed tests (run
+      # 51432406607: "Failed to fetch maven artifact" in every view model test). A 429 can name a
+      # wait longer than the job (run 51529060843 sat in it until its 40 minutes were over), so a
+      # wait is bounded, and the mirror of the same files is next. Their sums are fixed.
+      - name: The test runtime, unless the cache had it
+        run: |
+          version=15-robolectric-12650502-i7
+          path="org/robolectric/android-all-instrumented/$version"
+          dir="$HOME/.m2/repository/$path"
+          mkdir -p "$dir"
+          while read -r sum kind; do
+            file="android-all-instrumented-$version.$kind"
+            good() { echo "$sum  $dir/$file" | sha1sum --check --status 2>/dev/null; }
+            for source in https://repo.maven.apache.org/maven2 \
+              https://maven-central.storage-download.googleapis.com/maven2; do
+              good && break
+              curl --fail --silent --show-error --location --connect-timeout 20 --max-time 300 \
+                --retry 3 --retry-all-errors --retry-delay 10 --retry-max-time 60 \
+                --output "$dir/$file" "$source/$path/$file" || echo "not from $source"
+            done
+            good || { echo "::error::$file could not be downloaded"; exit 1; }
+          done <<'SUMS'
+          a57b8fbf0b0cb7e1981632ab19657ec11d1baa0e pom
+          4a72756411af462a4ca89b355b0834799dc8258e jar
+          SUMS
+      - name: Android core, view model and sender suite tests, and the app itself
+        working-directory: apps/android
+        shell: bash
+        # Only a refused download is asked for again (run 51414822178: Maven Central answered 429
+        # for a test dependency, so no test had started). A failed test ends the job at once.
+        run: |
+          for attempt in 1 2 3 4 5; do
+            ./gradlew --console=plain -PdeploymentProfile=staging \
+              :core:test :app:testDebugUnitTest :app:assembleDebug -x buildPairingNative \
+              2>&1 | tee "$RUNNER_TEMP/gradle.log" && exit 0
+            grep -Fq 'Received status code 429' "$RUNNER_TEMP/gradle.log" || exit 1
+            grep -Eq '^[A-Za-z.]+Tests? > .* FAILED' "$RUNNER_TEMP/gradle.log" && exit 1
+            sleep $((attempt * 60))
+          done
+          exit 1
+
+  apple-changes:
+    # The Mac job is long: it runs only for changes it can say something about.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      ios: ${{ steps.diff.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+          MAC: ${{ inputs.mac }}
+        run: |
+          ios=true
+          if [ "$EVENT" = workflow_dispatch ]; then
+            ios="$MAC"
+          elif git cat-file -e "$BASE^{commit}" 2>/dev/null &&
+            git diff --quiet "$BASE...HEAD" -- apps/ios crates/protocol/fixtures/messages \
+              crates/protocol/src/messages_fake.rs .github/workflows/native-client-core.yml; then
+            ios=false
+          fi
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
+  apple-model:
+    # The app's own model (WorkspaceModel) against a cloud that answers from the tests.
+    needs: apple-changes
+    if: needs.apple-changes.outputs.ios == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: ${{ (inputs.suite_repeats || '1') != '1' && 120 || 60 }}
+    env:
+      TEST_RUNNER_ZUSE_FAKE_MESSAGES: ${{ github.workspace }}/target/debug/fake-messages
+      TEST_RUNNER_ZUSE_SENDER_SUITE_REPEATS: ${{ inputs.suite_repeats || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-client-apple
+      - name: Build the encrypted pairing bridge
+        run: python3 apps/ios/scripts/build-pairing-apple.py
+      # Built before the tests, which run this binary: a refused download is a failed step of its
+      # own and not a failed sender suite, and nothing is built a second time inside the suite.
+      - name: Build fake-messages
+        run: bash apps/ios/scripts/fake-messages.sh
+      - name: Test the Mac client's model
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
+          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
+          -only-testing:ZuseMacModelTests -test-timeouts-enabled YES
+          -default-test-execution-time-allowance 300
+          -maximum-test-execution-time-allowance 3600 CODE_SIGNING_ALLOWED=NO test
+
   apple-integration:
     # Full SDK and RPC integration validation is opt-in through Run workflow.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.full
     runs-on: macos-26-intel
     timeout-minutes: 75
     steps:

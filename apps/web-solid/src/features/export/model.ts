@@ -1,4 +1,5 @@
 // A transcript reduced to what a reader needs. Every export format renders from this one shape.
+import { messageLine } from "@/features/interns/messages";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { callOf, parseAttachments, toolChipContent, userRawText, type ToolCall, type ToolPart } from "@/features/transcript/model";
 import { imageMime } from "@/ui/imageUrl";
@@ -148,7 +149,7 @@ function blocksOf(entry: SessionMessageEntry, outputs: ReadonlyMap<string, strin
   const answered = new Set([...answerTools.values()].map((tool) => tool.id));
   if (entry.role === "user") {
     // A sent prompt carries its attachments as a text trailer; the reader wants them as files.
-    const { text, attachments } = parseAttachments(userRawText(entry));
+    const { text, attachments } = parseAttachments(messageLine(userRawText(entry)));
     if (text.trim()) blocks.push({ kind: "text", markdown: text });
     for (const item of attachments) blocks.push({ kind: "attachment", attachment: attachmentOf(item.path, item.name) });
   }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -195,6 +195,23 @@ pub struct Prepared {
     snapshot: Option<Checkpoint>,
     next: Cursor,
 }
+/// The journal's files as read once; `None` for a missing one.
+struct View {
+    snapshot: Option<Vec<u8>>,
+    log: Option<Vec<u8>>,
+}
+impl View {
+    /// Whether the writer only appended between this view and `later`. A new
+    /// snapshot or an emptied log means this view may mix two generations;
+    /// sequence numbers keep a refilled log from starting with the same bytes.
+    fn is_prefix_of(&self, later: &Self) -> bool {
+        self.snapshot == later.snapshot
+            && match (&self.log, &later.log) {
+                (Some(log), Some(later)) => later.starts_with(log),
+                (log, _) => log.is_none(),
+            }
+    }
+}
 #[cfg(test)]
 type FaultHook = std::sync::Arc<dyn Fn(u8) + Send + Sync>;
 
@@ -282,40 +299,50 @@ impl JournalStore {
         self.directory.join("transitions.log")
     }
     pub fn load(&self) -> Result<Option<Checkpoint>, Error> {
-        self.load_impl(true)
+        self.load_view(&self.view()?, true)
     }
     /// Observational reads never repair a tail belonging to an active writer.
+    /// They decode one view of the files, captured while the writer only
+    /// appended: a tail still being written is then short, never corrupt.
     pub fn inspect(directory: &Path) -> Result<Option<Checkpoint>, Error> {
         let store = Self::new(directory);
         for _ in 0..8 {
-            let before = std::fs::read(store.snapshot_path()).ok();
-            let result = store.load_impl(false);
-            let after = std::fs::read(store.snapshot_path()).ok();
-            if before == after {
-                return result;
+            let view = store.view()?;
+            if view.is_prefix_of(&store.view()?) {
+                return store.load_view(&view, false);
             }
         }
         Err(Error::Storage)
     }
-    fn load_impl(&self, repair: bool) -> Result<Option<Checkpoint>, Error> {
+    fn view(&self) -> Result<View, Error> {
+        let read = |path| match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(Error::Storage),
+        };
+        Ok(View {
+            snapshot: read(self.snapshot_path())?,
+            log: read(self.log_path())?,
+        })
+    }
+    fn load_view(&self, view: &View, repair: bool) -> Result<Option<Checkpoint>, Error> {
         let mut cursor = self.cursor.lock().map_err(|_| Error::Storage)?;
-        let snapshot = match std::fs::read(self.snapshot_path()) {
-            Ok(bytes) => {
+        let snapshot = match &view.snapshot {
+            Some(bytes) => {
                 let s: Snapshot =
-                    serde_json::from_slice(&bytes).map_err(|_| Error::InvalidCheckpoint)?;
+                    serde_json::from_slice(bytes).map_err(|_| Error::InvalidCheckpoint)?;
                 if s.format != 2 {
                     return Err(Error::InvalidCheckpoint);
                 }
                 Some(s)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err(Error::Storage),
+            None => None,
         };
         let artifacts = Artifacts::new(&self.directory);
         let Some(snapshot) = snapshot else {
             // Keep legacy storage untouched until an atomic new snapshot exists.
             let state = store::FileStore::new(self.directory.join("checkpoint.json")).load()?;
-            if self.log_path().exists() {
+            if view.log.is_some() {
                 return Err(Error::InvalidCheckpoint);
             }
             if let Some(state) = &state {
@@ -344,13 +371,12 @@ impl JournalStore {
         let mut bytes = 0;
         let mut commits = 0;
         let mut last = None;
-        match std::fs::File::open(self.log_path()) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(Error::Storage),
-            Ok(mut file) => loop {
+        if let Some(log) = &view.log {
+            let mut rest = log.as_slice();
+            loop {
                 let start = bytes;
                 let mut header = [0; HEADER];
-                let read = read_partial(&mut file, &mut header)?;
+                let read = read_partial(&mut rest, &mut header);
                 if read == 0 {
                     break;
                 }
@@ -366,8 +392,8 @@ impl JournalStore {
                     return Err(Error::InvalidCheckpoint);
                 }
                 let mut payload = vec![0; length];
-                if read_partial(&mut file, &mut payload)? < length {
-                    if has_commit_marker(&self.log_path(), start)? {
+                if read_partial(&mut rest, &mut payload) < length {
+                    if has_commit_marker(log, start) {
                         return Err(Error::InvalidCheckpoint);
                     }
                     if repair {
@@ -376,8 +402,8 @@ impl JournalStore {
                     break;
                 }
                 let mut footer = [0; FOOTER];
-                if read_partial(&mut file, &mut footer)? < FOOTER {
-                    if has_commit_marker(&self.log_path(), start)? {
+                if read_partial(&mut rest, &mut footer) < FOOTER {
+                    if has_commit_marker(log, start) {
                         return Err(Error::InvalidCheckpoint);
                     }
                     if repair {
@@ -409,7 +435,7 @@ impl JournalStore {
                 commit.apply(&mut state)?;
                 sequence = seq;
                 commits += 1;
-            },
+            }
         }
         state.validate()?;
         self.validate_owner(&state)?;
@@ -719,17 +745,12 @@ fn digest(sequence: u64, payload: &[u8]) -> [u8; 32] {
     hash.update(payload);
     hash.finalize().into()
 }
-fn read_partial(file: &mut std::fs::File, buffer: &mut [u8]) -> Result<usize, Error> {
-    let mut read = 0;
-    while read < buffer.len() {
-        match file.read(&mut buffer[read..]) {
-            Ok(0) => break,
-            Ok(n) => read += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(Error::Storage),
-        }
-    }
-    Ok(read)
+fn read_partial(rest: &mut &[u8], buffer: &mut [u8]) -> usize {
+    let read = rest.len().min(buffer.len());
+    let (head, tail) = rest.split_at(read);
+    buffer[..read].copy_from_slice(head);
+    *rest = tail;
+    read
 }
 fn sync_directory(directory: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -777,22 +798,16 @@ fn commit_marker(sequence: u64, length: usize) -> [u8; FOOTER] {
     marker
 }
 // A damaged length must not turn a complete committed frame into a torn tail.
-fn has_commit_marker(path: &Path, start: u64) -> Result<bool, Error> {
-    use std::io::Seek;
-    let mut file = std::fs::File::open(path).map_err(|_| Error::Storage)?;
-    file.seek(std::io::SeekFrom::Start(start + HEADER as u64))
-        .map_err(|_| Error::Storage)?;
-    let mut remaining = Vec::new();
-    file.take((MAX_RECORD + FOOTER) as u64)
-        .read_to_end(&mut remaining)
-        .map_err(|_| Error::Storage)?;
-    Ok(remaining
+fn has_commit_marker(log: &[u8], start: u64) -> bool {
+    let from = (start as usize + HEADER).min(log.len());
+    let to = (from + MAX_RECORD + FOOTER).min(log.len());
+    log[from..to]
         .windows(FOOTER)
         .enumerate()
         .any(|(index, footer)| {
             footer[..4] == *b"ZCMT"
                 && u32::from_le_bytes(footer[4..8].try_into().unwrap()) as usize == index
-        }))
+        })
 }
 fn head_fingerprint(agent: &Agent) -> Result<[u8; 32], Error> {
     struct Writer(Sha256);
@@ -849,6 +864,35 @@ mod tests {
     use super::*;
     fn initial() -> Checkpoint {
         serde_json::from_value(serde_json::json!({"version":1,"rootId":"root","model":"fixture","requests":0,"tools":{},"agents":[{"id":"root","name":"root","parentId":null,"parentItemId":null,"depth":0,"readOnly":false,"history":[{"role":"user","content":"original task"}],"mailbox":[],"status":"idle","turns":0,"summary":"","pendingCalls":[],"completedDelivery":false}]})).unwrap()
+    }
+    /// The writer appends a frame in several writes and empties the log after
+    /// each new snapshot. None of that makes the journal invalid to a reader.
+    #[test]
+    fn inspecting_a_journal_being_written_never_reports_it_corrupt() {
+        const COMMITS: u64 = SNAPSHOT_COMMITS + 100;
+        let directory = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(directory.path());
+        let mut state = initial();
+        store.save(&state).unwrap();
+        let writer = std::thread::spawn(move || {
+            for requests in 1..=COMMITS {
+                state.requests = requests;
+                store.save(&state).unwrap();
+            }
+        });
+        let mut seen = 0;
+        let mut reads = 0;
+        while !writer.is_finished() {
+            let state = JournalStore::inspect(directory.path())
+                .unwrap_or_else(|error| panic!("read {reads} after request {seen}: {error:?}"))
+                .unwrap();
+            assert!(state.requests >= seen, "read {reads} went back in time");
+            seen = state.requests;
+            reads += 1;
+        }
+        writer.join().unwrap();
+        let last = JournalStore::inspect(directory.path()).unwrap().unwrap();
+        assert_eq!(last.requests, COMMITS);
     }
     #[test]
     fn corrupt_record_length_cannot_discard_a_committed_tail() {

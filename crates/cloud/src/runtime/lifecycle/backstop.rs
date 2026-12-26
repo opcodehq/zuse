@@ -16,6 +16,7 @@
 //! recovery) are reported instead of raced. Every firing logs one WARN: it
 //! means a normal path failed.
 use super::*;
+use crate::runtime::messages::transitions::{Lost, lost_tx};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -111,6 +112,30 @@ impl RuntimeControl {
             .saturating_add(crate::runtime::activity::COALESCE_MS)
             .saturating_add(BACKSTOP_GRACE_MS)
     }
+    /// Whether nothing more comes from the computer `row` about work it did
+    /// on `disk` and was last heard about at `heard`: it sleeps or is gone,
+    /// its disk was replaced, its runtime missed its renewal as in
+    /// [`LOST_RUNTIME_GRACE_MS`], or it has been quiet about it for as long as
+    /// a computer may be quiet at all. Until then it is only slow.
+    pub(in crate::runtime) fn heard_the_last_of(
+        &self,
+        row: &Value,
+        disk: Option<&str>,
+        heard: i64,
+        now: i64,
+    ) -> bool {
+        let config = &row["request_config"];
+        let known_alive = config["runtimeCredentialExpiresAtMs"]
+            .as_i64()
+            .unwrap_or(0)
+            .max(heard);
+        matches!(
+            row["state"].as_str(),
+            None | Some("paused" | "archived" | "deleted")
+        ) || disk.is_some_and(|disk| config["rustRuntimeStorage"]["storageIncarnationId"] != disk)
+            || known_alive + LOST_RUNTIME_GRACE_MS <= now
+            || heard + self.max_quiet_awake_ms() <= now
+    }
     /// The earliest backstop deadline among computers it may act on.
     pub(super) async fn backstop_due(&self, now: i64) -> Result<Option<i64>, ApiError> {
         let due: Option<i64> =
@@ -125,7 +150,7 @@ impl RuntimeControl {
     }
     /// Admit at most one backstop sleep, then report computers the backstop
     /// may not act on (once per transition).
-    pub(super) async fn backstop_sleep_once(&self, now: i64) -> Result<bool, ApiError> {
+    pub(in crate::runtime) async fn backstop_sleep_once(&self, now: i64) -> Result<bool, ApiError> {
         let cutoff = now.saturating_sub(self.max_quiet_awake_ms());
         let candidate: Option<String> = sqlx::query_scalar(&awake(
             "workspace_id",
@@ -184,11 +209,21 @@ impl RuntimeControl {
         {
             return Ok(false);
         }
-        let Some((alive, superseded)) =
-            force_sleep_tx(&mut tx, &row, generation, now, "rustIdleBackstop").await?
+        let Some(Slept {
+            alive,
+            superseded,
+            lost,
+        }) = force_sleep_tx(&mut tx, &row, generation, now, "rustIdleBackstop").await?
         else {
             return Ok(false);
         };
+        self.ended_tx(&mut tx, &row, &lost, now).await?;
+        // What it was working on, and what waited behind that, starts a fresh
+        // runtime, not this one: the drain asks the wake rule for each
+        // conversation that waits (`messages/wake.rs`), which counts the wakes
+        // of every message, so a computer that keeps losing its runtime stays
+        // asleep.
+        Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
         tx.commit().await?;
         tracing::warn!(
             workspace = %id,
@@ -205,10 +240,25 @@ impl RuntimeControl {
     }
 }
 
+/// The command a forced sleep's pause is recorded under starts with this.
+pub(in crate::runtime) const FORCED: &str = "backstop:";
+
+/// What [`force_sleep_tx`] did.
+pub(in crate::runtime) struct Slept {
+    /// The runtime was alive and is asked to stop first.
+    pub alive: bool,
+    /// The lifecycle operation it replaced.
+    pub superseded: Value,
+    /// Commands whose turns were lost with a runtime already gone.
+    pub lost: Vec<String>,
+}
+
 /// Sleep a computer that nothing else will bring further, through the ordinary
 /// retained lifecycle: a pause that starts `quiescing` when its runtime is
 /// alive to answer, and `quiesced` otherwise (its recorded turns are then
-/// settled as lost). Every job of a superseded lifecycle operation is retired.
+/// settled as lost, and named in [`Slept::lost`]). What the computer still
+/// holds when its pause completes is settled then, the same way
+/// (`wake_when_paused_tx`). Every job of a superseded lifecycle operation is retired.
 ///
 /// The caller holds the workspace lock (from `row`) and has decided the
 /// computer must stop; `marker` names the config key recording why. Returns
@@ -220,7 +270,7 @@ pub(in crate::runtime) async fn force_sleep_tx(
     generation: i64,
     now: i64,
     marker: &str,
-) -> Result<Option<(bool, Value)>, ApiError> {
+) -> Result<Option<Slept>, ApiError> {
     let id = required(row, "workspace_id")?;
     let config = &row["request_config"];
     let (Some(machine), Some(disk)) = (
@@ -232,12 +282,13 @@ pub(in crate::runtime) async fn force_sleep_tx(
     // A live runtime gets the ordinary quiescence directive (bounded by
     // the worker); with no runtime to answer, quiescence is already true.
     let alive = runtime_alive(row, now);
-    if !alive {
-        // No runtime is left to run or finish a turn it recorded: the
-        // turn is lost. Its message waits for the user's review (never
-        // re-run on its own) instead of reading as running forever.
-        settle_lost_turns_tx(tx, row, now).await?;
-    }
+    // No runtime is left to run or finish a turn it recorded: the turn is
+    // lost, instead of reading as running forever.
+    let lost = if alive {
+        vec![]
+    } else {
+        settle_lost_turns_tx(tx, row, Lost::ProcessGone, now).await?
+    };
     let phase = if alive { "quiescing" } else { "quiesced" };
     let superseded = config["rustLifecycleOperation"].clone();
     let operation = uuid::Uuid::new_v4().to_string();
@@ -256,7 +307,7 @@ pub(in crate::runtime) async fn force_sleep_tx(
     sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='superseded-by-idle-backstop',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind=$2 AND resource_id=$1 AND state IN ('pending','running')")
         .bind(id).bind(JOB_KIND).bind(now).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,'pause',$7,$8,$8)")
-        .bind(&operation).bind(id).bind(format!("backstop:{generation}:{now}")).bind(generation).bind(machine)
+        .bind(&operation).bind(id).bind(format!("{FORCED}{generation}:{now}")).bind(generation).bind(machine)
         .bind(disk).bind(phase).bind(now).execute(&mut **tx).await?;
     sqlx::query("UPDATE api_cloud_workspaces SET state='pausing',desired_state='paused',status_code=$4,runtime_state=CASE WHEN $5 THEN runtime_state ELSE 'offline' END,request_config=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=$3 WHERE workspace_id=$1")
         .bind(id).bind(&config).bind(now).bind(if alive {"pause-quiescing"} else {"runtime-quiesced"}).bind(alive)
@@ -275,21 +326,35 @@ pub(in crate::runtime) async fn force_sleep_tx(
         .bind(job)
         .execute(&mut **tx)
         .await?;
-    Ok(Some((alive, superseded)))
+    Ok(Some(Slept {
+        alive,
+        superseded,
+        lost,
+    }))
 }
 
 /// Mark every turn still recorded as starting, running or waiting for input
 /// on this computer as lost (`outcome-unknown`, `runtime-process-lost`), as
 /// the next runtime would on its cold start, and tell open apps so each shows
-/// the message for review.
+/// the message was interrupted. `cause` says which of them are over
+/// ([`Lost`]).
 pub(in crate::runtime) async fn settle_lost_turns_tx(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
+    cause: Lost<'_>,
     now: i64,
-) -> Result<(), ApiError> {
+) -> Result<Vec<String>, ApiError> {
     let id = row["workspace_id"].as_str().unwrap_or_default();
-    let mut sessions: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown',error_code='runtime-process-lost',unknown_reviewed=false,updated_at=$2 WHERE workspace_id=$1 AND state IN('starting','running','waiting-input') RETURNING session_id")
-        .bind(id).bind(now).fetch_all(&mut **tx).await?;
+    let (commands, mut sessions): (Vec<String>, Vec<String>) = lost_tx(&mut **tx, id, cause, now)
+        .await?
+        .into_iter()
+        .unzip();
+    for command in &commands {
+        // A delivery the computer never answered for is over with its
+        // attempt; one it answered keeps that truthful receipt.
+        sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='outcome-unknown',category='runtime-process-lost',lease_token=NULL,lease_deadline=NULL,updated_at=$3 WHERE workspace_id=$1 AND command_id=$2 AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')")
+            .bind(id).bind(command).bind(now).execute(&mut **tx).await?;
+    }
     sessions.sort();
     sessions.dedup();
     if let Some(owner) = row["account_id"].as_str() {
@@ -299,9 +364,9 @@ pub(in crate::runtime) async fn settle_lost_turns_tx(
         }
     }
     if !sessions.is_empty() {
-        tracing::warn!(workspace = %id, conversations = sessions.len(), "Cloud turn lost with its runtime; waiting for review");
+        tracing::warn!(workspace = %id, conversations = sessions.len(), "Cloud turn interrupted with its runtime");
     }
-    Ok(())
+    Ok(commands)
 }
 
 #[cfg(test)]

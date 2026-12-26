@@ -9,7 +9,7 @@ import { imageMime, imageUrl, releaseImageUrl } from "@/ui/imageUrl";
 import { Button, Dialog, IconButton, Spinner } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
-import { Banner, Empty, FileIcon } from "../parts";
+import { Banner, Empty, FileIcon, Loading } from "../parts";
 import { keyedWatch, liveSubscribe, readErrorText, type Target } from "../store";
 import type { CheckoutGitStatus, GitFileState, WorkspaceEntry, WorkspaceFileChanges, WorkspaceFileSearchMatch, WorkspaceFileText } from "../types";
 import { basename, copyText, decodeBase64Bytes, dirname } from "../util";
@@ -306,7 +306,7 @@ export function Files(props: { target: Target }) {
           <Show when={tree()?.dirs[""]?.error && !tree()?.dirs[""]?.entries.length}>
             <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={() => loadDirectory(chatId, "")}>Retry</Button>}>{tree()?.dirs[""]?.error}</Banner>
           </Show>
-          <Show when={tree()?.dirs[""]} fallback={<div class="ws-empty"><Spinner label="Loading files" /></div>}>
+          <Show when={tree()?.dirs[""] && !(tree()!.dirs[""]!.loading && !tree()!.dirs[""]!.entries.length)} fallback={<Loading label="Loading files" />}>
             <Tree
               rows={rows()}
               selected={tree()?.selected ?? null}
@@ -506,7 +506,7 @@ function ImagePreview(props: { target: Target; file: WorkspaceFileText }) {
   });
   return (
     <div class="ws-image-preview">
-      <Show when={url()} fallback={<Show when={error()} fallback={<Spinner label="Loading image" />}><Empty icon="document" title="No preview" detail={error() ?? undefined} /></Show>}>
+      <Show when={url()} fallback={<Show when={error()} fallback={<Loading label="Loading image" shape="page" />}><Empty icon="document" title="No preview" detail={error() ?? undefined} /></Show>}>
         {(src) => <img src={src()} alt={basename(props.file.path)} />}
       </Show>
     </div>

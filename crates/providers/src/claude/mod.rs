@@ -98,7 +98,9 @@ use zuse_protocol::{
 };
 
 use crate::process::{Child, ChildStdin, Command, Stdio};
-use crate::{Harness, HarnessError, RunControls, Signal, send_signal, shutdown_child};
+use crate::{
+    Harness, HarnessError, RunControls, Signal, interrupted_start, send_signal, shutdown_child,
+};
 pub use catalog::proxy_models;
 use catalog::{apply_ultrathink, to_effort};
 use normalize::Normalizer;
@@ -734,18 +736,6 @@ impl Harness for ClaudeHarness {
     }
 }
 
-fn interrupted_start(
-    session_id: Option<String>,
-) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
-    futures::stream::iter([Ok(AgentEvent::Done {
-        status: DoneStatus::Interrupted,
-        result: None,
-        error: None,
-        session_id,
-    })])
-    .boxed()
-}
-
 impl ClaudeHarness {
     async fn run_with_mode(
         &self,
@@ -1173,7 +1163,10 @@ async fn run_session(session: Session) {
                     let (confirmed, taken_up) = match &frame {
                         Frame::CommandLifecycle(cmd) => {
                             let started = commands.lifecycle(&cmd.command_uuid, &cmd.state);
-                            let confirmed = started || Commands::is_terminal(&cmd.state);
+                            // Once stopped, a message that ends without a
+                            // start is one the Stop dropped.
+                            let confirmed = started
+                                || (!interrupted && Commands::is_terminal(&cmd.state));
                             (confirmed.then(|| cmd.command_uuid.clone()), started)
                         }
                         Frame::User(user) if user.parent_tool_use_id.is_none() => {
@@ -1426,7 +1419,7 @@ async fn run_session(session: Session) {
                 if let Some(pid) = child.id() {
                     torn_down = crate::process::descendants(pid).await;
                 }
-                let _ = stdin_tx.send(StdinMsg::Line(wire::interrupt_request_line("int_1")));
+                let _ = stdin_tx.send(StdinMsg::Line(wire::stop_turn_request_line("int_1")));
                 // Escalate if the CLI doesn't wind down within the grace
                 // periods: SIGTERM (kills bash trees, runs SessionEnd hooks),
                 // then SIGKILL. Aborted once the child is reaped.

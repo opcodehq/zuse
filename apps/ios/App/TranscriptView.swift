@@ -574,7 +574,8 @@ struct ChatBottomFade: View {
         ChatTimeline.project(
           messages, running: running, sending: sending, starting: starting), sessionID: sessionID,
         rpc: rpc,
-        respond: respond, openChanges: openChanges, openFile: openFile)
+        respond: respond, openChanges: openChanges, openFile: openFile,
+        settle: context.environment.settleMessage)
     }
   }
 
@@ -593,6 +594,7 @@ struct ChatBottomFade: View {
     private var respond: ((ChatMessage, String) async throws -> Void)?
     private var openChanges: (() -> Void)?
     private var openFile: OpenChatFile?
+    private var settle: ((String, Bool) -> Void)?
     override func loadView() {
       view = NSView()
       let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
@@ -658,7 +660,7 @@ struct ChatBottomFade: View {
           resize: { [weak self] change in
             change()
             DispatchQueue.main.async { self?.measure(item.id) }
-          }, openChanges: openChanges, openFile: openFile))
+          }, openChanges: openChanges, openFile: openFile, settle: settle))
       DispatchQueue.main.async { [weak self] in self?.measure(item.id) }
       return cell
     }
@@ -677,9 +679,11 @@ struct ChatBottomFade: View {
     func update(
       _ incoming: [TimelineItem], sessionID: String, rpc: RPCClient?,
       respond: ((ChatMessage, String) async throws -> Void)?,
-      openChanges: (() -> Void)? = nil, openFile: OpenChatFile? = nil
+      openChanges: (() -> Void)? = nil, openFile: OpenChatFile? = nil,
+      settle: ((String, Bool) -> Void)? = nil
     ) {
       _ = view
+      self.settle = settle
       let actionChanged =
         (self.openChanges == nil) != (openChanges == nil)
         || (self.openFile == nil) != (openFile == nil)

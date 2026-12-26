@@ -120,6 +120,12 @@ fn config(model: &InternModel, sandbox: Option<SandboxLevel>) -> Result<ChatConf
     })
 }
 impl Interns {
+    /// The access an Intern's own conversation has, whatever anyone picked:
+    /// its access policy decides what it may do, and it never plans instead.
+    pub fn set_access(config: &mut ChatConfig) {
+        config.sandbox = SandboxLevel::Auto;
+        config.plan = false;
+    }
     pub(crate) fn coordinator_config(
         intern: &Intern,
         workspace: &WorkspaceHost,
@@ -153,6 +159,34 @@ fn delivery(id: String, text: String, worktree: Option<WorktreeSpec>) -> Deliver
 
 pub(super) fn event_id(parts: &[&str]) -> String {
     format!("{:x}", Sha256::digest(parts.join("\0")))
+}
+
+/// What an Intern reads of a turn its worker finished without a word.
+pub(super) const NO_REPLY: &str = "The worker wrote no reply this turn.";
+
+/// The last thing the agent wrote in the turn that ended at entry `turn`, or
+/// in the latest one. A turn without words never repeats an earlier result.
+fn turn_text(entries: &[zuse_model::SessionMessageEntry], turn: Option<&str>) -> Option<String> {
+    let end = turn
+        .and_then(|turn| entries.iter().position(|entry| entry.id == turn))
+        .map_or(entries.len(), |at| at + 1);
+    entries[..end]
+        .iter()
+        .rev()
+        .take_while(|entry| entry.role != zuse_model::MessageRole::User)
+        .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+        .find_map(|entry| {
+            let text = entry
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    zuse_model::MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.trim().is_empty()).then_some(text)
+        })
 }
 
 pub(super) fn bounded_report(text: &str) -> String {
@@ -209,6 +243,10 @@ fn wake_entries_identify_single_events_and_bound_large_batches() {
 /// taken is marked queued and stays pending, and a later pass starts it once
 /// a running thread settles. Queued threads start in the order they were
 /// delegated because the outbox is walked in that order.
+///
+/// A follow-up to a thread on its own computer goes out at once, also while
+/// the thread works or its report waits for the Intern's own turn to end: the
+/// server keeps it until the thread is free. The thread has its slot already.
 fn admit(
     interns: &Interns,
     intern: &Intern,
@@ -217,6 +255,12 @@ fn admit(
     action: &InternAction,
     busy: impl Fn(&str) -> bool,
 ) -> Result<bool> {
+    if interns.remote_threads().is_some()
+        && matches!(action, InternAction::MessageWorker { .. })
+        && interns.takes_follow_ups(chat)?
+    {
+        return Ok(true);
+    }
     let mut reserved = interns.reserved_workers(&intern.id)?;
     reserved.extend(
         intern
@@ -309,6 +353,26 @@ fn reconcile(
     )
 }
 
+/// Match the coordinator RPC and desktop picker on resume, including older
+/// non-plan chats saved before automatic review was the default.
+fn settle_coordinator_mode(
+    workspace: &WorkspaceHost,
+    intern: &Intern,
+    chat: &zuse_protocol::Chat,
+) -> Result<()> {
+    let mut settled = match &chat.config {
+        Some(config) => config.clone(),
+        None => config(&intern.config.coordinator_model, None)?,
+    };
+    Interns::set_access(&mut settled);
+    // Only over what was read: a pick made since then wins, and the next round
+    // settles it.
+    if chat.config.as_ref() != Some(&settled) {
+        workspace.compare_set_chat_config(&chat.id, &chat.device_id, &chat.config, &settled)?;
+    }
+    Ok(())
+}
+
 fn reconcile_with_pending(
     interns: &Interns,
     sessions: &SessionsEngine,
@@ -353,15 +417,8 @@ fn reconcile_with_pending(
         if let Some(thread) = interns.hosted_thread() {
             workspace.join_thread(&intern.coordinator_chat_id, thread)?;
         }
-        let mut selected = workspace
-            .chat_config(&intern.coordinator_chat_id)
-            .unwrap_or(config(&intern.config.coordinator_model, None)?);
-        // Match the coordinator RPC and desktop picker on resume, including
-        // older non-plan chats saved before automatic review was the default.
-        selected.plan = false;
-        selected.sandbox = SandboxLevel::Auto;
-        if workspace.chat_config(&intern.coordinator_chat_id).as_ref() != Some(&selected) {
-            workspace.set_chat_config(&intern.coordinator_chat_id, &selected)?;
+        if let Some(chat) = workspace.chat(&intern.coordinator_chat_id)? {
+            settle_coordinator_mode(workspace, intern, &chat)?;
         }
         if matches!(
             intern.status,
@@ -521,38 +578,27 @@ fn reconcile_with_pending(
                         .into(),
                 }
             } else {
-                let full = docs
+                let entries = docs
                     .open(&worker.chat_id)
                     .ok()
-                    .and_then(|doc| doc.doc_arc().read_entries().ok())
-                    .and_then(|entries| {
-                        entries
-                            .into_iter()
-                            .rev()
-                            .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
-                            .find_map(|entry| {
-                                let text = entry
-                                    .parts
-                                    .into_iter()
-                                    .filter_map(|part| match part {
-                                        zuse_model::MessagePart::Text { text, .. } => Some(text),
-                                        _ => None,
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                (!text.trim().is_empty()).then_some(text)
-                            })
-                    });
-                full.map(|text| bounded_report(&text))
-                    .or_else(|| {
-                        workspace
-                            .chat(&worker.chat_id)
-                            .ok()
-                            .flatten()
-                            .and_then(|c| c.last_message_preview)
-                            .map(|text| format!("{text}…"))
-                    })
-                    .unwrap_or_else(|| format!("Worker update: {kind}"))
+                    .and_then(|doc| doc.doc_arc().read_entries().ok());
+                // The marker names the turn that finished last, which one
+                // that failed or asks a question comes after.
+                let turn = status.last_completed_turn.as_deref();
+                let said = match &entries {
+                    Some(entries) => turn_text(entries, turn.filter(|_| kind == "settled")),
+                    None => workspace
+                        .chat(&worker.chat_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|c| c.last_message_preview)
+                        .map(|text| format!("{text}…")),
+                };
+                match said {
+                    Some(text) => bounded_report(&text),
+                    None if kind == "settled" => NO_REPLY.into(),
+                    None => format!("Worker update: {kind}"),
+                }
             };
             interns.record_event(&InternEvent {
                 id: report_id,
@@ -699,6 +745,11 @@ fn reconcile_with_pending(
     } else {
         vec![]
     };
+    // Oldest first, so each thread keeps its newest request.
+    let newest: std::collections::HashMap<String, String> = outbox
+        .iter()
+        .map(|(id, _, chat, ..)| (chat.clone(), id.clone()))
+        .collect();
     for (id, intern_id, chat, action, phase) in outbox {
         let Some(intern) = all.iter().find(|z| z.id == intern_id) else {
             continue;
@@ -809,6 +860,7 @@ fn reconcile_with_pending(
                 InternAction::Delegate {
                     worker,
                     model,
+                    reasoning,
                     base,
                     ..
                 } => {
@@ -823,7 +875,10 @@ fn reconcile_with_pending(
                         &chat,
                         Some(&worker.space_id),
                         Some(&worker.device_id),
-                        Some(config(model, Some(SandboxLevel::Auto))?),
+                        Some(ChatConfig {
+                            reasoning: *reasoning,
+                            ..config(model, Some(SandboxLevel::Auto))?
+                        }),
                         None,
                         None,
                     )?;
@@ -842,6 +897,7 @@ fn reconcile_with_pending(
                     chats.deliver(&chat, delivery(id.clone(), text, Some(worktree)))?;
                 }
                 InternAction::MessageWorker { text, .. } => {
+                    interns.check_person_stop(docs, workspace, intern, &chat)?;
                     let text = zuse_protocol::presentation::intern_message::envelope(intern, text);
                     chats.deliver(&chat, delivery(id.clone(), text, None))?;
                 }
@@ -871,11 +927,30 @@ fn reconcile_with_pending(
     let Some(remote) = interns.remote_threads() else {
         return Ok(wakes);
     };
+    let waits = || {
+        let waits = interns.inner.creation_waits.lock();
+        waits.map_err(|_| anyhow::anyhow!("Intern storage unavailable"))
+    };
+    waits()?.keep(&newest);
     for (intern, id, chat, action, stopping) in remote_sends {
         if !interns.outbox_sending(&id)? {
             continue;
         }
-        let sent = interns.deliver_remote(remote.as_ref(), &intern, &id, &chat, &action);
+        let creates = matches!(action, InternAction::Delegate { .. });
+        if creates && !waits()?.due(&chat, &newest[&chat]) {
+            continue;
+        }
+        let allowed = match &action {
+            InternAction::MessageWorker { .. } => {
+                interns.check_person_stop(docs, workspace, &intern, &chat)
+            }
+            _ => Ok(()),
+        };
+        let sent = allowed
+            .and_then(|()| interns.deliver_remote(remote.as_ref(), &intern, &id, &chat, &action));
+        if creates {
+            waits()?.tried(&chat, &newest[&chat], &sent);
+        }
         let _admission = interns.admission()?;
         if interns.outbox_sending(&id)? {
             settle_delivery(interns, &intern, &id, chat, stopping, sent)?;
@@ -969,7 +1044,28 @@ fn settle_delivery(
     sent: Result<()>,
 ) -> Result<()> {
     match sent {
-        Ok(()) => interns.outbox_phase(id, if stopping { "settled" } else { "sent" }, None),
+        Ok(()) if stopping => {
+            if interns.remote_threads().is_some() {
+                interns.settle_before(id)?;
+            }
+            interns.outbox_phase(id, "settled", None)
+        }
+        Ok(()) => interns.outbox_phase(id, "sent", None),
+        Err(error)
+            if error
+                .downcast_ref::<remote_threads::ThreadRefused>()
+                .is_some() =>
+        {
+            interns.outbox_phase(id, "cancelled", Some(&error.to_string()))?;
+            interns.record_event(&InternEvent {
+                id: event_id(&[id, "refused"]),
+                intern_id: intern.id.clone(),
+                worker_chat_id: chat,
+                kind: "failed".into(),
+                summary: error.to_string(),
+                acknowledged: false,
+            })
+        }
         Err(error) => {
             interns.outbox_phase(id, "sending", Some(&error.to_string()))?;
             interns.record_event(&InternEvent {
@@ -1156,6 +1252,525 @@ mod hosted_tests {
         core.shutdown().await;
     }
 
+    /// The server's side of worker threads on their own computers: a message
+    /// is known by its id, the first runs and the rest wait behind it. One
+    /// from before `withdraws` leaves them waiting when the Intern stops the
+    /// thread.
+    #[derive(Default)]
+    struct Server {
+        withdraws: bool,
+        unreachable: std::sync::atomic::AtomicBool,
+        /// The thread's computer was deleted: its conversation can't be read.
+        deleted: std::sync::atomic::AtomicBool,
+        thread: std::sync::Mutex<Vec<(String, &'static str)>>,
+    }
+    impl Server {
+        fn is(&self, state: &str) -> Vec<String> {
+            let thread = self.thread.lock().unwrap();
+            let of = thread.iter().filter(|(_, at)| *at == state);
+            of.map(|(id, _)| id.clone()).collect()
+        }
+        fn accept(&self, request: &str) {
+            let mut thread = self.thread.lock().unwrap();
+            if thread.iter().any(|(id, _)| id == request) {
+                return;
+            }
+            let busy = thread.iter().any(|(_, at)| *at == "runs");
+            thread.push((request.into(), if busy { "waits" } else { "runs" }));
+        }
+        /// The running turn ends and the next message starts.
+        fn ends(&self) -> String {
+            let mut thread = self.thread.lock().unwrap();
+            let runs = thread.iter_mut().find(|(_, at)| *at == "runs").unwrap();
+            runs.1 = "over";
+            let ended = runs.0.clone();
+            if let Some(next) = thread.iter_mut().find(|(_, at)| *at == "waits") {
+                next.1 = "runs";
+            }
+            ended
+        }
+    }
+    impl remote_threads::RemoteThreads for Server {
+        fn start(
+            &self,
+            link: &zuse_protocol::cloud_orchestration::InternThread,
+            request: &str,
+            _: &str,
+            _: &zuse_protocol::interns::InternModel,
+            _: Option<zuse_protocol::ReasoningLevel>,
+        ) -> Result<remote_threads::RemoteThread> {
+            ensure!(
+                !self.unreachable.load(std::sync::atomic::Ordering::SeqCst),
+                "runtime_authority_unreachable"
+            );
+            self.accept(request);
+            Ok(remote_threads::RemoteThread {
+                workspace: format!("computer-{}", link.worker_chat_id),
+                session: "session".into(),
+            })
+        }
+        fn usable_models(
+            &self,
+            _: &str,
+        ) -> Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
+            Ok(None)
+        }
+        fn message(&self, _: &remote_threads::CloudThread, request: &str, _: &str) -> Result<()> {
+            self.accept(request);
+            Ok(())
+        }
+        fn stop(&self, _: &remote_threads::CloudThread, _: &str) -> Result<()> {
+            for (_, at) in self.thread.lock().unwrap().iter_mut() {
+                match *at {
+                    "runs" => *at = "stopped",
+                    "waits" if self.withdraws => *at = "withdrawn",
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        fn archive(&self, _: &remote_threads::CloudThread, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn transcript(
+            &self,
+            _: &remote_threads::CloudThread,
+        ) -> Result<remote_threads::ThreadTranscript> {
+            ensure!(
+                !self.deleted.load(std::sync::atomic::Ordering::SeqCst),
+                "cloud_workspace_unavailable"
+            );
+            Ok(serde_json::from_value(serde_json::json!({
+                "available": true,
+                "messages": [{"id": "reply", "role": "assistant", "status": "complete", "text": "Done."}],
+            }))?)
+        }
+    }
+
+    /// An Intern that may run one thread at a time, and has started `worker`
+    /// on a computer of its own with delivery `start`.
+    async fn an_intern_with_one_place(
+        dir: &std::path::Path,
+        server: &Arc<Server>,
+    ) -> crate::EngineCore {
+        let core = interns_with_updates(dir, &[]).await;
+        core.interns.set_remote_threads(server.clone());
+        let mut intern = config();
+        intern.home_device_id = core.device_id.clone();
+        intern.worker_device_id = core.device_id.clone();
+        intern.repositories[0].device_id = core.device_id.clone();
+        intern.max_concurrent_workers = 1;
+        sends(&core, "create", InternAction::Create { config: intern });
+        delegates(&core, "start", "worker");
+        core
+    }
+    /// The Intern's own command, during a turn of its own. Handing work to a
+    /// thread is answered with where its result comes: not in this turn.
+    fn sends(core: &crate::EngineCore, id: &str, action: InternAction) {
+        let hands_over = matches!(
+            action,
+            InternAction::Delegate { .. } | InternAction::MessageWorker { .. }
+        );
+        let sent = command("release", id, action);
+        let intern = core.interns.command_as(sent.clone(), None, true).unwrap();
+        let answer = zuse_protocol::interns::command_summary(&sent, intern.as_ref());
+        let said = answer["summary"].as_str().unwrap();
+        assert_eq!(said.contains("end your turn"), hands_over, "{said}");
+    }
+    fn delegates(core: &crate::EngineCore, id: &str, chat: &str) {
+        let worker = InternWorker {
+            chat_id: chat.into(),
+            device_id: core.device_id.clone(),
+            ..crate::interns::tests::worker()
+        };
+        let delegate = InternAction::Delegate {
+            issue_id: None,
+            worker,
+            model: config().coordinator_model,
+            reasoning: None,
+            base: "main".into(),
+        };
+        sends(core, id, delegate);
+    }
+    fn follows_up(core: &crate::EngineCore, id: &str) {
+        let message = InternAction::MessageWorker {
+            chat_id: "worker".into(),
+            text: format!("Do {id}"),
+            automatic: true,
+        };
+        sends(core, id, message);
+    }
+    fn passes(core: &crate::EngineCore) {
+        for _ in 0..4 {
+            pass(core).unwrap();
+        }
+    }
+    /// The Intern takes the report of the turn that `delivery` started.
+    fn takes_report(core: &crate::EngineCore, delivery: &str) {
+        takes(core, "completed", delivery, "reply");
+    }
+    /// The Intern takes a report of the message `delivery`, and what its turn
+    /// reads of it.
+    fn takes(core: &crate::EngineCore, status: &str, delivery: &str, reply: &str) -> String {
+        let sender = zuse_protocol::presentation::intern_message::InternSender {
+            intern_id: "release".into(),
+            chat_id: "worker".into(),
+            name: "Fix tests".into(),
+            avatar: None,
+            person: None,
+            activity: true,
+        };
+        let intern = core.interns.get("release").unwrap();
+        let report =
+            format!("Status: {status}\nTurn: t\nDelivery: {delivery}\nReply: {reply}\nSo it went.");
+        core.interns
+            .take_remote_report(&intern, &sender, &report)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Staging 2026-12-25: a thread asked for its task, and the Intern's
+    /// answer stayed on the Intern's computer until the Intern's own turn was
+    /// over, because the thread's report waited for that. It goes out in the
+    /// turn that started the thread, once and in order, with the thread in its
+    /// one place, and that place stays taken until all of it is done.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn follow_ups_go_out_before_the_threads_report_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Arc::new(Server::default());
+        let core = an_intern_with_one_place(dir.path(), &server).await;
+        passes(&core);
+        assert_eq!(server.is("runs"), ["start"]);
+        // While the thread works, and after it ended: no report is taken.
+        follows_up(&core, "first");
+        passes(&core);
+        assert_eq!(server.is("waits"), ["first"]);
+        server.ends();
+        delegates(&core, "other-start", "other");
+        follows_up(&core, "second");
+        follows_up(&core, "third");
+        passes(&core);
+        assert_eq!(server.is("runs"), ["first"]);
+        assert_eq!(server.is("waits"), ["second", "third"]);
+        takes_report(&core, "start");
+        for _ in 0..3 {
+            passes(&core);
+            let place = core.interns.reserved_workers("release").unwrap();
+            assert_eq!(
+                place,
+                std::collections::HashSet::from(["worker".to_owned()])
+            );
+            let ended = server.ends();
+            takes_report(&core, &ended);
+        }
+        passes(&core);
+        assert_eq!(server.is("over"), ["start", "first", "second", "third"]);
+        assert_eq!(server.is("runs"), ["other-start"], "its place is free");
+        core.shutdown().await;
+    }
+
+    /// A follow-up to a thread that is still being started waits for it here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_follow_up_waits_for_its_thread_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Arc::new(Server::default());
+        let down = |is: bool| {
+            server
+                .unreachable
+                .store(is, std::sync::atomic::Ordering::SeqCst)
+        };
+        down(true);
+        let core = an_intern_with_one_place(dir.path(), &server).await;
+        follows_up(&core, "first");
+        passes(&core);
+        assert!(server.thread.lock().unwrap().is_empty());
+        down(false);
+        let both = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while server.is("waits").is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                pass(&core).unwrap();
+            }
+        });
+        both.await.expect("the thread starts, then hears more");
+        assert_eq!(server.is("runs"), ["start"]);
+        assert_eq!(server.is("waits"), ["first"]);
+        core.shutdown().await;
+    }
+
+    /// The Intern's Stop ends what it had sent before, and the thread's place
+    /// is free at once: a message the thread never began has no report. A
+    /// server from before that leaves the message waiting, and it runs after
+    /// the next one (known: the server is updated first); nothing is sent
+    /// twice there either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_interns_stop_ends_what_it_sent_before() {
+        for withdraws in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let server = Arc::new(Server {
+                withdraws,
+                ..Default::default()
+            });
+            let core = an_intern_with_one_place(dir.path(), &server).await;
+            passes(&core);
+            follows_up(&core, "old");
+            passes(&core);
+            assert_eq!(server.is("waits"), ["old"]);
+            let stop = InternAction::StopWorker {
+                chat_id: "worker".into(),
+            };
+            sends(&core, "stop", stop);
+            passes(&core);
+            assert_eq!(server.is("stopped"), ["start"]);
+            assert!(core.interns.reserved_workers("release").unwrap().is_empty());
+            follows_up(&core, "new");
+            passes(&core);
+            assert_eq!(server.is("runs"), ["new"]);
+            assert_eq!(server.ends(), "new");
+            let left: &[&str] = if withdraws { &[] } else { &["old"] };
+            assert_eq!(server.is("runs"), left, "withdraws: {withdraws}");
+            core.shutdown().await;
+        }
+    }
+
+    /// Each message the Intern sent keeps the thread's place until its own
+    /// report, in whatever order they come: a person sent one ahead, removed
+    /// one, archived or deleted the thread. Whether the reply can be read, now
+    /// or ever, does not matter to the place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_place_is_free_once_each_message_was_told_of() {
+        let removed = "cancelled (removed-before-sent)";
+        let deleted = "cancelled (computer-deleted)";
+        for (case, reports) in [
+            (
+                "joined",
+                [
+                    ("completed", "second", "reply"),
+                    ("completed", "start", "reply"),
+                    (removed, "first", ""),
+                ],
+            ),
+            (
+                "deleted",
+                [
+                    (deleted, "start", ""),
+                    (deleted, "first", ""),
+                    (deleted, "second", ""),
+                ],
+            ),
+            // Told by an older server, or deleted once its turn was over.
+            (
+                "deleted, unread",
+                [
+                    ("completed", "start", "reply"),
+                    (deleted, "first", "reply"),
+                    (deleted, "second", ""),
+                ],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let server = Arc::new(Server::default());
+            let core = an_intern_with_one_place(dir.path(), &server).await;
+            passes(&core);
+            follows_up(&core, "first");
+            follows_up(&core, "second");
+            passes(&core);
+            assert_eq!(server.is("waits"), ["first", "second"]);
+            let gone = case.starts_with("deleted");
+            server
+                .deleted
+                .store(gone, std::sync::atomic::Ordering::SeqCst);
+            for (status, delivery, reply) in reports {
+                let places = core.interns.reserved_workers("release").unwrap();
+                assert_eq!(places.len(), 1, "{case}: before {delivery}");
+                let heard = takes(&core, status, delivery, reply);
+                let read = reply.is_empty() || !gone;
+                assert_eq!(!heard.contains("will be retried"), read, "{case}: {heard}");
+            }
+            let places = core.interns.reserved_workers("release").unwrap();
+            assert!(places.is_empty(), "{case}: {places:?}");
+            core.shutdown().await;
+        }
+    }
+
+    /// The report of a message that the Intern's own Stop had ended still
+    /// comes: the turn that ran was stopped. The Intern hears it once, in the
+    /// turn the report starts; it wakes nobody again, sends nothing, and the
+    /// thread's next work keeps its place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_that_comes_after_the_interns_stop_is_heard_once_and_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Arc::new(Server {
+            withdraws: true,
+            ..Default::default()
+        });
+        let core = an_intern_with_one_place(dir.path(), &server).await;
+        passes(&core);
+        let stop = InternAction::StopWorker {
+            chat_id: "worker".into(),
+        };
+        sends(&core, "stop", stop);
+        passes(&core);
+        follows_up(&core, "new");
+        passes(&core);
+        let sent = || server.thread.lock().unwrap().clone();
+        let before = sent();
+        assert_eq!(before.len(), 2);
+        let coordinator = core.interns.get("release").unwrap().coordinator_chat_id;
+        let turns = || {
+            let doc = core.doc_host.open_local(&coordinator).unwrap();
+            doc.doc().read_commands().unwrap().len()
+        };
+        let turns_before = turns();
+        // The same message again, as after a restart of the Intern's computer.
+        for _ in 0..2 {
+            let heard = takes(&core, "cancelled (turn-interrupted)", "start", "");
+            assert!(heard.contains("So it went."), "{heard}");
+            passes(&core);
+        }
+        let events = core.interns.events("release").unwrap();
+        let of_thread = events.iter().filter(|e| e.worker_chat_id == "worker");
+        let kinds: Vec<_> = of_thread.map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["interrupted"], "one event");
+        assert_eq!(turns(), turns_before, "no other turn for it");
+        assert_eq!(sent(), before, "nothing was sent");
+        let places = core.interns.reserved_workers("release").unwrap();
+        assert_eq!(places.len(), 1, "the new message's");
+        takes_report(&core, "new");
+        assert!(core.interns.reserved_workers("release").unwrap().is_empty());
+        core.shutdown().await;
+    }
+
+    /// Threads that run beside the Intern take one message at a time: nobody
+    /// else would keep the next one for them.
+    #[tokio::test]
+    async fn a_follow_up_to_a_thread_on_this_device_waits_for_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Interns::open(dir.path(), "local").unwrap();
+        crate::interns::tests::create(&store, "release");
+        let worker = crate::interns::tests::worker();
+        let chat = worker.chat_id.clone();
+        store
+            .command(command(
+                "release",
+                "adopt",
+                InternAction::AdoptWorker { worker },
+            ))
+            .unwrap();
+        let message = |id: &str| {
+            let action = InternAction::MessageWorker {
+                chat_id: chat.clone(),
+                text: "Go on".into(),
+                automatic: true,
+            };
+            store
+                .command(command("release", id, action.clone()))
+                .unwrap();
+            action
+        };
+        message("first");
+        store.outbox_phase("first", "sent", None).unwrap();
+        let second = message("second");
+        let intern = store.get("release").unwrap();
+        let may = || admit(&store, &intern, "second", &chat, &second, |_| false).unwrap();
+        assert!(!may());
+        store.settle(&chat).unwrap();
+        assert!(may());
+    }
+
+    /// A worker that finishes without a word tells its Intern so, once. Its
+    /// earlier result never comes again as a new one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_without_words_never_reports_the_result_before_it() {
+        use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, ToolCall};
+        let dir = tempfile::tempdir().unwrap();
+        let core = interns_with_updates(dir.path(), &[]).await;
+        let mut intern = config();
+        intern.home_device_id = core.device_id.clone();
+        intern.worker_device_id = core.device_id.clone();
+        intern.repositories[0].device_id = core.device_id.clone();
+        core.interns
+            .command(command(
+                "release",
+                "create",
+                InternAction::Create { config: intern },
+            ))
+            .unwrap();
+        let checkout = dir.path().to_str().unwrap();
+        core.workspace
+            .create_space("repo", &core.device_id, checkout, None, true)
+            .unwrap();
+        core.workspace
+            .create_chat(
+                "worker",
+                None,
+                Some(&core.device_id),
+                Some(zuse_protocol::ChatConfig {
+                    plan: false,
+                    harness: HarnessId::Mock,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    sandbox: SandboxLevel::WorkspaceWrite,
+                }),
+                Some(dir.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let worker = InternWorker {
+            device_id: core.device_id.clone(),
+            ..crate::interns::tests::worker()
+        };
+        core.interns
+            .command(command(
+                "release",
+                "adopt",
+                InternAction::AdoptWorker { worker },
+            ))
+            .unwrap();
+        let reports = || {
+            let events = core.interns.events("release").unwrap();
+            events
+                .into_iter()
+                .filter(|event| event.kind == "settled")
+                .map(|event| event.summary)
+                .collect::<Vec<_>>()
+        };
+        let done = AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        let said = AgentEvent::TextDelta {
+            text: "ALPHA".into(),
+        };
+        let worked = AgentEvent::ToolCall {
+            id: "work".into(),
+            call: ToolCall::Exec {
+                command: "true".into(),
+            },
+        };
+        for (turn, did) in [said, worked].into_iter().enumerate() {
+            core.registry
+                .register(Arc::new(zuse_providers::mock::MockHarness {
+                    script: vec![did, done.clone()],
+                }));
+            let message = delivery(format!("message-{turn}"), "Go on".into(), None);
+            core.chat_runtime
+                .deliver_from("worker", message, "owner".into())
+                .unwrap();
+            let reported = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while reports().len() <= turn {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    pass(&core).unwrap();
+                }
+            });
+            reported.await.expect("the worker reports");
+        }
+        pass(&core).unwrap();
+        assert_eq!(reports(), ["ALPHA", NO_REPLY]);
+        core.shutdown().await;
+    }
+
     /// On a cloud computer, an Intern's chats join the computer's thread, so
     /// the computer archives, reopens and publishes them with it.
     #[tokio::test]
@@ -1212,6 +1827,17 @@ mod hosted_tests {
         let resumed = core.workspace.chat_config(&coordinator).unwrap();
         assert_eq!(resumed.sandbox, SandboxLevel::Auto);
         assert!(!resumed.plan);
+        // A model or effort picked after this round read the chat stays.
+        let read = core.workspace.chat(&coordinator).unwrap().unwrap();
+        let mut picked = resumed;
+        picked.model = Some("picked-later".into());
+        picked.model_options.insert("effort".into(), "high".into());
+        core.workspace
+            .set_chat_config(&coordinator, &picked)
+            .unwrap();
+        let intern = core.interns.get("release").unwrap();
+        settle_coordinator_mode(&core.workspace, &intern, &read).unwrap();
+        assert_eq!(core.workspace.chat_config(&coordinator), Some(picked));
         core.shutdown().await;
     }
 }

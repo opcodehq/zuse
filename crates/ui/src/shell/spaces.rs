@@ -1006,16 +1006,28 @@ enum ProjectStep {
     Folders,
 }
 
+pub(super) struct NewFolderDraft {
+    pub(super) input: Entity<ComposerInput>,
+    busy: bool,
+    pub(super) error: Option<SharedString>,
+    focus_pending: bool,
+    task: Option<Task<()>>,
+    _events: Subscription,
+}
+
 pub(super) struct AddSpaceFlow {
     step: ProjectStep,
     location: Option<(String, Option<String>)>,
     /// The selected device.
     device: Option<Device>,
+    /// The engine that device's folders and projects are on, when it is not
+    /// this computer's.
+    pub(super) owner: Option<Entity<AppState>>,
     /// Filter input; Enter descends into the highlighted folder. Carries the
     /// tab-completion ghost (the faint suffix ⇥ accepts), and a trailing `/`
     /// on a folder-naming query descends immediately.
     search: Entity<ComposerInput>,
-    browser: Loadable<FolderListing>,
+    pub(super) browser: Loadable<FolderListing>,
     /// The selected device's mounted drives/volumes.
     /// Best-effort: an error just leaves the section at Home only.
     drives: Loadable<Vec<DriveEntry>>,
@@ -1032,6 +1044,8 @@ pub(super) struct AddSpaceFlow {
     active: usize,
     submit_busy: bool,
     error: Option<SharedString>,
+    /// Inline "New folder" form active in the current directory.
+    pub(super) new_folder: Option<NewFolderDraft>,
     /// Tracked on the card (`track_focus`) — puts the card on the keyboard
     /// dispatch path so ↑↓/⌫/esc reach `add_space_key` while the search input
     /// holds focus (the structure every working picker uses).
@@ -1571,10 +1585,6 @@ impl Shell {
 
     /// Open the new-session canvas in a just-added space, preserving the
     /// sidebar's current project filter.
-    pub(super) fn land_in_space(&mut self, space_id: String, cx: &mut Context<Self>) {
-        self.land_in_owned_space(&self.state.clone(), space_id, cx);
-    }
-
     pub(super) fn land_in_owned_space(
         &mut self,
         owner: &Entity<AppState>,
@@ -5156,6 +5166,7 @@ impl Shell {
             step: ProjectStep::Devices,
             location: None,
             device: None,
+            owner: None,
             search,
             browser: Loadable::Idle,
             drives: Loadable::Idle,
@@ -5165,6 +5176,7 @@ impl Shell {
             active: 0,
             submit_busy: false,
             error: None,
+            new_folder: None,
             focus: cx.focus_handle(),
             list_scroll: gpui::ScrollHandle::new(),
             crumb_scroll: gpui::ScrollHandle::new(),
@@ -5283,6 +5295,8 @@ impl Shell {
 
     /// Selecting a device advances to its locations.
     pub(super) fn add_space_pick_device(&mut self, device: Device, cx: &mut Context<Self>) {
+        let owner = self.project_owner_for(&device.id, cx);
+        let owner = (owner != self.state).then_some(owner);
         let Some(flow) = self.add_space.as_mut() else {
             return;
         };
@@ -5292,6 +5306,7 @@ impl Shell {
         flow.load_task = None;
         flow.drives_task = None;
         flow.list_scroll.set_offset(gpui::Point::default());
+        flow.owner = owner;
         flow.device = Some(device);
         flow.browser = Loadable::Idle;
         flow.drives = Loadable::Idle;
@@ -5300,6 +5315,7 @@ impl Shell {
         flow.browser_repo = false;
         flow.active = 0;
         flow.error = None;
+        flow.new_folder = None;
         let search = flow.search.clone();
         search.update(cx, |input, cx| {
             input.set_placeholder("Search locations…", cx);
@@ -5325,6 +5341,7 @@ impl Shell {
         flow.step = ProjectStep::Folders;
         flow.location = Some((name, path.clone()));
         flow.browser_repo = false;
+        flow.new_folder = None;
         let search = flow.search.clone();
         search.update(cx, |input, cx| {
             input.set_placeholder("Search folders…", cx);
@@ -5353,9 +5370,11 @@ impl Shell {
         flow.browser_repo = false;
         flow.active = 0;
         flow.error = None;
+        flow.new_folder = None;
         flow.list_scroll.set_offset(gpui::Point::default());
         if step == ProjectStep::Devices {
             flow.drives_task = None;
+            flow.owner = None;
             flow.device = None;
             flow.drives = Loadable::Idle;
             flow.home = None;
@@ -5379,7 +5398,12 @@ impl Shell {
         let Some(flow) = &self.add_space else {
             return Vec::new();
         };
-        let devices = &self.state.read(cx).devices;
+        let mut devices = self.state.read(cx).devices.clone();
+        for (_, device) in self.project_other_computers(cx) {
+            if !devices.iter().any(|known| known.id == device.id) {
+                devices.push(device);
+            }
+        }
         let names: Vec<_> = devices.iter().map(|d| d.name.as_str()).collect();
         popover::filter_indices(flow.search.read(cx).text(), &names)
             .into_iter()
@@ -5671,9 +5695,125 @@ impl Shell {
             return;
         };
         flow.browser_repo = is_repo;
+        flow.new_folder = None;
         let search = flow.search.clone();
         search.update(cx, |input, cx| input.set_text("", cx));
         self.load_space_folders(Some(full), cx);
+    }
+
+    pub(super) fn start_add_space_new_folder(&mut self, cx: &mut Context<Self>) {
+        let can_open = self.add_space.as_ref().is_some_and(|flow| {
+            flow.step == ProjectStep::Folders && flow.browser.ready().is_some()
+        });
+        if !can_open {
+            return;
+        }
+        let input = cx.new(|cx| {
+            ComposerInput::with_context("New folder name", "ProjectForm", cx).with_single_line()
+        });
+        let events = cx.subscribe(&input, |this: &mut Shell, _, event, cx| match event {
+            ComposerInputEvent::Edited => {
+                if let Some(draft) = this.add_space.as_mut().and_then(|f| f.new_folder.as_mut()) {
+                    draft.error = None;
+                }
+                cx.notify();
+            }
+            ComposerInputEvent::Submitted => {
+                this.submit_add_space_new_folder(cx);
+            }
+            _ => {}
+        });
+        if let Some(flow) = self.add_space.as_mut() {
+            flow.new_folder = Some(NewFolderDraft {
+                input,
+                busy: false,
+                error: None,
+                focus_pending: true,
+                task: None,
+                _events: events,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_add_space_new_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(flow) = self.add_space.as_mut() {
+            flow.new_folder = None;
+            flow.focus_pending = true;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn submit_add_space_new_folder(&mut self, cx: &mut Context<Self>) {
+        let engine = self.project_owner().read(cx).engine().cloned();
+        let local = self.project_owner().read(cx).local_device_id.clone();
+        let Some(flow) = self.add_space.as_mut() else {
+            return;
+        };
+        let Some(parent) = flow.browser.ready().map(|listing| listing.path.clone()) else {
+            return;
+        };
+        let device_id = flow.device.as_ref().map(|d| d.id.clone());
+        let Some(draft) = flow.new_folder.as_mut() else {
+            return;
+        };
+        if draft.busy {
+            return;
+        }
+        let name = draft.input.read(cx).text().trim().to_owned();
+        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+            draft.error = Some("Enter a folder name without slashes.".into());
+            cx.notify();
+            return;
+        }
+        let Some(engine) = engine else {
+            draft.error = Some("Device is not connected".into());
+            cx.notify();
+            return;
+        };
+        draft.busy = true;
+        draft.error = None;
+        let mut params = serde_json::Map::new();
+        params.insert("parent".into(), serde_json::Value::String(parent));
+        params.insert("name".into(), serde_json::Value::String(name));
+        add_space_target(&mut params, device_id.as_deref(), local.as_deref());
+        draft.task = Some(cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(methods::CREATE_FOLDER, serde_json::Value::Object(params))
+                .await;
+            this.update(cx, |shell, cx| {
+                match result {
+                    Ok(value) => {
+                        if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                            if shell
+                                .add_space
+                                .as_ref()
+                                .is_some_and(|f| f.new_folder.is_some())
+                            {
+                                shell.add_space_descend(path.to_owned(), false, cx);
+                            }
+                        } else if let Some(draft) =
+                            shell.add_space.as_mut().and_then(|f| f.new_folder.as_mut())
+                        {
+                            draft.busy = false;
+                            draft.error = Some("The folder could not be created.".into());
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(draft) =
+                            shell.add_space.as_mut().and_then(|f| f.new_folder.as_mut())
+                        {
+                            draft.busy = false;
+                            draft.error = Some(err.to_string().into());
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// ListFolders on the flow's device (relay-forwarded when remote).
@@ -5761,7 +5901,8 @@ impl Shell {
 
     /// Create the space for the browser's current folder.
     fn submit_add_space(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.project_owner().read(cx).engine().cloned() else {
+        let owner = self.project_owner().clone();
+        let Some(engine) = owner.read(cx).engine().cloned() else {
             return;
         };
         let Some(flow) = self.add_space.as_ref() else {
@@ -5788,8 +5929,7 @@ impl Shell {
         // Same (device, folder) already has a space → just switch to it. The
         // engine dedupes this case too (a createSpace for a duplicate pair
         // no-ops), so creating would leave the minted id dangling.
-        if let Some(existing) = self
-            .state
+        if let Some(existing) = owner
             .read(cx)
             .spaces
             .iter()
@@ -5797,7 +5937,7 @@ impl Shell {
             .map(|s| s.id.clone())
         {
             self.close_add_space(cx);
-            self.land_in_space(existing, cx);
+            self.land_in_owned_space(&owner, existing, cx);
             return;
         }
         let Some(flow) = self.add_space.as_mut() else {
@@ -5820,7 +5960,7 @@ impl Shell {
             remote_repository: None,
             created_at: Utc::now(),
         };
-        self.state.update(cx, |s, cx| {
+        owner.update(cx, |s, cx| {
             if !s.spaces.iter().any(|existing| existing.id == space.id) {
                 s.spaces.push(space);
             }
@@ -5840,11 +5980,11 @@ impl Shell {
                 match result {
                     Ok(_) => {
                         shell.close_add_space(cx);
-                        shell.land_in_space(submit_id.clone(), cx);
+                        shell.land_in_owned_space(&owner, submit_id.clone(), cx);
                     }
                     Err(err) => {
                         // Roll the optimistic row back; surface the error inline.
-                        shell.state.update(cx, |s, cx| {
+                        owner.update(cx, |s, cx| {
                             s.spaces.retain(|space| space.id != submit_id);
                             cx.notify();
                         });
@@ -5898,6 +6038,24 @@ impl Shell {
     /// goes up, esc closes. (Typing `/` also descends — see the Edited
     /// subscription.)
     fn add_space_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if self
+            .add_space
+            .as_ref()
+            .is_some_and(|flow| flow.new_folder.is_some())
+        {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.cancel_add_space_new_folder(cx);
+                    cx.stop_propagation();
+                }
+                "enter" => {
+                    self.submit_add_space_new_folder(cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
         // ←/→ act on the FOLDERS, not the text cursor — the palette is a
         // navigator first; queries are short and edited with ⌫.
         match event.keystroke.key.as_str() {
@@ -6026,7 +6184,11 @@ impl Shell {
         }
         let theme = Theme::of(cx).for_popup();
         let flow = self.add_space.as_mut()?;
-        if std::mem::take(&mut flow.focus_pending) {
+        if let Some(draft) = flow.new_folder.as_mut()
+            && std::mem::take(&mut draft.focus_pending)
+        {
+            window.focus(&draft.input.focus_handle(cx), cx);
+        } else if std::mem::take(&mut flow.focus_pending) {
             window.focus(&flow.search.focus_handle(cx), cx);
         }
         let step = flow.step;
@@ -6041,6 +6203,14 @@ impl Shell {
         let load_error = flow.browser.error().map(str::to_string);
         let error = flow.error.clone();
         let busy = flow.submit_busy;
+        let new_folder = flow.new_folder.as_ref().map(|draft| {
+            (
+                draft.input.clone(),
+                draft.busy,
+                draft.error.clone(),
+                !draft.input.read(cx).text().trim().is_empty(),
+            )
+        });
         let active = flow.active;
         let loading = matches!(flow.browser, Loadable::Idle | Loadable::Loading);
         let drives_loading = matches!(flow.drives, Loadable::Loading);
@@ -6095,7 +6265,9 @@ impl Shell {
         match step {
             ProjectStep::Devices => {
                 for (ix, device) in self.add_space_devices(cx).into_iter().enumerate() {
-                    let online = self.state.read(cx).device_online(&device.id, Utc::now());
+                    // Another computer's own device is listed while connected.
+                    let online = self.project_owner_for(&device.id, cx) != self.state
+                        || self.state.read(cx).device_online(&device.id, Utc::now());
                     let name = device.name.clone();
                     rows.push(
                         row(ix)
@@ -6509,7 +6681,114 @@ impl Shell {
                     .fade_left(true)
                     .fade_right(true)
                     .fade_overflow_x(&crumb_scroll),
+            )
+            .when(
+                step == ProjectStep::Folders && listing.is_some() && new_folder.is_none(),
+                |el| {
+                    el.child(
+                        div()
+                            .id("project-new-folder")
+                            .group("project-new-folder")
+                            .size(px(24.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .role(gpui::Role::Button)
+                            .aria_label("New folder")
+                            .tip("New folder")
+                            .hover(|s| s.bg(theme.element_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.start_add_space_new_folder(cx);
+                            }))
+                            .child(
+                                icon(icons::FOLDER_ADD)
+                                    .size(px(15.0))
+                                    .text_color(theme.text_muted)
+                                    .group_hover("project-new-folder", |s| {
+                                        s.text_color(theme.text)
+                                    }),
+                            ),
+                    )
+                },
             );
+
+        let new_folder_bar = new_folder.map(|(input, creating, nf_error, has_name)| {
+            let can_create = !creating && has_name;
+            div()
+                .flex_none()
+                .px(px(12.0))
+                .py(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .border_b_1()
+                .border_color(crate::theme::hairline(0.06))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            icon(icons::FOLDER_ADD)
+                                .size(px(15.0))
+                                .flex_none()
+                                .text_color(theme.text_muted),
+                        )
+                        .child(div().flex_1().min_w_0().child(input))
+                        .child(
+                            div()
+                                .id("project-new-folder-create")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(6.0))
+                                .text_size(crate::typography::text_xs())
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(if can_create {
+                                    theme.text_strong
+                                } else {
+                                    theme.text_muted
+                                })
+                                .role(gpui::Role::Button)
+                                .when(can_create, |el| {
+                                    el.cursor_pointer()
+                                        .hover(|s| s.bg(theme.element_hover))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.submit_add_space_new_folder(cx);
+                                        }))
+                                })
+                                .when(!can_create, |el| el.opacity(0.5))
+                                .child(if creating { "Creating…" } else { "Create" }),
+                        )
+                        .child(
+                            div()
+                                .id("project-new-folder-cancel")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(6.0))
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .cursor_pointer()
+                                .role(gpui::Role::Button)
+                                .hover(|s| s.bg(theme.element_hover).text_color(theme.text))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_add_space_new_folder(cx);
+                                }))
+                                .child("Cancel"),
+                        ),
+                )
+                .when_some(nf_error, |el, nf_error| {
+                    el.child(
+                        div()
+                            .pl(px(23.0))
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.danger)
+                            .child(nf_error),
+                    )
+                })
+        });
 
         let shortcut = {
             let id = ShortcutId::NewProject;
@@ -6597,6 +6876,7 @@ impl Shell {
                 .child(
                     command_palette::palette_panel(&theme)
                         .child(crumbs)
+                        .children(new_folder_bar)
                         .child(results)
                         .when_some(error, |el, error| {
                             el.child(

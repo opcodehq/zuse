@@ -30,13 +30,27 @@ const EXTRA_READS = new Set([
 ]);
 export const isRead = (method: string, params: unknown) => retryableRead(method, params) || READ_NAME.test(method) || EXTRA_READS.has(method);
 
+/** What several views and the chats inside this page ask for at the same moment. One request answers all of them. */
+const SHARED_READS = new Set([
+  "CloudAgentUsage", "CloudBillingEntitlements", "CloudContext", "CloudGithubCatalog", "CloudMachine", "CloudProjects",
+  "CloudWorkspaceInvitationsReceived", "CloudWorkspaceList", "CloudWorkspaceTeam", "CloudWorkspaces",
+]);
+/** An answer this young still answers the next one who asks, unless something was changed or said to have changed. */
+const SHARED_MS = 2_500;
+
 export interface CallOptions {
   timeoutMs?: number;
 }
 
 type Pending =
   | { kind: "call"; method: string; params: unknown; resolve: (value: unknown) => void; reject: (error: RpcError) => void; timer?: ReturnType<typeof setTimeout> }
-  | { kind: "stream"; method: string; params: unknown; onItem: (value: unknown) => void; onEnd: (error?: RpcError) => void };
+  | { kind: "stream"; method: string; params: unknown; onItem: (value: unknown) => void; onEnd: (error?: RpcError) => void }
+  | { kind: "relay"; method: string; params: unknown; onAnswer: Answer };
+/** One answer to another page's request, and whether it was the last. */
+type Answer = (answer: Partial<ServerFrame>, ended: boolean) => void;
+
+/** This engine will not answer this however often it is asked. */
+export const unsupported = (error: Error) => /unknown method|not supported|supports cloud conversations only/i.test(error.message);
 
 export interface Subscription {
   cancel(): void;
@@ -47,10 +61,22 @@ export class RpcClient {
   private readonly pending = new Map<number, Pending>();
   private transport: Transport | null = null;
   private profileBinding: string | undefined;
+  private held: (() => void)[] | null = null;
+  private readonly shared = new Map<string, Promise<unknown>>();
   private readonly defaultTimeoutMs: number | undefined;
 
   constructor(options?: { timeoutMs?: number }) {
     this.defaultTimeoutMs = options?.timeoutMs;
+  }
+
+  /** A page that shows its saved lists first is used before it connects: until `release`, requests wait for that. */
+  hold() {
+    this.held ??= [];
+  }
+  release() {
+    const held = this.held ?? [];
+    this.held = null;
+    for (const send of held) send();
   }
 
   /** Attach a freshly opened transport. Earlier work is failed, never replayed. */
@@ -76,11 +102,14 @@ export class RpcClient {
   /** Returns how many mutations were in flight, whose outcome is now unknown. */
   detach(reason: string): number {
     this.transport = null;
+    this.shared.clear();
     this.profileBinding = undefined;
     const pending = [...this.pending.values()];
     this.pending.clear();
     let uncertainCount = 0;
     for (const entry of pending) {
+      // The page that asked says itself what became of its request.
+      if (entry.kind === "relay") continue;
       if (entry.kind === "call" && entry.timer !== undefined) clearTimeout(entry.timer);
       const uncertain = !isRead(entry.method, entry.params);
       if (uncertain) uncertainCount++;
@@ -99,6 +128,26 @@ export class RpcClient {
   }
 
   call<T = unknown>(method: string, params: unknown = {}, options?: CallOptions): Promise<T> {
+    if (this.held && !this.transport) return new Promise<T>((resolve, reject) => this.held!.push(() => this.call<T>(method, params, options).then(resolve, reject)));
+    if (this.transport && SHARED_READS.has(method) && isRead(method, params)) return this.share<T>(method, params, options);
+    return this.ask<T>(method, params, options);
+  }
+
+  /** The answer to this same read when one is on its way or just came; everyone gets an object of their own. */
+  private share<T>(method: string, params: unknown, options?: CallOptions): Promise<T> {
+    const key = `${method} ${JSON.stringify(params)}`;
+    let answer = this.shared.get(key);
+    if (!answer) {
+      const asked = this.ask(method, params, options);
+      this.shared.set(key, asked);
+      const forget = () => { if (this.shared.get(key) === asked) this.shared.delete(key); };
+      asked.then(() => setTimeout(forget, SHARED_MS), forget);
+      answer = asked;
+    }
+    return answer.then(value => structuredClone(value) as T);
+  }
+
+  private ask<T>(method: string, params: unknown, options?: CallOptions): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const id = this.send(method, params, reject);
       if (id === null) return;
@@ -132,9 +181,35 @@ export class RpcClient {
     onItem: (value: T) => void,
     onEnd: (error?: RpcError) => void = () => {},
   ): Subscription {
+    if (this.held && !this.transport) {
+      let cancelled = false;
+      let started: Subscription | undefined;
+      this.held.push(() => { if (!cancelled) started = this.subscribe(method, params, onItem, onEnd); });
+      return { cancel() { cancelled = true; started?.cancel(); } };
+    }
     const id = this.send(method, params, onEnd);
     if (id === null) return { cancel() {} };
     this.pending.set(id, { kind: "stream", method, params, onItem: onItem as (value: unknown) => void, onEnd });
+    return this.cancellation(id);
+  }
+
+  /** Carries another page's request over this connection, as that page wrote it. */
+  relay(method: string, params: unknown, onAnswer: Answer): Subscription {
+    if (this.transport && SHARED_READS.has(method) && isRead(method, params)) {
+      const transport = this.transport;
+      let wanted = true;
+      // As below: when the connection goes, the page that asked says so itself.
+      const answer = (value: Partial<ServerFrame>) => { if (wanted && this.transport === transport) onAnswer(value, true); };
+      this.share(method, params).then(ok => answer({ ok }), (error: Error) => answer({ err: error.message }));
+      return { cancel() { wanted = false; } };
+    }
+    const id = this.send(method, params, error => onAnswer({ err: error.message }, true), true);
+    if (id === null) return { cancel() {} };
+    this.pending.set(id, { kind: "relay", method, params, onAnswer });
+    return this.cancellation(id);
+  }
+
+  private cancellation(id: number): Subscription {
     return {
       cancel: () => {
         if (!this.pending.delete(id)) return;
@@ -147,15 +222,17 @@ export class RpcClient {
     };
   }
 
-  private send(method: string, params: unknown, fail: (error: RpcError) => void): number | null {
+  private send(method: string, params: unknown, fail: (error: RpcError) => void, written = false): number | null {
     if (!this.transport) {
       fail(new RpcError("The engine is not connected. This request was not sent."));
       return null;
     }
     const id = this.nextId++;
+    // Whatever this changes, the next read must show it.
+    if (!isRead(method, params)) this.shared.clear();
     try {
       // Renamed Intern methods go out under their old names, which every engine accepts.
-      const wire = wireRequest(method, params);
+      const wire = written ? { method, params } : wireRequest(method, params);
       const bound = this.profileBinding && wire.params && typeof wire.params === "object" && !Array.isArray(wire.params)
         ? { ...wire.params, _zuseProfile: this.profileBinding }
         : wire.params;
@@ -178,6 +255,13 @@ export class RpcClient {
       }
       const entry = this.pending.get(frame.id);
       if (!entry) continue;
+      if (("item" in frame && entry.method === M.CLOUD_EVENTS) || !isRead(entry.method, entry.params)) this.shared.clear();
+      if (entry.kind === "relay") {
+        const ended = frame.err !== undefined || !!frame.done || "ok" in frame;
+        if (ended) this.pending.delete(frame.id);
+        entry.onAnswer(frame, ended);
+        continue;
+      }
       if (entry.kind === "call") {
         if (frame.err !== undefined) {
           this.pending.delete(frame.id);

@@ -64,6 +64,26 @@ pub(super) fn confirmed(row: &Value) -> bool {
             .is_some_and(|expected| row["request_config"]["rustVerifiedRuntimeGate"] == expected)
 }
 
+/// How long past its due time a repair still counts as on its way. The worker
+/// looks every minute and a step takes at most 20 seconds, so a repair this
+/// late is not coming: nobody waits for it any longer.
+const REPAIR_OVERDUE_MS: i64 = 15 * 60_000;
+
+/// Whether [`RuntimeControl::upgrade_runtime_launchers`] is about to repair
+/// this computer's launcher, so a newer runtime the launcher refuses today
+/// can still be installed in place. Ends by itself: the repair succeeds
+/// ([`confirmed`]), gives up after [`MAX_INSTALL_ATTEMPTS`], or is overdue.
+pub(super) fn repairing(row: &Value, now: i64) -> bool {
+    let config = &row["request_config"];
+    receipt(row).is_some()
+        && !confirmed(row)
+        && config["rustRuntimeGateNeedsRecreation"] != true
+        && config["rustRuntimeGateStatus"] != "not-running"
+        && config["rustRuntimeGateRetryAfter"]
+            .as_i64()
+            .is_some_and(|due| now < due.saturating_add(REPAIR_OVERDUE_MS))
+}
+
 impl RuntimeControl {
     pub async fn upgrade_runtime_launchers(&self, registry: &Registry) -> Result<(), ApiError> {
         let rows: Vec<Value> = sqlx::query_scalar(
@@ -72,7 +92,6 @@ impl RuntimeControl {
                 AND o.backend='rust' AND o.generation::text=w.request_config->>'runtimeGeneration'
              JOIN cloud_managed_bases b ON b.provider=w.provider AND b.release_id=w.managed_release_id
              WHERE w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online'
-                AND w.request_config->'rustComputerController' IS NULL
                 AND COALESCE((w.request_config->>'rustRuntimeGateNeedsRecreation')::boolean,false)=false
                 AND w.provider IN ('boxd','boat','prized') AND w.provider_sandbox_id IS NOT NULL
                 AND (w.request_config->>'rustRuntimeGateInstallerVersion' IS DISTINCT FROM '2' OR COALESCE((w.request_config->>'rustRuntimeGateRetryAfter')::bigint,0) <= $2)
@@ -162,6 +181,35 @@ mod tests {
         fresh_machine(&mut row["request_config"]);
         assert!(!confirmed(&row));
         assert!(command().contains("def verified_runtime"));
+    }
+    #[test]
+    fn a_repair_is_awaited_only_while_it_can_still_happen() {
+        let mut row = json!({"provider":"boxd", "provider_sandbox_id":"vm", "managed_release_id":"base",
+            "request_config":{"runtimeGeneration":1,"rustRuntimeStorage":{"storageIncarnationId":"disk"}}});
+        assert!(!repairing(&row, 1000), "nothing is due yet");
+        row["request_config"]["rustRuntimeGateRetryAfter"] = json!(1000);
+        assert!(repairing(&row, 1000));
+        assert!(!repairing(&row, 1000 + REPAIR_OVERDUE_MS), "overdue");
+        // Every failure but the last keeps it on its way.
+        for attempt in 1..=MAX_INSTALL_ATTEMPTS {
+            let failed = failure_metadata(&row, 1000, false);
+            for (key, value) in failed.as_object().unwrap() {
+                row["request_config"][key] = value.clone();
+            }
+            assert_eq!(
+                repairing(&row, 1000),
+                attempt < MAX_INSTALL_ATTEMPTS,
+                "after failure {attempt}"
+            );
+        }
+        fresh_machine(&mut row["request_config"]);
+        row["request_config"]["rustRuntimeGateRetryAfter"] = json!(1000);
+        let mut own = row.clone();
+        own["request_config"]["providerConnectionId"] = json!("custom");
+        assert!(!repairing(&own, 1000), "not a machine the repair may touch");
+        row["request_config"]["rustVerifiedRuntimeGate"] = receipt(&row).unwrap();
+        row["request_config"]["rustRuntimeGateBootVerified"] = json!(true);
+        assert!(!repairing(&row, 1000), "repaired");
     }
     #[test]
     fn review_launcher_failures_back_off_and_stop_after_five_attempts() {

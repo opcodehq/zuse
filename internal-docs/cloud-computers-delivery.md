@@ -1117,7 +1117,7 @@ quarantine; object payloads and guest conversion remain separate release gates.
 The private original-key compatibility probe failed to authenticate its retained
 sample with either currently configured key. Original legacy sealing-key/version
 availability is an external prerequisite; ciphertext retention does not certify
-credential/history decryption. See [migration rehearsal](cloud-migration-rehearsal.md)
+credential/history decryption. The move is finished and its tools are gone (see git history)
 for the tooling boundary. Bootstrap's manifest now includes0026/0027 after0025,
 without obsolete0022; this source fix does not mutate an existing database.
 

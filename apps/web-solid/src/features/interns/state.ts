@@ -1,6 +1,6 @@
 import { panelFor, showPage } from "./panel";
 import { threadLabel, threadMark, type ThreadMark, type ThreadStatus } from "./thread-model";
-import { isEnvelopeTitle } from "./messages";
+import { isEnvelopeTitle, threadReport, type InternSender } from "./messages";
 import { createSignal, createStore, reconcile } from "solid-js";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -222,6 +222,12 @@ export const threadTitle = (id: string, fallback = "Conversation") => {
 };
 /** A thread's shared name (`CODE · issue title`, else its title, else its objective). */
 export const workerLabel = (intern: Pick<Intern, "workers" | "issues">, id: string) => threadLabel(intern, id, threadTitle(id, ""));
+/** A report's line. A thread its Intern lists has the name it has there, and opens. */
+export function shownReport(sender: InternSender, body: string) {
+  const report = threadReport(sender, body);
+  const owner = internsEnabled() && report.updates === 1 && state.interns.find(intern => intern.workers.some(worker => worker.chatId === sender.chatId));
+  return owner ? { ...report, name: workerLabel(owner, sender.chatId), thread: sender.chatId } : { ...report, thread: null };
+}
 /** A thread's shared mark: the start queue, then its session, then whether a turn ran. */
 export const workerMark = (intern: Pick<Intern, "workers">, id: string): ThreadMark =>
   threadMark(

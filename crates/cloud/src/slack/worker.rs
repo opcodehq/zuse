@@ -1,12 +1,10 @@
 use super::*;
+use crate::runtime::messages::{NewMessage, Origin};
 use sqlx::Row;
-use zuse_cloud_runtime::mailbox::CommandKey;
-use zuse_protocol::{
-    cloud_commands::{CloudSessionCommand, CommandEnvelope, session_command_kind},
-    cloud_task_commands as wire,
-    session_commands::{SessionCommandKind, SessionCommandPayload},
-    slack::MessageSource,
-};
+use zuse_protocol::{cloud_task_commands as wire, slack::MessageSource};
+
+/// How often what expired is cleared away.
+const SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Slack {
     async fn member(&self, team: &str, user: &str) -> Result<Option<Member>, ApiError> {
@@ -44,24 +42,26 @@ impl Slack {
         else {
             return Ok(false);
         };
-        sqlx::query("DELETE FROM zuse_rust_slack_oauth WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_oauth WHERE expires_at<$1 LIMIT 100)")
+        if self.swept.due(SWEEP) {
+            sqlx::query("DELETE FROM zuse_rust_slack_oauth WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_oauth WHERE expires_at<$1 LIMIT 100)")
             .bind(now())
             .execute(&self.pool)
             .await?;
-        sqlx::query("DELETE FROM zuse_rust_slack_pending WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_pending WHERE expires_at<$1 LIMIT 100)")
+            sqlx::query("DELETE FROM zuse_rust_slack_pending WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_pending WHERE expires_at<$1 LIMIT 100)")
             .bind(now())
             .execute(&self.pool)
             .await?;
-        sqlx::query("DELETE FROM zuse_rust_slack_inbox WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_inbox WHERE created_at<$1 LIMIT 100)")
+            sqlx::query("DELETE FROM zuse_rust_slack_inbox WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_inbox WHERE created_at<$1 LIMIT 100)")
             .bind(now() - super::links::INBOX_TTL_MS)
             .execute(&self.pool)
             .await?;
-        sqlx::query(
+            sqlx::query(
             "DELETE FROM zuse_rust_slack_jobs WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_jobs WHERE phase IN ('done','dead') AND created_at<$1 LIMIT 100)",
         )
         .bind(now() - 30 * 24 * 60 * 60 * 1000)
         .execute(&self.pool)
         .await?;
+        }
 
         let row=sqlx::query("SELECT team_id,event_id,payload,phase,attempts,created_at FROM zuse_rust_slack_jobs WHERE phase NOT IN ('done','dead') AND next_at<=$1 AND NOT EXISTS(SELECT 1 FROM zuse_rust_slack_jobs earlier WHERE earlier.team_id=zuse_rust_slack_jobs.team_id AND earlier.channel_id=zuse_rust_slack_jobs.channel_id AND earlier.thread_ts=zuse_rust_slack_jobs.thread_ts AND earlier.sequence<zuse_rust_slack_jobs.sequence AND earlier.phase IN ('queued','context','dispatch','enqueue')) ORDER BY next_at,sequence LIMIT 1").bind(now()).fetch_optional(&self.pool).await?;
         let Some(row) = row else {
@@ -195,8 +195,8 @@ impl Slack {
         }
     }
     /// Where this request's task command stands (see
-    /// [`crate::intern_chat::task_end`]). Only a request this worker sent can
-    /// be sent again; a worker report's turn is the computer's own.
+    /// [`crate::intern_chat::task_end`]). A turn its computer lost is run
+    /// again by the server alone; this only waits for how it ends.
     pub(super) async fn task_end(
         &self,
         e: &Event,
@@ -213,14 +213,20 @@ impl Slack {
                 status["createdAt"].as_i64().unwrap_or(0),
             )
             .await?;
-        let report = e.id.starts_with("zapper-update-");
-        let end = crate::intern_chat::task_end(status, stopped, e.attempt > 0);
+        let mut end = crate::intern_chat::task_end(status, stopped);
+        if end == TaskEnd::Failed(crate::intern_chat::INTERRUPTED)
+            && let Some(command) = status["executionCommandId"].as_str()
+            && crate::runtime::messages::legacy::another_joined(&self.pool, workspace, command)
+                .await?
+                .is_some_and(|joined| joined.started)
+        {
+            end = TaskEnd::Failed(crate::runtime::messages::legacy::JOINED);
+        }
         if end != TaskEnd::Going {
             tracing::info!(
                 team = %e.team,
                 event = %e.id,
                 workspace,
-                attempt = e.attempt,
                 execution = status["executionState"].as_str().unwrap_or(""),
                 delivery = status["deliveryState"].as_str().unwrap_or(""),
                 error_code = status["errorCode"].as_str().unwrap_or(""),
@@ -229,30 +235,7 @@ impl Slack {
                 "Slack request's task ended without a result"
             );
         }
-        Ok(match end {
-            TaskEnd::Requeue if report => TaskEnd::Failed(REPORT_INTERRUPTED),
-            end => end,
-        })
-    }
-    /// Send a request its computer interrupted again, once, in the same
-    /// thread: a new, stable command id, the same text and source, and the
-    /// result still posted once by the regular poll.
-    pub(super) async fn requeue(&self, e: &mut Event, token: &str) -> Result<(), ApiError> {
-        e.attempt += 1;
-        let command = request_command(e);
-        // A launch's first turn is retried as a follow-up in its chat.
-        e.result_command = None;
-        e.result_message = Some(format!("{command}-message"));
-        e.asked = None;
-        e.succeeded = false;
-        self.note(
-            e,
-            token,
-            WORKING,
-            "Your cloud computer restarted while working on this, so I'm running it again.",
-        )
-        .await?;
-        self.save(e, "enqueue", 0).await
+        Ok(end)
     }
     /// Slack drops a loading status after a couple of minutes; long tasks
     /// set it again while they run.
@@ -630,14 +613,18 @@ impl Slack {
                             && zuse_protocol::slack::project_ready(p)
                     })
                     .ok_or_else(|| ApiError::conflict("slack_project_not_ready"))?;
-                let mut request = json!({"projectId":member.settings.project_id,"providerId":"boxd","baseRef":project["defaultBranch"],"runtimeMode":"auto","idempotencyKey":format!("slack-thread:{}",hash(&format!("{}:{}:{}:{}",e.team,e.channel,e.thread,member.revision))),"firstMessage":e.text,"initialMessageDelivery":"mailbox-v1"});
+                let mut request = json!({"projectId":member.settings.project_id,"providerId":"boxd","baseRef":project["defaultBranch"],"runtimeMode":"auto","idempotencyKey":format!("slack-thread:{}",hash(&format!("{}:{}:{}:{}",e.team,e.channel,e.thread,member.revision))),"firstMessage":server_request_text(e)?,"initialMessageDelivery":zuse_protocol::cloud_task_commands::MODE});
                 // A Slack chat launches like a desktop chat: through the
-                // server whenever the desktop would, so it gets the same
-                // start (its agent alongside the checkout) and the app can
-                // send it follow-ups. The request is its first turn.
-                let mut server_admitted = runtime
+                // server, so it gets the same start (its agent alongside the
+                // checkout) and the app can send it follow-ups. The request
+                // is its first turn. Where the server can't take a chat's
+                // messages nothing is created.
+                if !runtime
                     .launches_server_admitted(&self.app.store, &access, "boxd", now())
-                    .await?;
+                    .await?
+                {
+                    return Err(outdated());
+                }
                 if let Some(offers) = self.launch_offers(&access).await? {
                     // The member's Slack settings are a preference; the
                     // Launch choice comes from their offers like every
@@ -650,19 +637,12 @@ impl Slack {
                     request["agent"] = json!(choice.agent);
                     request["model"] = json!(choice.model);
                     request["reasoning"] = json!(choice.reasoning);
-                    match choice.connection_id() {
-                        Some(connection) => request["agentConnectionId"] = json!(connection),
-                        // Credits are admitted only through the server.
-                        None => server_admitted = true,
+                    if let Some(connection) = choice.connection_id() {
+                        request["agentConnectionId"] = json!(connection);
                     }
                 } else {
                     request["agent"] = json!(member.settings.agent);
                     request["model"] = json!(member.settings.model);
-                }
-                if server_admitted {
-                    request["initialMessageDelivery"] =
-                        json!(zuse_protocol::cloud_task_commands::MODE);
-                    request["firstMessage"] = json!(server_request_text(e)?);
                 }
                 // Which request launches the chat, so only that one is not
                 // sent again as a follow-up.
@@ -685,9 +665,10 @@ impl Slack {
                     .as_object_mut()
                     .and_then(|request| request.remove(LAUNCH_EVENT))
                     .is_some_and(|id| id == e.id.as_str());
-                let server_admitted = request["initialMessageDelivery"]
-                    == zuse_protocol::cloud_task_commands::MODE
-                    && request["firstMessage"].is_string();
+                // A request an earlier server sealed for a computer's mailbox.
+                if request["initialMessageDelivery"] != zuse_protocol::cloud_task_commands::MODE {
+                    return Err(outdated());
+                }
                 let request = serde_json::from_value(request).map_err(|_| invalid())?;
                 let (created, _) = runtime
                     .create_slack_workspace(
@@ -708,7 +689,7 @@ impl Slack {
                 e.workspace = Some(workspace.clone());
                 e.session = Some(session.clone());
                 e.submitted_at = Some(now());
-                if launching && server_admitted {
+                if launching {
                     // Its first turn is this request: track it, never resend it.
                     e.result_command = Some(crate::runtime::launch_command_id(&workspace));
                     e.result_message = Some(crate::runtime::launch_turn_id(&workspace));
@@ -732,48 +713,24 @@ impl Slack {
         if phase == "enqueue" {
             return self.enqueue(e, &access, token, &workspace, &session).await;
         }
-        // Chats that take commands through the server track the request by
-        // its task command; the others by their mailbox command.
-        if let Some(message) = e.result_message.clone() {
-            let command = e
-                .result_command
-                .as_deref()
-                .unwrap_or_else(|| message.strip_suffix("-message").unwrap_or(&message));
-            let status = runtime
-                .task_command_status(&workspace, &access, command)
-                .await?;
-            match self.task_end(e, &workspace, &session, &status).await? {
-                TaskEnd::Going => {}
-                TaskEnd::Requeue => return self.requeue(e, token).await,
-                TaskEnd::Failed(text) => {
-                    e.result = Some(text.into());
-                    return self.save(e, "finish", 0).await;
-                }
-            }
-            return self
-                .poll_result(e, &access, token, &workspace, &session, &message)
-                .await;
-        }
-        let command = format!("slack-{}", hash(&format!("{}:{}", e.team, e.id)));
+        // The request is tracked by its task command.
+        let message = e.result_message.clone().ok_or_else(outdated)?;
+        let command = e
+            .result_command
+            .as_deref()
+            .unwrap_or_else(|| message.strip_suffix("-message").unwrap_or(&message));
         let status = runtime
-            .command_status(&workspace, &access, &command, false, now())
+            .task_command_status(&workspace, &access, command)
             .await?;
-        if let Some(failure) = delivery_failure(
-            status["state"].as_str().unwrap_or(""),
-            status["category"].as_str(),
-        ) {
-            e.result = Some(failure.into());
-            return self.save(e, "finish", 0).await;
+        match self.task_end(e, &workspace, &session, &status).await? {
+            TaskEnd::Going => {}
+            TaskEnd::Failed(text) => {
+                e.result = Some(text.into());
+                return self.save(e, "finish", 0).await;
+            }
         }
-        self.poll_result(
-            e,
-            &access,
-            token,
-            &workspace,
-            &session,
-            &format!("{command}-message"),
-        )
-        .await
+        self.poll_result(e, &access, token, &workspace, &session, &message)
+            .await
     }
     /// Deliver the request to its chat: as the answer when the agent waits on
     /// a question, otherwise as a new message.
@@ -787,139 +744,46 @@ impl Slack {
     ) -> Result<(), ApiError> {
         let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
         let source = e.source.as_ref().ok_or_else(unavailable)?;
-        let context = thread_context(e)?;
-        if self.server_commands(workspace).await? {
-            // This request launched the chat: it is already its first turn.
-            if e.result_command.is_some() {
-                self.note(
-                    e,
-                    token,
-                    WORKING,
-                    "Task accepted. I’ll post the result in this thread.",
-                )
-                .await?;
-                return self.save(e, "poll", 3000).await;
-            }
-            let command = request_command(e);
-            let message = format!("{command}-message");
-            // While the agent waits on a question, a reply in its thread is
-            // the answer, not another request queued behind the blocked turn.
-            if let Some(pending) = self.pending_question(access, workspace, session).await {
-                self.submit_answer(workspace, access, session, &command, pending, &e.text)
-                    .await?;
-                return self.answered(e, token).await;
-            }
-            let text = server_request_text(e)?;
-            let request = wire::Request {
-                command_id: command.clone(),
-                session_id: session.into(),
-                wake: wire::WakePolicy::ExplicitResume,
-                action: wire::Action::Queue {
-                    queue_id: command,
-                    message_id: message.clone(),
-                    input: wire::Input {
-                        run_selection: None,
-                        text,
-                        attachments: vec![],
-                        computer_files: vec![],
-                        file_refs: vec![],
-                        skill_refs: vec![],
-                        annotations: vec![],
-                        as_goal: false,
-                        // The Slack label, shown by computers that read it.
-                        source: Some(source.clone()),
-                    },
-                    hold_for_turn_end: false,
-                },
-            };
-            runtime
-                .task_command_submit_with(
-                    workspace,
-                    access,
-                    request,
-                    crate::runtime::task_commands::Submit {
-                        slack: true,
-                        ..Default::default()
-                    },
-                    now(),
-                )
-                .await?;
-            e.result_message = Some(message);
-        } else {
-            let command = format!("slack-{}", hash(&format!("{}:{}", e.team, e.id)));
-            let message = format!("{command}-message");
-            let data = runtime.command_data_key(workspace, access).await?;
-            let key = CommandKey::parse(data["encodedKey"].as_str().ok_or_else(unavailable)?)
-                .map_err(|_| unavailable())?;
-            // A computer that cannot take answers gets the reply as a message.
-            let pending = if data["sessionCommandVersion"] == 1 {
-                self.pending_question(access, workspace, session).await
-            } else {
-                None
-            };
-            let (kind, plaintext) = match pending {
-                Some(pending) => (
-                    session_command_kind(SessionCommandKind::RespondInput),
-                    serde_json::to_vec(&CloudSessionCommand {
-                        runtime_binding: None,
-                        command_id: command.clone(),
-                        session_id: session.into(),
-                        payload: SessionCommandPayload::RespondInput {
-                            answers: crate::intern_chat::questions::answers(
-                                &pending.questions,
-                                &e.text,
-                            ),
-                            request_id: pending.request_id,
-                        },
-                        based_on: None,
-                        expires_at: None,
-                        author: None,
-                        source: None,
-                    }),
-                ),
-                None => (
-                    "messages.send",
-                    serde_json::to_vec(
-                        &json!({"commandId":command,"sessionId":session,"clientMessageId":message,"text":format!("Request from Slack (thread {}):\n\n{}{}",e.thread,e.text,context),"source":source}),
-                    ),
-                ),
-            };
-            let plaintext = plaintext.map_err(|_| invalid())?;
-            if plaintext.len() > 128 * 1024 {
-                return Err(ApiError::bad_request("slack_request_too_large"));
-            }
-            let answer = kind != "messages.send";
-            let mut envelope = CommandEnvelope {
-                protocol_version: 3,
-                workspace_id: workspace.into(),
-                session_id: session.into(),
-                command_id: command,
-                kind: kind.into(),
-                fingerprint: key.fingerprint(&plaintext),
-                schema_version: 1,
-                key_version: 1,
-                destruction_fence: data["destructionFence"].as_i64().ok_or_else(unavailable)?,
-                created_at: e.submitted_at.ok_or_else(unavailable)?,
-                iv: String::new(),
-                ciphertext: String::new(),
-                dependencies: vec![],
-                actor: None,
-                author: None,
-            };
-            (envelope.iv, envelope.ciphertext) = key
-                .encrypt(&envelope, &plaintext)
-                .map_err(|_| unavailable())?;
-            if answer {
-                // Answers carry the member's identity, not Slack ingress.
-                runtime
-                    .command_enqueue(workspace, access, envelope, now())
-                    .await?;
-                return self.answered(e, token).await;
-            }
-            runtime
-                .command_enqueue_slack(workspace, access, envelope, now())
-                .await?;
+        // This request launched the chat: it is already its first turn.
+        if e.result_command.is_some() {
+            self.note(
+                e,
+                token,
+                WORKING,
+                "Task accepted. I’ll post the result in this thread.",
+            )
+            .await?;
+            return self.save(e, "poll", 3000).await;
         }
+        let command = request_command(e);
+        let message = format!("{command}-message");
+        // While the agent waits on a question, a reply in its thread is
+        // the answer, not another request queued behind the blocked turn.
+        if let Some(pending) = self.pending_question(access, workspace, session).await {
+            self.submit_answer(workspace, access, session, &command, pending, &e.text)
+                .await?;
+            return self.answered(e, token).await;
+        }
+        let text = server_request_text(e)?;
+        runtime
+            .accept_message(
+                workspace,
+                access,
+                NewMessage {
+                    session: session.into(),
+                    command,
+                    id: message.clone(),
+                    // The Slack label, shown by computers that read it.
+                    input: wire::Input {
+                        source: Some(source.clone()),
+                        ..wire::Input::text(text)
+                    },
+                    origin: Origin::Chat,
+                },
+                now(),
+            )
+            .await?;
+        e.result_message = Some(message);
         self.note(
             e,
             token,
@@ -928,17 +792,6 @@ impl Slack {
         )
         .await?;
         self.save(e, "poll", 3000).await
-    }
-    /// Whether the chat takes commands through the server (credit tasks and
-    /// Intern computers) rather than its mailbox.
-    pub(super) async fn server_commands(&self, workspace: &str) -> Result<bool, ApiError> {
-        let row: Option<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(workspace)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.is_some_and(|row| crate::runtime::task_commands::command_mode(&row)))
     }
     /// The question the agent waits on, best effort: without a readable
     /// projection the reply is sent as a message.
@@ -1027,6 +880,45 @@ impl Slack {
         }
         Ok(())
     }
+    /// Whether another request in this thread was in the same turn and its
+    /// post says all that this one's would: both were read as one, so the
+    /// thread gets the answer once.
+    async fn answered_together(
+        &self,
+        e: &Event,
+        head: &zuse_cloud_projection::Head,
+        message: &str,
+    ) -> Result<bool, ApiError> {
+        let Some(own) = head.slack_results.get(message) else {
+            return Ok(false);
+        };
+        // Results of one turn have one time. The longest is the first
+        // message's; of two that are the same, one posts it.
+        let fuller: Vec<&String> = head
+            .slack_results
+            .iter()
+            .filter(|(id, other)| {
+                other.completed_at == own.completed_at
+                    && other.text.ends_with(&own.text)
+                    && (other.text.len(), message) > (own.text.len(), id.as_str())
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if fuller.is_empty() {
+            return Ok(false);
+        }
+        let thread: Vec<(String, String)> = sqlx::query_as("SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND event_id<>$4")
+            .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.id).fetch_all(&self.pool).await?;
+        Ok(thread.iter().any(|(event, payload)| {
+            self.open::<Event>(&job_context(&e.team, event), payload)
+                .is_ok_and(|other| {
+                    fuller.iter().any(|id| {
+                        other.result_message.as_ref() == Some(*id)
+                            || request_turn(&e.team, event, id)
+                    })
+                })
+        }))
+    }
     pub(super) async fn poll_result(
         &self,
         e: &mut Event,
@@ -1038,7 +930,11 @@ impl Slack {
     ) -> Result<(), ApiError> {
         if let Some(head) = self.head(access, workspace, session).await? {
             if let Some((result, succeeded)) = crate::intern_chat::turn_result(&head, message) {
-                e.result = Some(result);
+                e.result = Some(if self.answered_together(e, &head, message).await? {
+                    TOGETHER.into()
+                } else {
+                    result
+                });
                 e.succeeded = succeeded;
                 return self.save(e, "finish", 0).await;
             }
@@ -1072,18 +968,16 @@ const LOADING_MESSAGES: [&str; 4] = [
     "Checking the result…",
 ];
 const STATUS_REFRESH_MS: i64 = 90_000;
-pub(super) use crate::intern_chat::{ACCESS_CHANGED, TRY_AGAIN, TaskEnd, refusal_text};
-/// The task command a Slack request is sent as: its own id on the first
-/// send, and a distinct, stable one for the single retry, so a retried send
-/// is admitted once however often this pass runs.
+/// Posted for a request whose answer is in another request's post.
+const TOGETHER: &str = "Answered together with another message in this thread.";
+pub(super) use crate::intern_chat::{TaskEnd, refusal_text};
+/// The task command a Slack request is sent as: stable, so it is admitted
+/// once however often this pass runs.
 pub(super) fn request_command(e: &Event) -> String {
-    let base = format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)));
-    match e.attempt {
-        0 => base,
-        n => format!("{base}-retry{n}"),
-    }
+    format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)))
 }
-/// Whether `turn` (a message id) is one of this request's sends.
+/// Whether `turn` (a message id) is one of this request's sends. An earlier
+/// server sent an interrupted request again under a `-retry` id.
 pub(super) fn request_turn(team: &str, event: &str, turn: &str) -> bool {
     let base = format!("cloud-slack-{}", hash(&format!("{team}:{event}")));
     turn.strip_suffix("-message").is_some_and(|command| {
@@ -1094,30 +988,12 @@ pub(super) fn request_turn(team: &str, event: &str, turn: &str) -> bool {
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     })
 }
-/// Told when a worker report's turn (made by the computer, not by a Slack
-/// request) was cut off by a restart: there is no request to send again.
-const REPORT_INTERRUPTED: &str =
-    "Your cloud computer restarted while working on this. Open the chat in Zuse to continue.";
 fn message_uuid(team: &str, id: &str) -> String {
     let digest = Sha256::digest(format!("slack:{team}:{id}").as_bytes());
     uuid::Builder::from_random_bytes(digest[..16].try_into().expect("16 bytes"))
         .into_uuid()
         .to_string()
 }
-/// The Slack reply for a request its computer never ran, by the mailbox
-/// command's final state and category; `None` while it may still run.
-pub(super) fn delivery_failure(state: &str, category: Option<&str>) -> Option<&'static str> {
-    Some(match (state, category) {
-        (_, Some(crate::runtime::mailbox::SENDER_REVOKED)) => ACCESS_CHANGED,
-        ("cancelled", _) => "This request was cancelled in Zuse.",
-        ("outcome-unknown", _) => {
-            "Zuse lost track of this task. Check it in Zuse before sending it again."
-        }
-        ("rejected" | "expired", _) => TRY_AGAIN,
-        _ => return None,
-    })
-}
-
 /// Earlier thread messages, quoted as untrusted context after the request.
 /// Sealed with a thread's creation request: the Slack event whose request
 /// launches the chat. Removed before the request is read as a creation.
@@ -1165,4 +1041,9 @@ fn server_request_text(e: &Event) -> Result<String, ApiError> {
         return Err(ApiError::bad_request("slack_request_too_large"));
     }
     Ok(text)
+}
+
+/// A chat or computer from before the server took its messages.
+fn outdated() -> ApiError {
+    ApiError::conflict("server_command_admission_update_required")
 }

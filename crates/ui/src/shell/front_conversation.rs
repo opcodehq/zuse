@@ -248,6 +248,12 @@ impl ChatSurface {
     /// chats frame has synced (manual selection wins; no chats → the
     /// new-session canvas shows). It replaces the boot canvas in history.
     pub(super) fn boot_select_chat(&mut self, cx: &mut Context<Self>) {
+        // The app landed on a chat hosted elsewhere: this computer's chats get
+        // no landing of their own once that one is left.
+        if self.chat.front.cloud().is_some() || self.chat.front.remote().is_some() {
+            self.local_state
+                .update(cx, |state, _| state.auto_selected = true);
+        }
         if self.chat.front.cloud().is_some() {
             return;
         }
@@ -353,16 +359,26 @@ impl ChatSurface {
         // Plugin cards' buttons (Connect, Manage…) act on the app's plugins.
         self.chat.front.transcript =
             Some(cx.subscribe(&transcript, |this, transcript, event, cx| {
-                if matches!(
-                    event,
+                match event {
                     TranscriptEvent::OpenSubagent { .. }
-                        | TranscriptEvent::OpenChildChat { .. }
-                        | TranscriptEvent::OpenInternAutomation { .. }
-                        | TranscriptEvent::OpenInternThread { .. }
-                        | TranscriptEvent::OpenWorkflowAgent { .. }
-                        | TranscriptEvent::UiBlockPlugin(_)
-                ) {
-                    this.on_transcript_event(transcript, event, cx);
+                    | TranscriptEvent::OpenChildChat { .. }
+                    | TranscriptEvent::OpenInternAutomation { .. }
+                    | TranscriptEvent::OpenInternThread { .. }
+                    | TranscriptEvent::OpenWorkflowAgent { .. }
+                    | TranscriptEvent::UiBlockPlugin(_) => {
+                        this.on_transcript_event(transcript, event, cx)
+                    }
+                    // Not built: a cloud chat's Fork menu does nothing.
+                    TranscriptEvent::ForkChat { .. } => {}
+                    // The conversation answered these itself.
+                    TranscriptEvent::LoadEarlierHistory
+                    | TranscriptEvent::StageContext(_)
+                    | TranscriptEvent::FindClosed
+                    | TranscriptEvent::SendUiBlockReply { .. }
+                    | TranscriptEvent::FocusRefusedDraft
+                    | TranscriptEvent::RetryMessage(_)
+                    | TranscriptEvent::DismissMessage(_)
+                    | TranscriptEvent::DiagnoseMessage(_) => {}
                 }
             }));
         let conversation = view.clone();
@@ -864,6 +880,38 @@ mod tests {
             .unwrap();
         assert_ne!(old, new);
         file.read_with(cx, |file, _| assert_eq!(file.state(), &new));
+        setup
+            .window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+
+    /// What a subagent's tab beside a cloud chat hands to a composer goes to
+    /// that chat's, not to the hidden one of this computer.
+    #[gpui::test]
+    fn a_tab_beside_a_cloud_chat_uses_the_cloud_chats_composer(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let setup = setup(&runtime, cx);
+        let cloud = target(&setup, "w", "s");
+        step(&setup, cx, |shell, cx| {
+            shell.open_cloud_conversation(cloud, row("w", "s"), Value::Null, cx);
+            let state = shell.conversation_state(cx);
+            let tab = cx.new(|cx| Transcript::for_doc(state, "agent".into(), false, cx));
+            let quoted = TranscriptEvent::StageContext(crate::context_items::ContextItem {
+                id: "quote".into(),
+                source_key: "quote".into(),
+                label: "Quote".into(),
+                body: "> its words".into(),
+                browser_annotation: None,
+            });
+            shell.with_chat(cx, |chat, cx| chat.on_transcript_event(tab, &quoted, cx));
+            let front = shell.conversation_composer(cx);
+            assert_eq!(front.read(cx).staged_contexts(cx).len(), 1);
+        });
         setup
             .window
             .update(cx, |_, window, _| window.remove_window())

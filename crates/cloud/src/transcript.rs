@@ -4,7 +4,6 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::Row as _;
 use std::sync::Arc;
 
 pub const HEAD_LIMIT: usize = 1024 * 1024;
@@ -187,7 +186,17 @@ impl Store {
         } else {
             json!({"checkpoint":null})
         };
-        let metadata:Option<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM api_cloud_transcript_checkpoints t WHERE workspace_id=$1 AND session_id=$2").bind(id).bind(session).fetch_optional(&self.pool).await?;
+        // The opening head is up to 256 KB: only a reader without it is sent it.
+        let metadata: Option<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(t)-CASE WHEN $3 OR (stream_epoch=$4 AND stream_version<=$5) THEN 'rust_hot_head' ELSE '' END FROM api_cloud_transcript_checkpoints t WHERE workspace_id=$1 AND session_id=$2",
+        )
+        .bind(id)
+        .bind(session)
+        .bind(page)
+        .bind(query.epoch.as_deref())
+        .bind(number(query.version.as_deref()))
+        .fetch_optional(&self.pool)
+        .await?;
         let Some(metadata) = metadata else {
             return Ok(empty);
         };
@@ -345,26 +354,13 @@ impl Store {
             return Ok(None);
         }
         let cursor_str = format!("{generation}:{}:{}", cursor.epoch, cursor.version);
-        let records = sqlx::query(
-            "SELECT message_sequence,ciphertext FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence<=$3 AND projection_cursor=$4 ORDER BY message_sequence DESC LIMIT 64",
-        )
-        .bind(id)
-        .bind(session)
-        .bind(before)
-        .bind(&cursor_str)
-        .fetch_all(&mut *tx)
-        .await?;
+        let records =
+            crate::db::chat_messages::page(&mut *tx, id, session, before, &cursor_str).await?;
         let mut next = before;
-        let mut bytes = 0usize;
         let mut entries = Vec::new();
-        for record in records {
-            let sequence: i64 = record.get("message_sequence");
+        for (sequence, ciphertext) in records {
             if sequence != next {
                 return Ok(None);
-            }
-            let ciphertext: &str = record.get("ciphertext");
-            if !entries.is_empty() && bytes + ciphertext.len() > 1024 * 1024 {
-                break;
             }
             let plain = reader
                 .master
@@ -375,11 +371,10 @@ impl Store {
                         session,
                         Some(sequence),
                     ),
-                    ciphertext,
+                    &ciphertext,
                 )
                 .map_err(|_| invalid())?;
             entries.push(serde_json::from_slice::<Value>(&plain).map_err(|_| invalid())?);
-            bytes += ciphertext.len();
             next -= 1;
         }
         if entries.is_empty() {

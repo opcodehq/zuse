@@ -11,6 +11,9 @@ pub(super) struct AutomationBinding {
     /// are the workspace's cloud offers, the member's connected agents and
     /// credit models, not a device's installed agents.
     pub cloud: bool,
+    /// The Model field of the New Intern dialog. An Intern's model carries
+    /// no reasoning level, so none is offered.
+    pub dialog: bool,
 }
 
 /// The automation's agent after a pick in the bound model menu. The owner
@@ -34,6 +37,7 @@ impl Pickers {
                 device,
                 choice,
                 cloud: false,
+                dialog: false,
             }),
             cx,
         );
@@ -58,11 +62,43 @@ impl Pickers {
                 device: None,
                 choice,
                 cloud: true,
+                dialog: false,
             }),
             cx,
         );
         picker.sync_automation_draft();
         picker
+    }
+
+    /// The New Intern dialog's Model field: the agents of the computer the
+    /// Intern will run on, or this workspace's cloud offers.
+    pub(crate) fn new_for_intern(
+        state: Entity<AppState>,
+        choice: ChatConfig,
+        device: Option<String>,
+        cloud: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut picker = Self::build(
+            state,
+            None,
+            false,
+            Some(AutomationBinding {
+                device,
+                choice,
+                cloud,
+                dialog: true,
+            }),
+            cx,
+        );
+        picker.sync_automation_draft();
+        picker
+    }
+
+    pub(super) fn in_dialog(&self) -> bool {
+        self.automation
+            .as_ref()
+            .is_some_and(|binding| binding.dialog)
     }
 
     pub(super) fn is_cloud_choice(&self) -> bool {
@@ -130,6 +166,9 @@ impl Pickers {
         let Some(binding) = &mut self.automation else {
             return;
         };
+        if binding.dialog {
+            choice.reasoning = None;
+        }
         binding.choice = choice.clone();
         self.sync_automation_draft();
         self.catalog_rev += 1;

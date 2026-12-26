@@ -284,6 +284,18 @@ impl<R: Record> Overlay<R> {
         }
     }
 
+    /// Whether `key` shows restored while the server may still have it
+    /// archived: its write (or the archive before it) is unanswered.
+    pub(crate) fn restoring(&self, key: &str) -> bool {
+        self.changes.iter().any(|change| {
+            change.key == key
+                && change
+                    .archive
+                    .as_ref()
+                    .is_some_and(|archive| !archive.archived && archive.accepted.is_none())
+        })
+    }
+
     /// Change `key`'s record in `shown` and in the copy held for it, so a
     /// list that still lacks a created record shows the change too.
     pub(crate) fn edit(&mut self, shown: &mut [R], key: &str, mut edit: impl FnMut(&mut R)) {
@@ -573,9 +585,12 @@ mod tests {
         let first = overlay.archive(&mut list, "a", true).unwrap();
         assert_eq!(overlay.archive(&mut list, "a", false), None);
         assert!(!list[0].archived);
+        assert!(overlay.restoring("a"), "behind the archive in flight");
         let next = overlay.settle(&mut list, "a", first, true).unwrap();
         assert!(!next.archived);
+        assert!(overlay.restoring("a"), "its own write in flight");
         assert_eq!(overlay.settle(&mut list, "a", next, false), None);
+        assert!(!overlay.restoring("a"));
         assert!(list[0].archived, "the server holds the first write");
         // After acceptance a new wish starts its own writer, which waits for
         // a list of its own.

@@ -14,6 +14,8 @@ mod serve;
 mod ssh_proxy;
 mod sync;
 mod update;
+#[cfg(target_os = "linux")]
+mod wsl_host;
 
 pub use cli::{
     Command, DEFAULT_IPC_PORT, DaemonCommand, DaemonInstall, Global, ServeArgs, default_ipc_port,
@@ -27,6 +29,8 @@ impl Command {
         match self {
             Command::Headless => Logging::Headless,
             Command::Serve(_) => Logging::Serve,
+            #[cfg(target_os = "linux")]
+            Command::WslHost { .. } => Logging::WslHost,
             Command::Automations(_) | Command::Mcp | Command::SshProxy { .. } => Logging::Stdio,
             _ => Logging::Brief,
         }
@@ -104,6 +108,8 @@ pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result
             zuse_mcp::automation_cli::run(config, args).await
         }),
         Command::SshProxy { host } => block_on(ssh_proxy::run(port, &host)),
+        #[cfg(target_os = "linux")]
+        Command::WslHost { session, hold } => wsl_host::main(&session, hold, global.ipc_port),
         Command::Update { check } => block_on(update::update(&config::edge_url_from_env(), check)),
         Command::Daemon { command } => match command {
             DaemonCommand::Install(install) => {

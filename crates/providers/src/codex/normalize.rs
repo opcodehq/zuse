@@ -621,6 +621,9 @@ fn remember(ids: &mut std::collections::VecDeque<String>, id: String) -> bool {
 }
 
 impl ChildStream {
+    pub(super) fn settled(&self) -> bool {
+        self.settled
+    }
     pub(super) fn map(&mut self, child: &str, method: &str, params: &Value) -> Vec<AgentEvent> {
         if method == "turn/started" {
             let id = turn_id(params);

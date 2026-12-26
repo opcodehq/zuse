@@ -236,6 +236,7 @@ impl RuntimeControl {
         if archive {
             config["rustDeleteOperation"] =
                 json!({"id":operation,"phase":"providers","archive":true});
+            super::intern_threads::archived_tx(&mut tx, id, now).await?;
             // Nothing will run its turns again: settle them for review,
             // as archiving a failed setup does.
             if crate::db::schema::present_in(
@@ -244,7 +245,15 @@ impl RuntimeControl {
             )
             .await?
             {
-                lifecycle::backstop::settle_lost_turns_tx(&mut tx, &row, now).await?;
+                let ended = lifecycle::backstop::settle_lost_turns_tx(
+                    &mut tx,
+                    &row,
+                    crate::runtime::messages::transitions::Lost::ProcessGone,
+                    now,
+                )
+                .await?;
+                self.queue_intern_reports_tx(&mut tx, id, &ended, now)
+                    .await?;
             }
             sqlx::query("UPDATE api_cloud_workspaces SET state='archiving',desired_state='archived',runtime_state='offline',runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,request_config=$2,status_code='archive-retiring-computer',archive_requested_at=$3,archive_delete_at=$4,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1")
                 .bind(id).bind(config).bind(now).bind(now.saturating_add(zuse_protocol::cloud::ARCHIVE_RETENTION_MS)).execute(&mut *tx).await?;
@@ -252,6 +261,18 @@ impl RuntimeControl {
             config["rustDeleteOperation"] = json!({"id":operation,"phase":"providers"});
             config["cloudMailboxLifecyclePending"] =
                 json!({"action":"delete","destructionFence":fence});
+            if crate::db::schema::present_in(
+                &mut *tx,
+                "SELECT to_regclass('zuse_rust_message_events') IS NOT NULL",
+            )
+            .await?
+            {
+                use crate::runtime::messages::transitions::{DELETED, deleted_tx};
+                let (ended, waiting) = deleted_tx(&mut tx, id, now).await?;
+                self.queue_intern_reports_tx(&mut tx, id, &ended, now)
+                    .await?;
+                super::intern_threads::never_begun_tx(&mut tx, id, &waiting, DELETED, now).await?;
+            }
             sqlx::query("UPDATE api_cloud_workspaces SET state='deleting',desired_state='deleted',runtime_state='offline',runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,request_config=$2,status_code='delete-pending',revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
         }
         sqlx::query("DELETE FROM zuse_rust_gateway_leases WHERE workspace_id=$1")

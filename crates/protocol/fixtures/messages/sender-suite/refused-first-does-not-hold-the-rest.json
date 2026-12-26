@@ -1,0 +1,59 @@
+{
+  "name": "refused-first-does-not-hold-the-rest",
+  "about": "The first of three is refused: it becomes a draft and the others are still sent, in order.",
+  "invariants": [
+    "I2",
+    "I3",
+    "I5"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit",
+        "text": "Message a"
+      },
+      "do": "refuse",
+      "reason": "invalid"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "send",
+      "label": "b",
+      "text": "Message b"
+    },
+    {
+      "step": "send",
+      "label": "c",
+      "text": "Message c"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "b",
+      "c"
+    ],
+    "client": {
+      "a": "draft",
+      "b": "record",
+      "c": "record"
+    }
+  }
+}

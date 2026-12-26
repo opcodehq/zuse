@@ -393,10 +393,9 @@ export function layout(input: LayoutInput): Layout {
 
 /** A cloud chat's row: the account's workspace, never a synthetic local chat. */
 function cloudRow(state: string): { indicator: Indicator; label: string | null } {
-  if (["starting", "provisioning", "creating"].includes(state)) return { indicator: "working", label: "Starting" };
-  if (state === "pausing") return { indicator: "working", label: "Pausing" };
+  if (["starting", "provisioning", "creating"].includes(state)) return { indicator: "working", label: null };
   if (state === "failed" || state === "blocked") return { indicator: "errored", label: state === "failed" ? "Failed" : "Blocked" };
-  if (state === "paused") return { indicator: "idle", label: "Paused" };
+  // A sleeping computer is an idle chat, which shows its age.
   return { indicator: "idle", label: null };
 }
 

@@ -877,6 +877,9 @@ impl Host for ToolHost {
     fn acknowledge_notifications(&self, agent: &str, ids: &[String]) {
         self.native.coordination.acknowledge(agent, ids);
     }
+    fn awaits_answer(&self, message: &str) -> bool {
+        self.application.awaits_answer(message)
+    }
     async fn load(&self) -> Result<Option<Checkpoint>, Error> {
         self.application.load().await
     }

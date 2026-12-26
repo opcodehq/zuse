@@ -1,3 +1,4 @@
+import { typedText } from "@/features/interns/messages";
 import { canonicalText } from "./completion";
 // The composer's own lists above the card: the draft stash (Ctrl+S) and sent-message search (Alt+R; Ctrl+R on macOS).
 import { state } from "@/core/store";
@@ -56,14 +57,16 @@ export function showFlash(text: "stashed" | "escape") {
 const oneLine = (text: string) => text.split(/\s+/).join(" ").trim();
 
 /** Sent prompts in this chat, newest first and unique by their one-line text. */
-function sentEntries(): Entry[] {
+export function sentEntries(): Entry[] {
   const seen = new Set<string>();
   const out: Entry[] = [];
   const messages = state.transcript?.messages ?? [];
   for (let i = messages.length - 1; i >= 0; i--) {
     const entry = messages[i]!;
     if (entry.role !== "user") continue;
-    const raw = entry.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n").replace(ATTACHMENT_TRAILER, "");
+    const typed = typedText(entry);
+    if (typed === null) continue;
+    const raw = typed.replace(ATTACHMENT_TRAILER, "");
     const text = readableDraft(raw).text;
     const key = oneLine(text);
     if (!key || seen.has(key)) continue;

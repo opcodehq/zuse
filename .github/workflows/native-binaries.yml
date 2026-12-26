@@ -34,6 +34,15 @@ jobs:
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
 
+  wsl-engine:
+    uses: ./.github/workflows/wsl-engine.yml
+    with:
+      ref: ${{ inputs.ref }}
+      retention_days: ${{ inputs.retention_days }}
+    secrets:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
+
   build:
     needs: mac-runner
     strategy:

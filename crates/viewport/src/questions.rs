@@ -133,7 +133,7 @@ impl WorkspaceView {
                 .iter()
                 .any(|v| !q.options.contains(v))
         {
-            answers.set_text(&q.id, &text);
+            answers.set_text(q, &text);
         }
     }
     fn submit_secret_composer(

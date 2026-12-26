@@ -18,7 +18,7 @@ pub(crate) mod run_on;
 pub(crate) mod saved;
 mod source;
 
-pub(crate) use source::{ChatSource, HeldEvent, RemoteComputerSource, WaitingMessage};
+pub(crate) use source::{ChatSource, HeldEvent, RemoteComputerSource};
 
 /// This computer's key.
 pub(crate) const LOCAL: &str = "local";
@@ -132,6 +132,11 @@ impl Recipe {
     /// Whether it can be reached over a paired link.
     pub(crate) fn paired(&self) -> bool {
         self.routes().is_some_and(ComputerRoutes::paired)
+    }
+
+    /// The WSL distribution it is, if it is one.
+    pub(crate) fn wsl(&self) -> Option<&str> {
+        self.routes().and_then(ComputerRoutes::wsl)
     }
 
     /// Whether one of its routes is this account computer.
@@ -492,9 +497,9 @@ impl Computers {
         self.cloud.iter().map(|cloud| &cloud.client)
     }
 
-    /// Keep the cloud computers `keep` accepts, by key.
-    pub(crate) fn retain_cloud(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.cloud.retain(|cloud| keep(&cloud.key));
+    /// Keep the cloud computers `keep` accepts, by key and state.
+    pub(crate) fn retain_cloud(&mut self, mut keep: impl FnMut(&str, &Entity<AppState>) -> bool) {
+        self.cloud.retain(|cloud| keep(&cloud.key, &cloud.client));
     }
 
     /// The data source of the computer known by `key` (an alias included):
@@ -644,7 +649,7 @@ pub(crate) const CLOUD_PREFIX: &str = "cloud:";
 /// [`Computers`] at hand (settings pages, pickers, `AppState` itself) reaches
 /// the same engine [`Computers::local_engine`] returns. Cloud work (cloud
 /// chats, the cloud sidebar, billing, handoff) always goes through it.
-struct ThisComputer(WeakEntity<AppState>);
+pub(crate) struct ThisComputer(pub(crate) WeakEntity<AppState>);
 
 impl gpui::Global for ThisComputer {}
 
@@ -674,6 +679,9 @@ pub(crate) fn picks_folders_here(state: &Entity<AppState>, cx: &App) -> bool {
     let read = state.read(cx);
     is_this_computer(state.entity_id(), cx)
         && !read.opens_another_computer()
+        && read
+            .engine()
+            .is_none_or(|engine| engine.wsl_only().is_none())
         && read.effective_device_id().is_some()
         && read.effective_device_id() == read.local_device_id
 }
@@ -688,6 +696,21 @@ pub(crate) fn local_engine(cx: &App) -> Option<EngineHandle> {
 /// one call holds, so a workspace switch never leaves it on the old engine.
 pub(crate) fn local_controller(cx: &App) -> Option<crate::state::Controller> {
     this_computer_state(cx)?.read(cx).controller()
+}
+
+/// Ends once a workspace switch under way has attached this computer's
+/// engine (at once without one, or if it fails). Until then its controller
+/// still leads to the engine of the workspace before, which refuses the new
+/// one's requests.
+pub(crate) fn switch_settled(cx: &mut App) -> impl Future<Output = ()> + Send + use<> {
+    let engine = this_computer_state(cx)
+        .filter(|state| state.read(cx).replacing_foreground())
+        .map(|state| state.update(cx, |state, _| state.engine_when_ready()));
+    async move {
+        if let Some(engine) = engine {
+            let _ = engine.await;
+        }
+    }
 }
 
 /// The engine that serves a view's own computer work (imports, sources,

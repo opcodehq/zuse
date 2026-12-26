@@ -17,6 +17,11 @@ pub struct BrowserDraft {
     #[serde(default)]
     pub host_id: Option<String>,
     pub not_sent: bool,
+    /// A cloud message on its way: the call it is sent as, unchanged from
+    /// the first attempt, so a view loaded again sends the same bytes. A row
+    /// without it is a draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit: Option<Value>,
 }
 impl BrowserDraft {
     pub fn is_empty(&self) -> bool {

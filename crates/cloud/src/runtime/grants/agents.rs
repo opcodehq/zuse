@@ -165,8 +165,7 @@ impl RuntimeControl {
         row: &Value,
         agent: &str,
     ) -> Result<Option<ModelBinding>, ApiError> {
-        self.bind_task_agent_with_payer_tx(tx, row, agent, None)
-            .await
+        self.bind_agent_tx(tx, row, agent, None, true).await
     }
 
     pub(in crate::runtime) async fn bind_task_agent_with_payer_tx(
@@ -175,6 +174,33 @@ impl RuntimeControl {
         row: &Value,
         agent: &str,
         preferred_connection_id: Option<&str>,
+    ) -> Result<Option<ModelBinding>, ApiError> {
+        self.bind_agent_tx(tx, row, agent, preferred_connection_id, true)
+            .await
+    }
+
+    /// The connection a new computer started from `row`'s chat uses for
+    /// `agent`: the one the chat's own turns use, else the one they would
+    /// use. The agent need not be installed on this computer, and nothing is
+    /// pinned to it: only its own turns decide what it is bound to.
+    pub(in crate::runtime) async fn thread_agent_connection_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        agent: &str,
+    ) -> Result<Option<ModelBinding>, ApiError> {
+        self.bind_agent_tx(tx, row, agent, None, false).await
+    }
+
+    /// `here`: the turn runs on this computer, so the agent must be installed
+    /// on it and its first use pins the connection.
+    async fn bind_agent_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        agent: &str,
+        preferred_connection_id: Option<&str>,
+        here: bool,
     ) -> Result<Option<ModelBinding>, ApiError> {
         let config = &row["request_config"];
         let initial_id = config["agentConnectionId"].as_str();
@@ -225,14 +251,16 @@ impl RuntimeControl {
         if !matches!(agent, "claude" | "codex" | "grok" | "antigravity") {
             return Err(ApiError::conflict("cloud_task_agent_not_installed"));
         }
-        let (policy, _) = self.task_policy_tx(tx, row).await?;
-        let harness = match agent {
-            "claude" => zuse_protocol::HarnessId::ClaudeCode,
-            "codex" => zuse_protocol::HarnessId::Codex,
-            "antigravity" => zuse_protocol::HarnessId::Antigravity,
-            _ => zuse_protocol::HarnessId::Grok,
-        };
-        policy.catalog_for(&harness)?;
+        if here {
+            let (policy, _) = self.task_policy_tx(tx, row).await?;
+            let harness = match agent {
+                "claude" => zuse_protocol::HarnessId::ClaudeCode,
+                "codex" => zuse_protocol::HarnessId::Codex,
+                "antigravity" => zuse_protocol::HarnessId::Antigravity,
+                _ => zuse_protocol::HarnessId::Grok,
+            };
+            policy.catalog_for(&harness)?;
+        }
         if let Some(connection) = binding(config, agent)? {
             let ModelBinding {
                 owner_id: owner,
@@ -306,6 +334,9 @@ impl RuntimeControl {
         };
         let connection = ModelBinding::new(&owner, &id);
         self.require_shared_model_tx(tx, row, &connection).await?;
+        if !here {
+            return Ok(Some(connection));
+        }
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{agentConnectionBindings}',COALESCE(request_config->'agentConnectionBindings','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)) WHERE workspace_id=$1")
             .bind(required(row,"workspace_id")?).bind(agent).bind(json!(connection)).execute(&mut **tx).await?;
         Ok(Some(connection))

@@ -499,10 +499,27 @@ impl ComputerStatus {
         {
             return None;
         }
+        // Retry of a failed set-up stops the runtime and starts it again.
+        let repair = &row["runtimeRepair"];
+        if repair["operationId"].is_string()
+            && !matches!(
+                repair["state"].as_str(),
+                Some("ready" | "failed" | "attention-required") | None
+            )
+        {
+            return Some(Self::Starting);
+        }
+        // A step that failed leaves the state on set-up until someone retries.
+        let step_failed = row["preparation"]
+            .as_object()
+            .is_some_and(|steps| steps.values().any(|step| step["state"] == "failed"));
         Some(match state {
             "failed" | "error" => Self::Failed,
             "paused" | "pausing" => Self::Asleep,
             "ready" | "running" | "active" => Self::Running,
+            _ if step_failed || crate::cloud_computers::RefusedStart::of(row).is_some() => {
+                Self::Failed
+            }
             _ => Self::Starting,
         })
     }
@@ -841,7 +858,13 @@ pub enum InternAction {
         #[ts(optional)]
         issue_id: Option<String>,
         worker: InternWorker,
+        /// What the thread runs on: exactly this agent and model, or the
+        /// command is refused.
         model: InternModel,
+        /// Left out, the Intern's own chat's level where the model has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reasoning: Option<crate::ReasoningLevel>,
         base: String,
     },
     MessageWorker {
@@ -1334,6 +1357,12 @@ fn issue_summary(issue: &InternIssue) -> serde_json::Value {
     })
 }
 
+/// Said with every piece of work an Intern hands to a thread. The thread's
+/// report starts a turn of its own, after the one that runs: waiting for it
+/// inside that turn never ends, and each look at the thread costs a request
+/// with the whole conversation.
+const REPORT_COMES: &str = "Its report comes to you as a new message after this turn, so don't wait or check for it: do what else is left, then end your turn";
+
 /// A short result for agents: the new revision, what changed and one line
 /// saying so. The full state stays available to callers that ask for it.
 pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serde_json::Value {
@@ -1402,12 +1431,12 @@ pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serd
             // decided when the engine delivers it; the worker reports it.
             match issue_id.as_deref().and_then(issue) {
                 Some(i) => format!(
-                    "Delegated thread {} on {}; it starts when a slot is free",
+                    "Delegated thread {} on {}; it starts when a slot is free. {REPORT_COMES}",
                     w.chat_id,
                     i.code()
                 ),
                 None => format!(
-                    "Delegated thread {}; it starts when a slot is free",
+                    "Delegated thread {}; it starts when a slot is free. {REPORT_COMES}",
                     w.chat_id
                 ),
             }
@@ -1418,7 +1447,9 @@ pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serd
         }
         InternAction::MessageWorker { chat_id, .. } => {
             out["worker"] = serde_json::json!(worker(chat_id));
-            format!("Message queued for {chat_id}")
+            format!(
+                "Message accepted for {chat_id}; it goes out by itself, now or once the thread's running turn is over and a slot is free. Don't send it again. {REPORT_COMES}"
+            )
         }
         InternAction::StopWorker { chat_id } => {
             out["worker"] = serde_json::json!(worker(chat_id));
@@ -1947,6 +1978,21 @@ mod tests {
         assert_eq!(status("ready", "ready"), Some(ComputerStatus::Running));
         assert_eq!(status("paused", "paused"), Some(ComputerStatus::Asleep));
         assert_eq!(status("failed", "ready"), Some(ComputerStatus::Failed));
+        // A step that failed leaves the computer in setup until Retry.
+        let mut row = json!({"state": "setup", "desiredState": "ready",
+            "preparation": {"credentials": {"state": "completed"},
+                "repository": {"state": "failed", "errorCode": "repository_preparation_failed"}}});
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Failed));
+        // Retry stops its runtime and sets it up again: that is starting,
+        // whatever the old step and the pause on the way say.
+        row["runtimeRepair"] = json!({"operationId": "repair", "state": "quiescing"});
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Starting));
+        row["state"] = json!("pausing");
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Starting));
+        // A Retry that gave up left it asleep.
+        row["state"] = json!("paused");
+        row["runtimeRepair"]["state"] = json!("failed");
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Asleep));
         assert_eq!(status("ready", "deleted"), None);
         let launch = json!({"commandId": "intern-launch-captain", "internId": "captain",
             "action": {"type": "create", "config": {"name": "Captain", "purpose": "Ship it",

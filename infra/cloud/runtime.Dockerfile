@@ -10,7 +10,7 @@ WORKDIR /src
 COPY infra/cloud/monitor/stream/*.rs infra/cloud/monitor/stream/*.c infra/cloud/monitor/stream/*.h infra/cloud/monitor/stream/Cargo.* ./
 COPY infra/cloud/monitor/stream/src ./src
 RUN rustc --edition=2021 -O --crate-type staticlib scroll_delta.rs -o libdelta.a \
-    && cc -O3 -Wall -Werror capture.c raster.c libdelta.a -o /usr/local/bin/zuse-capture -lX11 -lXext -lXdamage -lXfixes -lyuv -lx264 -llz4 -ldeflate \
+    && cc -O3 -Wall -Werror capture.c raster.c video.c libdelta.a -o /usr/local/bin/zuse-capture -lX11 -lXext -lXdamage -lXfixes -lyuv -lx264 -llz4 -ldeflate -lm \
     && cargo build --release --locked
 
 # Prepared workspace images derive from this guest base and install their selected CLIs.

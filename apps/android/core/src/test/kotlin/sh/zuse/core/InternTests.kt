@@ -333,6 +333,9 @@ class InternTests {
         val command = draft.command("home", "")!!
         assertEquals("cid", command.commandId)
         assertNull(command.expectedRevision)
+        // As the desktop asks, so a new Intern speaks first. No other command does.
+        assertTrue(command.payload.flag("introduce"))
+        assertFalse("introduce" in InternCommand("zid", 1, InternAction.Delete).payload)
         val config = (command.action as InternAction.Create).config
         assertEquals("Ops", config.name)
         assertEquals(listOf(InternRepository("home", "space-1")), config.repositories)

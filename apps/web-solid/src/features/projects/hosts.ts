@@ -10,7 +10,7 @@ export function target(deviceId: string | null | undefined, params: Record<strin
   return deviceId && deviceId !== state.localDeviceId ? { ...params, targetDeviceId: deviceId } : params;
 }
 
-export const unknownMethod = (error: unknown) => /unknown ?method/i.test(error instanceof Error ? error.message : String(error));
+export const unknownMethod = (error: unknown) => /unknown ?method|supports cloud conversations only/i.test(error instanceof Error ? error.message : String(error));
 
 export { errorText,uuid } from "@/core/util";
 

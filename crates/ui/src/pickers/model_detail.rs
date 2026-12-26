@@ -144,7 +144,10 @@ impl Pickers {
             .cloned()
     }
 
-    fn row_ladder(&self, row: &ModelRowData, cx: &App) -> Vec<ReasoningLevel> {
+    pub(super) fn row_ladder(&self, row: &ModelRowData, cx: &App) -> Vec<ReasoningLevel> {
+        if self.in_dialog() {
+            return Vec::new();
+        }
         if !row.model.reasoning_levels.is_empty() {
             return row.model.reasoning_levels.clone();
         }

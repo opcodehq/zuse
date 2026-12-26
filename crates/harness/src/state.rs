@@ -52,7 +52,24 @@ pub struct Message {
     #[serde(flatten)]
     pub metadata: Shared<BTreeMap<String, Value>>,
 }
+/// Saved where a person stopped a turn. In the user's role, like the lines
+/// about finished children: the system's is one block in front of everything.
+const CALLED_OFF: &str = "[This note is not from the person. The turn was stopped here on purpose. What it was asked to do and had not finished is called off, also when that was several messages: do not start, continue or answer it unless a later message asks for it again or says to go on. What was already done stays as it is. Earlier agreements still hold, and work running elsewhere goes on: handle its reports as usual.]";
+/// Marks that note in a saved conversation, whatever its words. No provider is
+/// sent it.
+const STOPPED: &str = "zuseStopped";
 impl Message {
+    pub(crate) fn called_off() -> Self {
+        Self {
+            metadata: BTreeMap::from([(STOPPED.into(), Value::Bool(true))]).into(),
+            ..Self::text(Role::User, CALLED_OFF)
+        }
+    }
+    /// Whether this is the note that a person stopped the turn, and no message
+    /// of theirs.
+    pub fn is_called_off(&self) -> bool {
+        self.metadata.contains_key(STOPPED)
+    }
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self {
             role,
@@ -65,6 +82,17 @@ impl Message {
             role: Role::Tool,
             content: json!([{"type":"tool-result","toolCallId":call.id,"toolName":call.name,"output":output.model_value()}]).into(),
             metadata: BTreeMap::new().into(),
+        }
+    }
+    /// The words of this message, without tool calls, results and images.
+    pub fn plain(&self) -> String {
+        match self.content.as_array() {
+            Some(parts) => parts
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .collect(),
+            None => self.content.as_str().unwrap_or_default().to_owned(),
         }
     }
     pub fn has_tool_calls(&self) -> bool {
@@ -264,6 +292,8 @@ pub struct Checkpoint {
     pub notifications: BTreeSet<String>,
     #[serde(default)]
     pub consumed_notifications: BTreeMap<String, String>,
+    /// Earlier versions refused these ids for good after a Stop. Nothing adds
+    /// to it any more; a start clears it ([`Self::lift_refusals`]).
     #[serde(default)]
     pub cancelled_notifications: BTreeSet<String>,
     pub tools: BTreeMap<String, Receipt>,
@@ -271,6 +301,36 @@ pub struct Checkpoint {
     pub reviews: Vec<RecoveryReview>,
 }
 impl Checkpoint {
+    /// A Stop ends one attempt, never the message: let every id an earlier
+    /// version refused be sent again. `false` if there was none.
+    pub fn lift_refusals(&mut self) -> bool {
+        let refused = std::mem::take(&mut self.cancelled_notifications);
+        for id in &refused {
+            self.notifications.remove(id);
+        }
+        !refused.is_empty()
+    }
+    /// Every earlier attempt at this message is over: it is a new one.
+    pub fn forget_delivery(&mut self, id: &str) {
+        self.consumed_notifications.remove(id);
+        self.notifications.remove(id);
+    }
+    /// Take back those of these messages no agent has read. `false` if there
+    /// was none.
+    pub fn withdraw_unread(&mut self, ids: &[String]) -> bool {
+        let mut withdrawn = false;
+        for agent in &mut self.agents {
+            agent.mailbox.retain(|mail| {
+                let taken = ids.contains(&mail.id);
+                if taken {
+                    withdrawn = true;
+                    self.notifications.remove(&mail.id);
+                }
+                !taken
+            });
+        }
+        withdrawn
+    }
     /// Trusted recovery control only. This mutates no runtime and starts no work.
     pub fn resolve_unknown(
         &mut self,

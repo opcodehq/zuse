@@ -69,6 +69,7 @@ mod list_watch;
 pub(crate) mod mcp_access;
 mod message_search;
 mod simulators;
+mod t3_import;
 #[cfg(unix)]
 pub mod to_cloud;
 mod transcript_window;
@@ -570,6 +571,35 @@ struct ReadMessagePartParams {
     part_id: String,
 }
 
+/// The message a Stop names, and its conversation. `None` for one that names
+/// none (its command's own id) and for every other command.
+fn stopped_message(
+    method: &str,
+    params: &serde_json::Value,
+) -> Option<(methods::outbox::Conversation, String)> {
+    use zuse_protocol::cloud_task_commands::{Action, Request};
+    if method != methods::CLOUD_TASK_COMMAND {
+        return None;
+    }
+    let request: Request = serde_json::from_value(params["request"].clone()).ok()?;
+    let Action::Submit {
+        message_id,
+        payload: SessionCommandPayload::Interrupt {},
+        ..
+    } = request.action
+    else {
+        return None;
+    };
+    let text = |key: &str| params[key].as_str().map(str::to_owned);
+    let conversation = methods::outbox::Conversation {
+        account_id: text("expectedAccountId")?,
+        organization_id: text("expectedOrganizationId"),
+        workspace_id: text("workspaceId")?,
+        session_id: request.session_id,
+    };
+    (message_id != request.command_id).then_some((conversation, message_id))
+}
+
 /// Snapshot required for an owner-scoped conditional configuration update.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -828,6 +858,7 @@ pub struct EngineRpc {
     workspace_account_profile: Option<(String, String)>,
     workspace_membership: Option<String>,
     auth: Option<Auth>,
+    submit: Option<crate::submit::Shared>,
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<zuse_update::Updater>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
@@ -918,6 +949,7 @@ impl EngineRpc {
             workspace_account_profile: None,
             workspace_membership: None,
             auth: None,
+            submit: None,
             links: None,
             updater: None,
             harness_updates: None,
@@ -1074,6 +1106,84 @@ impl EngineRpc {
     pub fn with_auth(mut self, auth: Auth) -> Self {
         self.auth = Some(auth);
         self
+    }
+    pub(crate) fn with_submit(mut self, submit: crate::submit::Shared) -> Self {
+        self.submit = Some(submit);
+        // What an earlier run left is sent from the moment anything is
+        // connected to this engine, whichever view is open (or none).
+        if crate::cloud::beta_enabled() && tokio::runtime::Handle::try_current().is_ok() {
+            let _ = self.outbox();
+        }
+        self
+    }
+    fn outbox(&self) -> Result<&crate::submit::Submit, RpcError> {
+        let auth = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
+            .with_account(self.account.clone());
+        self.submit
+            .as_ref()
+            .map(|submit| submit.get(auth))
+            .ok_or_else(|| RpcError::Failed("Messages can't be sent from here.".into()))
+    }
+    /// The outbox's calls ([`crate::submit`]).
+    async fn submit(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        if !crate::cloud::beta_enabled() {
+            return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
+        }
+        let target = zuse_protocol::AttentionTarget::CloudWorkspace {
+            workspace_id: params["conversation"]["workspaceId"]
+                .as_str()
+                .ok_or_else(|| RpcError::BadParams("Choose a cloud conversation.".into()))?
+                .to_owned(),
+        };
+        let reply = self.outbox()?.handle(method, params).await?;
+        // The person has spoken.
+        if method == methods::OUTBOX_SEND && target.validate().is_ok() {
+            self.workspace.reopen_attention(&target);
+        }
+        Ok(reply)
+    }
+
+    /// One of the server's message routes, passed through
+    /// ([`crate::cloud::messages`]).
+    async fn message_route(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        if !crate::cloud::beta_enabled() {
+            return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
+        }
+        let auth = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
+            .with_account(self.account.clone());
+        let api = crate::cloud::CloudApi::shared().map_err(|error| {
+            tracing::warn!(%error, "messages can't reach the cloud");
+            RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())
+        })?;
+        let target = zuse_protocol::AttentionTarget::CloudWorkspace {
+            workspace_id: params["workspaceId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        // Cancelling a message this device still holds is the outbox's.
+        // `discard`: the person removed it, so it returns to no draft.
+        if method == methods::ACT_ON_MESSAGE
+            && params["act"]["verb"] == "cancel"
+            && let (Ok(to), Some(id)) = (
+                crate::cloud::messages::conversation(&params),
+                params["messageId"].as_str(),
+            )
+            && self.outbox()?.cancel(&to, id, params["discard"] == true)
+        {
+            return RpcReply::value(&serde_json::json!({ "outbox": true }));
+        }
+        let reply = crate::cloud::messages::handle(&api, &auth, method, params).await?;
+        // The person has spoken, and the server has the message.
+        let taken = matches!(&reply, RpcReply::Value(reply) if reply["receipt"].is_object());
+        if method == methods::SUBMIT_MESSAGE && taken && target.validate().is_ok() {
+            self.workspace.reopen_attention(&target);
+        }
+        Ok(reply)
     }
 
     pub fn with_direct_access(mut self, access: crate::direct_access::DirectAccess) -> Self {
@@ -1797,8 +1907,7 @@ impl EngineRpc {
                     .as_ref()
                     .is_some_and(|interns| interns.coordinator(&chat_id).ok().flatten().is_some())
                 {
-                    config.sandbox = zuse_protocol::SandboxLevel::WorkspaceWrite;
-                    config.plan = true;
+                    crate::interns::Interns::set_access(&mut config);
                 }
                 if let Some(expected) = expected_config {
                     if expected.device_id != self.doc_host.device_id()
@@ -2754,7 +2863,20 @@ impl EngineRpc {
                 | methods::MODEL_CANCEL_LOGIN
                 | methods::MODEL_COMPLETE_LOGIN
         );
+        // A message for a cloud computer is the account's, like every cloud
+        // call, and is saved without asking a server anything.
+        let cloud_message = matches!(
+            method,
+            methods::SUBMIT_MESSAGE
+                | methods::ACT_ON_MESSAGE
+                | methods::READ_MESSAGES
+                | methods::OUTBOX_SEND
+                | methods::OUTBOX_WATCH
+                | methods::OUTBOX_ACK
+                | methods::OUTBOX_PREPARE
+        );
         let private_profile = !AuthRpc::handles(method)
+            && !cloud_message
             && method != methods::ENGINE_INFO
             && method != methods::WATCH_WORKSPACE_CONTENT_ACCESS
             && !personal_connection_control;
@@ -3572,6 +3694,29 @@ impl EngineRpc {
             .map_err(|error| RpcError::Failed(error.to_string()))?;
             return RpcReply::value(&value);
         }
+        if matches!(
+            method,
+            methods::SUBMIT_MESSAGE | methods::ACT_ON_MESSAGE | methods::READ_MESSAGES
+        ) {
+            return self.message_route(method, params).await;
+        }
+        if matches!(
+            method,
+            methods::OUTBOX_SEND
+                | methods::OUTBOX_WATCH
+                | methods::OUTBOX_ACK
+                | methods::OUTBOX_PREPARE
+        ) {
+            return self.submit(method, params).await;
+        }
+        // A Stop for a message this device still holds is the outbox's: the
+        // server doesn't know the message yet, and would stop another turn.
+        if let Some((to, id)) = stopped_message(method, &params)
+            && let Ok(outbox) = self.outbox()
+            && outbox.cancel(&to, &id, false)
+        {
+            return RpcReply::value(&serde_json::json!({ "outbox": true }));
+        }
         if AuthRpc::handles(method) {
             let human_workspace = cloud_human_message_workspace(method, &params);
             let reply = AuthRpc::new(self.auth()?.clone())
@@ -3742,6 +3887,9 @@ impl EngineRpc {
 
             zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT => {
                 self.external_chats(method, params).await
+            }
+            zuse_protocol::t3_import::STATUS | zuse_protocol::t3_import::START => {
+                self.t3_import(method).await
             }
             crate::desktop_import::onboarding::DISCOVER
             | crate::desktop_import::onboarding::IMPORT => {
@@ -5473,12 +5621,11 @@ impl EngineRpc {
             }
             methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW => {
                 let p: chat_queue::QueuedMessageParams = parse_params(params)?;
-                let sent = if method == methods::SEND_QUEUED_MESSAGE_NOW {
-                    self.doc_host.send_queued_now(&p.chat_id, &p.id).await
-                } else {
-                    self.doc_host.steer_queued_now(&p.chat_id, &p.id).await
-                }
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let sent = self
+                    .doc_host
+                    .send_queued_now(&p.chat_id, &p.id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&chat_queue::Sent {
                     sent,
                     command_id: None,
@@ -8285,8 +8432,9 @@ impl EngineRpc {
             let result = this.archive_chat_inner(&chat, archived).await;
             // Retained main/shared folders have no checkpoint phase write, but
             // their viewers must still refresh read-only state after the flag changes.
-            if result.is_ok() {
-                this.archives.notify_change();
+            match &result {
+                Ok(_) => this.archives.notify_change(),
+                Err(error) => tracing::warn!(%chat, archived, %error, "chat archive change failed"),
             }
             result
         })

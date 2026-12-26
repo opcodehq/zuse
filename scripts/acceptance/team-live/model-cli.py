@@ -12,6 +12,11 @@ is decided here from the message alone, first match wins:
   question tool; the reply after the answer repeats the answer;
 - "Start one worker thread now. Its objective: X When it reports": the Intern's
   own delegate command, called for real with the placement its brief names;
+- "Start one worker thread on each of these models now: harness/model, … Each
+  replies with the word X": one delegate command per model, naming it; the
+  reply passes on why the engine refused one;
+- "Message each of these threads now: chat id, … Each replies with the word X":
+  one message command per thread, naming no model;
 - a thread's report (it names a `gate-worker-…` token): the reply passes on
   the token;
 - "run the shell command `X`": a shell call that shows as running. `sleep N`
@@ -21,8 +26,10 @@ is decided here from the message alone, first match wins:
   NAP_SECONDS, then runs Y. Any other command runs for real, after the owner
   allows it when the run asks before acting; a request to "report the output"
   is answered with it;
+- "run the shell command `sleep N`, and read no message before it ends": as
+  above, but a message that arrives waits the whole time;
 - "single word: X": the reply is X, followed by the model that answered and
-  any "code word" a steered message asked for;
+  any "code word" the message or a steered one asked for;
 - anything else: the fixture's reply.
 
 A message with an image attached adds how many images the model read.
@@ -42,7 +49,7 @@ from uuid import uuid4
 
 DEFAULT_MODEL = "claude-sonnet-4-6"
 THINK_SECONDS = 2.0
-NAP_SECONDS = 60.0
+NAP_SECONDS = 90.0
 OUT = threading.Lock()
 
 
@@ -61,7 +68,9 @@ def note(direction, frame):
             (frame.get("uuid") or frame.get("command_uuid") or frame.get("request_id")
              or body.get("request_id") or "")[:13],
             json.dumps((frame.get("message") or {}).get("content") or body.get("response")
-                       or frame.get("result") or "")[:160]) if part)
+                       or frame.get("result") or "")
+            # A user message in full: flows read which ones the agent got.
+            [:None if kind == "user" else 600]) if part)
     try:
         with open(path, "a") as log:
             log.write(f"{time.time():.3f} pid={os.getpid()} {direction} {kind} {detail}\n")
@@ -161,6 +170,11 @@ class Cli:
         self.replays = "--replay-user-messages" in sys.argv
         self.tools = argument("--tools") != ""   # a title run launches with none
         self.started = False
+        # What the model is sent of messages without a complete answer, as
+        # (role, text): the real program keeps a message a newer one cut off,
+        # with the half-written answer if there is one.
+        self.open = []
+        self.written = ""          # what the model has said of its answer so far
         self.requests = 0
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -215,13 +229,17 @@ class Cli:
         while not done():
             if self.interrupted or self.closed:
                 raise Stopped
-            if any(message.get("priority") == "now" for message in self.waiting):
+            if self.replaced():
                 raise Stopped
             left = None if until is None else until - time.monotonic()
             if left is not None and left <= 0:
                 return False
             self.pump(left)
         return True
+
+    def replaced(self):
+        """A message asks to be read now, in place of the turn in flight."""
+        return any(message.get("priority") == "now" for message in self.waiting)
 
     def ask(self, tool, tool_input):
         """A permission or question request to the host; returns its answer."""
@@ -233,8 +251,18 @@ class Cli:
         return self.answers.pop(request_id)
 
     def say(self, text):
-        emit("stream_event", event={"type": "content_block_delta",
-                                    "delta": {"type": "text_delta", "text": text}})
+        self.written = ""
+        for part in re.findall(r"\S*\s*", text)[:-1]:
+            self.pump(0)
+            if self.interrupted or self.replaced():
+                raise Stopped
+            self.written += part
+            emit("stream_event", event={"type": "content_block_delta",
+                                        "delta": {"type": "text_delta", "text": part}})
+        self.whole(text)
+        self.written = ""
+
+    def whole(self, text):
         emit("assistant", message={"role": "assistant", "model": self.model,
                                    "content": [{"type": "text", "text": text}]})
 
@@ -256,6 +284,14 @@ class Cli:
             emit("user", uuid=message["uuid"], isReplay=True, parent_tool_use_id=None,
                  message=message["message"])
 
+    def read_by_model(self, text):
+        """The model is sent `text` after what it has not fully answered."""
+        if self.open and self.open[-1][0] == "user":
+            text = f"{self.open.pop()[1]}\n{text}"
+        self.open.append(("user", text))
+        if len(self.open) > 1 or "\n" in text:
+            note("=", {"type": "sent", "result": self.open})
+
     def end(self, reply=None, error=None):
         fields = {"session_id": self.session, "usage": {"input_tokens": 1, "output_tokens": 1}}
         if error is None:
@@ -272,13 +308,25 @@ class Cli:
                 continue
             message = self.waiting.pop(0)
             self.interrupted = False
+            self.written = ""
             taken = [message]
             try:
                 self.turn(message, taken)
                 state = "completed"
+                self.open.clear()
             except Stopped:
-                self.end(error="[ede_diagnostic] turn aborted by the host")
                 state = "cancelled"
+                if self.interrupted or not self.replaced():
+                    self.open.clear()
+                    self.end(error="[ede_diagnostic] turn aborted by the host")
+                elif self.written:
+                    # Cut while writing: the half answer stays as it is.
+                    self.open.append(("assistant", self.written))
+                    self.whole(self.written)
+                    self.end(self.written)
+                else:
+                    # Cut before the first byte: the next message joins it.
+                    self.end(error="[ede_diagnostic] turn aborted by a newer message")
             for each in taken:
                 self.lifecycle(each, state)
 
@@ -291,6 +339,7 @@ class Cli:
         content = message["message"]["content"]
         blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
         text = "\n".join(block.get("text", "") for block in blocks if block.get("type") == "text")
+        self.read_by_model(text)
         images = sum(block.get("type") == "image" for block in blocks)
         tool = next((word for word in text.split() if word.startswith("mcp__")), None)
         answer = request(text, tool, self.model, images, self.tools)
@@ -319,19 +368,37 @@ class Cli:
         # An Intern's turn restates its board and open requests first; only
         # the owner's message or a thread's update after them is new.
         said = re.split(r"\n## (?:User message|Automated update[^\n]*)\n", text)[-1]
-        update = said.startswith("Activity update")
+        # An update sent on by another computer says first who it is from.
+        update = re.match(r"(?:\[Message from [^\n]*\]\n\n)?Activity update", said)
         if self.tools and (objective := re.search(
                 r"Start one worker thread now\. Its objective: (.+?) When it reports", said, re.S)):
-            reply = self.delegate(objective.group(1))
+            reply = self.delegate(objective.group(1), "claude-code", self.model)
+        elif self.tools and not update and (chosen := re.search(
+                r"Start one worker thread on each of these models now: (\S+(?:, \S+)*)\. "
+                r"Each replies with the word (\w+)", said)):
+            reply = "\n".join(
+                self.delegate(f"Reply with the single word: {chosen.group(2)}", *choice.split("/", 1))
+                for choice in chosen.group(1).split(", "))
+        elif self.tools and not update and (told := re.search(
+                r"Message each of these threads now: (\S+(?:, \S+)*)\. "
+                r"Each replies with the word (\w+)", said)):
+            reply = "\n".join(
+                self.command({"type": "messageWorker", "chatId": thread, "automatic": True,
+                              "text": f"Reply with the single word: {told.group(2)}"},
+                             "I messaged the thread.")
+                for thread in told.group(1).split(", "))
         elif update and (token := re.search(r"gate-worker-[0-9a-f]+", said)):
             reply = f"The thread reported: {token.group()}"
         elif self.tools and not update and (command := re.search(r"[Rr]un the shell command `([^`]+)`", said)):
-            steered, output = self.shell(command.group(1), taken)
+            steered, output = self.shell(command.group(1), taken, "read no message" not in said)
             if "report the output" in said:
                 reply = f"Status: done. The output is: {output}"
-        words = re.findall(r"single word: (\w+)", text)
+        # Everything without a complete answer is answered, the oldest first.
+        words = [word for role, said_before in self.open if role == "user"
+                 for word in re.findall(r"single word: (\w+)", said_before)]
+        if self.tools:   # an answer that comes as a message, after a sleep
+            words += re.findall(r"code word (\w+)", said)
         for each in steered:
-            words += re.findall(r"single word: (\w+)", each)
             words += re.findall(r"code word (\w+)", each)
         if words:
             reply = f"{' '.join(dict.fromkeys(words))} (answered by {self.model})"
@@ -353,27 +420,50 @@ class Cli:
         self.result_of(tool_id, f"The owner answered: {chosen}")
         return f"Hello back. Your answer was: {chosen}"
 
-    def delegate(self, objective):
+    def delegate(self, objective, harness, model):
         """Start a worker thread as an Intern does: its delegate command."""
-        brief = argument("--append-system-prompt") or ""
-        intern = re.search(r'internId "([^"]+)"', brief)
-        place = re.search(r'deviceId "([^"]+)", spaceId "([^"]+)"', brief)
-        if not intern or not place:
+        place = self.place()
+        if not place:
             return "I have no brief that names a place for a thread."
         command = f"gate-{uuid4().hex}"
-        arguments = {"commandId": command, "internId": intern.group(1), "action": {
+        return self.command({
             "type": "delegate", "base": "origin/main",
-            "model": {"harness": "claude-code", "model": self.model},
-            "worker": {"chatId": f"zapper-worker-{command}", "deviceId": place.group(1),
-                       "spaceId": place.group(2), "objective": objective, "followups": 0}}}
-        tool = "mcp__zuse__intern_command"
+            "model": {"harness": harness, "model": model},
+            "worker": {"chatId": f"zapper-worker-{command}", "deviceId": place[0],
+                       "spaceId": place[1], "objective": objective, "followups": 0}},
+            "I started the thread.", command)
+
+    @staticmethod
+    def place():
+        """The device and project the Intern's brief names for a thread. Before
+        0.29 the brief names none and says to look for it with this tool."""
+        brief = argument("--append-system-prompt") or ""
+        if named := re.search(r'deviceId "([^"]+)", spaceId "([^"]+)"', brief):
+            return named.groups()
+        if "zapperId" not in brief:
+            return None
+        listed = call_tool("mcp__zuse__list_projects", {})
+        text = "".join(block.get("text", "") for block in listed.get("content", []))
+        projects = [] if listed.get("isError") else json.loads(text)["projects"]
+        return next(((each["deviceId"], each["id"]) for each in projects), None)
+
+    def command(self, action, done, command=None):
+        """One Intern command, called for real; says `done`, or why it failed."""
+        # Runtimes before 0.29 name the Intern, and its tool, by an older word.
+        intern = re.search(r'(internId|zapperId) "([^"]+)"', argument("--append-system-prompt") or "")
+        arguments = {"commandId": command or f"gate-{uuid4().hex}",
+                     intern.group(1): intern.group(2), "action": action}
+        tool = f"mcp__zuse__{intern.group(1).removesuffix('Id')}_command"
         tool_id = self.use(tool, arguments)
         result = call_tool(tool, arguments)
         failed = result.get("isError", False)
         self.result_of(tool_id, result.get("content", []), failed)
-        return "The thread could not start." if failed else "I started the thread."
+        if not failed:
+            return done
+        why = " ".join(block.get("text", "") for block in result.get("content", []))
+        return f"That could not be done. {why}"
 
-    def shell(self, command, taken):
+    def shell(self, command, taken, looks_up=True):
         """Run `command` as the shell tool; returns the messages steered in
         while it ran, and its output."""
         tool_input = {"command": command, "description": "Scripted shell call"}
@@ -387,7 +477,7 @@ class Cli:
         output = ""
         if nap:
             seconds, command = float(nap.group(1)), nap.group(2)
-            self.wait(lambda: bool(self.waiting), min(seconds, NAP_SECONDS) if command else seconds)
+            self.wait(lambda: looks_up and bool(self.waiting), min(seconds, NAP_SECONDS) if command else seconds)
         if command:
             ran = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=120)
             output = (ran.stdout + ran.stderr).strip()
@@ -400,6 +490,7 @@ class Cli:
             content = message["message"]["content"]
             steered.append(content if isinstance(content, str) else "\n".join(
                 block.get("text", "") for block in content if block.get("type") == "text"))
+            self.read_by_model(steered[-1])
             request(steered[-1], None, self.model, 0)   # what the model read is on record
         if steered:
             # The step that reads a steered message takes a model a moment.

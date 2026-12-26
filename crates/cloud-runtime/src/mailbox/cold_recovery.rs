@@ -1,9 +1,10 @@
 //! Run under the guest's exclusive DataLock, BEFORE opening an EngineCore.
 //! Admission/processed marks are not terminal outcome proofs. Missing ACKs are
 //! quarantined atomically so background doc drains cannot race cold recovery.
-//! After a planned update swap a missing ACK of this generation is left for
-//! the mailbox to replay: the previous process closed execution first, so the
-//! command never reached an agent (ZUSE-303).
+//! After a planned update swap, or when the server keeps what this computer
+//! had, a missing ACK is left for the mailbox: its admission is repeated, or
+//! the server leases it again. The claim ledger still decides whether it runs
+//! (ZUSE-303, MSG-9).
 use super::*;
 pub fn quarantine_missing_ack(
     path: &Path,
@@ -81,9 +82,12 @@ pub fn quarantine_missing_ack(
         // Verify the original encrypted command identity; never execute it or
         // infer success from a canonical pending entry/processed_commands mark.
         let _plaintext = key.decrypt(&envelope)?;
-        if start == Start::AfterUpdateSwap
-            && lease.runtime_generation == bootstrap.runtime_generation
-        {
+        let carried = match start {
+            Start::Cold => false,
+            Start::AfterUpdateSwap => lease.runtime_generation == bootstrap.runtime_generation,
+            Start::Redeliver => true,
+        };
+        if carried {
             replayed += 1;
             continue;
         }

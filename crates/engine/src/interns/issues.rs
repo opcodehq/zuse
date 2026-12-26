@@ -1513,6 +1513,7 @@ mod tests {
                         issue_id: Some("fix".into()),
                         worker: outside,
                         model: config().coordinator_model,
+                        reasoning: None,
                         base: "main".into()
                     }
                 ))

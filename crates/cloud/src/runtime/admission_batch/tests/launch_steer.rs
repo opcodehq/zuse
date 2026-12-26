@@ -33,15 +33,11 @@ pub(super) async fn exercise(
     actual["turnId"] = json!(format!("turn:{id}"));
     actual["initialTaskCommand"] = serde_json::to_value(
         control
-            .prepare_initial_task_command(&row, access, &intent, &release, now)
+            .prepare_initial_task_command(&row, access, &intent, &release)
             .unwrap(),
     )
     .unwrap();
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(actual)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    new_computer(control, pool, access, actual, &intent).await;
     // The launch turn is running on the computer.
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='launch-turn' WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(format!("launch:{id}")).execute(pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='applied',ever_leased=true WHERE workspace_id=$1").bind(id).execute(pool).await.unwrap();
@@ -62,6 +58,7 @@ pub(super) async fn exercise(
             model_options: Default::default(),
             sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
             payer: None,
+            plan: None,
         };
         edit(&mut selection);
         selection
@@ -95,6 +92,7 @@ pub(super) async fn exercise(
                     source: None,
                 },
                 hold_for_turn_end: true,
+                join_turn: false,
             },
         );
         let send = req(
@@ -162,7 +160,8 @@ pub(super) async fn exercise(
             "{case} must steer"
         );
     }
-    // A genuinely different model, reasoning, option or agent stays queued.
+    // A different model, reasoning, option or agent joins it too: the turn
+    // keeps what it runs with.
     for (case, selection) in [
         ("model", unchanged(&|s| s.model = "claude-sonnet-5".into())),
         (
@@ -185,12 +184,19 @@ pub(super) async fn exercise(
     ] {
         assert_eq!(
             steer(false, Some(selection)).await,
-            Err("cloud_task_steer_selection_changed"),
-            "{case} change must not steer"
+            Ok(()),
+            "{case} change must steer"
+        );
+        assert_eq!(
+            control
+                .active_task_run_selection_for_test(id, access, sid)
+                .await
+                .unwrap(),
+            Some(launch.clone()),
+            "{case}"
         );
     }
-    // Row Steer deliberately uses the live model/effort/options, but cannot
-    // move a prompt between different agent harnesses.
+    // Row Steer is the same, another agent included.
     for selection in [
         unchanged(&|s| s.model = "claude-sonnet-5".into()),
         unchanged(&|s| s.reasoning = Some(ReasoningLevel::Low)),
@@ -216,7 +222,7 @@ pub(super) async fn exercise(
             }))
         )
         .await,
-        Err("cloud_task_steer_harness_changed")
+        Ok(())
     );
     // Simulate catalog drift after admission. The launch's own sealed
     // catalog must still resolve aliases and omitted High/option defaults.
@@ -245,7 +251,7 @@ pub(super) async fn exercise(
     );
 
     // A message-bearing steer may become the next live execution. Legacy
-    // presentation metadata may be unreadable; that is not a settings change.
+    // presentation metadata may be unreadable; a steer needs none of it.
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
     )
@@ -267,10 +273,7 @@ pub(super) async fn exercise(
             .unwrap(),
         None
     );
-    assert_eq!(
-        steer(false, Some(unchanged(&|_| {}))).await,
-        Err("cloud_task_active_selection_unavailable")
-    );
+    assert_eq!(steer(false, Some(unchanged(&|_| {}))).await, Ok(()));
     assert_eq!(
         steer(false, None).await,
         Ok(()),
@@ -278,10 +281,7 @@ pub(super) async fn exercise(
     );
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='steer-turn',presentation_ciphertext='unreadable legacy presentation' WHERE workspace_id=$1 AND command_id='steer-launch-steer-1'")
         .bind(id).execute(pool).await.unwrap();
-    assert_eq!(
-        steer(false, Some(unchanged(&|_| {}))).await,
-        Err("cloud_task_active_selection_unavailable")
-    );
+    assert_eq!(steer(false, Some(unchanged(&|_| {}))).await, Ok(()));
     assert_eq!(
         steer(false, None).await,
         Ok(()),
@@ -303,7 +303,7 @@ pub(super) async fn exercise(
         .execute(pool)
         .await
         .unwrap();
-    // Starting has no turn id yet. A refused attempt keeps its row unclaimed;
+    // Starting has no turn id yet. The message is kept, to join once it has;
     // after completion a fresh Steer delivers a normal next run immediately.
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
@@ -313,10 +313,17 @@ pub(super) async fn exercise(
     .await
     .unwrap();
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='starting',turn_id=NULL WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(format!("launch:{id}")).execute(pool).await.unwrap();
-    assert_eq!(
-        steer(true, None).await,
-        Err("cloud_task_steer_turn_required")
-    );
+    let sealed = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1";
+    let sealed = async || -> i64 {
+        sqlx::query_scalar(sealed)
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let before = sealed().await;
+    assert_eq!(steer(true, None).await, Ok(()));
+    assert_eq!(sealed().await, before, "nothing is sent yet");
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
     )

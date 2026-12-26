@@ -18,6 +18,8 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
   public var delivery: Delivery
   /// Sent while the agent was working: it waits for the turn to end.
   public var followUp: Bool?
+  /// Why the message was refused. A refused message was certainly not sent.
+  public var rejected: String?
 
   public init(
     sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil,
@@ -39,6 +41,10 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
       "text": .string(text), "attachments": .array(attachments), "fileRefs": .array([]),
       "skillRefs": .array([]), "annotations": .array([]),
     ])
+  }
+  /// Where its files are on the chat's computer.
+  public func files() throws -> [String] {
+    try CloudMessages.files(input?["attachments"].array ?? [])
   }
   /// This message as its chat will show it, under the identity the host gives it, so the real one
   /// takes its place unnoticed. Nothing for one that is only attachments.
@@ -72,13 +78,15 @@ public struct SessionArchive: Codable, Sendable {
   public var draft = ""
   public var messages: [ChatMessage] = []
   public var pending: [PendingMessage] = []
+  /// A cloud chat's messages the server has not answered for yet.
+  public var outbox: [OutboxRow]?
   public var savedAt = Date()
   public init() {}
 }
 
 /// Encrypted, atomic per-session files; callers provide an account-scoped key.
 public actor ArchiveStore {
-  private let directory: URL
+  let directory: URL
   private let key: SymmetricKey
   private var retired = false
   private var records: [String: SessionArchive] = [:]
@@ -113,7 +121,7 @@ public actor ArchiveStore {
     cache(record, sessionID: sessionID)
     return record
   }
-  private func save(_ record: SessionArchive, sessionID: String) throws {
+  func save(_ record: SessionArchive, sessionID: String) throws {
     guard !retired else { throw ClientError("This account archive is closed.") }
     var record = record
     record.savedAt = Date()
@@ -170,13 +178,13 @@ public actor ArchiveStore {
     record.pending = pending
     try save(record, sessionID: sessionID)
   }
-  private func readSealed(_ url: URL, authenticating identity: String) throws -> Data {
+  func readSealed(_ url: URL, authenticating identity: String) throws -> Data {
     guard !retired else { throw ClientError("This account archive is closed.") }
     return try AES.GCM.open(
       AES.GCM.SealedBox(combined: Data(contentsOf: url)), using: key,
       authenticating: Data(identity.utf8))
   }
-  private func writeSealed(_ plaintext: Data, to url: URL, authenticating identity: String) throws {
+  func writeSealed(_ plaintext: Data, to url: URL, authenticating identity: String) throws {
     guard !retired else { throw ClientError("This account archive is closed.") }
     guard
       let ciphertext = try AES.GCM.seal(plaintext, using: key, authenticating: Data(identity.utf8))
@@ -222,8 +230,17 @@ public actor ArchiveStore {
       return nil
     }
     record.pending[index].delivery = .uncertain
+    record.pending[index].rejected = nil
     try save(record, sessionID: sessionID)
     return record.pending[index]
+  }
+  /// Nobody took the message.
+  public func reject(_ commandID: String, sessionID: String, reason: String) throws {
+    var record = try load(sessionID)
+    guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
+    record.pending[index].delivery = .queued
+    record.pending[index].rejected = reason
+    try save(record, sessionID: sessionID)
   }
   public func remove(_ commandID: String, sessionID: String) throws {
     var record = try load(sessionID)

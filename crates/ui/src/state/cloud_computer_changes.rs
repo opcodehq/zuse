@@ -94,6 +94,13 @@ enum Next {
     Reconnect,
 }
 
+/// Whether `head` was saved before what `shown` has: the server's copy
+/// follows the computer by some seconds, and more when it slept or updated.
+fn saved_before(head: &zuse_model::cloud::Head, shown: &[zuse_model::SessionMessageEntry]) -> bool {
+    matches!(&head.transcript.frame, zuse_doc::TranscriptFrame::Reset { reset }
+        if zuse_model::cloud::precedes_shown(reset, shown))
+}
+
 impl AppState {
     /// Whether this state shows a cloud computer from its saved history: a
     /// cloud computer opened as another computer whose connection stopped
@@ -241,7 +248,9 @@ impl AppState {
             s.boot_attempt.saved.cached_read.insert(chat.clone());
         });
         let state = state.downgrade();
+        let switched = crate::computers::switch_settled(cx);
         cx.spawn(async move |cx| {
+            switched.await;
             let result = controller
                 .client()
                 .call_scoped(methods::CLOUD_HISTORY, params)
@@ -372,7 +381,9 @@ impl AppState {
             }
         });
         let state = state.downgrade();
+        let switched = crate::computers::switch_settled(cx);
         cx.spawn(async move |cx| {
+            switched.await;
             let result = controller
                 .client()
                 .call_scoped(methods::CLOUD_HISTORY, params)
@@ -482,7 +493,13 @@ impl AppState {
     /// lists (their previews too) and, for the chat in front, its
     /// transcript. Its live watches replace both once it is connected: their
     /// opening frame resets the transcript, so nothing shows twice.
+    /// A copy from before what is on screen shows nothing.
     fn show_saved_history(&mut self, head: zuse_model::cloud::Head, cx: &mut Context<Self>) {
+        if self.selected_chat.as_deref() == Some(head.session_id.as_str())
+            && saved_before(&head, &self.transcript)
+        {
+            return;
+        }
         let mut chats = self.chats.clone();
         for chat in head.conversations.iter().chain(std::iter::once(&head.chat)) {
             chats.retain(|known| known.id != chat.id);
@@ -498,6 +515,9 @@ impl AppState {
     /// saved, in the same subagent transcript view a live one fills. A live
     /// watch, once one attaches, replaces it.
     fn show_saved_beside(&mut self, doc: &str, head: zuse_model::cloud::Head) {
+        if saved_before(&head, self.sub_transcript(doc)) {
+            return;
+        }
         let zuse_doc::TranscriptFrame::Reset { reset } = head.transcript.frame else {
             return;
         };

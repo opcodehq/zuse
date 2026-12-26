@@ -409,6 +409,26 @@ case "$first" in
   cat >/dev/null
   ;;
 
+*scenario:stop-with-a-message-waiting*)
+  # A message sent while a tool runs waits its turn. An interrupt ends the
+  # running turn only: the CLI goes on with what waits, unless `cancel_queued`
+  # drops that too. It leaves a file when it does.
+  fid=$(uuid_of "$first")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"started\"}"
+  emit '{"type":"system","subtype":"init","model":"claude-sonnet-5-5","tools":["Bash"],"cwd":"/tmp","session_id":"sess-stop"}'
+  emit '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"command":"sleep 8"}}]}}'
+  read -r waits || exit 1
+  sid=$(uuid_of "$waits")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$sid\",\"state\":\"queued\"}"
+  emit '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"one waits"}}}'
+  read -r stop || exit 1
+  case "$stop" in
+    *'"cancel_queued":true'*) emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$sid\",\"state\":\"cancelled\"}" ;;
+    *) : > started-the-waiting-message ;;
+  esac
+  emit '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":[],"usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-stop"}'
+  ;;
+
 *scenario:interrupt*)
   emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":[],"cwd":"/tmp","session_id":"sess-int"}'
   # Wedge without reading stdin — forces the SIGTERM escalation path.

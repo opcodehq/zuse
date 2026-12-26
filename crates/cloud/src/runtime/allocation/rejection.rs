@@ -1,4 +1,4 @@
-//! A known rejected create requires an explicit authorized retry of its original intent.
+//! A create refused for good requires an explicit authorized retry of its original intent.
 //! So does a first start that passed its deadline without a provider machine:
 //! both stop visibly (status `cloud_provider_rejected`, Retry and Delete).
 use super::*;
@@ -35,6 +35,10 @@ fn machine_present(marker: &Value, row: &Value) -> bool {
         && marker["machineId"].is_string()
         && marker["machineId"] == row["provider_sandbox_id"]
 }
+/// The provider refused a computer until the deadline: it had none to give.
+/// `message` is what a person reads.
+const NO_COMPUTER: &str = "no-computer";
+const NO_COMPUTER_MESSAGE: &str = "No computer is available right now. Try again in a few minutes.";
 pub(crate) fn metadata(row: &Value) -> Value {
     let marker = &row["request_config"]["rustAllocationRejection"];
     let available = marker["version"] == 1
@@ -47,7 +51,7 @@ pub(crate) fn metadata(row: &Value) -> Value {
         && (row["provider_sandbox_id"].is_null() || machine_present(marker, row))
         && !blocked(row);
     if available {
-        json!({"operationId":marker["operationId"],"state":"rejected","errorCode":"cloud_provider_rejected","reason":marker["reason"].as_str().unwrap_or("rejected"),"retryAvailable":true,"rejectedAt":marker["rejectedAt"]})
+        json!({"operationId":marker["operationId"],"state":"rejected","errorCode":"cloud_provider_rejected","reason":marker["reason"].as_str().unwrap_or("rejected"),"message":(marker["reason"]==NO_COMPUTER).then_some(NO_COMPUTER_MESSAGE),"retryAvailable":true,"rejectedAt":marker["rejectedAt"]})
     } else {
         Value::Null
     }
@@ -215,7 +219,7 @@ impl RuntimeControl {
         }
         // Without a retained machine and disk there is nothing to sleep:
         // dropping the transaction keeps the job as it was.
-        let Some((alive, _)) = super::super::lifecycle::backstop::force_sleep_tx(
+        let Some(slept) = super::super::lifecycle::backstop::force_sleep_tx(
             &mut tx,
             row,
             job.generation,
@@ -226,13 +230,14 @@ impl RuntimeControl {
         else {
             return Ok(false);
         };
+        self.ended_tx(&mut tx, row, &slept.lost, now).await?;
         tx.commit().await?;
         tracing::warn!(workspace=%job.resource_id, operation=op["operation_id"].as_str().unwrap_or(""),
             machine=op["machine_id"].as_str().unwrap_or(""),
             status_code=row["status_code"].as_str().unwrap_or(""),
             runtime_state=row["runtime_state"].as_str().unwrap_or(""),
             storage=row["request_config"]["rustStorageEnrollment"]["phase"].as_str().unwrap_or(""),
-            runtime_alive=alive,
+            runtime_alive=slept.alive,
             "Cloud start enrolled a runtime that never came online before its deadline; computer slept");
         super::super::lifecycle::wakeup::send();
         Ok(true)
@@ -286,18 +291,23 @@ impl RuntimeControl {
         if !overdue && !matches!(create_state, "not-submitted" | "rejected") {
             return Ok(false);
         }
+        let reason = match (overdue, create_state) {
+            (true, "rejected") => NO_COMPUTER,
+            (true, _) => "deadline",
+            (false, _) => "rejected",
+        };
         let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='cloud_provider_rejected',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$3 AND resource_generation=$4")
             .bind(&job.id).bind(&job.lease_token).bind(now).bind(generation).execute(&mut *tx).await?;
         if changed.rows_affected() != 1 {
             return Ok(false);
         }
         let mut config = row["request_config"].clone();
-        config["rustAllocationRejection"] = json!({"version":1,"operationId":op["operation_id"],"generation":generation,"artifactId":op["snapshot_id"],"machineName":op["machine_name"],"storageIncarnationId":op["storage_incarnation_id"],"rejectedAt":now,"createReceiptState":create_state,"reason":if overdue {"deadline"} else {"rejected"}});
+        config["rustAllocationRejection"] = json!({"version":1,"operationId":op["operation_id"],"generation":generation,"artifactId":op["snapshot_id"],"machineName":op["machine_name"],"storageIncarnationId":op["storage_incarnation_id"],"rejectedAt":now,"createReceiptState":create_state,"reason":reason});
         sqlx::query("UPDATE api_cloud_workspaces SET status_code='cloud_provider_rejected',request_config=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1")
             .bind(&job.resource_id).bind(config).bind(now).execute(&mut *tx).await?;
         tx.commit().await?;
         tracing::warn!(workspace=%job.resource_id, operation=op["operation_id"].as_str().unwrap_or(""),
-            create_state, overdue, "Cloud allocation stopped; Retry or Delete required");
+            create_state, reason, "Cloud allocation stopped; Retry or Delete required");
         Ok(true)
     }
     #[tracing::instrument(name="cloud_allocation_stage", skip_all, fields(workspace=%job.resource_id, operation="begin_dispatch"))]
@@ -401,9 +411,6 @@ impl RuntimeControl {
                     && source_matches(&row, &current, accepted)
                     && accepted["priorProviderReceipt"] == permit["expectedReceipt"]
             });
-        if prior_rejected && !has_permit {
-            return Err(ApiError::unavailable("cloud_provider_rejected"));
-        }
         // An uncertain create (lost response, or a worker that died after the
         // dispatch claim) that is still not visible by its exact name after the
         // resolution window was never accepted: dispatch it again under the
@@ -420,7 +427,10 @@ impl RuntimeControl {
             && unresolved_since.is_some_and(|since| {
                 since <= now.saturating_sub(super::effects::UNRESOLVED_CREATE_WINDOW_MS)
             });
-        if journal.is_some() && !prior_rejected && !resolved_absent {
+        // Refused, and still not there by its exact name: asked again. One
+        // refused for good has ended its start, and only a Retry runs it.
+        let refused = prior_rejected && (absent_confirmed || has_permit);
+        if journal.is_some() && !refused && !resolved_absent {
             return Err(ApiError::unavailable(
                 "cloud_provider_allocation_outcome_unknown",
             ));
@@ -475,13 +485,10 @@ impl RuntimeControl {
         self.scope_admission(access).await?;
         self.scope_access(id, Some(&access.actor.account_id), true)
             .await?;
-        let observed: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let observed: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         self.candidate_row_allowed(&observed, now).await?;
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locked_workspace(&mut tx, id).await?;
@@ -567,7 +574,7 @@ impl RuntimeControl {
             .as_object_mut()
             .ok_or_else(|| ApiError::conflict("cloud_allocation_retry_fenced"))?
             .remove("rustAllocationRejection");
-        let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='pending',due_at=$4,last_error_code=NULL,payload=payload-'launchedAt',max_attempts=GREATEST(max_attempts,attempts+12),updated_at=$4 WHERE resource_id=$1 AND resource_generation=$2 AND kind='workspace-allocate' AND payload->>'operationId'=$3 AND state='failed' AND last_error_code='cloud_provider_rejected' AND lease_token IS NULL AND lease_expires_at IS NULL")
+        let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='pending',due_at=$4,last_error_code=NULL,payload=payload-'launchedAt',max_attempts=GREATEST(max_attempts,attempts+120),updated_at=$4 WHERE resource_id=$1 AND resource_generation=$2 AND kind='workspace-allocate' AND payload->>'operationId'=$3 AND state='failed' AND last_error_code='cloud_provider_rejected' AND lease_token IS NULL AND lease_expires_at IS NULL")
             .bind(id).bind(generation).bind(operation).bind(now).execute(&mut *tx).await?;
         if changed.rows_affected() != 1 {
             return Err(ApiError::conflict("cloud_allocation_retry_not_required"));

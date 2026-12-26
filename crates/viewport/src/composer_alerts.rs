@@ -78,21 +78,17 @@ impl WorkspaceView {
         }
     }
     pub(crate) fn cloud_preparation_progress(&self) -> crate::cloud::preparation::Progress {
-        let session = self.selected.as_ref().and_then(|chat| chat["id"].as_str());
-        let waiting = session.is_some_and(|session| {
-            crate::cloud::preparation::awaiting_response(
-                session,
-                &self.cloud.command_admissions,
-                &self.messages,
-                self.cloud.response_wait.as_ref(),
-            ) || self.send_draft.iter().any(|(id, draft)| {
-                self.pending
-                    .get(id)
-                    .is_some_and(|method| method == methods::QUEUE_COMMAND)
-                    && draft.chat_id.as_deref() == Some(session)
-            })
-        });
-        crate::cloud::preparation::progress(&self.cloud.guest_status, waiting)
+        let waiting = self.cloud_awaiting_response();
+        let mut progress = crate::cloud::preparation::progress(&self.cloud.guest_status, waiting);
+        // Shown only because of a message: the line is what its record says.
+        if waiting
+            && !crate::cloud::preparation::progress(&self.cloud.guest_status, false).visible
+            && let Some((line, busy)) = self.cloud_activity()
+        {
+            progress.title = line.into();
+            progress.busy &= busy;
+        }
+        progress
     }
     pub(super) fn has_composer_notices(&self) -> bool {
         (!self.connected && !self.cloud.guest && !self.cloud.mode)
@@ -107,7 +103,63 @@ impl WorkspaceView {
             || self.is_working()
             || self.provider_update_notice()
             || self.has_cloud_creation_notice()
-            || self.cloud_unreviewed_command().is_some()
+            || self.cloud_ended_badly().is_some()
+            || self.cloud_held_notice().is_some()
+            || self.cloud_read_refused().is_some()
+    }
+    /// Under a message that ended and that no transcript holds: why, its
+    /// reference, and what can still be done about it.
+    pub(super) fn unrun_reason(
+        &self,
+        message: &str,
+        unrun: crate::cloud::messages::Unrun,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let blocked = self.queue_action_blocked();
+        let acts = self.queue_acts();
+        let said = format!("{}. {}", unrun.title, unrun.next);
+        let button = |name: &str, text: &'static str| {
+            control(SharedString::from(format!("{name}-{message}")), text)
+        };
+        let (retry, dismiss) = (message.to_owned(), message.to_owned());
+        column()
+            .id(SharedString::from(format!("message-ended-{message}")))
+            .role(Role::Status)
+            .items_end()
+            .gap_1()
+            .child(label(said.clone()).text_size(px(11.)))
+            .child(
+                row()
+                    .gap_2()
+                    .when(unrun.can_retry && acts, |view| {
+                        view.child(
+                            button("cloud-message-retry", "Retry")
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.retry_cloud_message(&retry, cx)
+                                    }))
+                                }),
+                        )
+                    })
+                    .when(unrun.can_dismiss && acts, |view| {
+                        view.child(
+                            button("cloud-message-dismiss", "Dismiss")
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dismiss_cloud_message(&dismiss, cx)
+                                    }))
+                                }),
+                        )
+                    })
+                    .child(
+                        button("cloud-message-copy", "Copy").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(said.clone()))
+                        }),
+                    ),
+            )
+            .into_any_element()
     }
     pub(super) fn composer_notices(&self, cx: &mut Context<Self>) -> AnyElement {
         let alert = self
@@ -119,20 +171,88 @@ impl WorkspaceView {
                     .map(|(id, text)| (id, text, false))
             });
         let mut view = column().w_full();
-        if self.cloud_unreviewed_command().is_some() {
-            let pending = self.unknown_review_request.is_some();
-            view=view.child(row().min_h(px(38.)).px_3().gap_2()
-                .child(column().flex_1().min_w_0().child(label("Check the earlier action before continuing"))
-                    .child(label("It may have executed. Check files and running commands first. This review allows new messages; it never retries the earlier action.").text_size(px(11.))))
-                .child(control("cloud-review-unknown",if pending{"Reviewing…"}else{"Allow new messages"})
-                    .when(pending,|view|view.opacity(0.35))
-                    .when(!pending,|view|view.on_click(cx.listener(|this,_,_,cx|this.review_unknown_command(cx))))));
+        if let Some((message, (title, next), can_retry)) = self.cloud_ended_badly() {
+            let blocked = self.queue_action_blocked();
+            let (retry, dismiss) = (message.clone(), message);
+            view = view.child(
+                row()
+                    .id("cloud-message-ended")
+                    .role(Role::Status)
+                    .min_h(px(38.))
+                    .px_3()
+                    .gap_2()
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(label(title))
+                            .child(label(next).text_size(px(11.))),
+                    )
+                    .when(can_retry && self.queue_acts(), |view| {
+                        view.child(
+                            control("cloud-message-retry", "Retry")
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.retry_cloud_message(&retry, cx)
+                                    }))
+                                }),
+                        )
+                    })
+                    .when(self.queue_acts(), |view| {
+                        view.child(
+                            control("cloud-message-dismiss", "Dismiss")
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dismiss_cloud_message(&dismiss, cx)
+                                    }))
+                                }),
+                        )
+                    }),
+            );
+        }
+        // Held for something that does not clear by itself, or a chat the
+        // server does not let be read: why and its code (with the reference
+        // of a held message), to read out or copy.
+        let held = self
+            .cloud_held_notice()
+            .map(|why| ("cloud-message-held", "Your message is waiting", why));
+        let refused = self
+            .cloud_read_refused()
+            .map(|why| ("cloud-read-refused", "This chat can't be read", why));
+        for (id, title, why) in held.into_iter().chain(refused) {
+            let said = why.clone();
+            view = view.child(
+                row()
+                    .id(id)
+                    .role(Role::Status)
+                    .min_h(px(38.))
+                    .px_3()
+                    .gap_2()
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(label(title))
+                            .child(label(why).text_size(px(11.))),
+                    )
+                    .child(
+                        control(SharedString::from(format!("{id}-copy")), "Copy").on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(said.clone()))
+                            },
+                        ),
+                    ),
+            );
         }
 
         if self.has_cloud_creation_notice() {
             view = view.child(self.cloud_notices(cx));
         }
         let preparation = self.cloud_preparation_progress();
+        // A computer that starts is not the chat's business: it only thinks.
+        let starting = preparation.busy && self.cloud.guest_status["state"] != "ready";
         if self.cloud.guest && (self.cloud.guest_status["state"] != "ready" || preparation.visible)
         {
             let inactive = matches!(
@@ -187,6 +307,8 @@ impl WorkspaceView {
                 "Computer archived or being archived"
             } else if retry {
                 "Cloud connection needs attention"
+            } else if starting {
+                crate::cloud::preparation::THINKING
             } else {
                 preparation.title.as_str()
             };
@@ -223,6 +345,9 @@ impl WorkspaceView {
                             }))
                             .when_some(
                                 issue.map(|issue| issue.detail.to_owned()).or_else(|| {
+                                    if starting {
+                                        return None;
+                                    }
                                     self.cloud.guest_status["message"]
                                         .as_str()
                                         .map(str::to_owned)
@@ -285,7 +410,7 @@ impl WorkspaceView {
                             })))
                         },
                     )
-                    .when(retry, |view| {
+                    .when(retry && !self.cloud_read_only(), |view| {
                         view.child(
                             control(
                                 "retry-cloud-connection",
@@ -301,38 +426,6 @@ impl WorkspaceView {
                         )
                     }),
             );
-            if preparation.busy
-                && self.cloud.guest_status["state"] != "ready"
-                && !self.cloud.preparation_open
-            {
-                let completed = preparation
-                    .steps
-                    .iter()
-                    .filter(|step| step.state == crate::cloud::preparation::StepState::Completed)
-                    .count();
-                let remaining = preparation
-                    .steps
-                    .iter()
-                    .filter(|step| step.state != crate::cloud::preparation::StepState::Completed)
-                    .map(|step| format!("{}: {}", step.title, step.state.label()))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                view = view.child(
-                    div()
-                        .id("cloud-preparation-steps")
-                        .px_3()
-                        .pb_2()
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
-                        .child(if completed == 0 {
-                            remaining
-                        } else if remaining.is_empty() {
-                            format!("{completed} steps done")
-                        } else {
-                            format!("{completed} done · {remaining}")
-                        }),
-                );
-            }
             if self.cloud.preparation_open {
                 let status = &self.cloud.guest_status;
                 let mut activity = column()

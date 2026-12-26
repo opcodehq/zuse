@@ -510,6 +510,7 @@ impl crate::sessions::SessionsEngine {
             // One policy for every Intern chat, its threads' computers too.
             let routine = self.intern_chat(chat)
                 && crate::interns::autonomy::engine_approves(&harness, *mode, approval);
+            let plain = self.intern_chat(chat).then(|| crate::interns::autonomy::plain_question(approval)).flatten();
             approval.input = serde_json::json!({"harness":harness,"cwd":cwd,"input":approval.input});
             let source = if preparation {
                 "Runtime preparation"
@@ -557,6 +558,9 @@ impl crate::sessions::SessionsEngine {
                     false
                 }
                 Ok(None) => {
+                    if let Some(plain) = plain {
+                        question.question = plain;
+                    }
                     if !forced(approval)
                         && !question.multi_select
                         && question.options.contains(&approval.allow_label)

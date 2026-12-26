@@ -15,7 +15,7 @@ pub mod look;
 mod view;
 
 pub use flow::{Facts, Flow, GithubIdentity, Path, Step};
-pub use view::{Account, Event, LocalAgent, Onboarding, STARTER_TASKS, StarterTask};
+pub use view::{Account, Event, LocalAgent, Onboarding, STARTER_TASKS, StarterTask, T3Threads};
 
 /// The browser link from a `CLOUD_ACCOUNT_SIGN_IN` reply; only secure links
 /// are opened. Every host opens sign-in through this.

@@ -190,6 +190,35 @@ pub fn extract_badge(text: &str) -> Option<(String, crate::badges::MessageBadge)
     ))
 }
 
+/// The words and review comments [`with_comments`] folded into `text`. A
+/// comment on the original side of a renamed file comes back on the path it
+/// cites, the one name the message has.
+pub(crate) fn extract_comments(text: &str) -> Option<(String, Vec<ReviewComment>)> {
+    let (words, block) = extract_badge(text)?;
+    let comments = block
+        .details
+        .iter()
+        .map(|detail| {
+            let (path, line) = detail.location.rsplit_once(':')?;
+            let line = line.parse().ok()?;
+            let body = detail.body.to_string();
+            let side = [CommentSide::Old, CommentSide::New]
+                .into_iter()
+                .find(|side| detail.tag.as_ref().is_some_and(|tag| &**tag == side.tag()));
+            Some(match side {
+                Some(side) => ReviewComment::new(path, side, line, body),
+                None => ReviewComment::file(path, line, body),
+            })
+        })
+        .collect::<Option<_>>()?;
+    let words = if words == COMMENT_ONLY_TEXT {
+        String::new()
+    } else {
+        words
+    };
+    Some((words, comments))
+}
+
 fn parse_bullets(block: &str) -> Vec<crate::badges::BadgeDetail> {
     let mut details: Vec<crate::badges::BadgeDetail> = Vec::new();
     for line in block.lines() {

@@ -9,8 +9,8 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
     case model, sandbox, harness
   }
   private struct Pick: Codable, Equatable {
-    /// The chat's saved setting when the pick was made.
-    let over: String
+    /// The chat's saved setting when the pick was made; nil while that wasn't known yet.
+    let over: String?
     let value: String
   }
   private var picks: [String: [String: Pick]] = [:]
@@ -21,10 +21,12 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
 
   /// What the next message uses, given the chat's saved setting.
   public func value(_ field: Field, chat: String, saved: String) -> String {
-    guard let pick = picks[chat]?[field.rawValue], pick.over == saved else { return saved }
+    guard let pick = picks[chat]?[field.rawValue], pick.over ?? saved == saved else {
+      return saved
+    }
     return pick.value
   }
-  public mutating func pick(_ field: Field, _ value: String, chat: String, saved: String) {
+  public mutating func pick(_ field: Field, _ value: String, chat: String, saved: String?) {
     picks[chat, default: [:]][field.rawValue] =
       value == saved ? nil : Pick(over: saved, value: value)
     if picks[chat]?.isEmpty == true { picks[chat] = nil }
@@ -37,18 +39,61 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
     let picked = (
       harness: picks[chat]?[Field.harness.rawValue], model: picks[chat]?[Field.model.rawValue]
     )
-    if let pick = picked.harness, pick.over != harness { return (harness, model) }
-    if let pick = picked.model, pick.over != model { return (harness, model) }
+    if let over = picked.harness?.over, over != harness { return (harness, model) }
+    if let over = picked.model?.over, over != model { return (harness, model) }
     return (picked.harness?.value ?? harness, picked.model?.value ?? model)
   }
   private static func reasoningKey(_ config: JSONValue) -> String {
     ["harness", "model", "reasoning"].map { config[$0].string ?? "" }.joined(separator: "\n")
   }
-  /// Picks the level the next message uses, or takes the pick back with nil.
-  public mutating func pick(reasoning level: String?, chat: String, config: JSONValue) {
+  /// Picks the level the next message uses, or takes the pick back with nil. `config` is the
+  /// chat's saved one, when it is known.
+  public mutating func pick(reasoning level: String?, chat: String, config: JSONValue?) {
     var levels = levels ?? [:]
-    levels[chat] = level.map { Pick(over: Self.reasoningKey(config), value: $0) }
+    levels[chat] = level.map { Pick(over: config.map(Self.reasoningKey), value: $0) }
     self.levels = levels.isEmpty ? nil : levels
+  }
+  /// The level picked in a chat.
+  public func reasoning(chat: String) -> String? { levels?[chat]?.value }
+  /// What is picked in a chat, for a message sent before the chat's saved config is known; nil
+  /// when nothing is.
+  public func picked(chat: String) -> JSONValue? {
+    var chosen = (picks[chat] ?? [:]).mapValues { JSONValue.string($0.value) }
+    if let level = levels?[chat] { chosen["reasoning"] = .string(level.value) }
+    return chosen.isEmpty ? nil : .object(chosen)
+  }
+  /// The chat's saved `config` with what was `picked` for one message, whatever the chat runs
+  /// with by now.
+  public static func with(_ picked: JSONValue, over config: JSONValue) -> JSONValue {
+    var next = config
+    if picked["sandbox"].string != nil { next = next.setting("sandbox", to: picked["sandbox"]) }
+    let harness = picked["harness"].string ?? config["harness"].string
+    let model = picked["model"].string ?? config["model"].string
+    if harness != config["harness"].string || model != config["model"].string {
+      // The cloud refuses settings the model doesn't have.
+      next = next.setting("harness", to: harness.map(JSONValue.string) ?? .null)
+        .setting("model", to: model.map(JSONValue.string) ?? .null)
+        .setting("reasoning", to: .null).setting("modelOptions", to: .object([:]))
+    }
+    if picked["reasoning"].string != nil {
+      next = next.setting("reasoning", to: picked["reasoning"])
+    }
+    return next
+  }
+  /// Takes back everything picked in a chat.
+  public mutating func forget(chat: String) {
+    picks[chat] = nil
+    levels?[chat] = nil
+  }
+  /// The chat kept its own settings when a message named `sent`: what was picked for that message
+  /// goes, so the chat shows what it runs with. False when another agent or model was picked since.
+  public mutating func drop(_ sent: JSONValue, chat: String) -> Bool {
+    let agent = [Field.harness, .model].compactMap { field in
+      picks[chat]?[field.rawValue].map { (field.rawValue, $0.value) }
+    }
+    guard !agent.isEmpty, agent.allSatisfy({ sent[$0.0].string == $0.1 }) else { return false }
+    forget(chat: chat)
+    return true
   }
   /// A session added to a chat starts with what is picked there.
   public mutating func inherit(from chat: String, to session: String) {
@@ -64,7 +109,8 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
     var config = config
     let sandbox = value(.sandbox, chat: chat, saved: saved.sandbox)
     if sandbox != saved.sandbox { config = config.setting("sandbox", to: .string(sandbox)) }
-    let level = levels?[chat].flatMap { $0.over == Self.reasoningKey(config) ? $0.value : nil }
+    let key = Self.reasoningKey(config)
+    let level = levels?[chat].flatMap { $0.over ?? key == key ? $0.value : nil }
     let agent = agent(chat: chat, harness: saved.harness, model: saved.model)
     if agent != (saved.harness, saved.model) {
       // The cloud refuses settings the model doesn't have.
@@ -78,14 +124,20 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
   public mutating func settle(chat: String, config: JSONValue) {
     guard case .object = config else { return }
     if let level = levels?[chat], level.over != Self.reasoningKey(config) {
-      pick(reasoning: nil, chat: chat, config: config)
+      // Picked before the saved config was known, it stands over what that turns out to be.
+      pick(reasoning: level.over == nil ? level.value : nil, chat: chat, config: config)
     }
-    guard let chosen = picks[chat] else { return }
+    guard let before = picks[chat] else { return }
+    var chosen = before
+    for (key, pick) in before where pick.over == nil {
+      let saved = config[key].string ?? ""
+      chosen[key] = pick.value == saved ? nil : Pick(over: saved, value: pick.value)
+    }
     var kept = chosen.filter { $0.value.over == (config[$0.key].string ?? "") }
     let agent = [Field.harness.rawValue, Field.model.rawValue]
     if agent.contains(where: { chosen[$0] != nil && kept[$0] == nil }) {
       for field in agent { kept[field] = nil }
     }
-    if kept.count != chosen.count { picks[chat] = kept.isEmpty ? nil : kept }
+    if kept != before { picks[chat] = kept.isEmpty ? nil : kept }
   }
 }

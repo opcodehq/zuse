@@ -9,8 +9,10 @@
 //! 6. A new cloud Intern reads as starting at once, then says hello and asks
 //!    its first question without the user sending anything; answering the
 //!    card is accepted and gets a reply.
-//! 7. An Intern worker thread starts, its transcript is visible while it
-//!    runs, and its result reaches the Intern.
+//! 7. An Intern worker thread starts, stays in the bar above the composer and
+//!    is working in the Threads tab until it ends, also in an app opened
+//!    meanwhile; its transcript is visible while it runs, and its result
+//!    reaches the Intern.
 //! 8. A team computer's chat stays connected for two minutes with no socket
 //!    churn and no strip.
 //! 9. A staging API restart under an open chat shows no reconnect strip at
@@ -22,6 +24,7 @@ use super::cloud_chat;
 use super::intern;
 use super::*;
 use crate::turn_activity::Line;
+use zuse_protocol::presentation::intern_threads::ThreadMark;
 
 /// The conversation in front, as the window shows it.
 #[derive(Debug, Default)]
@@ -176,27 +179,51 @@ impl Gate<'_> {
     /// The thread opened last in the side panel beside the chat, as
     /// subagents open there: what it shows and whether it runs.
     fn side_thread(&mut self) -> Option<SideThread> {
+        self.side_threads().pop()
+    }
+
+    /// Every thread open beside the chat, in the order they were opened.
+    fn side_threads(&mut self) -> Vec<SideThread> {
         let shell = self.shell.clone();
         self.cx.update(|_, cx| {
             let surface = shell.read(cx).chat(cx);
-            let (_, tab) = surface.subagent_tabs.iter().max_by_key(|(id, _)| **id)?;
-            let state = tab.state.read(cx);
-            let transcript = state.sub_transcript(&tab.doc_id);
-            let streaming = transcript.iter().any(|entry| {
-                entry.role == zuse_model::MessageRole::Assistant
-                    && entry.status == Some(zuse_model::MessageStatus::Streaming)
-            });
-            let working = state
-                .session_for(&tab.doc_id)
-                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Working);
-            Some(SideThread {
-                title: tab.title.to_string(),
-                entries: transcript.len(),
-                running: streaming || working,
-                answered: transcript
+            let mut tabs: Vec<_> = surface.subagent_tabs.iter().collect();
+            tabs.sort_by_key(|(id, _)| **id);
+            let read = |(_, tab): (&u64, &crate::shell::SubagentTab)| {
+                let state = tab.state.read(cx);
+                let transcript = state.sub_transcript(&tab.doc_id);
+                let replies: Vec<_> = transcript
                     .iter()
-                    .any(|entry| entry.role == zuse_model::MessageRole::Assistant),
-            })
+                    .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+                    .collect();
+                let streaming = replies
+                    .iter()
+                    .any(|entry| entry.status == Some(zuse_model::MessageStatus::Streaming));
+                let working = state
+                    .session_for(&tab.doc_id)
+                    .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Working);
+                SideThread {
+                    title: tab.title.to_string(),
+                    entries: transcript.len(),
+                    running: streaming || working,
+                    answered: !replies.is_empty(),
+                    said: replies
+                        .iter()
+                        .flat_map(|entry| entry.parts.iter())
+                        .filter_map(|part| match part {
+                            zuse_model::MessagePart::Text { text, .. } => Some(text.to_string()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    model: state
+                        .chats
+                        .iter()
+                        .find(|chat| chat.id == tab.doc_id)
+                        .and_then(|chat| chat.config.as_ref()?.model.clone()),
+                }
+            };
+            tabs.into_iter().map(read).collect()
         })
     }
 
@@ -234,6 +261,21 @@ impl Gate<'_> {
         self.tick();
         how
     }
+    /// Type `text` and press the queue chord: it waits behind the running
+    /// turn.
+    pub(super) fn queue_behind_turn(&mut self, text: &str) {
+        let shell = self.shell.clone();
+        let composer = self
+            .cx
+            .update(|_, cx| shell.read(cx).conversation_composer(cx));
+        composer.update(self.cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text(text, cx));
+            composer.queue_for_test(cx);
+        });
+        self.tick();
+    }
 }
 
 /// A thread open beside the chat, as [`Gate::side_thread`] reads it.
@@ -242,6 +284,10 @@ struct SideThread {
     entries: usize,
     running: bool,
     answered: bool,
+    /// What it replied.
+    said: String,
+    /// The model its picker shows.
+    model: Option<String>,
 }
 
 impl SideThread {
@@ -340,14 +386,17 @@ pub(super) fn answer(
     asked: &Screen,
     accepted: Duration,
 ) -> Result<String, String> {
-    // Answer the card as a person does.
-    // A reply after an answered question continues the same agent message
-    // (the question is a tool call inside the turn), so the reply is new
-    // agent text on screen, not a new message.
-    const ANSWER: &str = "Just say hello back in one short sentence; there is no work today.";
+    // Answer the card as a person does. A reply after an answered question
+    // continues the same agent message (the question is a tool call inside
+    // the turn), so it is told by a code word only the answer holds.
+    let code = format!("hello{}", super::team_intern::nonce());
+    let text = format!(
+        "Just say hello back in one short sentence that has the code word {code} in it; \
+         there is no work today."
+    );
     let before = asked.assistant.join("\n");
     let mut answered = gate.question_page();
-    let how = gate.send(ANSWER)?;
+    let how = gate.send(&text)?;
     gate.note(format!("answered the question: {how}"));
     // A card with several questions shows them one page at a time and
     // submits after the last: answer each page, as a person does. Pages are
@@ -363,7 +412,7 @@ pub(super) fn answer(
                 None => Ok(()),
                 Some((next, _)) if page.is_some() && page != answered && pages < 8 => {
                     answered = page;
-                    let how = gate.send(ANSWER)?;
+                    let how = gate.send(&text)?;
                     gate.note(format!("answered the card's next page {next:?}: {how}"));
                     pages += 1;
                     Err(screen.brief())
@@ -383,7 +432,8 @@ pub(super) fn answer(
                 gate.note(format!("waiting for the reply: {}", screen.brief()));
             }
             let now = screen.assistant.join("\n");
-            if now != before && now.len() > before.len() && !screen.working() {
+            // A sentence may start with the word: "Hello…".
+            if now.to_lowercase().contains(&code.to_lowercase()) && !screen.working() {
                 Ok(now
                     .strip_prefix(before.as_str())
                     .map(str::trim)
@@ -401,7 +451,7 @@ pub(super) fn answer(
     Ok(reply)
 }
 
-const WORKER_PURPOSE: &str = "Release gate check for worker threads. Do exactly what the owner asks \
+pub(super) const WORKER_PURPOSE: &str = "Release gate check for worker threads. Do exactly what the owner asks \
 and nothing more. Never ask questions; when the owner gives you a task, start it at once.";
 
 /// How soon after a thread starts its transcript must be on screen. The
@@ -421,7 +471,6 @@ pub(super) fn intern_worker_thread(gate: &mut Gate) -> Result<(), String> {
 
 fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     let state = gate.state.clone();
-    let shell = gate.shell.clone();
     intern::computer_comes_up(gate, id)?;
     gate.wait(
         "the Intern's conversation is in front",
@@ -446,12 +495,14 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 .map(|z| z.coordinator_chat_id.clone())
         })
         .ok_or_else(|| gate.failure("the Intern is listed", "missing"))?;
-    let token = format!(
-        "gate-worker-{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    // The request holds a sum, never the token: only the command's output does.
+    let (left, right) = (
+        uuid::Uuid::new_v4().as_fields().0 % 900_000,
+        uuid::Uuid::new_v4().as_fields().0 % 900_000,
     );
+    let token = format!("gate-worker-{}", 100_000 + left + right);
     let how = gate.send(&format!(
-        "Start one worker thread now. Its objective: run the shell command `sleep 60; echo {token}` \
+        "Start one worker thread now. Its objective: run the shell command `sleep 90; echo gate-worker-$((100000 + {left} + {right}))` \
          and report the output. When it reports, tell me the output in one sentence. Do nothing else."
     ))?;
     gate.note(format!("asked for a worker thread: {how}"));
@@ -462,11 +513,9 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         "a worker thread starts under the Intern",
         Duration::from_secs(480),
         |gate| {
-            let strip = shell.read_with(gate.cx, |shell, cx| {
-                shell.chat_surface.read(cx).gate_thread_strip(cx)
-            });
+            let (strip, _) = gate.threads();
             if let Some((chat, _)) = strip.iter().find(|(_, mark)| {
-                *mark != zuse_protocol::presentation::intern_threads::ThreadMark::Queued
+                *mark != ThreadMark::Queued
             }) {
                 return Ok(chat.clone());
             }
@@ -501,6 +550,24 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         "worker thread {worker}; coordinator tools {:?}",
         screen.tools
     ));
+    // The bar and the Threads tab say it works for as long as it does: past
+    // its computer being ready, with nothing opened, and in an app that was
+    // closed and opened again meanwhile.
+    thread_stays_at_work(gate, &worker, AT_WORK)?;
+    gate.restart_app()?;
+    gate.wait(
+        "the opened app shows the running thread above the Intern's composer",
+        Duration::from_secs(20),
+        |gate| match gate.thread_at_work(&worker) {
+            true => Ok(()),
+            false => {
+                let threads = gate.threads();
+                Err(format!("(bar, tab) {threads:?}; {}", gate.screen().brief()))
+            }
+        },
+    )?;
+    thread_stays_at_work(gate, &worker, Duration::from_secs(3))?;
+    let shell = gate.shell.clone();
     // Click the thread's row once, as a person does. Clicking again until it
     // had content hid a thread that opened on the wrong computer and only
     // filled 20-30 s later (ZUSE-314).
@@ -564,6 +631,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         opened,
     )?;
     // The result reaches the Intern: its conversation reports the token.
+    let told_before = failures_told(gate)?;
     let mut last_open = Instant::now() - Duration::from_secs(60);
     let reported = gate.wait(
         "the thread's result reaches the Intern's conversation",
@@ -583,12 +651,284 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 _ => Err(screen.brief()),
             }
         },
+    );
+    // The thread finished, so the Intern must not have read that it failed on
+    // the way: a notice about the result was once taken for a second report,
+    // of a failure. Checked before the result, which that can hide.
+    if let (Some(before), Some(after)) = (told_before, failures_told(gate)?) {
+        gate.expect(
+            "the Intern is never told that the finished thread failed",
+            after == before,
+            format!("told of a failed thread {} times", after - before),
+        )?;
+    } else {
+        gate.note("what the Intern's model was told can't be read here; not checked");
+    }
+    let reported = reported?;
+    gate.wait(
+        "the finished thread leaves the bar and is done in the Threads tab",
+        Duration::from_secs(10),
+        |gate| {
+            let (bar, tab) = gate.threads();
+            let done = tab
+                .iter()
+                .any(|(chat, mark)| *chat == worker && *mark == ThreadMark::Done);
+            if bar.is_empty() && done {
+                Ok(())
+            } else {
+                let row = gate.thread_row(&worker);
+                Err(format!("bar {bar:?}, tab {tab:?}, listed computer {row}"))
+            }
+        },
     )?;
     gate.note(format!(
         "Intern reported: {:?}",
         reported.chars().take(160).collect::<String>()
     ));
     Ok(())
+}
+
+/// How often a model was told so far that a worker thread failed; `None` where
+/// the target has no scripted model to ask.
+fn failures_told(gate: &mut Gate) -> Result<Option<u64>, String> {
+    if target().fault_command.is_none() {
+        return Ok(None);
+    }
+    let printed = gate.fault("failures-told", &[])?;
+    match serde_json::from_str::<Value>(&printed).unwrap_or_default()["times"].as_u64() {
+        Some(times) => Ok(Some(times)),
+        None => Err(gate.failure("the stack counts the failures told", &printed)),
+    }
+}
+
+/// The models flow 24's Intern names, neither the one it runs on itself: a
+/// Claude model on the owner's sign-in and a credit model on the built-in
+/// agent.
+const THREAD_MODELS: [(&str, &str); 2] = [
+    ("claude-code", "claude-haiku-4-5"),
+    ("zuse", "managed/scripted-text"),
+];
+
+/// Flow 24: an Intern starts two threads at once, each on the model it named.
+/// Each thread runs on exactly that one, shows it, and a model nobody offers
+/// is refused with the ones that can run.
+pub(super) fn intern_threads_on_two_models(gate: &mut Gate) -> Result<(), String> {
+    let id = intern::create(gate, WORKER_PURPOSE)?;
+    let checked = threads_on_two_models(gate, &id);
+    let deleted = intern::delete(gate, &id);
+    checked.and(deleted)
+}
+
+fn threads_on_two_models(gate: &mut Gate, id: &str) -> Result<(), String> {
+    let shell = gate.shell.clone();
+    intern::computer_comes_up(gate, id)?;
+    gate.wait(
+        "the Intern's conversation is in front",
+        Duration::from_secs(60),
+        |gate| {
+            let screen = gate.screen();
+            screen.intern.then_some(()).ok_or_else(|| screen.brief())
+        },
+    )?;
+    let word = format!("gate{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let models = THREAD_MODELS.map(|(harness, model)| format!("{harness}/{model}"));
+    gate.send(&format!(
+        "Start one worker thread on each of these models now: {}, claude-code/claude-retired. \
+         Each replies with the word {word}. Do nothing else.",
+        models.join(", ")
+    ))?;
+    let refusal = gate.wait(
+        "the Intern reads why the third model can't run and which can",
+        Duration::from_secs(120),
+        |gate| {
+            let screen = gate.screen();
+            screen
+                .assistant
+                .iter()
+                .find(|text| text.contains("claude-retired on claude-code"))
+                .cloned()
+                .ok_or_else(|| screen.brief())
+        },
+    )?;
+    gate.expect(
+        "the refusal lists the models that can run now",
+        THREAD_MODELS
+            .iter()
+            .all(|(harness, model)| refusal.contains(harness) && refusal.contains(model)),
+        refusal,
+    )?;
+    let threads = gate.wait(
+        "two worker threads start under the Intern",
+        Duration::from_secs(480),
+        |gate| {
+            let strip = shell.read_with(gate.cx, |shell, cx| {
+                shell.chat_surface.read(cx).gate_thread_strip(cx)
+            });
+            if strip.len() == THREAD_MODELS.len() {
+                Ok(strip.into_iter().map(|(chat, _)| chat).collect::<Vec<_>>())
+            } else {
+                Err(format!("threads {strip:?}; {}", gate.screen().brief()))
+            }
+        },
+    )?;
+    // Open each beside the chat, as a person does; one whose computer isn't
+    // listed yet only says it is starting.
+    for (index, thread) in threads.iter().enumerate() {
+        let mut clicked = Instant::now() - Duration::from_secs(60);
+        gate.wait(
+            "the thread opens beside the chat",
+            Duration::from_secs(120),
+            |gate| {
+                let open = gate.side_threads().len();
+                if open > index {
+                    return Ok(());
+                }
+                if clicked.elapsed() > Duration::from_secs(5) {
+                    clicked = Instant::now();
+                    shell.update(gate.cx, |shell, cx| {
+                        let key = shell.chat_surface.read(cx).front_computer_key();
+                        shell.open_intern_chat_on(&key, thread.clone(), cx)
+                    });
+                }
+                Err(format!("{open} threads beside the chat"))
+            },
+        )?;
+    }
+    let answers = gate.wait(
+        "both threads answer, and say which model answered",
+        Duration::from_secs(480),
+        |gate| {
+            let sides = gate.side_threads();
+            sides
+                .iter()
+                .map(|side| {
+                    let (_, rest) = side.said.split_once(&format!("{word} (answered by "))?;
+                    Some((rest.split(')').next()?.to_owned(), side.model.clone()))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    let briefs: Vec<_> = sides.iter().map(SideThread::brief).collect();
+                    briefs.join("; ")
+                })
+        },
+    )?;
+    gate.note(format!("threads answered on (and show): {answers:?}"));
+    gate.expect(
+        "each thread shows the model it runs on",
+        answers
+            .iter()
+            .all(|(ran, shown)| shown.as_deref().map(offered) == Some(ran.as_str())),
+        format!("{answers:?}"),
+    )?;
+    let mut shown: Vec<_> = answers
+        .iter()
+        .filter_map(|(_, shown)| shown.as_deref())
+        .collect();
+    shown.sort();
+    let mut named = THREAD_MODELS.map(|(_, model)| model);
+    named.sort();
+    gate.expect(
+        "each thread runs on a model the Intern named",
+        shown == named,
+        format!("named {named:?}, shown {shown:?}"),
+    )?;
+    // A later message from the Intern names no model: each thread goes on
+    // with its own.
+    let again = format!("{word}again");
+    gate.send(&format!(
+        "Message each of these threads now: {}. Each replies with the word {again}. Do nothing else.",
+        threads.join(", ")
+    ))?;
+    let expected: Vec<_> = answers
+        .iter()
+        .map(|(ran, _)| format!("{again} (answered by {ran})"))
+        .collect();
+    gate.wait(
+        "each thread answers the Intern's next message on the same model",
+        Duration::from_secs(480),
+        |gate| {
+            let sides = gate.side_threads();
+            if sides.len() == expected.len()
+                && sides
+                    .iter()
+                    .zip(&expected)
+                    .all(|(side, reply)| side.said.contains(reply))
+            {
+                return Ok(());
+            }
+            let said: Vec<_> = sides.iter().map(|side| side.said.clone()).collect();
+            Err(format!("{said:?}"))
+        },
+    )?;
+    Ok(())
+}
+
+/// The name the model's provider is asked for; credit models carry a prefix.
+fn offered(model: &str) -> &str {
+    model.strip_prefix("managed/").unwrap_or(model)
+}
+
+/// How long a running thread is watched: well past its computer's start.
+const AT_WORK: Duration = Duration::from_secs(35);
+
+/// Fail the moment the bar or the Threads tab says thread `worker` is not at
+/// work, for `time`.
+fn thread_stays_at_work(gate: &mut Gate, worker: &str, time: Duration) -> Result<(), String> {
+    let since = Instant::now();
+    while since.elapsed() < time {
+        if !gate.thread_at_work(worker) {
+            let (bar, tab) = gate.threads();
+            let row = gate.thread_row(worker);
+            return Err(gate.failure(
+                "a running thread stays in the bar and is working in the Threads tab",
+                &format!(
+                    "after {:.1}s: bar {bar:?}, tab {tab:?}, listed computer {row}",
+                    since.elapsed().as_secs_f32()
+                ),
+            ));
+        }
+        gate.tick();
+    }
+    let row = gate.thread_row(worker);
+    gate.note(format!("ok: at work for {time:?}; listed computer {row}"));
+    Ok(())
+}
+
+impl Gate<'_> {
+    /// The Intern's threads in front: the bar above its composer, then its
+    /// Threads tab.
+    fn threads(&mut self) -> (Vec<(String, ThreadMark)>, Vec<(String, ThreadMark)>) {
+        let shell = self.shell.clone();
+        shell.read_with(self.cx, |shell, cx| {
+            let surface = shell.chat_surface.read(cx);
+            (surface.gate_thread_strip(cx), surface.gate_threads_tab(cx))
+        })
+    }
+
+    fn thread_at_work(&mut self, worker: &str) -> bool {
+        let (bar, tab) = self.threads();
+        let working = |list: &[(String, ThreadMark)]| {
+            list.iter()
+                .any(|(chat, mark)| chat == worker && *mark == ThreadMark::Working)
+        };
+        working(&bar) && working(&tab)
+    }
+
+    /// What the account's list says of the thread's computer.
+    fn thread_row(&mut self, worker: &str) -> String {
+        let state = self.state.clone();
+        self.cx.update(|_, cx| {
+            let state = state.read(cx);
+            state
+                .interns
+                .iter()
+                .flat_map(|z| state.cloud_intern_thread_rows(&z.id, cx))
+                .find(|(owner, _)| owner.thread_id == worker)
+                .map_or("not listed".into(), |(_, row)| {
+                    format!("state {}, turn {}", row["state"], row["turn"])
+                })
+        })
+    }
 }
 
 /// How long a team computer's chat is watched.
@@ -738,18 +1078,17 @@ fn quiet_through_restart(
         gate.tick();
     }
     gate.note("no strip for two minutes after the restart");
-    let before = gate.screen().assistant.len();
-    gate.send("Reply with the single word: again")?;
+    let word = format!("again{}", super::team_intern::nonce());
+    gate.send(&format!("Reply with the single word: {word}"))?;
     gate.wait(
-        "a message after the deploy gets a reply",
+        "a message after the deploy gets its reply",
         Duration::from_secs(420),
         |gate| {
-            let screen = gate.screen();
-            if screen.assistant.len() > before && !screen.working() {
-                Ok(())
-            } else {
-                Err(screen.brief())
-            }
+            gate.reply_to(Reply {
+                to: &word,
+                says: &word,
+            })
+            .map(drop)
         },
     )
 }
@@ -804,29 +1143,27 @@ fn slack_chat_answers(
         "the Slack chat opens and shows the agent's reply",
         Duration::from_secs(480),
         |gate| {
-            let screen = gate.screen();
-            if !screen.assistant.is_empty() && !screen.working() {
-                Ok(())
-            } else {
-                Err(screen.brief())
-            }
+            gate.reply_to(Reply {
+                to: nonce,
+                says: "",
+            })
+            .map(drop)
         },
     )?;
-    let before = gate.screen().assistant.len();
+    let again = format!("{nonce}-again");
     let thread = mention["ts"].as_str().unwrap_or_default().to_owned();
-    if let Err(error) = gate.slack_mention(&format!("{nonce}-again"), Some(&thread)) {
+    if let Err(error) = gate.slack_mention(&again, Some(&thread)) {
         return Err(infra(gate.flow, &format!("{error:?}")));
     }
     gate.wait(
         "a reply in the Slack thread reaches the same chat and gets an answer",
         Duration::from_secs(420),
         |gate| {
-            let screen = gate.screen();
-            if screen.assistant.len() > before && !screen.working() {
-                Ok(())
-            } else {
-                Err(screen.brief())
-            }
+            gate.reply_to(Reply {
+                to: &again,
+                says: "",
+            })
+            .map(drop)
         },
     )
 }

@@ -1,0 +1,58 @@
+{
+  "name": "server-down-stays-sending",
+  "about": "The server never answers. The message stays in the outbox for as long as that lasts, through a restart of the client: it is not a draft and not lost.",
+  "invariants": [
+    "I2",
+    "I3",
+    "I11"
+  ],
+  "killAtEachStep": false,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit"
+      },
+      "do": "drop"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "wait-requests",
+      "route": "submit",
+      "count": 3
+    },
+    {
+      "step": "kill"
+    },
+    {
+      "step": "restart"
+    },
+    {
+      "step": "wait-requests",
+      "route": "submit",
+      "count": 5
+    }
+  ],
+  "expect": {
+    "accepted": [],
+    "client": {
+      "a": "sending"
+    },
+    "requestsAtLeast": {
+      "submit": 5
+    }
+  }
+}

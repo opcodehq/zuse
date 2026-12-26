@@ -140,14 +140,12 @@ impl RuntimeControl {
                     .bind(&job.resource_id).bind(if d.action==Action::Archive {"archived"} else {"paused"})
                     .bind(d.action==Action::Archive).execute(&mut *tx).await?;
                 complete = true;
-                // A message sent while this pause was in flight was queued
-                // for it; wake the computer for it now.
-                if d.action == Action::Pause
-                    && row["request_config"][super::task_wake::WAKE_AFTER_PAUSE]["pauseOperationId"]
-                        == d.operation_id.as_str()
-                {
+                // The computer is asleep now. What waits for it, also what
+                // came while this pause was in flight, wakes it by the one
+                // rule.
+                if d.action == Action::Pause {
                     woke = self
-                        .wake_after_pause_tx(&mut tx, &job.resource_id, &d.operation_id, clock_ms())
+                        .wake_when_paused_tx(&mut tx, &job.resource_id, &d.operation_id, clock_ms())
                         .await?;
                 }
             } else if let Some(next) = next {

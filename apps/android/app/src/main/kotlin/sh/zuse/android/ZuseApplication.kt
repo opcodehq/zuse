@@ -19,4 +19,21 @@ class ZuseApplication : Application() {
     val account by lazy { Account(vault) }
     val tunnels by lazy { SshTunnels(vault) }
     val network = PhoneNetwork()
+
+    /** Cloud messages on their way: theirs to send for as long as the app lives, whatever is on screen. */
+    val outbox by lazy {
+        sh.zuse.core.MessageOutbox(
+            vault.outbox,
+            { row, method, path, body ->
+                sh.zuse.core.CloudClient(
+                        BuildConfig.API_URL,
+                        account::token,
+                        allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging",
+                        organizationId = row.organizationId,
+                    )
+                    .answer(method, path, body)
+            },
+            log = { android.util.Log.i("zuse-outbox", it) },
+        )
+    }
 }

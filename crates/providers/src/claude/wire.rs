@@ -450,8 +450,9 @@ pub(crate) fn apply_flag_settings_line(request_id: &str, settings: Value) -> Str
     .to_string()
 }
 
-/// Stop the in-flight turn only. `cancel_queued` drops steers the CLI has
-/// queued but not yet consumed: a stopped turn never continues into them.
+/// Interrupt the in-flight turn; the CLI itself stays up. `cancel_queued` drops
+/// steers it has queued but not yet consumed: a stopped turn never continues
+/// into them.
 pub(crate) fn stop_turn_request_line(request_id: &str) -> String {
     json!({
         "type": "control_request",
@@ -592,16 +593,6 @@ pub(crate) fn control_response_line(request_id: &str, response: Value) -> String
 /// `can_use_tool` allow payload with the (possibly updated) tool input.
 pub(crate) fn allow_response(updated_input: Value) -> Value {
     json!({ "behavior": "allow", "updatedInput": updated_input })
-}
-
-/// Client→CLI interrupt control request.
-pub(crate) fn interrupt_request_line(request_id: &str) -> String {
-    json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": { "subtype": "interrupt" },
-    })
-    .to_string()
 }
 
 #[cfg(test)]

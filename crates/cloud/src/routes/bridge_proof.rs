@@ -88,15 +88,28 @@ pub(super) fn verify(
     })
 }
 
-/// Accept a verified proof once.
-pub(super) async fn consume(pool: &sqlx::PgPool, proof: &Proof) -> Result<(), ApiError> {
-    // Expired proofs are cleared a few at a time on the connector's own requests.
+/// Clear expired proofs, a few at a time, on the connector's own requests. One
+/// request does it at a time: two that met locked the same rows in opposite
+/// order, and the database ended one of them. (Skipping locked rows would need
+/// a right to update them, which the server's database role does not have.)
+async fn clear_expired<'c>(database: impl sqlx::PgExecutor<'c>) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "DELETE FROM api_bridge_proofs WHERE (thumbprint,jti) IN
+        "WITH turn AS MATERIALIZED
+         (SELECT pg_try_advisory_xact_lock(hashtextextended('api_bridge_proofs',0)) AS mine)
+         DELETE FROM api_bridge_proofs WHERE (SELECT mine FROM turn) AND (thumbprint,jti) IN
          (SELECT thumbprint,jti FROM api_bridge_proofs WHERE expires_at<now() LIMIT 64)",
     )
-    .execute(pool)
+    .execute(database)
     .await?;
+    Ok(())
+}
+
+/// Accept a verified proof once.
+pub(super) async fn consume(pool: &sqlx::PgPool, proof: &Proof) -> Result<(), ApiError> {
+    // Clearing old proofs never fails the request that happens to do it.
+    if let Err(error) = clear_expired(pool).await {
+        tracing::warn!(%error, "Expired connector proofs were not cleared");
+    }
     let fresh = sqlx::query(
         "INSERT INTO api_bridge_proofs(thumbprint,jti,expires_at) VALUES($1,$2,now()+interval '5 minutes')
          ON CONFLICT DO NOTHING",
@@ -117,6 +130,13 @@ pub(super) async fn host_key(
     headers: &HeaderMap,
     path: &str,
 ) -> Result<String, ApiError> {
+    let proof = host_proof(headers, path)?;
+    consume(pool, &proof).await?;
+    Ok(proof.thumbprint)
+}
+
+/// The proof a request carries, verified; the caller uses it up.
+pub(super) fn host_proof(headers: &HeaderMap, path: &str) -> Result<Proof, ApiError> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -128,15 +148,13 @@ pub(super) async fn host_key(
         .get("dpop")
         .and_then(|h| h.to_str().ok())
         .ok_or_else(|| ApiError::unauthorized("missing_bridge_proof"))?;
-    let proof = verify(
+    verify(
         proof,
         "POST",
         path,
         token,
         chrono::Utc::now().timestamp_millis(),
-    )?;
-    consume(pool, &proof).await?;
-    Ok(proof.thumbprint)
+    )
 }
 
 #[cfg(test)]
@@ -210,5 +228,118 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    async fn proofs() -> (sqlx::PgPool, String) {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        let schema = format!("bridge_proofs_{}", uuid::Uuid::new_v4().simple());
+        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let pool = sqlx::PgPool::connect_with(options.options([("search_path", &schema)]))
+            .await
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "CREATE SCHEMA {schema}; CREATE TABLE api_bridge_proofs(
+             thumbprint text NOT NULL, jti text NOT NULL, expires_at timestamptz NOT NULL,
+             PRIMARY KEY (thumbprint, jti));
+             CREATE INDEX api_bridge_proofs_expiry ON api_bridge_proofs(expires_at);"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        (pool, schema)
+    }
+
+    async fn expired(pool: &sqlx::PgPool, ids: std::ops::Range<i32>) {
+        sqlx::query("INSERT INTO api_bridge_proofs SELECT 'old', n::text, now()-interval '1 hour'+n*interval '1 second' FROM generate_series($1,$2) n")
+            .bind(ids.start)
+            .bind(ids.end - 1)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    fn new_proof(jti: &str) -> Proof {
+        Proof {
+            thumbprint: "key".into(),
+            jti: jti.into(),
+        }
+    }
+
+    /// 2026-12-23, `sqlstate 40P01` in production: two requests cleared the
+    /// same expired proofs in opposite order, and one of them failed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated localhost PostgreSQL"]
+    async fn two_requests_that_clear_expired_proofs_never_fail_each_other() {
+        let (pool, schema) = proofs().await;
+        // Which row the second one meets first is the database's choice.
+        for held in [0, 7, 15, 22, 29] {
+            // The first request has one of the rows and has yet to take the others.
+            let mut first = pool.begin().await.unwrap();
+            clear_expired(&mut *first).await.unwrap();
+            expired(&pool, 0..30).await;
+            sqlx::query("DELETE FROM api_bridge_proofs WHERE jti=$1")
+                .bind(held.to_string())
+                .execute(&mut *first)
+                .await
+                .unwrap();
+            let process: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *first)
+                .await
+                .unwrap();
+            let second = tokio::spawn({
+                let pool = pool.clone();
+                async move { consume(&pool, &new_proof(&format!("second-{held}"))).await }
+            });
+            // The second one is done, or waits for the first.
+            loop {
+                let waits: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(process)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if waits || second.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            clear_expired(&mut *first).await.unwrap();
+            first.commit().await.unwrap();
+            second.await.unwrap().unwrap();
+            let left: Vec<String> =
+                sqlx::query_scalar("SELECT jti FROM api_bridge_proofs WHERE thumbprint='old'")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(left, [""; 0]);
+        }
+        sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    /// A clean-up that fails is not the request's failure, and a proof is
+    /// still accepted only once.
+    #[tokio::test]
+    #[ignore = "requires isolated localhost PostgreSQL"]
+    async fn a_request_goes_on_when_expired_proofs_cannot_be_cleared() {
+        let (pool, schema) = proofs().await;
+        expired(&pool, 0..1).await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+             CREATE TRIGGER refuse BEFORE DELETE ON api_bridge_proofs FOR EACH ROW EXECUTE FUNCTION refuse();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(clear_expired(&pool).await.is_err());
+        consume(&pool, &new_proof("one")).await.unwrap();
+        assert!(consume(&pool, &new_proof("one")).await.is_err());
+        sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 }

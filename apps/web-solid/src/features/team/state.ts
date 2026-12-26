@@ -2,6 +2,7 @@
 import { hostedBrowser } from "@/core/auth";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { keepTeam, savedTeam } from "@/core/saved-start";
 import { setState } from "@/core/store";
 import { bound, boundReply, errorText, newId, owner, ownerKey, user, type Owner } from "@/features/plugins-cloud/account";
 import { createEffect, createRoot, createStore } from "solid-js";
@@ -57,7 +58,7 @@ createRoot(() => {
     const same = team.account === who.accountId;
     const alreadyLoaded = same && team.loaded;
     setTeam(draft => {
-      if (!same) Object.assign(draft, initial(), { account: who.accountId });
+      if (!same) Object.assign(draft, initial(), { account: who.accountId, rows: hostedBrowser() ? structuredClone(savedTeam(who.accountId)) : [] });
       // A new workspace has its own roster and drafts; the list and invitations are the account's.
       else Object.assign(draft, { team: null, teamLoading: false, busy: null, target: null, error: null, chips: [], results: [] });
     });
@@ -135,6 +136,7 @@ export async function loadWorkspaceList() {
   const rows = result.value?.workspaces;
   if (!Array.isArray(rows)) return setTeam(draft => { Object.assign(draft, { loaded: true, error: "Couldn't read your workspaces." }); });
   const next = who.organizationId || !hostedBrowser() || autoSelected === who.accountId ? null : initialWorkspace(rows, remembered(who.accountId));
+  if (hostedBrowser()) keepTeam(who.accountId, structuredClone(rows));
   setTeam(draft => { Object.assign(draft, { rows, available: (result.value.available ?? true) || rows.length > 0, loaded: !next }); });
   if (next) {
     autoSelected = who.accountId;

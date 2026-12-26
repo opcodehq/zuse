@@ -724,12 +724,25 @@ fn wire_error(error: String) -> RpcError {
 /// stranger on port 27654 would hang the app at boot rather than degrade it.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Dial a WebSocket RPC server (`ws://127.0.0.1:{ipc_port}`).
-pub async fn connect_ws(url: &str) -> Result<RpcClient, RpcError> {
+/// Dial a WebSocket RPC server and carry its frames as they are, for a caller
+/// that passes another client's requests on.
+pub async fn connect_ws_frames(
+    url: &str,
+) -> Result<(mpsc::Sender<String>, mpsc::Receiver<String>), RpcError> {
     let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
         .await
         .map_err(|_| RpcError::Transport(format!("timed out dialing {url}")))?
         .map_err(|e| RpcError::Transport(e.to_string()))?;
+    Ok(carry_frames(ws))
+}
+
+/// Move a socket's text frames to and from channels until either side ends.
+pub(crate) fn carry_frames<S>(
+    ws: tokio_tungstenite::WebSocketStream<S>,
+) -> (mpsc::Sender<String>, mpsc::Receiver<String>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (mut sink, mut stream) = ws.split();
     let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
@@ -759,7 +772,13 @@ pub async fn connect_ws(url: &str) -> Result<RpcClient, RpcError> {
             }
         }
     });
-    let client = RpcClient::new(out_tx, in_rx);
+    (out_tx, in_rx)
+}
+
+/// Dial a WebSocket RPC server (`ws://127.0.0.1:{ipc_port}`).
+pub async fn connect_ws(url: &str) -> Result<RpcClient, RpcError> {
+    let (outgoing, incoming) = connect_ws_frames(url).await?;
+    let client = RpcClient::new(outgoing, incoming);
     let _ = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         client.refresh_workspace_profile(),

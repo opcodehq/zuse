@@ -117,6 +117,11 @@ private func decodeSnapshot() throws -> [Intern] {
   #expect(
     try InternAction.writeFile(path: "NOTES.md", content: "x", expectedVersion: 2).json()[
       "expectedVersion"] == .number(2))
+  // As the desktop asks, so a new Intern speaks first. No other command does.
+  let draft = InternDraft(name: "Ops", projectID: "space-1", harness: "codex")
+  let creation = try #require(draft.command(homeDeviceID: "home", repositoryDeviceID: ""))
+  #expect(try creation.payload()["introduce"] == .bool(true))
+  #expect(payload["introduce"] == nil)
   let unpinned = try InternCommand(internId: "z", expectedRevision: nil, action: .delete).payload()
   #expect(unpinned["expectedRevision"] == nil)
   #expect(InternCommand(internId: "z", expectedRevision: 1, action: .delete).commandId.count == 36)

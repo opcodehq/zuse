@@ -8,6 +8,9 @@ pub(crate) struct InferenceGrant {
     generation: i64,
     gateway_epoch: i64,
     recipient_thumbprint: String,
+    /// Written for a server older than INF-16, which compares it. Not compared
+    /// here: a sleep and a wake each set a new one, and the computer that
+    /// comes back is the same, with this grant still in its memory.
     lifecycle_operation: Option<String>,
     member: Option<String>,
     pub(crate) exp: i64,
@@ -37,14 +40,18 @@ fn rejected_grant() -> ApiError {
 }
 
 impl RuntimeControl {
+    /// What the relay of model requests works on, in the process that serves
+    /// the computers' connections.
     pub fn configure_managed_inference(&self, store: &crate::store::Store) -> anyhow::Result<()> {
         if let Some(inference) = &store.inference {
             self.inference_store
                 .set(store.clone())
                 .map_err(|_| anyhow::anyhow!("managed inference already configured"))?;
-            self.inference
-                .set(inference.clone())
-                .map_err(|_| anyhow::anyhow!("managed inference already configured"))?;
+            let known = self.inference.get_or_init(|| inference.clone());
+            anyhow::ensure!(
+                std::sync::Arc::ptr_eq(known, inference),
+                "managed inference already configured"
+            );
         }
         Ok(())
     }
@@ -84,13 +91,31 @@ impl RuntimeControl {
             generation,
             gateway_epoch: epoch,
             recipient_thumbprint: required(config, "runtimeCredentialKeyThumbprint")?.into(),
-            lifecycle_operation: lifecycle_operation(config).map(str::to_owned),
+            lifecycle_operation: config["rustLifecycleOperation"]["id"]
+                .as_str()
+                .map(str::to_owned),
             member: creator_membership(config).map(str::to_owned),
             exp: expires / 1000,
         };
         self.signer
             .inference_grant(&claims)
             .map(zeroize::Zeroizing::new)
+    }
+
+    /// A grant issued to another start of the computer than the one that holds
+    /// this connection is refused. That it is this computer's at all is
+    /// checked where the grant is read (`inference::principal`).
+    pub(crate) fn require_grant_of_channel(
+        &self,
+        token: &str,
+        channel: &crate::gateway::Grant,
+    ) -> Result<(), ApiError> {
+        let grant = self.signer.verify_inference_grant(token)?;
+        if (grant.generation, grant.gateway_epoch) != (channel.generation, channel.epoch) {
+            tracing::warn!(workspace = %channel.workspace, reason = "connection_replaced", "Credit grant refused");
+            return Err(rejected_grant());
+        }
+        Ok(())
     }
 
     pub(crate) async fn inference_grant_access(
@@ -118,10 +143,6 @@ impl RuntimeControl {
     }
 }
 
-fn lifecycle_operation(config: &Value) -> Option<&str> {
-    config["rustLifecycleOperation"]["id"].as_str()
-}
-
 impl InferenceGrant {
     /// The computer creator's workspace membership, for per-member limits.
     pub(crate) fn member(&self) -> Option<&str> {
@@ -134,15 +155,38 @@ impl InferenceGrant {
         let (row, generation, epoch) = locked_workspace(tx, &self.computer).await?;
         let config = &row["request_config"];
         let now = chrono::Utc::now().timestamp_millis();
-        if self.exp <= now / 1000
-            || self.generation != generation
-            || self.gateway_epoch != epoch
-            || config["runtimeCredentialKeyThumbprint"] != self.recipient_thumbprint
-            || row["account_id"] != self.owner
-            || self.lifecycle_operation.as_deref() != lifecycle_operation(config)
-            || self.member.as_deref() != creator_membership(config)
-            || !eligible(&row, now)
-        {
+        // Only the first one that holds is logged; never the grant itself.
+        let refused = [
+            (self.exp <= now / 1000, "grant_expired"),
+            (
+                (self.generation, self.gateway_epoch) != (generation, epoch),
+                "computer_replaced",
+            ),
+            (
+                config["runtimeCredentialKeyThumbprint"] != self.recipient_thumbprint,
+                "key_replaced",
+            ),
+            (row["account_id"] != self.owner, "owner_changed"),
+            (
+                self.member.as_deref() != creator_membership(config),
+                "member_changed",
+            ),
+            (blocked(&row), "computer_gone"),
+            (row["desired_state"] != "ready", "computer_not_ready"),
+            (
+                !row["runtime_credential_hash"].is_string(),
+                "credential_revoked",
+            ),
+            (
+                config["runtimeCredentialExpiresAtMs"]
+                    .as_i64()
+                    .is_none_or(|expiry| expiry <= now),
+                "credential_expired",
+            ),
+            (!eligible(&row, now), "not_eligible"),
+        ];
+        if let Some((_, reason)) = refused.into_iter().find(|(refused, _)| *refused) {
+            tracing::warn!(workspace = %self.computer, reason, "Credit grant refused");
             return Err(rejected_grant());
         }
         crate::inference::require_credit_eligible(tx, &self.owner, now).await?;

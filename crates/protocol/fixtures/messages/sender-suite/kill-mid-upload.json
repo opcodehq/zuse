@@ -1,0 +1,69 @@
+{
+  "name": "kill-mid-upload",
+  "about": "The client is killed while a file is uploading, and restarted. The message is sent once with its file; the text and file are never lost. The interrupted upload may be repeated once.",
+  "invariants": [
+    "I1",
+    "I2",
+    "I11"
+  ],
+  "killAtEachStep": false,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "upload",
+        "name": "big.bin"
+      },
+      "nth": [
+        1
+      ],
+      "do": "delay",
+      "ms": 600
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a",
+      "files": [
+        {
+          "name": "big.bin",
+          "bytes": 400000
+        }
+      ]
+    },
+    {
+      "step": "wait-requests",
+      "route": "upload",
+      "count": 1
+    },
+    {
+      "step": "kill"
+    },
+    {
+      "step": "restart"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "client": {
+      "a": "record"
+    },
+    "uploadsAtMost": {
+      "big.bin": 2
+    }
+  }
+}

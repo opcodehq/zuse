@@ -9,6 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::get,
+    serve::ListenerExt,
 };
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, stream};
@@ -297,9 +298,11 @@ async fn main() -> io::Result<()> {
         .with_state(state(false))
         .nest("/v2", stream_routes);
     let port = std::env::var("ZUSE_DISPLAY_PORT").unwrap_or_else(|_| "6901".into());
-    axum::serve(
-        tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?,
-        app,
-    )
-    .await
+    // Small patches must not wait for earlier packets to be acknowledged.
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+        .await?
+        .tap_io(|socket| {
+            let _ = socket.set_nodelay(true);
+        });
+    axum::serve(listener, app).await
 }

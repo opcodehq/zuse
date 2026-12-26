@@ -92,6 +92,9 @@ struct State {
     /// The close every peer was sent when the room closed, repeated as the
     /// final close so a later one never overwrites it.
     reason: Option<(u16, &'static str)>,
+    /// Connections holding this room: attached, or between being given the
+    /// room and attaching. The room is not empty while there is one.
+    handles: usize,
 }
 struct Room {
     control: Option<Arc<RuntimeControl>>,
@@ -323,10 +326,12 @@ impl Hub {
         };
         let mut slot = entry.lock_owned().await;
         if let Some(room) = slot.upgrade() {
-            if room.fence != (grant.generation, grant.epoch) || lock(&room.state).closed {
+            if room.fence != (grant.generation, grant.epoch) {
                 return Err(ApiError::conflict("workspace_gateway_reconnecting"));
             }
-            return Ok(Arc::new(SessionRoom(room)));
+            return SessionRoom::join(room)
+                .map(Arc::new)
+                .ok_or_else(|| ApiError::conflict("workspace_gateway_reconnecting"));
         }
         let workspace = grant.workspace.clone();
         let fence = (grant.generation, grant.epoch);
@@ -363,6 +368,8 @@ impl Hub {
                     runtime: None,
                     closed: false,
                     reason: None,
+                    // The connection this room is being made for.
+                    handles: 1,
                 }),
                 released: watch::channel(false).0,
             });
@@ -390,7 +397,10 @@ impl Hub {
                     let room = &supervisor;
                     {
                         let mut state = lock(&room.state);
-                        if state.peers.is_empty() {
+                        // A connection that was given the room and has not
+                        // attached yet keeps it open: closing under it
+                        // refused that connection as expired.
+                        if state.peers.is_empty() && state.handles == 0 {
                             state.closed = true;
                             break;
                         }
@@ -663,7 +673,24 @@ mod capacity_tests {
 }
 // Public wrapper prevents access to routing state outside the socket owner.
 pub struct SessionRoom(Arc<Room>);
+impl Drop for SessionRoom {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        state.handles = state.handles.saturating_sub(1);
+    }
+}
 impl SessionRoom {
+    /// One more connection for an open room; `None` once it has closed.
+    fn join(room: Arc<Room>) -> Option<Self> {
+        {
+            let mut state = lock(&room.state);
+            if state.closed {
+                return None;
+            }
+            state.handles += 1;
+        }
+        Some(Self(room))
+    }
     async fn forward_received(&self, id: &str, payload: Payload) {
         if let Payload::Text(text) = &payload {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
@@ -1445,6 +1472,7 @@ mod backpressure_tests {
                 runtime: None,
                 closed: false,
                 reason: None,
+                handles: 0,
             }),
             bytes: Arc::new(Semaphore::new(32 * 1024 * 1024)),
             released: watch::channel(false).0,
@@ -1600,6 +1628,76 @@ mod shutdown_tests {
         async fn release_gateway(&self, workspace: &str, _: &str) {
             lock(&self.released).push(workspace.to_owned());
         }
+    }
+
+    fn client() -> Grant {
+        Grant {
+            workspace: "ws-empty".into(),
+            generation: 1,
+            epoch: 1,
+            runtime: false,
+            protocol: zuse_protocol::cloud_gateway::RUST_PROTOCOL.into(),
+            actor: "actor".into(),
+            permission: "edit".into(),
+            expires_at: now() + 60_000,
+        }
+    }
+    /// Attaches the way a socket does once its upgrade completes; returns the
+    /// close the room sent it, if any.
+    fn attach(room: &SessionRoom, id: &str) -> Option<(u16, &'static str)> {
+        let (tx, _rx) = mpsc::channel(8);
+        let (close, closed) = watch::channel(None);
+        room.0.attach(
+            id.into(),
+            Peer {
+                grant: client(),
+                tx,
+                close,
+                pending_until: None,
+                ready: false,
+                detached: false,
+            },
+        );
+        *closed.borrow()
+    }
+
+    /// REGRESSION GUARD (2026-12-23): the room's supervisor closes an empty
+    /// room once a second. A connection given the room just before that
+    /// attached just after it, to a closed room, and was refused with
+    /// "workspace authorization expired" although its upgrade had succeeded
+    /// (the client saw its new connection closed). A room someone is
+    /// connecting to now stays open, and one nobody holds still closes.
+    #[tokio::test(start_paused = true)]
+    async fn a_room_is_not_closed_under_a_connection_that_has_not_attached_yet() {
+        let hub = Hub::default();
+        let leases = Arc::new(Leases::default());
+        let first = hub
+            .room_with_control(leases.clone(), &client())
+            .await
+            .unwrap();
+        assert_eq!(attach(&first, "first"), None);
+        // The last peer leaves; the room is empty but still open.
+        first.0.detach("first");
+        drop(first);
+        // The next connection is given the room, and the supervisor looks at
+        // it before that connection's upgrade completes.
+        let next = hub
+            .room_with_control(leases.clone(), &client())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(attach(&next, "next"), None);
+        // Once nobody holds it, the empty room closes and gives its lease up.
+        next.0.detach("next");
+        drop(next);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(*lock(&leases.released), vec!["ws-empty".to_owned()]);
+        // A connection after that gets a new room.
+        let again = hub
+            .room_with_control(leases.clone(), &client())
+            .await
+            .unwrap();
+        assert_eq!(attach(&again, "again"), None);
     }
 
     /// REGRESSION GUARD (2026-12-16): a deploy stopped the API without

@@ -239,7 +239,7 @@ mod tests {
             &self,
             _: &str,
             _: serde_json::Value,
-        ) -> Result<tokio::sync::mpsc::Receiver<serde_json::Value>, zuse_rpc::RpcError> {
+        ) -> Result<super::super::client::WorkspaceWatchStream, zuse_rpc::RpcError> {
             Err(zuse_rpc::RpcError::Closed)
         }
     }

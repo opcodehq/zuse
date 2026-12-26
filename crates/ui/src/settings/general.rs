@@ -484,6 +484,27 @@ fn pull_request_preferences(
     )
 }
 
+/// "Diagnostics": what support asks for when something went wrong.
+pub(super) fn diagnostics(theme: &Theme) -> gpui::Div {
+    widgets::group(theme, "Diagnostics", "").child(
+        widgets::section_card(theme).mt_0().child(
+            widgets::card_row(theme, true)
+                .child(general_details(
+                    theme,
+                    "App log",
+                    "Recent times, codes and ids, for support. No message text or file names.",
+                ))
+                .child(
+                    widgets::text_action(theme, widgets::ActionTone::Outlined, "Copy diagnostics")
+                        .id("general-copy-diagnostics")
+                        .debug_selector(|| "general-copy-diagnostics".into())
+                        .tab_index(0)
+                        .on_click(|_, _, cx| crate::diagnostics::copy(None, cx)),
+                ),
+        ),
+    )
+}
+
 /// "Tour": replays the guided tour of the app shown after onboarding.
 fn tour_preferences(theme: &Theme, cx: &mut Context<ShortcutsPage>) -> gpui::Div {
     widgets::group(theme, "Tour", "").child(
@@ -511,4 +532,32 @@ fn tour_preferences(theme: &Theme, cx: &mut Context<ShortcutsPage>) -> gpui::Div
 
 fn general_details(theme: &Theme, title: &str, description: &str) -> gpui::Div {
     widgets::row_copy(theme, title, description)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Row;
+    impl gpui::Render for Row {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.global::<Theme>().clone();
+            div().size_full().child(diagnostics(&theme))
+        }
+    }
+
+    /// Copy diagnostics in Settings, clicked: the app's log, and nothing
+    /// private that was in it.
+    #[gpui::test]
+    fn copy_diagnostics_in_settings_copies_nothing_private(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::diagnostics::click::private_log(dir.path());
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Row);
+        crate::diagnostics::click::copied("general-copy-diagnostics", cx);
+    }
 }

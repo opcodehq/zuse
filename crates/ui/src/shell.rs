@@ -2058,7 +2058,7 @@ fn resolve_shell_escape(
     escape_stops_active_agent: bool,
     route: Route,
     selected_chat: Option<&str>,
-    indicator: Indicator,
+    stoppable: bool,
     interrupting: bool,
 ) -> ShellEscapeOutcome {
     if key != "escape" {
@@ -2067,7 +2067,7 @@ fn resolve_shell_escape(
         ShellEscapeOutcome::Blocked
     } else if !escape_stops_active_agent || !matches!(route, Route::Chat) || interrupting {
         ShellEscapeOutcome::Ignored
-    } else if matches!(indicator, Indicator::Working | Indicator::AwaitingInput) {
+    } else if stoppable {
         selected_chat
             .map(|chat_id| ShellEscapeOutcome::InterruptChat(chat_id.to_owned()))
             .unwrap_or(ShellEscapeOutcome::Ignored)
@@ -2219,6 +2219,8 @@ enum PendingExit {
     Quit,
     RuntimeChange,
     InstallUpdate(PathBuf),
+    /// Quit and open again with this use of WSL.
+    UseWsl(crate::settings::wsl::WslUse),
 }
 
 /// A capture destination contains identity metadata only, never credentials.
@@ -2612,6 +2614,7 @@ pub struct Shell {
     intern_ui: interns::InternUi,
     state: Entity<AppState>,
     desktop_import: Entity<crate::desktop_import::Onboarding>,
+    t3_import: Entity<crate::t3_import::T3Import>,
     onboarding: Entity<crate::onboarding::FirstRun>,
     active_workspace: Option<String>,
     /// Switching lands on a blank canvas, even after the replacement runtime syncs.
@@ -3362,6 +3365,15 @@ impl Shell {
 
         let onboarding = cx
             .new(|cx| crate::onboarding::FirstRun::new(state.clone(), desktop_import.clone(), cx));
+        let t3_import = cx.new(crate::t3_import::T3Import::new);
+        cx.subscribe(
+            &t3_import,
+            |this: &mut Self, _, _: &crate::t3_import::Closed, cx| {
+                this.onboarding
+                    .update(cx, |onboarding, cx| onboarding.look_for_t3(cx));
+            },
+        )
+        .detach();
         cx.subscribe(
             &onboarding,
             |this: &mut Self, _, request: &crate::onboarding::Request, cx| {
@@ -3555,6 +3567,7 @@ impl Shell {
         Self {
             state: state.clone(),
             desktop_import,
+            t3_import,
             active_workspace: state.read(cx).workspace_identity(),
             workspace_switch_landing: false,
             onboarding,
@@ -4251,8 +4264,9 @@ impl Shell {
             }
         }
         // Boot landing: the most recent session once the first chats frame
-        // syncs (manual selection wins).
-        if !self.workspace_switch_landing {
+        // syncs (manual selection wins, and so does a cloud Intern saved in
+        // front).
+        if !self.workspace_switch_landing && !self.awaits_cloud_intern_front(cx) {
             self.boot_select_chat(cx);
         }
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
@@ -6080,8 +6094,14 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         match event {
-            TranscriptEvent::StageContext(context) => {
-                self.stage_transcript_context(&transcript, context.clone(), cx);
+            TranscriptEvent::StageContext(_)
+            | TranscriptEvent::FindClosed
+            | TranscriptEvent::SendUiBlockReply { .. }
+            | TranscriptEvent::FocusRefusedDraft
+            | TranscriptEvent::RetryMessage(_)
+            | TranscriptEvent::DismissMessage(_)
+            | TranscriptEvent::DiagnoseMessage(_) => {
+                self.composer_answers(&transcript, event, cx);
             }
             TranscriptEvent::OpenSubagent {
                 chat_id,
@@ -6137,21 +6157,11 @@ impl ChatSurface {
                     self.fork_chat(source, *target, cx);
                 }
             }
-            TranscriptEvent::FindClosed => self.focus_transcript_composer(&transcript, cx),
-            TranscriptEvent::SendUiBlockReply { row_id, text } => {
-                let sent = self.send_transcript_reply(&transcript, text.clone(), cx);
-                transcript.update(cx, |transcript, cx| {
-                    transcript.ui_block_reply_sent(row_id, sent, cx)
-                });
-            }
             TranscriptEvent::UiBlockPlugin(action) => {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
-            // A cloud chat's own conversation answers its not-sent line.
-            TranscriptEvent::LoadEarlierHistory
-            | TranscriptEvent::RetryNotSent
-            | TranscriptEvent::RemoveNotSent
-            | TranscriptEvent::FocusRefusedDraft => {}
+            // Only a cloud conversation offers it, and it answers this itself.
+            TranscriptEvent::LoadEarlierHistory => {}
         }
     }
 
@@ -7292,6 +7302,16 @@ impl Shell {
         }
         if route == Route::Usage && self.route != Route::Usage {
             self.usage_pending = true;
+        }
+        // A chat that ended behind the page closes now, once whatever opens
+        // instead is in front (`close_ended_conversations`).
+        if route == Route::Chat && self.route != route {
+            let shell = cx.weak_entity();
+            cx.defer(move |cx| {
+                shell
+                    .update(cx, |shell, cx| shell.close_ended_conversations(cx))
+                    .ok();
+            });
         }
         self.route = route;
         if !was_pull_requests && will_show_pull_requests {
@@ -8832,6 +8852,10 @@ impl Shell {
                     ).await;
                     let next = state.update(cx, |state, cx| {
                         if !state.engine().is_some_and(|current| current.same_connection(&engine)) {
+                            // Nobody is left to answer this write: the lists
+                            // of the new connection say what became of it.
+                            state.clear_chat_archive_intent(&chat_id);
+                            cx.notify();
                             return None;
                         }
                         let next = state.finish_chat_archive(&chat_id, write, result.is_ok());
@@ -8891,6 +8915,7 @@ impl Shell {
     pub(super) fn overlay_owns_keyboard(&self, cx: &App) -> bool {
         self.creating_intern()
             || self.command_palette.is_some()
+            || self.t3_import.read(cx).is_open()
             || self.shortcuts_panel_open
             || self.voice.read(cx).stage_open
             || self.section_dialog.is_some()
@@ -9211,7 +9236,7 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             return;
         };
-        if engine.mode() == EngineMode::InProcess {
+        if engine.mode() == EngineMode::InProcess || engine.wsl_only().is_some() {
             crate::app_menus::quit_after_save(cx);
             return;
         }
@@ -14210,13 +14235,12 @@ impl Shell {
             .map(|tab| (tab.state.clone(), tab.composer.clone()))
             .unwrap_or_else(|| (self.state.clone(), self.chat(cx).composer().clone()));
         let selected_chat = state.read(cx).selected_chat.clone();
-        let indicator = selected_chat
+        let stoppable = selected_chat
             .as_deref()
-            .map(|chat_id| state.read(cx).indicator_for(chat_id, Utc::now()))
-            .unwrap_or(Indicator::None);
+            .is_some_and(|chat_id| composer.read(cx).stoppable(chat_id, cx));
         let interrupting = selected_chat
             .as_deref()
-            .is_some_and(|chat_id| composer.read(cx).is_interrupting(chat_id));
+            .is_some_and(|chat_id| composer.read(cx).is_interrupting(chat_id, cx));
         let escape_stops_active_agent = self.settings.escape_stops_active_agent;
 
         match resolve_shell_escape(
@@ -14225,7 +14249,7 @@ impl Shell {
             escape_stops_active_agent,
             self.route,
             selected_chat.as_deref(),
-            indicator,
+            stoppable,
             interrupting,
         ) {
             ShellEscapeOutcome::Blocked => cx.stop_propagation(),
@@ -14872,11 +14896,17 @@ impl ChatSurface {
         let intern_coordinator = self.front_is_intern_coordinator(cx);
         // The same answer the transcript's bottom clearance reads.
         let show_composer = self.shows_session_composer(cx);
+        // A chat never names its computer's sleep. Only a window opened on a
+        // cloud computer itself, with nothing of it loaded, offers Wake.
         let sleeping_without_composer = (!show_composer)
             .then(|| {
-                let client = self.source().client(cx);
-                crate::composer::tray::saved_history_failed_row(&client, cx)
-                    .or_else(|| crate::composer::tray::sleeping_computer_row(&client, cx))
+                let source = self.source();
+                let client = source.client(cx);
+                crate::composer::tray::saved_history_failed_row(&client, cx).or_else(|| {
+                    (source.remote().is_none() && !has_selection)
+                        .then(|| crate::composer::tray::sleeping_computer_row(&client, cx))
+                        .flatten()
+                })
             })
             .flatten();
         let transcript_geometry_ready = bottom_stack_measurement_matches(
@@ -17594,6 +17624,7 @@ impl Render for Shell {
                             PendingExit::InstallUpdate(staged) => {
                                 shell.apply_staged_update(staged, cx)
                             }
+                            PendingExit::UseWsl(next) => shell.restart_with_wsl(next, cx),
                             PendingExit::Quit => unreachable!(),
                         })
                         .ok();
@@ -17899,6 +17930,11 @@ impl Render for Shell {
                         .update(cx, |import, cx| import.open(window, cx));
                 },
             ))
+            .on_action(
+                cx.listener(|this, _: &crate::t3_import::OpenT3Import, _, cx| {
+                    this.open_t3_import(cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
                 if matches!(this.route, Route::Chat) {
                     this.toggle_terminal(window, cx)
@@ -18565,6 +18601,8 @@ impl Render for Shell {
         } else {
             root
         };
+        // Opened from Settings and from onboarding, which covers the app.
+        let root = root.child(self.t3_import.clone());
 
         // Caption controls are shell-level chrome, not Ready-page content:
         // keep them above the splash and every auth/org/error gate as well as
@@ -18846,7 +18884,7 @@ mod tests {
                 true,
                 Route::Chat,
                 Some("chat-a"),
-                Indicator::Working,
+                true,
                 false,
             ),
             ShellEscapeOutcome::InterruptChat("chat-a".to_owned())
@@ -18858,10 +18896,22 @@ mod tests {
                 true,
                 Route::Chat,
                 Some("chat-b"),
-                Indicator::AwaitingInput,
+                true,
                 false,
             ),
             ShellEscapeOutcome::InterruptChat("chat-b".to_owned())
+        );
+        assert_eq!(
+            resolve_shell_escape(
+                "escape",
+                false,
+                true,
+                Route::Chat,
+                Some("chat-c"),
+                false,
+                false,
+            ),
+            ShellEscapeOutcome::Ignored
         );
     }
 
@@ -19185,6 +19235,11 @@ mod exit_regressions {
                         shell.pending_exit,
                         Some(PendingExit::InstallUpdate(_))
                     ));
+                    // Neither the choice nor the restart gets past them.
+                    let only = crate::settings::wsl::WslUse::Only("Ubuntu".into());
+                    shell.use_wsl(only, cx);
+                    assert!(matches!(shell.pending_exit, Some(PendingExit::UseWsl(_))));
+                    assert!(crate::settings::current(cx).wsl_only.is_none());
                     shell.cancel_file_close(RightSurface::File(0), cx);
                 })
                 .unwrap();

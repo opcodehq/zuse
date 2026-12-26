@@ -8,7 +8,7 @@
 use super::*;
 use crate::{
     automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
-    external_chat, handoff, interns, machine_setup, permission, project_creation, usage,
+    external_chat, handoff, interns, machine_setup, permission, project_creation, t3_import, usage,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -1056,6 +1056,16 @@ pub const METHODS: &[Method] = &[
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
     m(SET_PULL_REQUEST_POLICY).device(),
+    m(GET_GIT_PR_SETTINGS).route(Cloud).read().hosted(),
+    m(SET_PERSONAL_GIT_PR_SETTINGS).route(Cloud).hosted(),
+    m(SET_ORG_GIT_PR_SETTINGS).route(Cloud).hosted(),
+    m(SUBMIT_MESSAGE).hosted().guest_blocked(),
+    m(ACT_ON_MESSAGE).hosted().guest_blocked(),
+    m(READ_MESSAGES).read().hosted(),
+    m(OUTBOX_SEND).guest_blocked(),
+    m(OUTBOX_WATCH).stream().read(),
+    m(OUTBOX_ACK).guest_blocked(),
+    m(OUTBOX_PREPARE).stream().guest_blocked(),
     m(CLOUD_TASK_COMMAND)
         .route(Cloud)
         .cloud(Native)
@@ -1149,6 +1159,10 @@ pub const METHODS: &[Method] = &[
         .feature("creation source selected"),
     m(external_chat::LIST).device(),
     m(external_chat::IMPORT)
+        .device()
+        .feature("conversation imported"),
+    m(t3_import::STATUS).device(),
+    m(t3_import::START)
         .device()
         .feature("conversation imported"),
 ];

@@ -1,0 +1,20 @@
+# signal-hook-registry 1.4.8 with SA_ONSTACK added in `Slot::new`; see README-ZUSE.md.
+[package]
+name = "signal-hook-registry"
+version = "1.4.8"
+authors = [
+    "Michal 'vorner' Vaner <vorner@vorner.cz>",
+    "Masaki Hara <ackie.h.gmai@gmail.com>",
+]
+description = "Backend crate for signal-hook"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/vorner/signal-hook"
+edition = "2015"
+publish = false
+
+[dependencies]
+errno = ">=0.2, <0.4"
+libc = "0.2"
+
+[lints.clippy]
+unnecessary_clippy_cfg = "allow"

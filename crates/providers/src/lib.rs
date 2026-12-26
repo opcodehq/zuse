@@ -16,13 +16,13 @@
 //! wires don't have (decision record: docs/research/acp.md).
 
 use async_trait::async_trait;
-use futures::stream::BoxStream;
+use futures::{StreamExt, stream::BoxStream};
 use tokio::sync::{mpsc, oneshot};
 pub use tokio_util::sync::CancellationToken;
 
 use zuse_protocol::{
-    AgentEvent, BackgroundTaskKind, BackgroundTaskOutcome, HarnessId, Model, ReasoningLevel,
-    RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
+    AgentEvent, BackgroundTaskKind, BackgroundTaskOutcome, DoneStatus, HarnessId, Model,
+    ReasoningLevel, RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +65,18 @@ impl HarnessError {
 pub struct RunIdentity {
     pub chat_id: String,
     pub message_id: String,
+    /// The answers this run goes on with, when the message's turn waited on
+    /// questions as its process ended. The prompt says them too, for a driver
+    /// that cannot hand them to the calls that asked.
+    pub answers: Vec<UserInputAnswer>,
+    /// The host brings back an attempt whose end it never saw (after an update,
+    /// a restart, or a process that died). Otherwise this is a new attempt at
+    /// the message: its first, or a person's Retry.
+    pub resumed: bool,
+    /// Other messages of this chat that whoever sent them sends again if no
+    /// agent read them. A driver that finds one unread in its saved
+    /// conversation leaves it out: this run was not given it.
+    pub sent_again: Vec<String>,
 }
 
 /// A steer prompt pushed into a live run; delivered at the harness's steering boundary.
@@ -136,6 +148,7 @@ pub struct TurnControl {
     /// Epoch ms the runtime last showed progress: an agent event the host
     /// read, or a change in its background work. 0 before any.
     activity_at: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    stopped_by_person: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 /// One background task as a driver reports it; the host stamps its times.
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +227,17 @@ impl TurnControl {
     pub fn stop_turn(&self) {
         self.stop_turn_epoch();
     }
+    /// Host: the runtime is about to be interrupted because somebody wants its
+    /// turn stopped, not because the computer or the chat needs it to end.
+    pub fn stop_by_person(&self) {
+        self.stopped_by_person
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    /// Driver: what [`Self::stop_by_person`] said.
+    pub fn stopped_by_person(&self) -> bool {
+        self.stopped_by_person
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
     pub fn cancel_steers(&self) -> u64 {
         let epoch = {
             let mut state = self.steering.lock().unwrap_or_else(|e| e.into_inner());
@@ -239,13 +263,15 @@ impl TurnControl {
         let epoch = state.epoch;
         *state.deliveries.entry(id.into()).or_insert(epoch)
     }
+    /// A message sent again after a stop took it back is a new delivery.
     pub fn admit_steer(&self, id: &str) -> Option<u64> {
         let mut state = self.steering.lock().unwrap_or_else(|e| e.into_inner());
         if state.settled < state.epoch {
             return None;
         }
         let epoch = state.epoch;
-        Some(*state.deliveries.entry(id.into()).or_insert(epoch))
+        state.deliveries.insert(id.into(), epoch);
+        Some(epoch)
     }
     pub async fn wait_for_stop(&self) {
         loop {
@@ -676,6 +702,34 @@ pub trait Harness: Send + Sync {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError>;
 }
 
+/// What starting an agent gives: its events, or why it could not start.
+pub type Started = Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError>;
+
+/// Start an agent, or give up on it when `stop` comes first. Whatever a driver
+/// waits for before it can hear a Stop itself (an install, a sign-in, its
+/// server), the turn ends as interrupted at once, and what was started of the
+/// agent ends with the dropped start.
+pub async fn start(stop: CancellationToken, starting: impl Future<Output = Started>) -> Started {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Ok(interrupted_start(None)),
+        started = starting => started,
+    }
+}
+
+/// The events of a turn stopped before its agent did anything.
+pub(crate) fn interrupted_start(
+    session_id: Option<String>,
+) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
+    futures::stream::iter([Ok(AgentEvent::Done {
+        status: DoneStatus::Interrupted,
+        result: None,
+        error: None,
+        session_id,
+    })])
+    .boxed()
+}
+
 pub mod acp;
 pub(crate) mod adapter_install;
 pub mod archive_install;
@@ -748,6 +802,7 @@ fn compose_path<'a>(
     if let Some(shell_path) = shell_env::login_shell_path() {
         paths.extend(std::env::split_paths(&shell_path));
     }
+    paths.extend(shell_env::windows_dirs());
     let mut seen = std::collections::HashSet::new();
     paths.retain(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()));
     if let Ok(joined) = std::env::join_paths(paths) {

@@ -9,6 +9,8 @@ use zuse_protocol::{
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// How often what expired is cleared away.
+const SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 /// Discord takes 2,000 characters; this leaves room to close a code block.
 const MESSAGE_LIMIT: usize = 1_900;
 /// Show links without a preview card under every answer.
@@ -104,20 +106,22 @@ impl Discord {
             return Ok(false);
         };
         let time = now();
-        sqlx::query("DELETE FROM zuse_rust_discord_pairings WHERE expires_at<$1")
-            .bind(time)
-            .execute(&self.pool)
-            .await?;
-        for table in ["oauth", "pending"] {
-            sqlx::query(&format!(
-                "DELETE FROM zuse_rust_discord_{table} WHERE expires_at<$1"
-            ))
-            .bind(time)
-            .execute(&self.pool)
-            .await?;
-        }
-        sqlx::query("DELETE FROM zuse_rust_discord_jobs WHERE ctid IN (SELECT ctid FROM zuse_rust_discord_jobs WHERE phase IN ('done','dead','choose') AND created_at<$1 LIMIT 100)")
+        if self.swept.due(SWEEP) {
+            sqlx::query("DELETE FROM zuse_rust_discord_pairings WHERE expires_at<$1")
+                .bind(time)
+                .execute(&self.pool)
+                .await?;
+            for table in ["oauth", "pending"] {
+                sqlx::query(&format!(
+                    "DELETE FROM zuse_rust_discord_{table} WHERE expires_at<$1"
+                ))
+                .bind(time)
+                .execute(&self.pool)
+                .await?;
+            }
+            sqlx::query("DELETE FROM zuse_rust_discord_jobs WHERE ctid IN (SELECT ctid FROM zuse_rust_discord_jobs WHERE phase IN ('done','dead','choose') AND created_at<$1 LIMIT 100)")
             .bind(time - 30 * DAY_MS).execute(&self.pool).await?;
+        }
         let row = sqlx::query("SELECT j.bot_id,j.event_id,j.conversation_id,j.result_message,j.payload,j.phase,j.attempts,j.created_at,COALESCE(j.account_id,b.account_id,'') AS account_id,COALESCE(j.workspace_id,b.workspace_id,'') AS workspace_id,COALESCE(j.zapper_id,b.zapper_id,'') AS zapper_id,b.zapper_id IS NULL AS shared,b.credentials,b.generation FROM zuse_rust_discord_jobs j JOIN zuse_rust_discord_bots b USING(bot_id) WHERE j.phase NOT IN ('done','dead','choose') AND j.next_at<=$1 AND b.status IN ('connecting','online') AND NOT EXISTS(SELECT 1 FROM zuse_rust_discord_jobs earlier WHERE earlier.bot_id=j.bot_id AND earlier.conversation_id=j.conversation_id AND earlier.sequence<j.sequence AND earlier.phase IN ('queued','enqueue')) ORDER BY j.next_at,j.sequence LIMIT 1")
             .bind(time).fetch_optional(&self.pool).await?;
         let Some(row) = row else {

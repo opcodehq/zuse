@@ -1,0 +1,53 @@
+{
+  "name": "reply-lost-after-apply",
+  "about": "The server takes the message and the reply is lost. The same bytes are sent again and there is one record.",
+  "invariants": [
+    "I1",
+    "I2",
+    "I3",
+    "I11"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit",
+        "text": "Message a"
+      },
+      "nth": [
+        1,
+        2
+      ],
+      "do": "apply-then-drop"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "client": {
+      "a": "record"
+    },
+    "requestsAtLeast": {
+      "submit": 2
+    }
+  }
+}

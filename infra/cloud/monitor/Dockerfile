@@ -9,9 +9,9 @@ CMD ["zuse-monitor", "serve"]
 FROM rust:1.99-bookworm AS streamer
 RUN apt-get update && apt-get install -y --no-install-recommends libxext-dev libxdamage-dev liblz4-dev libdeflate-dev libx264-dev libyuv-dev
 WORKDIR /src
-COPY stream/capture.c stream/raster.c stream/raster.h stream/scroll_delta.rs stream/palette.rs stream/framebuffer.rs ./
+COPY stream/capture.c stream/raster.c stream/raster.h stream/video.c stream/video.h stream/scroll_delta.rs stream/palette.rs stream/framebuffer.rs ./
 RUN rustc --edition=2021 -O --crate-type staticlib scroll_delta.rs -o libdelta.a
-RUN cc -O3 -Wall -Werror capture.c raster.c libdelta.a -o /usr/local/bin/zuse-capture -lX11 -lXext -lXdamage -lXfixes -lyuv -lx264 -llz4 -ldeflate
+RUN cc -O3 -Wall -Werror capture.c raster.c video.c libdelta.a -o /usr/local/bin/zuse-capture -lX11 -lXext -lXdamage -lXfixes -lyuv -lx264 -llz4 -ldeflate -lm
 COPY stream/Cargo.toml stream/Cargo.lock ./
 COPY stream/src ./src
 RUN cargo build --release --locked

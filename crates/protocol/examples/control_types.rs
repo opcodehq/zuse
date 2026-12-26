@@ -28,6 +28,7 @@ fn main() {
     emit!(
         InternRepository,
         InternAvatar,
+        zuse_protocol::ReasoningLevel,
         InternModel,
         InternConfig,
         InternStatus,

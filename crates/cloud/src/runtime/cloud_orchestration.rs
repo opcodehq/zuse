@@ -75,13 +75,10 @@ impl RuntimeControl {
         request: &Request,
         now: i64,
     ) -> Result<(Access, Value, ChatConfig), ApiError> {
-        let source: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let source: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         mailbox::runtime_auth(&source, credential, now)?;
         target_owner(&source, &source)?;
         let registered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND thread_id=$3 AND state='active')")
@@ -108,8 +105,14 @@ impl RuntimeControl {
                 owner_id: owner.to_owned(),
                 membership: None,
             });
-        let target: Value = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2")
-            .bind(&request.workspace_id).bind(owner).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("cloud_workspace_not_found"))?;
+        let target: Value = crate::db::chat_row::optional(
+            &self.pool,
+            &request.workspace_id,
+            Some(owner),
+            crate::db::chat_row::Lock::None,
+        )
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         target_owner_for(&source, &target, Some(&request.action))?;
         // Organization targets must recheck the originating actor against their own policy.
         let target_access = self
@@ -230,13 +233,12 @@ impl RuntimeControl {
         let source_id = required(source_snapshot, "workspace_id")?;
         // Only an Intern may wake a computer it messages, and only its own
         // worker thread: a follow-up must reach a thread that went to sleep.
-        if request.wake != wire::WakePolicy::PreserveSleep
-            && self.intern_thread_of(source_id, target_id).await?.is_none()
-        {
-            return Err(ApiError::forbidden(
-                "cloud_orchestration_explicit_resume_unsupported",
-            ));
-        }
+        // Any other agent's message waits for the computer's next wake.
+        let origin = if self.intern_thread_of(source_id, target_id).await?.is_some() {
+            super::messages::Origin::OwnThread
+        } else {
+            super::messages::Origin::Thread
+        };
         let sends = matches!(
             &request.action,
             wire::Action::Queue { .. }
@@ -334,6 +336,7 @@ impl RuntimeControl {
                 payload: Payload::Interrupt { .. } | Payload::StopBackgroundTask { .. },
                 ..
             } | wire::Action::Delete { .. }
+                | wire::Action::Dismiss { .. }
                 | wire::Action::CancelEdit { .. }
                 | wire::Action::PauseQueue { paused: true }
         ) {
@@ -347,11 +350,8 @@ impl RuntimeControl {
                 &target,
                 authorized,
                 &request,
-                task_commands::Submit {
-                    queue_while_waiting: true,
-                    slack: false,
-                    agent: true,
-                },
+                origin,
+                messages::Named::Judged,
                 now,
             )
             .await?;
@@ -422,12 +422,31 @@ impl RuntimeControl {
         };
         Ok(json!({"workspaces":workspaces,"truncated":truncated,"nextCursor":next}))
     }
+    /// The latest Stops sent to a chat, newest first: command id and when it
+    /// was accepted. An Intern finds its own among them by id. "Send now"
+    /// stops a turn only to run a message, so its interrupt is left out.
+    pub(crate) async fn chat_stops(
+        &self,
+        workspace: &str,
+        session: &str,
+    ) -> Result<Vec<Value>, ApiError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as("SELECT command_id,accepted_at FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND envelope->>'sessionId'=$2 AND envelope->>'kind'='zuse.session.interrupt' AND command_id NOT LIKE 'interrupt:%' ORDER BY workspace_sequence DESC LIMIT 16")
+            .bind(workspace)
+            .bind(session)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, at)| json!({"id": id, "at": at}))
+            .collect())
+    }
     pub(crate) async fn orchestration_context(
         &self,
         id: &str,
         access: &Access,
         source: &Value,
         config: &ChatConfig,
+        thread_models: Option<&zuse_protocol::thread_launch::ThreadModels>,
     ) -> Result<Value, ApiError> {
         let mut tx = self.pool.begin().await?;
         let target = self.task_read_workspace_tx(&mut tx, id, access).await?;
@@ -448,7 +467,7 @@ impl RuntimeControl {
             }
         }
         Ok(
-            json!({"orchestrationVersion":zuse_protocol::cloud_orchestration::VERSION,"capabilities":capabilities,"mutationsAllowed":mutations_allowed,"accessCeiling":config.sandbox,"workspaceId":id,"threadId":target["chat_id"],"accountId":access.owner_id,"actorId":access.actor.account_id,"sourceWorkspaceId":source["workspace_id"],"sourceConfig":config,"config": {"harness":policy.catalog.id,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":config.sandbox,"plan":config.plan},"agent":policy.agent,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"runtimeMode":policy.runtime_mode,"catalog":policy.catalog,"catalogs":policy.catalogs}),
+            json!({"orchestrationVersion":zuse_protocol::cloud_orchestration::VERSION,"capabilities":capabilities,"mutationsAllowed":mutations_allowed,"accessCeiling":config.sandbox,"workspaceId":id,"threadId":target["chat_id"],"accountId":access.owner_id,"actorId":access.actor.account_id,"sourceWorkspaceId":source["workspace_id"],"sourceConfig":config,"config": {"harness":policy.catalog.id,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":config.sandbox,"plan":config.plan},"agent":policy.agent,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"runtimeMode":policy.runtime_mode,"catalog":policy.catalog,"catalogs":policy.catalogs,"threadModels":thread_models}),
         )
     }
 }

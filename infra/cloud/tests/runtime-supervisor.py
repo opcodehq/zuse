@@ -116,6 +116,25 @@ while True:time.sleep(.1)
         self.assertEqual(second['retained'],'true')
         ping=helper.rpc(self.data,{'version':1,'action':'ping'})
         self.assertEqual((ping['childAlive'],ping['childPid'],ping['relaunchVersion']),(True,second['pid'],1))
+    def test_agents_held_for_an_update_end_when_the_new_program_died_first(self):
+        # An update holds the agents (SIGSTOP) and the new program ends them.
+        # Killed before that, it leaves them to the next start (UPD-29).
+        script=self.launcher.read_text();start="while True:time.sleep(.1)"
+        self.launcher.write_text(script.replace(start,"""import subprocess
+if not (p/'agents.json').exists():
+    agents=[subprocess.Popen(['sleep','600'],start_new_session=own) for own in (True,False)]
+    for agent in agents:os.kill(agent.pid,signal.SIGSTOP)
+    (p/'agents.json').write_text(json.dumps([agent.pid for agent in agents]))
+"""+start))
+        helper.rpc(self.data,self.request());first=self.child();end=time.monotonic()+4
+        while not (self.data/'agents.json').exists() and time.monotonic()<end:time.sleep(.01)
+        time.sleep(.1);agents=json.loads((self.data/'agents.json').read_text())
+        for pid in agents:self.assertIn(') T ',Path('/proc',str(pid),'stat').read_text())
+        os.kill(first['pid'],signal.SIGKILL);self.wait_child(first['pid'])
+        for pid in agents:
+            try:state=Path('/proc',str(pid),'stat').read_text()
+            except OSError:continue
+            self.assertIn(') Z ',state,'a held agent stayed behind')
     def test_a_runtime_that_exits_on_its_own_stays_down(self):
         # Exit 0 is a requested shutdown (pause, repair, capture's SIGINT and
         # SIGTERM); any other status is the runtime refusing (fenced, revoked).

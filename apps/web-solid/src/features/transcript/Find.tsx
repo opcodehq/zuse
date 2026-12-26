@@ -1,5 +1,7 @@
 // Find in chat (desktop transcript/find.rs): "n of m" over the store's messages, since rows outside the
 // virtualized window are not in the page. Highlights use the CSS highlight registry, so no row DOM changes.
+import { internMessage } from "@/features/interns/messages";
+import { shownReport } from "@/features/interns/state";
 import { registerShortcut } from "@/core/keys";
 import { type MessageTarget, messageTarget, setMessageTarget } from "@/core/messageTarget";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
@@ -94,7 +96,10 @@ export function FindBar(props: { host: FindHost }) {
         for (let partOrdinal = 0; partOrdinal < n; partOrdinal++) out.push({ index, id: entry.id, ordinal: ordinal++, part, partOrdinal });
       };
       if (entry.role === "user") {
-        const raw = userRawText(entry);
+        const written = userRawText(entry);
+        const message = internMessage(written);
+        const report = message?.sender.activity ? shownReport(message.sender, message.text) : null;
+        const raw = report ? `${report.name} ${report.what}` : message?.text ?? written;
         add(null, partCount(entry.id, raw, () => parseAttachments(raw).text, q));
         next.set(entry.id, counts.get(entry.id)!);
       } else {
@@ -250,7 +255,7 @@ export function FindBar(props: { host: FindHost }) {
     let current: Range | undefined;
     const hit = matches()[activeIndex()];
     for (const row of props.host.inner().querySelectorAll<HTMLElement>(".t-row[data-entry]")) {
-      for (const root of row.querySelectorAll<HTMLElement>(".t-bubble-text, .t-item[data-part] .md")) {
+      for (const root of row.querySelectorAll<HTMLElement>(".t-bubble-text, .t-report > span, .t-item[data-part] .md")) {
         const ranges = rangesIn(root, q);
         const part = root.closest<HTMLElement>(".t-item")?.dataset.part ?? null;
         if (hit && row.dataset.entry === hit.id && part === hit.part) current = ranges[Math.min(hit.partOrdinal, ranges.length - 1)];

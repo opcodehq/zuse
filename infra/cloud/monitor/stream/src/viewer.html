@@ -136,7 +136,22 @@
           bytes = 0,
           needKey = true;
         window.zuseMonitorStats = { codec: null, kbps: 0, fps: 0 };
-        let pendingVideo = false;
+        // Patches must land on the picture they were made from, so wait for
+        // submitted video first. Flushing would discard the references that
+        // later video still predicts from.
+        let videoReady = false, submitted = 0, drawn = 0, onDrawn = null;
+        async function videoDrawn() {
+          if (drawn === submitted) return;
+          const stalled = setTimeout(() => controller.abort(Error("Decoder stalled")), 1000);
+          try {
+            await new Promise((resolve, reject) => {
+              onDrawn = resolve;
+              controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+            });
+          } finally {
+            clearTimeout(stalled);
+          }
+        }
         function presented(codec) {
           count++;
           const now = performance.now();
@@ -168,6 +183,7 @@
               presented("avc1.42c02a");
             } finally {
               frame.close();
+              if (++drawn === submitted) onDrawn?.();
             }
           },
           error: error => controller.abort(error),
@@ -210,10 +226,7 @@
             const key = (flags & 0x80000000) !== 0;
             await pace(Number(h.getBigUint64(4, true)) / 1000);
             if (flags & 0x40000000) {
-              if (pendingVideo) {
-                await decoder.flush();
-                pendingVideo = false;
-              }
+              await videoDrawn();
               if (key) {
                 await painter.paintIndexed(frame);
                 presented("indexed");
@@ -221,10 +234,11 @@
               } else if (!needKey && await painter.paintPatch(frame)) {
                 presented("lz4");
               }
-            } else if (key || !needKey) {
+            } else if (key || (!needKey && videoReady)) {
               if (decoder.decodeQueueSize >= 4)
                 await waitForDecoder(decoder, controller.signal);
-              pendingVideo = true;
+              videoReady = true;
+              submitted++;
               decoder.decode(
                 new EncodedVideoChunk({
                   type: key ? "key" : "delta",

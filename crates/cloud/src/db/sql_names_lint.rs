@@ -121,3 +121,26 @@ fn sql_names_only_tables_and_columns_the_migrations_create() {
         "SQL names no migration creates (tables and columns keep their zapper names): {renamed:#?}"
     );
 }
+
+/// The deploy's migration runner (`infra/cloud/database.py`) runs every file
+/// in one transaction and refuses a file that could not: one with a psql
+/// command, or with the word below anywhere, a comment included. This fails
+/// here instead of when a server is deployed.
+#[test]
+fn every_migration_is_one_the_deploy_runner_takes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut all = Vec::new();
+    files(&root, "sql", &mut all);
+    let word = ["CONCUR", "RENTLY"].concat();
+    let refused: Vec<_> = all
+        .iter()
+        .filter(|path| {
+            let sql = std::fs::read_to_string(path).unwrap();
+            sql.lines().any(|line| line.trim_start().starts_with('\\'))
+                || sql
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|w| w == word)
+        })
+        .collect();
+    assert!(refused.is_empty(), "the deploy runner refuses {refused:#?}");
+}

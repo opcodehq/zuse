@@ -4,12 +4,12 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
-import { Button, IconButton, Menu, Spinner } from "@/ui/primitives";
+import { Button, IconButton, Menu } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { reviewCommit } from "./Changes";
 import { layoutGraph, type GraphRow } from "./graph";
-import { Banner, Empty } from "./parts";
+import { Banner, Empty, Loading } from "./parts";
 import { readErrorText, type Target } from "./store";
 import type { GitHistoryCommit, GitHistoryPage, GitHistoryRef } from "./types";
 import { copyText, timeAgo } from "./util";
@@ -169,9 +169,7 @@ export function History(props: { target: Target; active: boolean }) {
             onKeyDown={(e) => e.key === "Escape" && setQuery("")}
           />
         </div>
-        <Show when={loading()} fallback={<IconButton icon="refresh" label="Refresh history" size="sm" iconSize={14} onClick={() => load(false)} />}>
-          <span class="ws-icon-slot"><Spinner label="Loading history" /></span>
-        </Show>
+        <IconButton icon="refresh" label="Refresh history" size="sm" iconSize={14} disabled={loading()} class={loading() ? "ws-turning" : undefined} onClick={() => load(false)} />
       </div>
       <Show when={meta()?.comparison}>
         {(c) => (
@@ -213,7 +211,7 @@ export function History(props: { target: Target; active: boolean }) {
               </For>
             </div>
             <Show when={loading() && !commits().length}>
-              <div class="ws-empty"><Spinner label="Loading history" /></div>
+              <Loading label="Loading history" />
             </Show>
           </div>
         </Show>

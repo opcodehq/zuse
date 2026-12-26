@@ -34,6 +34,7 @@ pub(super) async fn exercise(
             message_id: "mid-one".into(),
             input: input("Final edited text"),
             hold_for_turn_end: true,
+            join_turn: false,
         },
     );
     let accepted = control
@@ -50,7 +51,7 @@ pub(super) async fn exercise(
     );
     assert!(control.work_task_drain_once(now).await.unwrap());
     let claimed: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM zuse_rust_task_command_queue WHERE state='claimed'",
+        "SELECT COUNT(*) FROM zuse_rust_task_command_queue WHERE state='claimed' AND queue_id='q-one'",
     )
     .fetch_one(pool)
     .await
@@ -115,7 +116,7 @@ pub(super) async fn exercise(
     a.unwrap();
     b.unwrap();
     let (cid,rev):(String,i64)=sqlx::query_as("SELECT claimed_command_id,revision FROM zuse_rust_task_command_queue WHERE queue_id='q-one'").fetch_one(pool).await.unwrap();
-    assert!(cid.starts_with("queue:"));
+    assert_eq!(cid, "mid-one:1", "the message's first attempt");
     assert_eq!(rev, 1);
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM zuse_rust_task_command_execution WHERE command_id=$1",
@@ -163,6 +164,7 @@ pub(super) async fn exercise(
                     message_id: "mid-steer".into(),
                     input: input("Use this additional context"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -203,36 +205,36 @@ pub(super) async fn exercise(
                     message_id: "mid-stale-steer".into(),
                     input: input("Do not steer a newer turn"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
         )
         .await
         .unwrap();
-    assert_eq!(
-        control
-            .task_command_submit(
-                "crypto",
-                access,
-                request(
-                    "stale-steer",
-                    w::Action::SteerNow {
-                        explicit: false,
-                        queue_id: "q-stale-steer".into(),
-                        revision: 1,
-                        based_on: Some(zuse_protocol::session_commands::CommandBasedOn {
-                            turn_id: Some("old-turn".into()),
-                            frontier: None
-                        })
-                    }
-                ),
-                later
-            )
-            .await
-            .unwrap_err()
-            .code,
-        "cloud_task_steer_turn_changed"
-    );
+    // The turn it names is over and another runs: it is kept, to join when
+    // it is its turn.
+    let kept = control
+        .task_command_submit(
+            "crypto",
+            access,
+            request(
+                "stale-steer",
+                w::Action::SteerNow {
+                    explicit: false,
+                    queue_id: "q-stale-steer".into(),
+                    revision: 1,
+                    based_on: Some(zuse_protocol::session_commands::CommandBasedOn {
+                        turn_id: Some("old-turn".into()),
+                        frontier: None,
+                    }),
+                },
+            ),
+            later,
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept["state"], "queued");
     control
         .task_command_submit(
             "crypto",
@@ -247,6 +249,11 @@ pub(super) async fn exercise(
             ),
             later,
         )
+        .await
+        .unwrap();
+    // The computer took the one that joined into its running turn.
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running' WHERE command_id='steer-current'")
+        .execute(pool)
         .await
         .unwrap();
     let ordinary=serde_json::from_value(json!({"commandId":"ordinary-later","sessionId":"session:crypto","action":{"type":"submit","messageId":"ordinary-mid","payload":{"kind":"run","messageId":"ordinary-mid","request":{"prompt":"Previously accepted future ordinary message","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}}})).unwrap();
@@ -265,6 +272,7 @@ pub(super) async fn exercise(
                     message_id: "mid-two".into(),
                     input: input("Next after interrupt"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -323,7 +331,7 @@ pub(super) async fn exercise(
         "ever-leased current Run must terminalize factually before priority may start"
     );
     sqlx::query(
-        "UPDATE zuse_rust_task_command_execution SET state='cancelled' WHERE command_id=$1",
+        "UPDATE zuse_rust_task_command_execution SET state='cancelled' WHERE command_id IN ($1,'steer-current')",
     )
     .bind(&cid)
     .execute(pool)
@@ -345,6 +353,7 @@ pub(super) async fn exercise(
                     message_id: "mid-negative".into(),
                     input: input("Must not run after rejected Interrupt"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -405,6 +414,7 @@ pub(super) async fn exercise(
                     message_id: "mid-goal".into(),
                     input: goal,
                     hold_for_turn_end: true,
+                    join_turn: false,
                 },
             ),
             later,
@@ -457,6 +467,27 @@ pub(super) async fn exercise(
     .await
     .expect("direct dispatcher must not wait for a provider worker");
     slack_requests_keep_their_label_only_on_computers_that_read_it(control, pool, access).await;
+    // What an Intern reads to know its thread was stopped: the Stop a person
+    // pressed, under its own id and time, not the interrupts of the two
+    // messages sent with "Send now" above.
+    let sent_now: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id='crypto' AND envelope->>'kind'='zuse.session.interrupt'").fetch_one(pool).await.unwrap();
+    assert!(sent_now > 0);
+    let stops = || control.chat_stops("crypto", "session:crypto");
+    assert_eq!(stops().await.unwrap(), Vec::<Value>::new());
+    let stop = w::Action::Submit {
+        message_id: "their-stop-message".into(),
+        payload: zuse_protocol::session_commands::SessionCommandPayload::Interrupt {},
+        attachments: vec![],
+        based_on: None,
+    };
+    control
+        .task_command_submit("crypto", access, request("their-stop", stop), live_now)
+        .await
+        .unwrap();
+    assert_eq!(
+        stops().await.unwrap(),
+        [json!({"id": "their-stop", "at": live_now})]
+    );
 }
 
 /// A Slack request queued by the server keeps its Slack label through the
@@ -492,6 +523,7 @@ async fn slack_requests_keep_their_label_only_on_computers_that_read_it(
                 source: Some(source.clone()),
             },
             hold_for_turn_end: false,
+            join_turn: false,
         },
     };
     let now = chrono::Utc::now().timestamp_millis();
@@ -517,10 +549,7 @@ async fn slack_requests_keep_their_label_only_on_computers_that_read_it(
                 "crypto",
                 access,
                 slack(id),
-                crate::runtime::task_commands::Submit {
-                    slack: true,
-                    ..Default::default()
-                },
+                crate::runtime::messages::Origin::Chat,
                 now,
             )
             .await

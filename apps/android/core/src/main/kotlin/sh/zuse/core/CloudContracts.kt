@@ -113,6 +113,64 @@ data class CloudAgentCatalog(val providers: List<Agent> = emptyList()) {
     }
 }
 
+/**
+ * The models one cloud chat can run, as `…/model-catalog` lists them whether or not its computer is
+ * awake: the server holds a message's model to the same list. The rules are `Offers::picker_catalog`
+ * in crates/protocol/src/cloud_launch.rs, and the cases both are held to
+ * crates/protocol/fixtures/messages/chat-models.json.
+ */
+@Serializable
+data class CloudChatModels(val catalog: CloudAgentCatalog? = null, val offers: Offers? = null) {
+    @Serializable data class Payer(val kind: String = "")
+
+    @Serializable
+    data class Offer(
+        val agent: String,
+        val name: String,
+        val payer: Payer = Payer(),
+        val models: List<CloudAgentCatalog.Model> = emptyList(),
+        val defaultModel: String? = null,
+    ) {
+        val usable: Boolean
+            get() = payer.kind in listOf("connection", "credits") && models.isNotEmpty()
+    }
+
+    @Serializable data class Offers(val offers: List<Offer> = emptyList())
+
+    fun listed(): CloudAgentCatalog {
+        val agents = linkedMapOf<String, CloudAgentCatalog.Agent>()
+        for (offer in offers?.offers.orEmpty().filter { it.usable }) for (model in offer.models) {
+            // Credit and native subscription models run in Zuse's own harness, whoever pays.
+            val native = runsInZuse(offer.agent, model.id)
+            val id = if (native) "zuse" else offer.agent
+            val known = agents[id] ?: CloudAgentCatalog.Agent(id, if (native) "Zuse" else offer.name)
+            agents[id] =
+                known.copy(
+                    models = if (known.models.any { it.id == model.id }) known.models else known.models + model,
+                    defaultModel = known.defaultModel.ifEmpty { model.id.takeIf { it == offer.defaultModel }.orEmpty() },
+                )
+        }
+        if (agents.isEmpty()) return CloudAgentCatalog(catalog?.providers.orEmpty().filter { it.models.isNotEmpty() })
+        // Credits are never a default; a subscription model always is.
+        return CloudAgentCatalog(
+            agents.values.map { agent ->
+                agent.copy(
+                    defaultModel =
+                        agent.defaultModel.ifEmpty { agent.models.firstOrNull { !it.id.startsWith("managed/") }?.id.orEmpty() }
+                )
+            }
+        )
+    }
+
+    private fun runsInZuse(agent: String, model: String): Boolean =
+        when (agent) {
+            "codex" -> model.startsWith("chatgpt/")
+            "grok" -> model.startsWith("supergrok/")
+            "zuse" -> listOf("managed/", "chatgpt/", "supergrok/").any(model::startsWith)
+            else -> false
+        }
+}
+
 /** `ComputerSize`: a provider's own size. */
 @Serializable
 data class CloudComputerSize(

@@ -81,6 +81,12 @@ const MIGRATIONS: &[&str] = &[
         doc_id TEXT NOT NULL, command_id TEXT NOT NULL, digest TEXT NOT NULL,
         PRIMARY KEY(doc_id,command_id)
      ) STRICT;",
+    // Messages handed to the engine that their conversation has not confirmed.
+    "CREATE TABLE message_outbox (
+        ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id TEXT NOT NULL UNIQUE,
+        body TEXT NOT NULL
+     ) STRICT;",
     // A counter per snapshot, so an index built from snapshots can tell what
     // changed without reading them (`saved_at` sits behind the blob, and
     // reading it walks every page of the bytes). Rows outlive a deleted
@@ -104,6 +110,8 @@ type SnapshotListener = Box<dyn Fn(&str) + Send + Sync>;
 
 #[path = "cloud_authority.rs"]
 mod cloud_authority;
+#[path = "message_outbox.rs"]
+mod message_outbox;
 #[path = "tool_blobs.rs"]
 mod tool_blobs;
 pub use tool_blobs::ToolBlobPage;

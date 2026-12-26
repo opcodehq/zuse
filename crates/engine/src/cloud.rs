@@ -14,6 +14,7 @@ mod intern_relay;
 pub mod launch;
 #[cfg(unix)]
 pub mod local_terminal;
+pub(crate) mod messages;
 #[cfg(unix)]
 pub mod mirror;
 pub mod poof_proxy;
@@ -41,18 +42,6 @@ use std::{
     time::Duration,
 };
 use zuse_model::cloud::{Head, Workspace};
-
-/// A catalog row adds activity relative to the signed-in workspace member.
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogWorkspace {
-    #[serde(flatten)]
-    workspace: Workspace,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_teammate_message_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    agent_connection_id: Option<String>,
-}
 
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
 /// A refusal from the cloud service: its HTTP status and the `error` code from its JSON
@@ -1690,14 +1679,13 @@ impl CloudApi {
                 let request: zuse_protocol::cloud_task_commands::Request =
                     serde_json::from_value(params["request"].clone())?;
                 let body = Some(serde_json::to_value(&request)?);
-                let query = task_commands::submit_query(&params);
                 let response = self
                     .request_scoped(
                         &token,
                         &["v1", "cloud", "workspaces", workspace, "task-commands"],
                         body.clone(),
                         organization.as_deref(),
-                        &query,
+                        &[],
                     )
                     .await;
                 let response = match response {
@@ -1708,7 +1696,7 @@ impl CloudApi {
                             &["v1", "cloud", "workspaces", workspace, "task-commands"],
                             body,
                             organization.as_deref(),
-                            &query,
+                            &[],
                         )
                         .await
                         .map_err(task_command_unreachable)?,
@@ -1718,17 +1706,6 @@ impl CloudApi {
                         && response["commandId"] == request.command_id,
                     "The cloud action did not return its durable admission identity. Check the original action before retrying."
                 );
-                let mut response = response;
-                if let Some(attachment) = task_commands::passive_attachment(
-                    auth,
-                    &account,
-                    organization.as_deref(),
-                    workspace,
-                    &request,
-                    &response,
-                )? {
-                    response["passiveAttachment"] = attachment;
-                }
                 json!({"accountId":account,"data":response})
             }
             zuse_protocol::methods::CLOUD_TASK_ASSET => {
@@ -1763,6 +1740,29 @@ impl CloudApi {
                     value?
                 };
                 json!({"accountId":account,"data":value})
+            }
+            zuse_protocol::methods::GET_GIT_PR_SETTINGS
+            | zuse_protocol::methods::SET_PERSONAL_GIT_PR_SETTINGS
+            | zuse_protocol::methods::SET_ORG_GIT_PR_SETTINGS => {
+                let mut body = params.clone();
+                if let Some(map) = body.as_object_mut() {
+                    map.remove("expectedAccountId");
+                    map.remove("expectedOrganizationId");
+                }
+                let (path, body) = match method {
+                    zuse_protocol::methods::SET_PERSONAL_GIT_PR_SETTINGS => (
+                        vec!["v1", "cloud", "github", "settings", "personal"],
+                        Some(body),
+                    ),
+                    zuse_protocol::methods::SET_ORG_GIT_PR_SETTINGS => {
+                        (vec!["v1", "cloud", "github", "settings", "org"], Some(body))
+                    }
+                    _ => (vec!["v1", "cloud", "github", "settings"], None),
+                };
+                let value = self
+                    .request_scoped(&token, &path, body, organization.as_deref(), &[])
+                    .await?;
+                json!({"accountId":account,"organizationId":organization,"data":value})
             }
             zuse_protocol::methods::SLACK_CONNECTIONS
             | zuse_protocol::methods::SLACK_CONNECT
@@ -2858,37 +2858,37 @@ impl CloudApi {
                         &["v1", "cloud", "workspaces"],
                     )
                     .await?;
-                // One row this build can't read never hides the others.
-                let mut rows: Vec<CatalogWorkspace> = value["workspaces"]
+                // Each row goes on as the server sent it, so the app has every
+                // field of it; the engine reads only what it acts on.
+                let rows = value["workspaces"]
                     .as_array()
-                    .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?
-                    .iter()
-                    .filter_map(|row| match serde_json::from_value(row.clone()) {
-                        Ok(row) => Some(row),
+                    .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?;
+                let mut listed = Vec::with_capacity(rows.len());
+                for row in rows {
+                    // One row this build can't read never hides the others.
+                    let mut workspace: Workspace = match serde_json::from_value(row.clone()) {
+                        Ok(workspace) => workspace,
                         Err(error) => {
                             tracing::warn!(%error, "skipping an unreadable cloud workspace row");
-                            None
+                            continue;
                         }
-                    })
-                    .collect();
-                for row in &mut rows {
+                    };
+                    let mut row = row.clone();
                     if organization.is_none() {
-                        self.local_cleanup(&account, &mut row.workspace, false);
+                        self.local_cleanup(&account, &mut workspace, false);
+                        if let Some(cleanup) = &workspace.local_mirror_cleanup {
+                            row["localMirrorCleanup"] = serde_json::to_value(cleanup)?;
+                        }
+                    }
+                    // An Intern's computer is its Intern's, never a chat, even
+                    // from a server that ignores the chats-only ask.
+                    if workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
+                        && !zuse_protocol::interns::is_computer_row(&row)
+                    {
+                        listed.push(row);
                     }
                 }
-                // An Intern's computer is its Intern's, never a chat, even
-                // from a server that ignores the chats-only ask.
-                rows.retain(|row| {
-                    row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
-                        && !matches!(
-                            row.workspace.computer_purpose.as_deref(),
-                            Some(
-                                zuse_protocol::interns::COMPUTER_PURPOSE
-                                    | zuse_protocol::interns::legacy::COMPUTER_PURPOSE
-                            )
-                        )
-                });
-                json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
+                json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":listed})
             }
             zuse_protocol::methods::CLOUD_COMPUTER_RECREATION => {
                 self.computer_recreation(&token, &account, organization.as_deref(), &params)
@@ -3114,7 +3114,7 @@ impl CloudApi {
                             &query,
                         )
                         .await?;
-                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    let mut reply = history_base_reply(&account, &command_metadata);
                     reply["toolOutput"] = output;
                     break 'history reply;
                 }
@@ -3178,18 +3178,14 @@ impl CloudApi {
                             }
                         }
                         if viewport_has_head {
-                            let mut reply =
-                                history_base_reply(&account, &workspace, &command_metadata);
+                            let mut reply = history_base_reply(&account, &command_metadata);
                             reply["source"] = json!("postgres");
                             reply["notModified"] = json!(true);
                             reply["savedConfig"] = saved["savedConfig"].clone();
                             reply["runtimeGeneration"] = saved["runtimeGeneration"].clone();
                             reply["cursor"] = saved["cursor"].clone();
                             reply["sessionId"] = json!(session);
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_registered(&mut reply, &saved);
                             break 'history reply;
                         } else if let Some(mut head) = reauthorized.filter(|head| {
                             params["incremental"] == true || head.older_message_sequence.is_none()
@@ -3201,14 +3197,10 @@ impl CloudApi {
                                     &saved["savedConfig"],
                                 );
                             }
-                            let mut reply =
-                                history_base_reply(&account, &workspace, &command_metadata);
+                            let mut reply = history_base_reply(&account, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_registered(&mut reply, &saved);
                             reply["historyPage"] = json!(false);
                             reply["requestedBefore"] = Value::Null;
                             break 'history reply;
@@ -3246,6 +3238,8 @@ impl CloudApi {
                         }
                     }
                 }
+                // The registered conversations go with the reply, whichever shape its history takes below.
+                let mut kept = Value::Null;
                 if let Ok(saved) = saved_result {
                     #[cfg(not(target_arch = "wasm32"))]
                     if saved["cacheProjection"].is_object() && saved["source"] != "runtime" {
@@ -3268,14 +3262,12 @@ impl CloudApi {
                                 saved["queuePaused"].as_bool().unwrap_or(false),
                             )?
                         };
-                        let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                        let mut reply = history_base_reply(&account, &command_metadata);
                         reply["head"] = serde_json::to_value(head)?;
                         reply["source"] = json!("admission");
                         reply["admission"] = saved["admission"].clone();
                         reply["session"] = saved["session"].clone();
-                        reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                        reply["registeredConversations"] = saved["registeredConversations"].clone();
-                        reply["queuePaused"] = saved["queuePaused"].clone();
+                        carry_registered(&mut reply, &saved);
                         reply["acceptedAt"] = saved["acceptedAt"].clone();
                         break 'history reply;
                     }
@@ -3289,19 +3281,16 @@ impl CloudApi {
                                 before.is_none() || params["cursor"] == json!(head.cursor),
                                 "Saved history changed. Reopen the conversation to refresh it."
                             );
-                            let mut reply =
-                                history_base_reply(&account, &workspace, &command_metadata);
+                            let mut reply = history_base_reply(&account, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_registered(&mut reply, &saved);
                             reply["historyPage"] = json!(before.is_some());
                             reply["requestedBefore"] = json!(before);
                             break 'history reply;
                         }
                     }
+                    kept = saved;
                 }
                 let mut head: Head = history
                     .head(&token, id, session)
@@ -3328,15 +3317,17 @@ impl CloudApi {
                         reset: page.entries.into(),
                     };
                     head.older_message_sequence = page.older_message_sequence;
-                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    let mut reply = history_base_reply(&account, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
+                    carry_registered(&mut reply, &kept);
                     reply["historyPage"] = json!(true);
                     reply["requestedBefore"] = json!(before);
                     break 'history reply;
                 }
                 if params["incremental"] == true {
-                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    let mut reply = history_base_reply(&account, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
+                    carry_registered(&mut reply, &kept);
                     break 'history reply;
                 }
                 // Fully materialize saved pages for the existing transcript renderer, without opening an execution channel.
@@ -3366,8 +3357,9 @@ impl CloudApi {
                     reset: entries.into(),
                 };
                 head.older_message_sequence = None;
-                let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                let mut reply = history_base_reply(&account, &command_metadata);
                 reply["head"] = serde_json::to_value(head)?;
+                carry_registered(&mut reply, &kept);
                 reply
             }
             CLEANUP_MIRROR => {
@@ -3720,13 +3712,21 @@ fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(Str
     query
 }
 
-fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
+/// The conversations registered on the server, which its computer may not
+/// list yet, go with every shape of a saved conversation's reply.
+fn carry_registered(reply: &mut Value, saved: &Value) {
+    if let Some(value) = saved.get("registeredConversations") {
+        reply["registeredConversations"] = value.clone();
+    }
+}
+/// `command_metadata` is the computer's row as the server sent it. It goes on
+/// whole: the app replaces the row it has with this one.
+fn history_base_reply(account: &str, command_metadata: &Value) -> Value {
     let mut reply = json!({
         "accountId": account,
-        "workspace": workspace,
+        "workspace": command_metadata,
         "commandDeliveryMode": command_metadata["commandDeliveryMode"],
         "commandAdmissionVersion": command_metadata["commandAdmissionVersion"],
-        "queueRunSelectionVersion": command_metadata["queueRunSelectionVersion"],
         "messageAttachmentLimit": command_metadata["messageAttachmentLimit"],
         "taskCommandCanEdit": command_metadata["taskCommandCanEdit"],
     });
@@ -4358,7 +4358,6 @@ mod history_1rtt_tests {
                         "savedConfig": *server.saved_config.lock().unwrap(),
                         "commandDeliveryMode": "server-admitted-v2",
                         "commandAdmissionVersion": 2,
-                        "queueRunSelectionVersion": 1,
                         "messageAttachmentLimit": 10,
                         "taskCommandCanEdit": true,
                         "registeredConversations": [],
@@ -4375,7 +4374,6 @@ mod history_1rtt_tests {
                             "cacheProjection": server.projection,
                             "commandDeliveryMode": "server-admitted-v2",
                             "commandAdmissionVersion": 2,
-                            "queueRunSelectionVersion": 1,
                             "messageAttachmentLimit": 10,
                             "taskCommandCanEdit": true,
                             "registeredConversations": [],
@@ -4390,7 +4388,6 @@ mod history_1rtt_tests {
                             "cacheProjection": server.projection,
                             "commandDeliveryMode": "server-admitted-v2",
                             "commandAdmissionVersion": 2,
-                            "queueRunSelectionVersion": 1,
                             "messageAttachmentLimit": 10,
                             "taskCommandCanEdit": true,
                             "registeredConversations": [],
@@ -4427,9 +4424,10 @@ mod history_1rtt_tests {
             "rpcProtocol": zuse_protocol::cloud_gateway::RUST_RPC,
             "commandDeliveryMode": "server-admitted-v2",
             "commandAdmissionVersion": 2,
-            "queueRunSelectionVersion": 1,
             "messageAttachmentLimit": 10,
-            "taskCommandCanEdit": true
+            "taskCommandCanEdit": true,
+            "runtimeRepairCanEdit": true,
+            "runtimeRepairAvailable": true
         });
         let long_text = "Detailed transcript summary ".repeat(40);
         let transcript = zuse_model::TranscriptUpdate {
@@ -4655,6 +4653,19 @@ mod history_1rtt_tests {
             2,
             "legacy server without workspace should fall back to workspace GET"
         );
+
+        // Each reply's row says all the server said, also what may be done
+        // with the computer: the app keeps the last row it was given.
+        for reply in [
+            &baseline,
+            &dedup,
+            &reauthorized,
+            &full,
+            &viewport_not_modified,
+            &fallback,
+        ] {
+            assert_eq!(reply["workspace"], server.workspace);
+        }
 
         println!(
             "MEASURED_PR4 duplicate_bytes={duplicate_bytes} dedup_bytes={dedup_bytes} not_modified_bytes={not_modified_wire_bytes} rtt_open=1"
@@ -5063,6 +5074,62 @@ mod etag_cache_tests {
             .unwrap();
         let after = client.call(LIST, saved).await.unwrap();
         assert_eq!(after["workspaces"][0]["title"], "Refreshed detail");
+        task.abort();
+    }
+
+    /// The app gets each listed row as the server sent it: a thread's bar
+    /// reads `turn`, and a field this build has no name for is there too.
+    #[tokio::test]
+    async fn a_listed_row_reaches_the_app_as_the_server_sent_it() {
+        let thread = json!({
+            "workspaceId": "thread", "chatId": "session", "initialSessionId": "session",
+            "branch": "feature", "state": "ready", "desiredState": "ready",
+            "statusCode": "ready", "revision": 7, "rpcProtocol": "zuse-rpc-v1",
+            "computerPurpose": "zapper-thread",
+            "zapperThread": {"zapperId": "seo", "coordinatorChatId": "seo-0",
+                "workerChatId": "worker-1", "name": "Audit"},
+            "turn": "running", "lastMessageAt": 1798105901004i64,
+            "agent": "claude", "model": "sonnet", "runtimeState": "online",
+            "addedByALaterServer": {"kept": [1, 2]}
+        });
+        let mut intern = thread.clone();
+        intern["workspaceId"] = json!("intern");
+        intern["computerPurpose"] = json!("zapper");
+        let mut old = thread.clone();
+        old["rpcProtocol"] = json!("another-protocol");
+        let rows = json!([thread, intern, old, {"workspaceId": "unreadable"}]);
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            get(move || {
+                let rows = rows.clone();
+                async move { axum::Json(json!({"workspaces": rows})) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // Each start of the app reads the list anew.
+        for _ in 0..2 {
+            let directory = tempfile::tempdir().unwrap();
+            let account = crate::account::Account::fixture_signed_in(
+                directory.path(),
+                crate::account::API_URL.into(),
+                "owner",
+            )
+            .for_workspace("team".into(), "member".into());
+            let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+                .with_account(Some(account));
+            let api = CloudApi::hosted(&origin).unwrap();
+            let client = zuse_rpc::memory_client(Arc::new(Controller(Arc::new(api), auth)));
+            let listed = client
+                .call(
+                    LIST,
+                    json!({"expectedAccountId":"owner","expectedOrganizationId":"team"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(listed["workspaces"], json!([thread]));
+        }
         task.abort();
     }
 

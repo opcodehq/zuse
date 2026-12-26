@@ -303,8 +303,14 @@ impl RuntimeControl {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
             .await?;
-        let row:Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2")
-            .bind(id).bind(&access.owner_id).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value = crate::db::chat_row::optional(
+            &mut *tx,
+            id,
+            Some(&access.owner_id),
+            crate::db::chat_row::Lock::None,
+        )
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         access.workspace_permission(&access.owner_id, &row["request_config"])?;
         if row["desired_state"] == "deleted"
             || matches!(row["state"].as_str(), Some("deleting" | "deleted"))

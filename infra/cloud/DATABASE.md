@@ -57,11 +57,13 @@ The Hetzner deployment subsequently applied both private Supabase schemas and
 restricted environment roles. No customer rows were imported and public tables
 were not modified. See the single-host runbook for deployment state.
 
-Migration rehearsal and the optional private-file read-only legacy inventory are
-documented in [MIGRATION_REHEARSAL.md](MIGRATION_REHEARSAL.md). Its temporary-cluster
-fixture proves row/ciphertext/reference preservation and writer/rollback mechanics;
-it does not migrate real retained customer data or authorize execution from legacy
-images.
+## Dropping a table
+
+The migration runs before the new server starts, and the previous server must
+keep working on the same schema for a rollback. So a release may drop only
+tables the *previous* release never reads: stop reading a table in one release,
+drop it in the next. Name every table and never use `CASCADE`. Copy any rows out
+first (`pg_dump -t`), and compare the counts before the migration runs.
 
 ## Connection budget and wakeups
 
