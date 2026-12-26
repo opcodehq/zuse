@@ -377,6 +377,8 @@ impl PullRequestDetailPage {
         }
         let busy = self.updating_pr;
         let draft = detail.is_draft;
+        // It merges by itself, so there is nothing to press here.
+        let queued = !draft && self.flows.read(cx).queued();
         let armed = detail
             .auto_merge_request
             .as_ref()
@@ -392,7 +394,7 @@ impl PullRequestDetailPage {
         } else {
             "Merge"
         };
-        let solid = !busy && (draft || live) && armed.is_none() && !self.flows.read(cx).queued();
+        let solid = !busy && (draft || live) && armed.is_none() && !queued;
         let compact = self.page_width.is_some_and(|width| width < COMPACT_MERGE);
         // A solid near-white pill when it can merge, the toolbar's soft
         // pill otherwise; the glyphs match the label.
@@ -425,16 +427,18 @@ impl PullRequestDetailPage {
             // A draft's button marks it ready, which no merge blocker stops.
             .aria_label(match (blocked, armed) {
                 _ if draft => label.to_owned(),
+                _ if queued => format!("{label}, in the merge queue"),
                 (_, Some(method)) => format!("Auto-merge on, {method} when checks pass"),
                 (Some(reason), None) => format!("{label}, blocked: {reason}"),
                 (None, None) => label.to_owned(),
             })
             .when(!draft, |el| match (blocked, armed) {
+                _ if queued => el.tip("In the merge queue"),
                 (_, Some(method)) => el.tip(format!("Merges with {method} when checks pass")),
                 (Some(reason), None) => el.tip(format!("Can't merge yet: {reason}")),
                 (None, None) => el,
             })
-            .tab_index(if busy { -1 } else { 0 })
+            .tab_index(if busy || queued { -1 } else { 0 })
             .flex_none()
             .h(px(super::TOOLBAR_CONTROL_HEIGHT))
             .pl(px(9.0))
@@ -483,11 +487,11 @@ impl PullRequestDetailPage {
             .when(compact, |el| el.px(px(8.0)))
             // Only when no blocked or armed tooltip already names it.
             .when(
-                compact && (draft || (blocked.is_none() && armed.is_none())),
+                compact && (draft || (!queued && blocked.is_none() && armed.is_none())),
                 |el| el.tip(label),
             )
-            .when(busy, |el| el.opacity(0.6).cursor_default())
-            .when(!busy, |el| {
+            .when(busy || queued, |el| el.opacity(0.6).cursor_default())
+            .when(!busy && !queued, |el| {
                 el.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|page, _, window, cx| {
                         if page.detail.as_ref().is_some_and(|d| d.is_draft) {
@@ -505,7 +509,7 @@ impl PullRequestDetailPage {
                         cx.notify();
                     }))
             });
-        let open = self.merge_menu != MergeMenu::Closed && !busy && !draft;
+        let open = self.merge_menu != MergeMenu::Closed && !busy && !draft && !queued;
         let menu = open.then(|| {
             let assessment = Facts::from_detail(detail).assess();
             // Waiting or forcing only means something while Merge can't
@@ -2103,7 +2107,13 @@ impl PullRequestDetailPage {
             .child(reviews_row)
             .child(divider())
             .child(checks_row)
-            .when_some(merge_row, |el, row| el.child(divider()).child(row))
+            // Its turn in the queue decides when it merges.
+            .when_some(
+                merge_row.filter(|_| {
+                    !detail.state.eq_ignore_ascii_case("open") || !self.flows.read(cx).queued()
+                }),
+                |el, row| el.child(divider()).child(row),
+            )
             .when_some(queue_row, |el, row| el.child(divider()).child(row))
             // Auto-fix acts on the rows above: last, as what happens next.
             .when_some(self.watch_control.clone(), |el, control| {
@@ -2338,7 +2348,6 @@ impl PullRequestDetailPage {
             .filter(|_| rows.iter().any(|row| row.merged))
             .unwrap_or(&stack.last()?.base_ref_name)
             .to_owned();
-        let ready = detail.stack.len() > 1 && detail.stack.iter().all(|entry| !entry.is_draft);
         // A sibling opens on this page's device: its remote target, or this
         // computer named outright so nothing else picks one.
         let device = self
@@ -2356,52 +2365,8 @@ impl PullRequestDetailPage {
                 .w(px(1.0))
                 .bg(theme.border)
         };
-        let merged_row = |entry: &zuse_protocol::ChangeRequestStackEntry| {
-            let (number, url, device) = (entry.number, entry.url.clone(), device.clone());
-            let (glyph, color, state) = state_style("MERGED", false, theme);
-            div()
-                .id(SharedString::from(format!("pr-stack-merged-{number}")))
-                .relative()
-                .min_w_0()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .cursor_pointer()
-                .role(gpui::Role::Link)
-                .tab_index(0)
-                .hover(|style| style.bg(theme.glass_hover().opacity(0.6)))
-                .on_click(move |_, window, cx| {
-                    window
-                        .dispatch_action(Box::new(OpenPullRequest(url.clone(), device.clone())), cx)
-                })
-                .child(rail())
-                .child(crate::icons::icon(glyph).size(px(13.0)).text_color(color))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(crate::typography::text_sm())
-                        .text_color(theme.text_muted)
-                        .child(format!("#{number} {}", entry.title)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(crate::typography::text_xs())
-                        .text_color(color)
-                        .child(state),
-                )
-                .into_any_element()
-        };
         let rows = rows.iter().enumerate().map(|(ix, row)| {
             let (entry, current) = (&row.pull, ix == position);
-            if row.merged && !current {
-                return merged_row(entry);
-            }
             let url = entry.url.clone();
             let device = device.clone();
             let state = if row.merged {
@@ -2515,7 +2480,7 @@ impl PullRequestDetailPage {
                         )
                         .child(PullRequestFlowControl::stack_actions(
                             &self.flows,
-                            ready,
+                            detail.stack.len() > 1,
                             theme,
                             cx,
                         )),

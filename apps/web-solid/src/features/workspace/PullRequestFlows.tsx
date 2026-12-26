@@ -10,7 +10,7 @@ import { TerminalSpinner } from "@/ui/loaders";
 import { Button, Dialog, Menu, TextField, toast, type MenuItem } from "@/ui/primitives";
 import { type Accessor, createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { PrStateIcon, SectionHead } from "./parts";
-import { afterRestack, CAPABILITY, finished, queued, queueStatus, restackFor, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type PullRequestFlows, type PullRequestStack, type RowStatus } from "./pull-request-flows";
+import { afterRestack, CAPABILITY, finished, queueStatus, restackFor, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type PullRequestFlows, type PullRequestStack, type RowStatus } from "./pull-request-flows";
 import { errorText, liveSubscribe, openPanel, openPullRequest, type Target } from "./store";
 
 export type MergeMethod = "squash" | "merge" | "rebase";
@@ -105,19 +105,22 @@ export function StackSection(props: { target: Target; url: string; stack: PullRe
   const actions = () => stackActions(props.stack, props.flows, props.url);
   const note = () => stackNote(props.stack, props.flows, props.url);
   const merge = (method: MergeMethod) => void props.request.send(M.MERGE_PULL_REQUEST_STACK, { url: props.url, method });
+  const stop = () => { const merge = actions().merge; return merge?.kind === "stop" ? merge : undefined; };
+  const off = () => { const merge = actions().merge; return props.request.busy() || merge?.kind === "off"; };
+  const why = () => { const merge = actions().merge; return merge?.kind === "off" ? merge.why : hint; };
   const hint = "Merge every pull request from the bottom up, each once its checks pass";
   return (
     <section class="ws-pr-section ws-stack-section" aria-label="Stack">
       <SectionHead label="Stack" count={rows().length} open={open()} onToggle={() => setOpen(!open())}>
         <Show when={actions().restack}>
-          <Button size="sm" variant="ghost" icon="refresh" disabled={props.request.busy()} onClick={() => void props.request.send(M.RESTACK_PULL_REQUESTS, { url: props.url })}>Restack</Button>
+          <Button size="sm" variant="ghost" icon="refresh" title={actions().restack} disabled={props.request.busy()} onClick={() => void props.request.send(M.RESTACK_PULL_REQUESTS, { url: props.url })}>Restack</Button>
         </Show>
-        <Show when={actions().merge}>
-          <Show when={props.stack.mergeService !== "github"} fallback={<Button size="sm" variant="ghost" icon="git-merge" title={hint} disabled={props.request.busy()} onClick={() => merge("squash")}>Merge stack</Button>}>
+        <Show when={actions().merge && !stop()}>
+          <Show when={props.stack.mergeService !== "github"} fallback={<Button size="sm" variant="ghost" icon="git-merge" title={why()} disabled={off()} onClick={() => merge("squash")}>Merge stack</Button>}>
             <Menu
               placement="bottom-end"
               trigger={(p) => (
-                <button {...p} type="button" class="btn" data-variant="ghost" data-size="sm" title={hint} disabled={props.request.busy()}>
+                <button {...p} type="button" class="btn" data-variant="ghost" data-size="sm" title={why()} disabled={off()}>
                   <Icon name="git-merge" size={14} />
                   Merge stack
                   <Icon name="alt-arrow-down" size={12} />
@@ -127,7 +130,9 @@ export function StackSection(props: { target: Target; url: string; stack: PullRe
             />
           </Show>
         </Show>
-        <Show when={actions().merging}><Status status={{ label: "Merging stack", tone: "running" }} /></Show>
+        <Show when={stop()}>
+          {(value) => <Button size="sm" variant="ghost" disabled={props.request.busy() || !value().url} onClick={() => void props.request.send(M.REMOVE_FROM_MERGE_QUEUE, { url: value().url })}>Stop merging</Button>}
+        </Show>
       </SectionHead>
       <Show when={open()}>
         <div class="ws-stack" role="list" aria-label="Pull requests in this stack, top first">
@@ -214,12 +219,6 @@ export function QueueList(props: { target: Target; rows: MergeQueueEntry[]; onOp
       </div>
     </Show>
   );
-}
-
-/** The queue's word on a pull request, for lists that already show it. */
-export function QueueLabel(props: { flows: PullRequestFlows | null; url: string }) {
-  const entry = () => { const row = props.flows ? queued(props.flows, props.url) : undefined; return row && row.state !== "merged" ? row : undefined; };
-  return <Show when={entry()}>{(row) => <Status status={queueStatus(row())} />}</Show>;
 }
 
 /** The menu a dialog opened from closes after it and hands focus back, so take focus once it is gone. */

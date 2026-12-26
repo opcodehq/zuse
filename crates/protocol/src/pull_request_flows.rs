@@ -199,6 +199,8 @@ pub struct MergeQueueEntry {
     pub repository: String,
     pub number: u64,
     pub title: String,
+    #[serde(default)]
+    pub head_ref_name: String,
     pub state: MergeQueueState,
     /// 1-based place among the repository's unfinished entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]

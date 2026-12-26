@@ -1,7 +1,8 @@
 //! Reading a stack, starting a pull request on top, and restacking.
 use super::{
     PullRequestWork,
-    git::{Blocked, Rebased, Repository},
+    git::{Blocked, Rebased, Refused, Repository},
+    github::names_a_base,
     host::ChatCheckout,
     other, parts,
     store::Restacking,
@@ -24,10 +25,14 @@ pub(super) struct Below {
     pub closed: Option<u64>,
 }
 
-/// A conflict a restack stopped at, and what was done about it.
-struct Stopped {
-    message: String,
-    chat: Option<String>,
+/// A conflict a rebase stopped at, and what was done about it.
+pub(super) struct Stopped {
+    /// "#2 conflicts with main in a.txt."
+    pub conflict: String,
+    /// Who is on it, or why nobody is.
+    outcome: String,
+    /// The chat that took it.
+    pub chat: Option<String>,
 }
 
 pub(super) enum Placed {
@@ -45,8 +50,11 @@ pub(super) enum Placed {
 }
 
 /// A chat that isn't working this long after it got a conflict has stopped.
-const HANDED_OVER_MS: i64 = 60_000;
+const HANDED_OVER_MS: i64 = 10_000;
 const RESOLVING: &str = " is resolving it.";
+
+/// Two of these at once would move the same branches.
+pub(super) const RESTACKING: &str = "This repository is being restacked. Try again in a moment.";
 
 fn below_changed(number: u64) -> String {
     format!("#{number} below it changed")
@@ -60,6 +68,7 @@ impl PullRequestWork {
         // Someone may have opened or merged one since the list was read.
         github.flow_reread(&repository).await;
         let detail = github.flow_detail(&url).await.map_err(other)?;
+        self.change(|state| state.moved_on(&url, &detail.head_ref_oid))?;
         let mut entries: Vec<PullRequestStackEntry> = detail
             .stack
             .iter()
@@ -219,6 +228,49 @@ impl PullRequestWork {
             }
         }
         Ok(())
+    }
+
+    /// Restacks whose conflict a chat has.
+    pub(super) fn handed_over(&self) -> Vec<Restacking> {
+        self.store()
+            .state
+            .restacks
+            .iter()
+            .filter(|r| r.view.state == RestackState::Conflict && r.view.chat_id.is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// Say what became of a conflict as soon as its chat has finished, whether
+    /// or not anybody is looking at the stack.
+    pub(super) async fn follow_chats(&self) {
+        for restack in self.handed_over() {
+            let chat = restack.view.chat_id.as_deref().unwrap_or_default();
+            if crate::now_ms() - restack.view.updated_at <= HANDED_OVER_MS
+                || self.inner.host.busy(chat)
+            {
+                continue;
+            }
+            if self.stack(&restack.url).await.is_err() {
+                // GitHub didn't answer; look again a little later.
+                self.update_restack(&restack.view.id, |_| {});
+                continue;
+            }
+            // Still there: that pull request is no longer in the stack.
+            let id = &restack.view.id;
+            let gone = self.change(|state| {
+                state
+                    .restacks
+                    .retain(|r| r.view.id != *id || r.view.state != RestackState::Conflict)
+            });
+            if let Err(error) = gone {
+                tracing::warn!(%error, "finished conflict not cleared");
+            }
+            self.inner
+                .github
+                .flow_forget(&restack.view.repository)
+                .await;
+        }
     }
 
     /// Where `pr` belongs: on the open pull request below it, or, once that
@@ -384,6 +436,8 @@ impl PullRequestWork {
                 return Err(error);
             }
         };
+        // Its chat comes first, so if this stops here the branch isn't lost.
+        let chat_id = host.start_chat(chat, &project, &worktree, &branch, &title)?;
         let created = github
             .create_pull_request(NewPullRequest {
                 head_repository: &repository,
@@ -396,13 +450,6 @@ impl PullRequestWork {
                 draft: true,
             })
             .await;
-        // Even without a receipt the branch is pushed, and maybe the pull
-        // request opened: keep the work and give it its chat.
-        let created_url = match &created {
-            Ok(url) => url.clone(),
-            Err(_) => String::new(),
-        };
-        let chat_id = host.start_chat(chat, &project, &worktree, &branch, &title, &created_url)?;
         let created_url = created.map_err(|error| {
             other(format!(
                 "{error}. The branch {branch} is pushed and has its own chat; open its pull request from there."
@@ -412,6 +459,7 @@ impl PullRequestWork {
         self.change(|state| {
             state.set_link(&repository, created_number, Some((number, &start)));
         })?;
+        host.follow(&chat_id, &worktree, &created_url).await;
         // The bases alone make the stack; linking it is GitHub's extra.
         let mut chain: Vec<u64> = below.stack.iter().rev().map(|pr| pr.number).collect();
         match chain.iter().position(|n| *n == number) {
@@ -467,11 +515,8 @@ impl PullRequestWork {
             chat_id: request.chat_id,
         };
         self.change(|state| {
-            if state.restacks.iter().any(|r| {
-                r.view.state == RestackState::Running
-                    && r.view.repository.eq_ignore_ascii_case(&repository)
-            }) {
-                return Err(other("This repository is already being restacked."));
+            if state.restacking(&repository) {
+                return Err(other(RESTACKING));
             }
             if let Some(queued) = state
                 .active(&repository)
@@ -546,9 +591,12 @@ impl PullRequestWork {
         };
         match self.rebase_stack(&record).await {
             Ok(None) => self.update_restack(&id, |view| view.state = RestackState::Done),
-            Ok(Some(Stopped { message, chat })) => {
-                stop(RestackStep::Conflict, RestackState::Conflict, message, chat)
-            }
+            Ok(Some(stopped)) => stop(
+                RestackStep::Conflict,
+                RestackState::Conflict,
+                format!("{} {}", stopped.conflict, stopped.outcome),
+                stopped.chat,
+            ),
             Err(error) => stop(
                 RestackStep::Skipped,
                 RestackState::Failed,
@@ -557,6 +605,8 @@ impl PullRequestWork {
             ),
         }
         self.inner.github.flow_forget(&record.view.repository).await;
+        // A conflict's chat is followed from here on.
+        self.inner.wake.notify_one();
     }
 
     async fn rebase_stack(&self, record: &Restacking) -> Result<Option<Stopped>, EngineError> {
@@ -594,6 +644,9 @@ impl PullRequestWork {
         }
         // Refuse before moving anything, not halfway up.
         for pr in &steps {
+            if let Some(reason) = self.not_ours(repository, pr).await? {
+                return Err(other(reason));
+            }
             if let Some(reason) = self.occupied(checkout, repository, pr).await? {
                 return Err(other(reason));
             }
@@ -623,10 +676,10 @@ impl PullRequestWork {
                     onto,
                     old_base,
                 } => {
-                    let (message, chat) = self
+                    let stopped = self
                         .hand_over(checkout, pr, &below, &files, &onto, &old_base)
                         .await;
-                    return Ok(Some(Stopped { message, chat }));
+                    return Ok(Some(stopped));
                 }
                 Placed::Busy(reason) | Placed::Stopped(reason) => return Err(other(reason)),
             }
@@ -653,6 +706,34 @@ impl PullRequestWork {
             .find(|chat| chat.branch == branch && common(&chat.cwd).as_ref() == Some(&own))
     }
 
+    /// Why the branch of `pr` must never be rewritten from here: only the
+    /// branch of an open pull request is, in this repository, that nothing
+    /// else lands on. A fork's branch can have the name of one of ours.
+    async fn not_ours(
+        &self,
+        repository: &str,
+        pr: &PullRequestStackEntry,
+    ) -> Result<Option<String>, EngineError> {
+        let now = self
+            .inner
+            .github
+            .flow_pull(repository, pr.number)
+            .await
+            .map_err(other)?;
+        let (number, branch) = (pr.number, &pr.head_ref_name);
+        Ok(if !now.open {
+            Some(format!("#{number} is no longer open."))
+        } else if !now.own_branch || now.head != *branch {
+            Some(format!("The branch of #{number} isn't in {repository}."))
+        } else if *branch == now.default_branch || (now.stack.is_none() && names_a_base(branch)) {
+            Some(format!(
+                "Other work lands on {branch}, so #{number} can't be rebased."
+            ))
+        } else {
+            None
+        })
+    }
+
     /// Why the branch of `pr` can't be rewritten now: local work or an agent.
     async fn occupied(
         &self,
@@ -677,7 +758,7 @@ impl PullRequestWork {
                 .check_owner(&pr.head_ref_name, &head[0], &was)
                 .await
             {
-                Ok(()) => None,
+                Ok(_) => None,
                 Err(Blocked::Unpushed) => Some(format!(
                     "#{} has changes on this computer that aren't pushed. Push or discard them first.",
                     pr.number
@@ -720,6 +801,9 @@ impl PullRequestWork {
                 chat.title
             )));
         }
+        if let Some(reason) = self.not_ours(repository, pr).await? {
+            return Ok(Placed::Stopped(reason));
+        }
         let mut sources = vec![
             format!("refs/heads/{}", pr.head_ref_name),
             format!("refs/heads/{}", below.base),
@@ -733,16 +817,12 @@ impl PullRequestWork {
         let commits = checkout.fetch(&sources).await?;
         let (head, onto) = (&commits[0], &commits[1]);
         let was = self.store().state.rewritten(repository, &pr.head_ref_name);
-        if checkout
-            .check_owner(&pr.head_ref_name, head, &was)
-            .await
-            .is_err()
-        {
+        let Ok(local) = checkout.check_owner(&pr.head_ref_name, head, &was).await else {
             return Ok(Placed::Stopped(format!(
                 "#{} has changes on this computer that aren't pushed. Push or discard them first.",
                 pr.number
             )));
-        }
+        };
         // Where its own commits start: the last commit of the one below that
         // it was built on, which a force push or a squash merge hides from a
         // plain merge base.
@@ -779,22 +859,35 @@ impl PullRequestWork {
                     });
                 }
             }
+            // GitHub closes a pull request whose branch adds nothing.
+            if checkout.contains(onto, &new_head).await {
+                return Ok(Placed::Stopped(format!(
+                    "Everything in #{} is already in {}.",
+                    pr.number, below.base
+                )));
+            }
             // Saved first: if this stops after the push, the local branch is
             // known to be behind it rather than to have work of its own.
             self.change(|state| state.rewriting(repository, &pr.head_ref_name, head))?;
-            checkout
-                .push(&pr.head_ref_name, head, &new_head)
-                .await
-                .map_err(|error| {
-                    other(format!(
-                        "Couldn't push #{}: {}",
-                        pr.number,
-                        first_line(&error)
-                    ))
-                })?;
+            if let Err(refused) = checkout.push(&pr.head_ref_name, head, &new_head).await {
+                let rejected = matches!(refused, Refused::Rejected(_));
+                let reason = format!(
+                    "Couldn't push #{}: {}",
+                    pr.number,
+                    first_line(&refused.into_error())
+                );
+                // Anything but a plain no is worth another try.
+                return if rejected {
+                    Ok(Placed::Stopped(reason))
+                } else {
+                    Err(other(reason))
+                };
+            }
         }
         // Whatever fails below, the checkout matches what was pushed.
-        let followed = checkout.follow(&pr.head_ref_name, &new_head).await;
+        let followed = checkout
+            .follow(&pr.head_ref_name, local.as_deref(), &new_head)
+            .await;
         if followed.is_ok() {
             self.change(|state| state.followed(repository, &pr.head_ref_name))?;
         }
@@ -891,8 +984,7 @@ impl PullRequestWork {
         )))
     }
 
-    /// Give a conflict to the chat on that branch, as auto-fix does. Returns
-    /// what to tell the user, and the chat that took it.
+    /// Give a conflict to the chat on that branch, as auto-fix does.
     pub(super) async fn hand_over(
         &self,
         checkout: &Repository,
@@ -901,7 +993,7 @@ impl PullRequestWork {
         files: &[String],
         onto: &str,
         old_base: &str,
-    ) -> (String, Option<String>) {
+    ) -> Stopped {
         let what = match below.parent.filter(|_| !below.trunk) {
             Some(parent) => format!("#{parent}"),
             None => below.base.clone(),
@@ -911,23 +1003,27 @@ impl PullRequestWork {
             shown.push_str(&format!(" and {} more", files.len() - 3));
         }
         let conflict = format!("#{} conflicts with {what} in {shown}.", pr.number);
-        let Some(chat) = self.chat_on(checkout, &pr.head_ref_name) else {
-            return (format!("{conflict} No chat here is on its branch."), None);
-        };
-        let prompt = conflict_prompt(pr, below, files, onto, old_base);
-        match self.inner.host.send(&chat, &prompt).await {
-            Ok(true) => (
-                format!("{conflict} “{}”{RESOLVING}", chat.title),
-                Some(chat.id),
-            ),
-            Ok(false) => (
-                format!("{conflict} “{}” is busy with something else.", chat.title),
-                None,
-            ),
-            Err(error) => {
-                tracing::info!(%error, "conflict not handed over");
-                (format!("{conflict} “{}” can't take it.", chat.title), None)
+        let (outcome, chat) = match self.chat_on(checkout, &pr.head_ref_name) {
+            None => ("No chat here is on its branch.".to_owned(), None),
+            Some(chat) => {
+                let prompt = conflict_prompt(pr, below, files, onto, old_base);
+                match self.inner.host.send(&chat, &prompt).await {
+                    Ok(true) => (format!("“{}”{RESOLVING}", chat.title), Some(chat.id)),
+                    Ok(false) => (
+                        format!("“{}” is busy with something else.", chat.title),
+                        None,
+                    ),
+                    Err(error) => {
+                        tracing::info!(%error, "conflict not handed over");
+                        (format!("“{}” can't take it.", chat.title), None)
+                    }
+                }
             }
+        };
+        Stopped {
+            conflict,
+            outcome,
+            chat,
         }
     }
 }

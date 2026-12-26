@@ -41,10 +41,11 @@ pub struct OpenPullRequest(pub String, pub Option<String>);
 #[action(namespace = shell, no_json)]
 pub struct ClosePullRequest;
 
-/// Go to the chat working on a pull request, from the board too.
+/// Go to the chat working on a pull request, from the board too, and show
+/// that pull request beside it.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
-pub struct OpenPullRequestChat(pub String);
+pub struct OpenPullRequestChat(pub String, pub Option<String>);
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
@@ -657,6 +658,16 @@ impl PullRequestCache {
             .retain(|((device, entry), _)| device != target || entry != url);
     }
 
+    /// A pull request was started on top of `url`: what is kept of its stack
+    /// no longer lists all of it, so each is read again when next opened.
+    fn stack_grew(&mut self, url: &str) {
+        for ((_, entry), snapshot) in &mut self.entries {
+            if entry == url || snapshot.detail.stack.iter().any(|pr| pr.url == url) {
+                snapshot.detail_fetched = None;
+            }
+        }
+    }
+
     fn set_draft(&mut self, target: &Option<String>, url: &str, text: &str, error: Option<String>) {
         let key = (target.clone(), url.to_owned());
         if text.is_empty() {
@@ -1252,6 +1263,13 @@ impl PullRequestDetailPage {
         self.flows_subscription = Some(cx.observe(&self.flows, |page, _, cx| {
             page.offer_detail_to_flows(cx);
             page.reread_once_merged(cx);
+            if page
+                .flows
+                .update(cx, |flows, _| std::mem::take(&mut flows.started_on_top))
+            {
+                page.cache.borrow_mut().stack_grew(&page.url);
+                page.detail_fetched = None;
+            }
             cx.notify();
         }));
         self.offer_detail_to_flows(cx);
@@ -2505,19 +2523,13 @@ impl PullRequestDetailPage {
                                     });
                                 (
                                     detail,
-                                    page.loading,
                                     discussion_loaded,
                                     threads_stale,
                                     page.detail_fetched,
                                 )
                             });
-                            let Ok((
-                                detail,
-                                loading,
-                                discussion_loaded,
-                                threads_stale,
-                                detail_fetched,
-                            )) = prepared
+                            let Ok((detail, discussion_loaded, threads_stale, detail_fetched)) =
+                                prepared
                             else {
                                 return;
                             };
@@ -2555,6 +2567,8 @@ impl PullRequestDetailPage {
                                 {
                                     return;
                                 }
+                                // A read that ended meanwhile isn't under way anymore.
+                                let loading = page.loading;
                                 page.accept_snapshot(Ok(snapshot), cx);
                                 page.loading = loading;
                                 if !loading

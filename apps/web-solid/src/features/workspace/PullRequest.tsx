@@ -24,8 +24,8 @@ import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, Loading, PrStateIcon, SectionHead } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
-import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueLabel, QueueList, QueueRow, queueItem, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
-import { finished, queued, removalText, repositoryQueue } from "./pull-request-flows";
+import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueList, QueueRow, queueItem, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
+import { queued, removalText, repositoryQueue } from "./pull-request-flows";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
@@ -88,7 +88,6 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
 
 function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) => void }) {
   const rows = () => linkedPullRequests(props.target.chatId, props.target.deviceId);
-  const flows = createFlows(() => props.target);
   return <>
     <div class="ws-pr-list ws-linked-pr-list" role="list" aria-label="Linked pull requests">
       <For each={rows()} fallback={<Empty icon="pull-request" title="No linked pull requests" detail="Pull requests linked to this conversation appear here." />}>
@@ -99,7 +98,6 @@ function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) =>
             <PrStateIcon state={pr.state} draft={pr.isDraft} />
             <span class="ws-linked-pr-number">#{pr.number}</span>
             <span class="ws-linked-pr-title">{pr.title}</span>
-            <QueueLabel flows={flows()} url={pr.url} />
             <Show when={linkedPrMetadataFor(pr.url, props.target.deviceId)}>{detail => <DiffStat additions={detail().additions} deletions={detail().deletions} />}</Show>
           </button>
         </div>}
@@ -372,7 +370,10 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   const stack = createStack(() => props.target, () => props.url, () => { const d = detail(); return d && `${d.state} ${d.headRefOid} ${d.baseRefName} ${refreshed()}`; }, flows);
   const flow = createFlowRequest(() => props.target, setNotice);
   const queueEntry = () => { const value = flows(); return value ? queued(value, props.url) : undefined; };
-  const inQueue = () => { const entry = queueEntry(); return !!entry && !finished(entry); };
+  /** A merging stack says it on its rows, and a merged one in its status. */
+  const queueAlone = () => { const entry = queueEntry(); return entry && !entry.stack && entry.state !== "merged" ? entry : undefined; };
+  // Just merged by it counts too: the page hasn't read that yet.
+  const inQueue = () => { const entry = queueEntry(); return !!entry && entry.state !== "removed"; };
   const connected = () => state.connection.kind === "connected";
   let seq = 0;
 
@@ -628,7 +629,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                     <Property icon="pull-request" label="Status">
                       <StatusText detail={d()} />
                     </Property>
-                    <Show when={queueEntry()}>
+                    <Show when={queueAlone()}>
                       {(entry) => <Property icon="clock-circle" label="Queue"><QueueRow entry={entry()} request={flow} /></Property>}
                     </Show>
                     <Property icon="eye" label="Reviews">
@@ -790,7 +791,7 @@ function MergeControl(props: { detail: ChangeRequestDetail; busy: boolean; queue
         <Menu
           placement="bottom-end"
           trigger={(p) => (
-            <button {...p} type="button" class="btn" data-variant={statusLine(props.detail).ready && !props.queued ? "primary" : "default"} data-size="sm" disabled={props.busy || conflicted()}>
+            <button {...p} type="button" class="btn" data-variant={statusLine(props.detail).ready && !props.queued ? "primary" : "default"} data-size="sm" title={props.queued ? "In the merge queue" : undefined} disabled={props.busy || props.queued || conflicted()}>
               <Icon name="git-merge" size={14} />
               Merge
               <Icon name="alt-arrow-down" size={12} />

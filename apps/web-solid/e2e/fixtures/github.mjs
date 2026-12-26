@@ -74,7 +74,7 @@ export async function startGithub(root) {
   };
   const rest = (pr) => ({
     number: pr.number, title: pr.title, html_url: url(pr.number), state: pr.state === "OPEN" ? "open" : "closed", merged_at: pr.state === "MERGED" ? "2026-12-01T00:00:00Z" : null, draft: !!pr.draft,
-    base: { ref: pr.base, repo: { full_name: REPOSITORY, default_branch: "main" } }, head: { ref: pr.head, sha: head(pr) }, stack: stackOf(pr.number) >= 0 ? { number: stackOf(pr.number) + 1 } : null,
+    base: { ref: pr.base, repo: { full_name: REPOSITORY, default_branch: "main" } }, head: { ref: pr.head, sha: head(pr), repo: { full_name: REPOSITORY } }, stack: stackOf(pr.number) >= 0 ? { number: stackOf(pr.number) + 1 } : null,
   });
   const open = () => [...world.prs.values()].filter((pr) => pr.state === "OPEN").sort((a, b) => b.updated - a.updated);
 

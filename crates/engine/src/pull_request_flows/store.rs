@@ -3,7 +3,7 @@
 use super::{EngineError, other};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use zuse_protocol::pull_request_flows::{MergeQueueEntry, MergeQueueState, Restack};
+use zuse_protocol::pull_request_flows::{MergeQueueEntry, MergeQueueState, Restack, RestackState};
 
 /// Finished queue entries kept per repository, and for how long: a merged one
 /// while its stack's progress is on screen, a removed one while its reason is news.
@@ -32,6 +32,9 @@ pub(super) struct Queued {
     /// The commit it was last seen at, and since when.
     pub head: String,
     pub head_since: i64,
+    /// Its commit changed while it waited, so green can still be incomplete.
+    #[serde(default)]
+    pub changed: bool,
     /// Checks have reported on it, so a new commit without any isn't ready yet.
     pub had_checks: bool,
     /// The commit an update was requested for.
@@ -52,6 +55,12 @@ pub(super) struct Queued {
 impl Queued {
     pub fn active(&self) -> bool {
         !self.view.state.finished()
+    }
+
+    pub fn finish(&mut self, state: MergeQueueState, reason: Option<String>) {
+        self.view.state = state;
+        self.view.reason = reason;
+        self.view.updated_at = crate::now_ms();
     }
 }
 
@@ -171,9 +180,7 @@ impl State {
         let Some(entry) = self.queue.iter_mut().find(|e| e.id == id) else {
             return;
         };
-        entry.view.state = MergeQueueState::Merged;
-        entry.view.reason = None;
-        entry.view.updated_at = now;
+        entry.finish(MergeQueueState::Merged, None);
         let (repository, number) = (entry.view.repository.clone(), entry.view.number);
         for above in &mut self.queue {
             if above.parent == Some(number)
@@ -201,13 +208,55 @@ impl State {
             });
             let Some(ix) = stranded else { return };
             let entry = &mut self.queue[ix];
-            entry.view.state = MergeQueueState::Removed;
-            entry.view.reason = Some(format!(
-                "#{} below it left the queue without merging",
-                entry.parent.unwrap_or_default()
-            ));
-            entry.view.updated_at = crate::now_ms();
+            let reason = format!(
+                "#{} below it didn't merge into {}",
+                entry.parent.unwrap_or_default(),
+                entry.trunk
+            );
+            entry.finish(MergeQueueState::Removed, Some(reason));
         }
+    }
+
+    /// Forget an entry, and with it those waiting for it to merge: whoever
+    /// takes one out knows why the ones above went.
+    pub fn take_out(&mut self, id: &str) {
+        let mut gone = vec![id.to_owned()];
+        while let Some(id) = gone.pop() {
+            let Some(ix) = self.queue.iter().position(|e| e.id == id) else {
+                continue;
+            };
+            let taken = self.queue.remove(ix);
+            if !taken.active() {
+                continue;
+            }
+            let above = self
+                .active(&taken.view.repository)
+                .filter(|e| e.parent == Some(taken.view.number));
+            gone.extend(above.map(|e| e.id.clone()).collect::<Vec<_>>());
+        }
+    }
+
+    /// Why a pull request left the queue is about the commit it was at, and
+    /// so is why the rest of its stack did.
+    pub fn moved_on(&mut self, url: &str, head: &str) {
+        let removed = |e: &Queued| e.view.state == MergeQueueState::Removed;
+        let Some(ix) = self
+            .queue
+            .iter()
+            .position(|e| removed(e) && e.view.url == url && e.head != head)
+        else {
+            return;
+        };
+        let group = self.queue.remove(ix).view.stack;
+        self.queue
+            .retain(|e| !removed(e) || group.is_none() || e.view.stack != group);
+    }
+
+    pub fn restacking(&self, repository: &str) -> bool {
+        self.restacks.iter().any(|r| {
+            r.view.state == RestackState::Running
+                && r.view.repository.eq_ignore_ascii_case(repository)
+        })
     }
 
     fn tidy(&mut self) {

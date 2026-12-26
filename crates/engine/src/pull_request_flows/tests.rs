@@ -47,6 +47,8 @@ struct Pr {
     review: &'static str,
     /// GitHub keeps the head of a finished pull request.
     kept: Option<String>,
+    /// It comes from someone else's copy of the repository.
+    fork: bool,
 }
 
 #[derive(Default)]
@@ -88,8 +90,11 @@ impl FakeGithub {
             "number": pr.number,
             "state": if pr.state == "OPEN" { "open" } else { "closed" },
             "merged_at": (pr.state == "MERGED").then_some("2026-01-01T00:00:00Z"),
-            "base": { "ref": pr.base, "repo": { "default_branch": "main" } },
-            "head": { "ref": pr.head, "sha": self.head(pr) },
+            "base": { "ref": pr.base, "repo": { "full_name": "acme/app", "default_branch": "main" } },
+            "head": {
+                "ref": pr.head, "sha": self.head(pr),
+                "repo": { "full_name": if pr.fork { "someone/app" } else { "acme/app" } },
+            },
             "stack": stack.map(|ix| json!({ "number": 900 + ix })),
         })
     }
@@ -229,6 +234,7 @@ impl FakeGithub {
                 draft: body["draft"].as_bool().unwrap(),
                 review: "",
                 kept: None,
+                fork: false,
             };
             let sha = self.head(&pr);
             github.prs.push(pr);
@@ -319,11 +325,20 @@ impl FakeGithub {
             github.prs[ix].state = "MERGED";
             github.prs[ix].kept = Some(head);
         } else {
-            let mut commit = vec!["commit-tree", &tree, "-p", &base_sha, "-m", &message];
-            if !args.contains(&"--rebase".to_owned()) {
-                commit.extend(["-p", &head]);
-            }
-            let updated = sh(&self.bare, &commit);
+            assert!(!args.contains(&"--rebase".to_owned()), "GitHub rewrote it");
+            let updated = sh(
+                &self.bare,
+                &[
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    &base_sha,
+                    "-p",
+                    &head,
+                    "-m",
+                    &message,
+                ],
+            );
             sh(
                 &self.bare,
                 &["update-ref", &format!("refs/heads/{}", pr.head), &updated],
@@ -378,6 +393,7 @@ struct FakeHost {
     chats: Arc<Mutex<Vec<ChatCheckout>>>,
     busy: Arc<Mutex<Vec<String>>>,
     sent: Arc<Mutex<Vec<(String, String)>>>,
+    followed: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 #[async_trait::async_trait]
@@ -434,7 +450,6 @@ impl Host for FakeHost {
         worktree: &Worktree,
         branch: &str,
         title: &str,
-        _: &str,
     ) -> Result<String, EngineError> {
         self.chats.lock().unwrap().push(ChatCheckout {
             id: "new".into(),
@@ -443,6 +458,12 @@ impl Host for FakeHost {
             branch: branch.into(),
         });
         Ok("new".into())
+    }
+    async fn follow(&self, chat: &str, _worktree: &Worktree, url: &str) {
+        self.followed
+            .lock()
+            .unwrap()
+            .push((chat.into(), url.into()));
     }
 }
 
@@ -539,6 +560,7 @@ impl World {
             draft: false,
             review: "",
             kept: None,
+            fork: false,
         });
     }
 
@@ -632,6 +654,13 @@ async fn pass(work: &PullRequestWork) {
 async fn settle(work: &PullRequestWork) {
     for _ in 0..12 {
         pass(work).await;
+        // Half a minute goes by.
+        work.change(|state| {
+            for entry in &mut state.queue {
+                entry.head_since -= 30_000;
+            }
+        })
+        .unwrap();
     }
 }
 
@@ -1007,6 +1036,7 @@ async fn a_long_lived_base_is_not_mistaken_for_a_merged_pull_request() {
             draft: false,
             review: "",
             kept: Some(develop.clone()),
+            fork: false,
         });
     }
     let stack = world.work().stack(&url(4)).await.unwrap();
@@ -1184,7 +1214,7 @@ async fn a_stack_stops_at_the_first_that_cannot_merge() {
     assert_eq!(shown(&work, 2).2.as_deref(), Some("Check build failed"));
     assert_eq!(
         shown(&work, 3).2.as_deref(),
-        Some("#2 below it left the queue without merging")
+        Some("#2 below it didn't merge into main")
     );
     assert_eq!(world.merges(), ["merge 1"]);
 }
@@ -1204,6 +1234,10 @@ async fn a_pull_request_on_top_gets_its_own_branch_and_chat() {
         .unwrap();
     assert_eq!(started.url, url(2));
     assert_eq!(started.chat_id, "new");
+    assert_eq!(
+        *world.host.followed.lock().unwrap(),
+        [("new".to_owned(), url(2))]
+    );
     assert_eq!(world.base_of(2), "change-1");
     assert!(world.github().prs[1].draft);
     assert_eq!(
@@ -1368,6 +1402,7 @@ async fn an_open_release_does_not_make_its_branch_part_of_a_stack() {
             draft: false,
             review: "",
             kept: (state == "MERGED").then(|| world.head(branch)),
+            fork: false,
         };
         let release = pr(3, branch, "main", "OPEN");
         world.github().prs.push(release);
@@ -1438,4 +1473,348 @@ async fn a_request_githubs_queue_never_got_is_sent_again() {
     settle(&work).await;
     assert_eq!(shown(&work, 1).0, State::WaitingForChecks);
     assert_eq!(world.merges(), ["merge 1", "merge 1"]);
+}
+
+/// Rewrite the bottom pull request elsewhere, so those above need a restack.
+fn amend_bottom(world: &World) {
+    world.push_elsewhere("change-1", "a.txt", "more\n");
+}
+
+fn restack_state(work: &PullRequestWork) -> (RestackState, Option<String>) {
+    let restack = work.subscribe().borrow().restacks[0].clone();
+    (restack.state, restack.message)
+}
+
+/// Where `number` belongs now, and the checkout to move it from.
+async fn placing(
+    work: &PullRequestWork,
+    number: u64,
+) -> (
+    Repository,
+    zuse_protocol::pull_request_flows::PullRequestStackEntry,
+    stack::Below,
+) {
+    let stack = work.stack(&url(number)).await.unwrap();
+    let pr = stack.entries.iter().find(|p| p.number == number).unwrap();
+    let below = work.below("acme/app", pr, &stack.entries).await.unwrap();
+    let checkout = work.checkout("acme/app", None).await.unwrap();
+    (checkout, pr.clone(), below)
+}
+
+#[tokio::test]
+async fn a_push_never_replaces_a_commit_it_has_not_seen() {
+    let world = World::new();
+    world.stack();
+    let work = world.work();
+    let checkout = work.checkout("acme/app", None).await.unwrap();
+    let seen = world.head("change-2");
+    world.push_elsewhere("change-2", "late.txt", "pushed meanwhile\n");
+    let now = world.head("change-2");
+    let refused = checkout
+        .push("change-2", &seen, &world.head("change-1"))
+        .await;
+    assert!(matches!(refused, Err(git::Refused::Moved(_))));
+    assert_eq!(world.head("change-2"), now);
+}
+
+#[tokio::test]
+async fn a_restack_never_touches_the_branch_of_the_same_name_as_a_forks() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "b.txt", "b\n");
+    let work = world.work();
+    work.stack(&url(2)).await.unwrap();
+    merge_bottom(&world, &work).await;
+    world.change(2, |pr| pr.fork = true);
+    let before = world.head("change-2");
+    restacked(&work, 2).await;
+    assert_eq!(
+        restack_state(&work),
+        (
+            RestackState::Failed,
+            Some("The branch of #2 isn't in acme/app.".into())
+        )
+    );
+    assert_eq!(world.head("change-2"), before);
+    assert_eq!(world.base_of(2), "change-1");
+}
+
+#[tokio::test]
+async fn a_branch_other_work_lands_on_is_never_rewritten() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    let root = &world.host.root;
+    sh(root, &["branch", "develop", "change-1"]);
+    sh(root, &["push", "--quiet", "origin", "develop"]);
+    world.github().prs.push(Pr {
+        number: 2,
+        head: "develop".into(),
+        base: "change-1".into(),
+        state: "OPEN",
+        draft: false,
+        review: "",
+        kept: None,
+        fork: false,
+    });
+    amend_bottom(&world);
+    let before = world.head("develop");
+    let work = world.work();
+    let (checkout, pr, below) = placing(&work, 2).await;
+    let placed = work
+        .place(&checkout, "acme/app", &pr, &below, false)
+        .await
+        .unwrap();
+    assert!(matches!(placed, stack::Placed::Stopped(_)));
+    assert_eq!(world.head("develop"), before);
+}
+
+#[tokio::test]
+async fn a_commit_made_here_during_a_push_stays() {
+    let world = World::new();
+    world.stack();
+    let root = &world.host.root;
+    let chat = world.temp.path().join("chat-2");
+    sh(
+        root,
+        &["worktree", "add", chat.to_str().unwrap(), "change-2"],
+    );
+    // Whoever works in the chat commits while GitHub takes the push.
+    let hook = world.github.bare.join("hooks/post-receive");
+    let commit = format!(
+        "#!/bin/sh\ncd '{}' && env -u GIT_DIR git commit --quiet --allow-empty -m 'Made meanwhile'\n",
+        chat.display()
+    );
+    amend_bottom(&world);
+    std::fs::write(&hook, commit).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let work = world.work();
+    restacked(&work, 1).await;
+    assert_eq!(
+        sh(&chat, &["log", "-1", "--format=%s"]),
+        "Made meanwhile",
+        "it is still on its branch"
+    );
+    let (state, message) = restack_state(&work);
+    assert_eq!(state, RestackState::Failed);
+    assert!(message.unwrap().contains("it has newer work"));
+}
+
+#[tokio::test]
+async fn a_rebase_left_halfway_is_not_pulled_away() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "shared.txt", "from two\n");
+    amend_bottom(&world);
+    let root = &world.host.root;
+    let chat = world.temp.path().join("chat-2");
+    sh(
+        root,
+        &["worktree", "add", chat.to_str().unwrap(), "change-2"],
+    );
+    sh(root, &["checkout", "--quiet", "-b", "other", "main"]);
+    write(root, "shared.txt", "from elsewhere\n");
+    sh(root, &["commit", "--quiet", "-m", "Elsewhere"]);
+    let stopped = Command::new("git")
+        .args(["rebase", "other"])
+        .current_dir(&chat)
+        .output()
+        .unwrap();
+    assert!(!stopped.status.success(), "it stops at the conflict");
+    let before = world.head("change-2");
+    let work = world.work();
+    restacked(&work, 2).await;
+    assert_eq!(restack_state(&work).0, RestackState::Failed);
+    assert_eq!(world.head("change-2"), before);
+    assert_eq!(sh(root, &["rev-parse", "change-2"]), before);
+}
+
+#[tokio::test]
+async fn a_pull_request_with_nothing_left_is_not_emptied() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "b.txt", "b\n");
+    // Somebody already put the same change below it.
+    world.push_elsewhere("change-1", "b.txt", "b\n");
+    let before = world.head("change-2");
+    let work = world.work();
+    restacked(&work, 2).await;
+    assert_eq!(
+        restack_state(&work),
+        (
+            RestackState::Failed,
+            Some("Everything in #2 is already in change-1.".into())
+        )
+    );
+    assert_eq!(world.head("change-2"), before);
+}
+
+#[tokio::test]
+async fn green_on_a_new_commit_is_not_trusted_at_once() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.checks(1, "PENDING");
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    pass(&work).await;
+    // Its first check passed before GitHub listed the others.
+    world.push_elsewhere("change-1", "late.txt", "late\n");
+    pass(&work).await;
+    pass(&work).await;
+    assert_eq!(shown(&work, 1).0, State::WaitingForChecks);
+    assert!(world.merges().is_empty());
+    settle(&work).await;
+    assert_eq!(shown(&work, 1).0, State::Merged);
+}
+
+#[tokio::test]
+async fn a_base_someone_chose_is_not_changed_back() {
+    let world = World::new();
+    world.stack();
+    let root = &world.host.root;
+    sh(root, &["branch", "elsewhere", "main"]);
+    sh(root, &["push", "--quiet", "origin", "elsewhere"]);
+    let work = world.work();
+    merge_stack(&work, 1).await.unwrap();
+    pass(&work).await;
+    assert_eq!(shown(&work, 1).0, State::Merged);
+    world.change(2, |pr| pr.base = "elsewhere".into());
+    let before = world.head("change-2");
+    settle(&work).await;
+    assert_eq!(
+        shown(&work, 2).2.as_deref(),
+        Some("Its base changed to elsewhere")
+    );
+    assert_eq!(world.base_of(2), "elsewhere");
+    assert_eq!(world.head("change-2"), before);
+}
+
+#[tokio::test]
+async fn one_merged_somewhere_else_does_not_take_the_rest_to_the_trunk() {
+    let world = World::new();
+    world.stack();
+    world.checks(1, "PENDING");
+    let work = world.work();
+    merge_stack(&work, 1).await.unwrap();
+    let kept = world.head("change-1");
+    world.change(1, |pr| {
+        pr.state = "MERGED";
+        pr.base = "elsewhere".into();
+        pr.kept = Some(kept);
+    });
+    let before = world.head("change-2");
+    settle(&work).await;
+    assert_eq!(shown(&work, 1).0, State::Merged);
+    assert_eq!(
+        shown(&work, 2).2.as_deref(),
+        Some("#1 below it didn't merge into main")
+    );
+    assert_eq!(world.head("change-2"), before);
+    assert!(world.merges().is_empty());
+}
+
+#[tokio::test]
+async fn nothing_is_queued_while_its_branches_move() {
+    let world = World::new();
+    world.stack();
+    let work = world.work();
+    work.change(|state| {
+        state.restacks.push(store::Restacking {
+            view: zuse_protocol::pull_request_flows::Restack {
+                id: "restack".into(),
+                repository: "acme/app".into(),
+                ..Default::default()
+            },
+            url: url(1),
+            chat_id: None,
+        })
+    })
+    .unwrap();
+    assert!(queue(&work, 1).await.is_err());
+    assert!(merge_stack(&work, 1).await.is_err());
+    assert!(work.subscribe().borrow().queue.is_empty());
+}
+
+#[tokio::test]
+async fn stopping_a_merge_takes_out_everything_above_too() {
+    let world = World::new();
+    world.stack();
+    let work = world.work();
+    merge_stack(&work, 1).await.unwrap();
+    pass(&work).await;
+    work.dequeue(&url(2)).await.unwrap();
+    let flows = work.subscribe().borrow().clone();
+    let left: Vec<_> = flows.queue.iter().map(|e| (e.number, e.state)).collect();
+    assert_eq!(left, [(1, State::Merged)], "without a word of blame");
+}
+
+#[tokio::test]
+async fn a_pushed_fix_clears_why_the_merge_stopped() {
+    let world = World::new();
+    world.stack();
+    world.checks(1, "FAILURE");
+    let work = world.work();
+    merge_stack(&work, 1).await.unwrap();
+    settle(&work).await;
+    work.stack(&url(1)).await.unwrap();
+    assert_eq!(shown(&work, 1).2.as_deref(), Some("Check build failed"));
+    amend_bottom(&world);
+    work.stack(&url(1)).await.unwrap();
+    assert!(work.subscribe().borrow().queue.is_empty());
+}
+
+#[tokio::test]
+async fn a_conflict_says_when_its_chat_has_finished() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "shared.txt", "from two\n");
+    world.push_elsewhere("change-1", "shared.txt", "from one\n");
+    let chat = world.temp.path().join("chat-2");
+    sh(
+        &world.host.root,
+        &["worktree", "add", chat.to_str().unwrap(), "change-2"],
+    );
+    world.host.chats.lock().unwrap().push(ChatCheckout {
+        id: "two".into(),
+        title: "Second change".into(),
+        cwd: std::fs::canonicalize(&chat).unwrap(),
+        branch: "change-2".into(),
+    });
+    let work = world.work();
+    restacked(&work, 1).await;
+    let age = || {
+        work.change(|state| state.restacks[0].view.updated_at -= 60_000)
+            .unwrap()
+    };
+    world.host.busy.lock().unwrap().push("two".into());
+    age();
+    work.follow_chats().await;
+    assert_eq!(restack_state(&work).0, RestackState::Conflict);
+
+    // It ends its turn without a push.
+    world.host.busy.lock().unwrap().clear();
+    work.follow_chats().await;
+    assert_eq!(
+        restack_state(&work),
+        (
+            RestackState::Failed,
+            Some(
+                "#2 conflicts with #1 in shared.txt. “Second change” stopped before resolving it."
+                    .into()
+            )
+        )
+    );
+
+    // Asked again, it does what it should.
+    restacked(&work, 1).await;
+    age();
+    sh(&chat, &["fetch", "--quiet", "origin"]);
+    sh(&chat, &["reset", "--quiet", "--hard", "origin/change-1"]);
+    write(&chat, "shared.txt", "from both\n");
+    sh(&chat, &["commit", "--quiet", "-m", "Change 2"]);
+    sh(&chat, &["push", "--quiet", "--force", "origin", "change-2"]);
+    work.follow_chats().await;
+    assert!(work.subscribe().borrow().restacks.is_empty());
 }

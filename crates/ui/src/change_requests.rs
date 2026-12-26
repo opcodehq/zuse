@@ -18,6 +18,7 @@ use crate::theme::Theme;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChangeRequestBadgeTone {
     Open,
+    Draft,
     Merged,
     Closed,
 }
@@ -26,16 +27,18 @@ impl ChangeRequestBadgeTone {
     pub fn color(self, theme: &Theme) -> gpui::Hsla {
         match self {
             Self::Open => theme.success,
+            Self::Draft => theme.text_muted,
             // The conventional merged purple, deepened on light surfaces.
             Self::Merged => theme.merged(),
             Self::Closed => theme.danger,
         }
     }
 
-    /// The state's glyph: open and closed pull requests, or the merge.
+    /// The state's glyph: open, draft and closed pull requests, or the merge.
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Open => crate::icons::PULL_REQUEST,
+            Self::Draft => crate::icons::PULL_REQUEST_DRAFT,
             Self::Merged => crate::icons::GIT_MERGE,
             Self::Closed => crate::icons::PULL_REQUEST_CLOSED,
         }
@@ -52,11 +55,17 @@ pub(crate) struct ChangeRequestBadgeModel {
 
 impl ChangeRequestBadgeModel {
     pub fn from_summary(summary: &ChangeRequestSummary) -> Self {
-        Self::from_fields(summary.number, &summary.title, summary.state)
+        Self::from_fields(
+            summary.number,
+            &summary.title,
+            summary.state,
+            summary.is_draft,
+        )
     }
 
-    fn from_fields(number: u64, title: &str, state: ChangeRequestState) -> Self {
+    fn from_fields(number: u64, title: &str, state: ChangeRequestState, draft: bool) -> Self {
         let (state_label, tone) = match state {
+            ChangeRequestState::Open if draft => ("Draft", ChangeRequestBadgeTone::Draft),
             ChangeRequestState::Open => ("Open", ChangeRequestBadgeTone::Open),
             ChangeRequestState::Merged => ("Merged", ChangeRequestBadgeTone::Merged),
             ChangeRequestState::Closed => ("Closed", ChangeRequestBadgeTone::Closed),
@@ -298,7 +307,7 @@ pub(crate) fn pull_request_list_badge(
 ) -> AnyElement {
     render_badge_model(
         id,
-        ChangeRequestBadgeModel::from_fields(item.number, &item.title, item.state),
+        ChangeRequestBadgeModel::from_fields(item.number, &item.title, item.state, item.is_draft),
         item.url.clone(),
         ChangeRequestBadgeSurface::Sidebar,
         None,

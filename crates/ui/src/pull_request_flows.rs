@@ -101,12 +101,23 @@ fn handed_over(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) ->
 /// What the stack's heading offers.
 #[derive(Debug, Default, PartialEq)]
 struct StackActions {
-    restack: bool,
-    merge: bool,
-    /// The stack is merging, so it can't be started again.
-    merging: bool,
-    /// Why the stack can't be merged when nothing else is under way.
-    blocked: Option<String>,
+    /// Why it is needed.
+    restack: Option<String>,
+    merge: MergeAction,
+}
+
+/// The one button for merging the stack. It stays in place through all of
+/// this rather than coming and going.
+#[derive(Debug, Default, PartialEq)]
+enum MergeAction {
+    #[default]
+    None,
+    Merge,
+    /// Not now, and why when the stack itself doesn't say.
+    Off(Option<String>),
+    /// Take out the lowest one still waiting, and the rest with it. `None`
+    /// while the last one is merging.
+    Stop(Option<String>),
 }
 
 fn stack_actions(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) -> StackActions {
@@ -120,20 +131,40 @@ fn stack_actions(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) 
         .filter(|pr| active(flows, &pr.url))
         .count();
     let group = flows.queued(url).and_then(|entry| entry.stack.as_ref());
-    let merging = flows.queue.iter().any(|entry| {
-        !entry.state.finished()
-            && entry.stack.is_some()
-            && (entry.stack.as_ref() == group || stack.entries.iter().any(|pr| pr.url == entry.url))
-    });
-    let mergeable = stack.entries.len() > 1 && !busy && !merging && waiting < stack.entries.len();
+    let mut merging = flows
+        .queue
+        .iter()
+        .filter(|entry| {
+            !entry.state.finished()
+                && entry.stack.is_some()
+                && (entry.stack.as_ref() == group
+                    || stack.entries.iter().any(|pr| pr.url == entry.url))
+        })
+        .peekable();
     let draft = stack.entries.iter().rev().find(|pr| pr.is_draft);
+    let merge = if merging.peek().is_some() {
+        MergeAction::Stop(
+            merging
+                .find(|entry| entry.state != MergeQueueState::Merging)
+                .map(|entry| entry.url.clone()),
+        )
+    } else if stack.entries.len() < 2 {
+        MergeAction::None
+    } else if let Some(draft) = draft {
+        MergeAction::Off(Some(format!("#{} is a draft", draft.number)))
+    } else if busy || waiting == stack.entries.len() {
+        MergeAction::Off(None)
+    } else {
+        MergeAction::Merge
+    };
     StackActions {
-        restack: stack.needs_restack() && !busy && waiting == 0,
-        merge: mergeable && draft.is_none(),
-        merging,
-        blocked: draft
-            .filter(|_| mergeable && waiting == 0)
-            .map(|pr| format!("#{} is a draft, so the stack can't merge yet.", pr.number)),
+        restack: stack
+            .entries
+            .iter()
+            .rev()
+            .find_map(|pr| pr.needs_restack.clone())
+            .filter(|_| !busy && waiting == 0),
+        merge,
     }
 }
 
@@ -143,8 +174,10 @@ fn stack_status(
     flows: &PullRequestFlows,
     url: &str,
 ) -> Option<(String, Tone)> {
-    let queued = flows.queued(url);
-    if let Some(entry) = queued.filter(|entry| !entry.state.finished()) {
+    let queued = flows
+        .queued(url)
+        .filter(|entry| entry.state != MergeQueueState::Removed);
+    if let Some(entry) = queued {
         return Some(queue_status(entry));
     }
     if let Some(restack) = flows.restack(url)
@@ -161,15 +194,11 @@ fn stack_status(
             _ => {}
         }
     }
-    if stack.is_some_and(|stack| {
-        stack
-            .entries
-            .iter()
-            .any(|pr| pr.url == url && pr.needs_restack.is_some())
-    }) {
-        return Some(("Needs restack".into(), Tone::Attention));
-    }
-    queued.map(queue_status)
+    stack?
+        .entries
+        .iter()
+        .any(|pr| pr.url == url && pr.needs_restack.is_some())
+        .then(|| ("Needs restack".into(), Tone::Attention))
 }
 
 /// What is under a stack.
@@ -181,37 +210,10 @@ struct Note {
     chat_id: Option<String>,
 }
 
-impl Note {
-    fn new(text: impl Into<String>, tone: Tone) -> Self {
-        Self {
-            text: text.into(),
-            tone,
-            chat_id: None,
-        }
-    }
-}
-
-/// Why the stack needs attention, how far a merge has come, or why it can't
-/// start.
+/// Why a restack or a merge of the stack stopped. How far one has come shows
+/// on the rows themselves.
 fn stack_note(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) -> Option<Note> {
-    let note = progress_note(stack, flows, url);
-    let Some(blocked) = stack_actions(stack, flows, url).blocked else {
-        return note;
-    };
-    Some(match note {
-        Some(note) => Note {
-            text: format!("{} {blocked}", note.text),
-            ..note
-        },
-        None => Note::new(blocked, Tone::Quiet),
-    })
-}
-
-fn progress_note(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) -> Option<Note> {
     let restack = flows.stack_restack(Some(stack), url);
-    if restack.is_some_and(|restack| restack.state == RestackState::Running) {
-        return None;
-    }
     let group = flows.queued(url).and_then(|entry| entry.stack.as_ref());
     let members: Vec<_> = flows
         .queue
@@ -219,30 +221,18 @@ fn progress_note(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) 
         .filter(|entry| group.is_some() && entry.stack.as_ref() == group)
         .collect();
     if members.iter().any(|entry| !entry.state.finished()) {
-        let merged = members
-            .iter()
-            .filter(|entry| entry.state == MergeQueueState::Merged)
-            .count();
-        return Some(Note::new(
-            format!(
-                "Merging from the bottom up. {merged} of {} merged.",
-                members.len()
-            ),
-            Tone::Quiet,
-        ));
+        return None;
     }
-    let newest = members
+    // The first that couldn't merge explains the rest, which left with it.
+    let stopped = members
         .iter()
-        .map(|entry| entry.updated_at)
-        .max()
-        .unwrap_or_default();
+        .filter(|entry| entry.state == MergeQueueState::Removed)
+        .min_by_key(|entry| (entry.added_at, entry.number));
     if let Some(restack) = restack
-        && restack.state != RestackState::Done
-        && restack.updated_at >= newest
-        && let Some(message) = &restack.message
+        && stopped.is_none_or(|stopped| restack.updated_at >= stopped.updated_at)
     {
         return Some(Note {
-            text: message.clone(),
+            text: restack.message.clone()?,
             tone: if handed_over(stack, flows, url) {
                 Tone::Quiet
             } else {
@@ -251,28 +241,15 @@ fn progress_note(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) 
             chat_id: restack.chat_id.clone(),
         });
     }
-    // The first that couldn't merge explains the rest, which left with it.
-    if let Some(stopped) = members
-        .iter()
-        .filter(|entry| entry.state == MergeQueueState::Removed)
-        .min_by_key(|entry| entry.number)
-        && restack.is_none_or(|restack| newest > restack.updated_at)
-    {
-        return Some(Note::new(
-            format!(
-                "Stopped at #{}: {}.",
-                stopped.number,
-                stopped.reason.as_deref().unwrap_or("It left the queue")
-            ),
-            Tone::Bad,
-        ));
-    }
-    stack.entries.iter().rev().find_map(|pr| {
-        let why = pr.needs_restack.as_deref()?;
-        Some(Note::new(
-            format!("#{} needs a restack: {why}.", pr.number),
-            Tone::Attention,
-        ))
+    let stopped = stopped?;
+    Some(Note {
+        text: format!(
+            "Stopped at #{}: {}.",
+            stopped.number,
+            stopped.reason.as_deref().unwrap_or("It left the queue")
+        ),
+        tone: Tone::Bad,
+        chat_id: None,
     })
 }
 
@@ -318,6 +295,7 @@ fn stack_rows(
                 number: entry.number,
                 title: entry.title.clone(),
                 url: entry.url.clone(),
+                head_ref_name: entry.head_ref_name.clone(),
                 ..Default::default()
             }),
         merged,
@@ -460,6 +438,8 @@ pub(crate) struct PullRequestFlowControl {
     title: Entity<crate::composer::ComposerInput>,
     /// The dialog for a new pull request on top: this one's number and branch.
     starting: Option<(u64, String)>,
+    /// One was just started on top; the page takes note.
+    pub(crate) started_on_top: bool,
     /// Where the dialog is, so the new chat opens there.
     window: Option<gpui::AnyWindowHandle>,
     merge_open: bool,
@@ -519,6 +499,7 @@ impl PullRequestFlowControl {
             settled: None,
             title,
             starting: None,
+            started_on_top: false,
             window: None,
             merge_open: false,
             menu_focus: cx.focus_handle(),
@@ -647,7 +628,9 @@ impl PullRequestFlowControl {
     }
 
     fn params(&self, mut extra: serde_json::Value) -> serde_json::Value {
-        extra["url"] = self.url.clone().into();
+        if extra["url"].is_null() {
+            extra["url"] = self.url.clone().into();
+        }
         extra["chatId"] = self.chat_id.clone().into();
         extra["targetDeviceId"] = self.target.clone().into();
         extra
@@ -694,9 +677,11 @@ impl PullRequestFlowControl {
         self.available() && self.stack.is_some() && !self.busy && !self.queued()
     }
 
-    /// Waiting in the queue, so merging it by hand isn't the next step.
+    /// The queue merges it, or just did and the page hasn't read that yet, so
+    /// merging it by hand isn't the next step.
     pub(crate) fn queued(&self) -> bool {
-        self.entry().is_some_and(|entry| !entry.state.finished())
+        self.entry()
+            .is_some_and(|entry| entry.state != MergeQueueState::Removed)
     }
 
     /// What "Merge when ready" goes through.
@@ -723,6 +708,10 @@ impl PullRequestFlowControl {
     }
 
     pub(crate) fn status(&self, url: &str) -> Option<(String, Tone)> {
+        // On its own in the queue, the card says so.
+        if url == self.url && self.queue_line().is_some() {
+            return None;
+        }
         stack_status(self.stack.as_ref(), self.flows.as_ref()?, url)
     }
 
@@ -774,12 +763,13 @@ impl PullRequestFlowControl {
             cx,
             |control, value, cx| {
                 control.starting = None;
+                control.started_on_top = true;
                 control.title.update(cx, |input, cx| input.set_text("", cx));
                 control.refresh(cx);
                 if let Ok(started) = serde_json::from_value::<StartedPullRequest>(value)
                     && let Some(window) = control.window
                 {
-                    let open = Box::new(OpenPullRequestChat(started.chat_id));
+                    let open = Box::new(OpenPullRequestChat(started.chat_id, Some(started.url)));
                     let _ = window.update(cx, |_, window, cx| window.dispatch_action(open, cx));
                 }
             },
@@ -787,11 +777,11 @@ impl PullRequestFlowControl {
     }
 
     /// The queue's word on this pull request, for the status card, which
-    /// says itself once it is merged.
+    /// says itself once it is merged. A merging stack says it on its rows.
     pub(crate) fn queue_line(&self) -> Option<(String, Tone, Option<String>)> {
         let entry = self
             .entry()
-            .filter(|entry| entry.state != MergeQueueState::Merged)?;
+            .filter(|entry| entry.stack.is_none() && entry.state != MergeQueueState::Merged)?;
         let (label, tone) = queue_status(entry);
         let about = entry
             .reason
@@ -811,7 +801,7 @@ impl PullRequestFlowControl {
     ) -> Option<AnyElement> {
         let control = entity.read(cx);
         let entry = control.entry()?;
-        if entry.state == MergeQueueState::Merging || control.busy {
+        if entry.state == MergeQueueState::Merging {
             return None;
         }
         let label = if entry.state.finished() {
@@ -822,6 +812,7 @@ impl PullRequestFlowControl {
         let entity = entity.clone();
         Some(
             row_button("pr-queue-remove", label, theme)
+                .when(control.busy, |el| el.opacity(0.5))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     entity.update(cx, |control, cx| {
@@ -837,12 +828,12 @@ impl PullRequestFlowControl {
         )
     }
 
-    /// Restack and merge, for the stack section's heading. `expected` when
-    /// the stack looks ready to merge, to keep the button's place until it
-    /// has been read.
+    /// Restack and merge, for the stack section's heading. The merge button
+    /// keeps its place, dimmed, while the stack is read and while it can't
+    /// merge.
     pub(crate) fn stack_actions(
         entity: &Entity<Self>,
-        expected: bool,
+        stacked: bool,
         theme: &Theme,
         cx: &App,
     ) -> AnyElement {
@@ -855,24 +846,23 @@ impl PullRequestFlowControl {
                 theme,
             )
         };
+        let off = |why: Option<String>| {
+            merge_button()
+                .opacity(0.5)
+                .cursor_default()
+                .when_some(why, |el, why| el.tip(why))
+                .into_any_element()
+        };
         let (Some(flows), Some(stack)) = (&control.flows, &control.stack) else {
             let reading =
                 control.read.is_some() || (control.flows.is_none() && control.watch.is_some());
-            return if expected && reading && control.stack.is_none() {
-                merge_button()
-                    .opacity(0.5)
-                    .cursor_default()
-                    .into_any_element()
+            return if stacked && reading && control.stack.is_none() {
+                off(None)
             } else {
                 gpui::Empty.into_any_element()
             };
         };
-        let StackActions {
-            restack,
-            merge,
-            merging,
-            ..
-        } = stack_actions(stack, flows, &control.url);
+        let StackActions { restack, merge } = stack_actions(stack, flows, &control.url);
         let busy = control.busy;
         // GitHub's queue picks the method itself.
         let direct = stack.merge_service == MergeService::Github;
@@ -920,74 +910,75 @@ impl PullRequestFlowControl {
             .items_center()
             .gap(px(12.0))
             .when(busy, |el| el.opacity(0.5))
-            .when(restack, |el| {
-                el.child(
-                    quiet_action(
-                        "pr-stack-restack",
-                        Some(crate::icons::REFRESH),
-                        "Restack",
-                        theme,
-                    )
-                    .on_click(move |_, _, cx| {
-                        for_restack.update(cx, |control, cx| {
-                            control.send(
-                                methods::RESTACK_PULL_REQUESTS,
-                                serde_json::json!({}),
-                                cx,
-                                |_, _, _| {},
-                            )
-                        })
-                    }),
+            .children(restack.map(|why| {
+                quiet_action(
+                    "pr-stack-restack",
+                    Some(crate::icons::REFRESH),
+                    "Restack",
+                    theme,
                 )
-            })
-            .when(merge, |el| {
-                el.child(
-                    div()
-                        .relative()
-                        .child(
-                            merge_button()
-                                // Not over the open menu.
-                                .when(!control.merge_open, |el| {
-                                    el.tip("Merge from the bottom up, each once its checks pass")
-                                })
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation()
-                                })
-                                .on_click(move |_, window, cx| {
-                                    for_merge.update(cx, |control, cx| {
-                                        if direct {
-                                            control.merge_stack(Method::Squash, cx);
-                                        } else {
-                                            control.merge_open =
-                                                !control.merge_open && !control.busy;
-                                            if control.merge_open {
-                                                window.focus(&control.menu_focus, cx);
-                                            }
-                                            cx.notify();
-                                        }
-                                    })
-                                }),
+                .tip(why)
+                .on_click(move |_, _, cx| {
+                    for_restack.update(cx, |control, cx| {
+                        control.send(
+                            methods::RESTACK_PULL_REQUESTS,
+                            serde_json::json!({}),
+                            cx,
+                            |_, _, _| {},
                         )
-                        .children(menu),
-                )
-            })
-            .when(merging, |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "pr-stack-merging".into())
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(crate::loaders::retro_loader(
-                            "pr-stack-merging",
-                            12.0,
-                            theme.loader_glyph(),
-                        ))
-                        .child("Merging stack"),
-                )
+                    })
+                })
+            }))
+            .child(match merge {
+                MergeAction::None => gpui::Empty.into_any_element(),
+                MergeAction::Off(why) => off(why),
+                MergeAction::Stop(None) => {
+                    quiet_action("pr-stack-stop", None, "Stop merging", theme)
+                        .opacity(0.5)
+                        .cursor_default()
+                        .into_any_element()
+                }
+                MergeAction::Stop(Some(url)) => {
+                    quiet_action("pr-stack-stop", None, "Stop merging", theme)
+                        .on_click(move |_, _, cx| {
+                            for_merge.update(cx, |control, cx| {
+                                control.send(
+                                    methods::REMOVE_FROM_MERGE_QUEUE,
+                                    serde_json::json!({ "url": url }),
+                                    cx,
+                                    |_, _, _| {},
+                                )
+                            })
+                        })
+                        .into_any_element()
+                }
+                MergeAction::Merge => div()
+                    .relative()
+                    .child(
+                        merge_button()
+                            // Not over the open menu.
+                            .when(!control.merge_open, |el| {
+                                el.tip("Merge from the bottom up, each once its checks pass")
+                            })
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(move |_, window, cx| {
+                                for_merge.update(cx, |control, cx| {
+                                    if direct {
+                                        control.merge_stack(Method::Squash, cx);
+                                    } else {
+                                        control.merge_open = !control.merge_open && !control.busy;
+                                        if control.merge_open {
+                                            window.focus(&control.menu_focus, cx);
+                                        }
+                                        cx.notify();
+                                    }
+                                })
+                            }),
+                    )
+                    .children(menu)
+                    .into_any_element(),
             })
             .into_any_element()
     }
@@ -1006,7 +997,7 @@ impl PullRequestFlowControl {
         );
     }
 
-    /// Under the stack: what needs attention, or how far a merge has come.
+    /// Under the stack: why the last thing asked of it stopped.
     pub(crate) fn footer(entity: &Entity<Self>, theme: &Theme, cx: &App) -> Option<AnyElement> {
         let control = entity.read(cx);
         let flows = control.flows.as_ref()?;
@@ -1015,7 +1006,11 @@ impl PullRequestFlowControl {
             .clone()
             // The dialog shows its own.
             .filter(|_| control.starting.is_none())
-            .map(|error| Note::new(error, Tone::Bad))
+            .map(|text| Note {
+                text,
+                tone: Tone::Bad,
+                chat_id: None,
+            })
             .or_else(|| stack_note(control.stack.as_ref()?, flows, &control.url))?;
         let chat = note.chat_id.filter(|id| {
             control.chat_id.as_ref() != Some(id)
@@ -1047,7 +1042,10 @@ impl PullRequestFlowControl {
                 .children(chat.map(|id| {
                     quiet_action("pr-stack-open-chat", None, "Open chat", theme).on_click(
                         move |_, window, cx| {
-                            window.dispatch_action(Box::new(OpenPullRequestChat(id.clone())), cx)
+                            window.dispatch_action(
+                                Box::new(OpenPullRequestChat(id.clone(), None)),
+                                cx,
+                            )
                         },
                     )
                 }))
@@ -1211,14 +1209,6 @@ impl MergeQueue {
         removal_text(self.flows.as_ref()?.queued(url)?)
     }
 
-    pub(crate) fn status(&self, url: &str) -> Option<(String, Tone)> {
-        self.flows
-            .as_ref()?
-            .queued(url)
-            .filter(|entry| entry.state != MergeQueueState::Merged)
-            .map(queue_status)
-    }
-
     fn remove(&mut self, url: String, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone().filter(|_| !self.busy) else {
             return;
@@ -1245,6 +1235,7 @@ impl MergeQueue {
         entity: &Entity<Self>,
         entry: &MergeQueueEntry,
         (first, last): (bool, bool),
+        selected: bool,
         theme: &Theme,
         cx: &App,
     ) -> AnyElement {
@@ -1260,13 +1251,31 @@ impl MergeQueue {
         let (number, url) = (entry.number, entry.url.clone());
         let remove = (entry.state != MergeQueueState::Merging).then(|| {
             let (entity, url) = (entity.clone(), entry.url.clone());
-            row_button(format!("merge-queue-remove-{number}"), "Remove", theme).on_click(
-                move |_, _, cx| {
+            // Lit from the row, which changes under the pointer.
+            let (fill, hover) = (theme.glass_hover().opacity(0.6), theme.glass_hover());
+            div()
+                .id(SharedString::from(format!("merge-queue-remove-{number}")))
+                .debug_selector(move || format!("merge-queue-remove-{number}"))
+                .role(gpui::Role::Button)
+                .aria_label("Remove")
+                .tab_index(0)
+                .flex_none()
+                .h(px(24.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .rounded(px(6.0))
+                .bg(fill)
+                .hover(move |style| style.bg(hover))
+                .focus_visible(|style| style.border_1().border_color(theme.accent))
+                .text_color(theme.text)
+                .cursor_pointer()
+                .child("Remove")
+                .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     let url = url.clone();
                     entity.update(cx, |queue, cx| queue.remove(url, cx))
-                },
-            )
+                })
         });
         crate::settings::widgets::card_row(theme, first)
             .mx_0()
@@ -1283,8 +1292,9 @@ impl MergeQueue {
             .flex()
             .flex_nowrap()
             .items_center()
-            .gap(px(Theme::SPACE_MD))
+            .gap(px(8.0))
             .text_size(crate::typography::text_xs())
+            .when(selected, |row| row.bg(theme.glass_hover()))
             .cursor_pointer()
             .hover(|style| style.bg(theme.glass_hover()))
             .on_click(move |_, window, cx| {
@@ -1298,7 +1308,7 @@ impl MergeQueue {
             })
             .child(
                 div()
-                    .w(px(14.0))
+                    .w(px(16.0))
                     .flex_none()
                     .text_center()
                     .text_color(theme.text_faint)
@@ -1314,8 +1324,11 @@ impl MergeQueue {
                     .child(
                         div()
                             .truncate()
-                            .text_size(crate::typography::text_sm())
-                            .text_color(theme.text)
+                            .text_size(crate::typography::ui_rems(
+                                crate::pull_requests::PR_ROW_TITLE_SIZE,
+                            ))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_strong)
                             .child(entry.title.clone()),
                     )
                     // Under the title, which keeps the width.
@@ -1377,6 +1390,7 @@ mod tests {
             repository: "acme/app".into(),
             number,
             title: String::new(),
+            head_ref_name: format!("change-{number}"),
             state,
             position: None,
             reason: reason.map(str::to_owned),
@@ -1396,9 +1410,11 @@ mod tests {
             Some(("Needs restack".into(), Tone::Attention))
         );
         assert_eq!(
-            stack_note(&stack(Some(2)), &flows, &url(3)).unwrap().text,
-            "#2 needs a restack: #1 below it changed."
+            stack_actions(&stack(Some(2)), &flows, &url(3)).restack,
+            Some("#1 below it changed".into())
         );
+        // The row and the button say it already.
+        assert_eq!(stack_note(&stack(Some(2)), &flows, &url(3)), None);
     }
 
     #[test]
@@ -1433,19 +1449,23 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(
-            stack_note(&stack(None), &flows, &url(3)).unwrap().text,
-            "Merging from the bottom up. 1 of 3 merged."
-        );
+        assert_eq!(stack_note(&stack(None), &flows, &url(3)), None);
         flows.queue[0] = entry(2, MergeQueueState::Removed, Some("Check build failed"));
         flows.queue[1] = entry(
             3,
             MergeQueueState::Removed,
-            Some("#2 below it left the queue without merging"),
+            Some("#2 below it didn't merge into main"),
         );
+        let note = stack_note(&stack(None), &flows, &url(3)).unwrap();
         assert_eq!(
-            stack_note(&stack(None), &flows, &url(3)).unwrap(),
-            Note::new("Stopped at #2: Check build failed.", Tone::Bad)
+            (note.text.as_str(), note.tone),
+            ("Stopped at #2: Check build failed.", Tone::Bad)
+        );
+        // Said once, not on every row that left with it.
+        assert_eq!(stack_status(Some(&stack(None)), &flows, &url(3)), None);
+        assert_eq!(
+            stack_actions(&stack(None), &flows, &url(3)).merge,
+            MergeAction::Merge
         );
     }
 
@@ -1468,7 +1488,10 @@ mod tests {
         let stack = stack(Some(2));
         assert_eq!(
             stack_actions(&stack, &flows, &url(1)),
-            StackActions::default()
+            StackActions {
+                restack: None,
+                merge: MergeAction::Off(None),
+            }
         );
         let note = stack_note(&stack, &flows, &url(1)).unwrap();
         assert_eq!(
@@ -1477,7 +1500,8 @@ mod tests {
         );
         // The chat gave up: it can be tried again.
         flows.restacks[0].state = RestackState::Failed;
-        assert!(stack_actions(&stack, &flows, &url(1)).restack);
+        let actions = stack_actions(&stack, &flows, &url(1));
+        assert!(actions.restack.is_some() && actions.merge == MergeAction::Merge);
         assert_eq!(stack_note(&stack, &flows, &url(1)).unwrap().tone, Tone::Bad);
     }
 
@@ -1486,10 +1510,9 @@ mod tests {
         let mut stack = stack(None);
         stack.entries[1].is_draft = true;
         let flows = PullRequestFlows::default();
-        assert!(!stack_actions(&stack, &flows, &url(1)).merge);
         assert_eq!(
-            stack_note(&stack, &flows, &url(1)).unwrap().text,
-            "#2 is a draft, so the stack can't merge yet."
+            stack_actions(&stack, &flows, &url(1)).merge,
+            MergeAction::Off(Some("#2 is a draft".into()))
         );
     }
 
@@ -1575,9 +1598,17 @@ mod tests {
         // The stack still has the one that merged.
         let flows = merging([Merged, Queued, Queued], [9, 5, 5]);
         for number in 1..=3 {
-            let actions = stack_actions(&stack(None), &flows, &url(number));
-            assert!(actions.merging && !actions.merge);
+            // Stopping starts at the lowest one that can still be taken out.
+            assert_eq!(
+                stack_actions(&stack(None), &flows, &url(number)).merge,
+                MergeAction::Stop(Some(url(2)))
+            );
         }
+        let last = merging([Merged, Merged, MergeQueueState::Merging], [8, 9, 5]);
+        assert_eq!(
+            stack_actions(&stack(None), &last, &url(3)).merge,
+            MergeAction::Stop(None)
+        );
         let alone = PullRequestFlows {
             queue: vec![MergeQueueEntry {
                 stack: None,
@@ -1586,6 +1617,6 @@ mod tests {
             ..Default::default()
         };
         let actions = stack_actions(&stack(None), &alone, &url(2));
-        assert!(actions.merge && !actions.merging);
+        assert_eq!(actions.merge, MergeAction::Merge);
     }
 }

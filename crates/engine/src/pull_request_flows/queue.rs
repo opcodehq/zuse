@@ -2,7 +2,7 @@
 //! to date with the base and green there before it merges.
 use super::{
     PullRequestWork, other, parts,
-    stack::{Below, Placed},
+    stack::{Below, Placed, RESTACKING},
     store::Queued,
 };
 use crate::EngineError;
@@ -138,6 +138,7 @@ impl PullRequestWork {
                 repository,
                 number,
                 title: detail.title.clone(),
+                head_ref_name: detail.head_ref_name.clone(),
                 state: State::Queued,
                 position: None,
                 reason: None,
@@ -155,6 +156,7 @@ impl PullRequestWork {
             placed: false,
             head: detail.head_ref_oid.clone(),
             head_since: now,
+            changed: false,
             had_checks: has_checks(detail),
             updating: None,
             merging: None,
@@ -212,13 +214,16 @@ impl PullRequestWork {
             entry.trunk = below.base;
         }
         self.change(|state| {
-            if let Some(queued) = state.active(&repository).find(|q| q.view.number == number) {
-                return queued.view.clone();
+            if state.active(&repository).any(|q| q.view.number == number) {
+                return Ok(());
+            }
+            if state.restacking(&repository) {
+                return Err(other(RESTACKING));
             }
             state.queue.retain(|q| q.view.url != entry.view.url);
-            state.queue.push(entry.clone());
-            entry.view.clone()
-        })?;
+            state.queue.push(entry);
+            Ok(())
+        })??;
         self.inner.wake.notify_one();
         self.queued(&url)
     }
@@ -261,6 +266,9 @@ impl PullRequestWork {
             entries.push(entry);
         }
         self.change(|state| {
+            if state.restacking(&stack.repository) {
+                return Err(other(RESTACKING));
+            }
             for entry in entries {
                 if let Some(queued) = state
                     .queue
@@ -273,7 +281,8 @@ impl PullRequestWork {
                 state.queue.retain(|q| q.view.url != entry.view.url);
                 state.queue.push(entry);
             }
-        })?;
+            Ok(())
+        })??;
         self.inner.wake.notify_one();
         Ok(self
             .inner
@@ -295,7 +304,8 @@ impl PullRequestWork {
             .ok_or_else(|| other("It left the queue."))
     }
 
-    /// Take a pull request out, or clear its finished entry.
+    /// Take a pull request out with those stacked on it, or clear its
+    /// finished entry.
     pub(super) async fn dequeue(&self, url: &str) -> Result<(), EngineError> {
         let (url, _, _) = parts(url).map_err(other)?;
         let entry = self
@@ -321,7 +331,7 @@ impl PullRequestWork {
                 _ => {}
             }
         }
-        self.change(|state| state.queue.retain(|q| q.id != entry.id))?;
+        self.change(|state| state.take_out(&entry.id))?;
         self.inner.wake.notify_one();
         Ok(())
     }
@@ -427,6 +437,11 @@ impl PullRequestWork {
         let detail = github.flow_detail(&entry.view.url).await.map_err(other)?;
         let state = detail.state.to_ascii_uppercase();
         if state == "MERGED" {
+            if detail.base_ref_name != entry.trunk {
+                // Those above were to go where it was expected to.
+                self.update(entry, |saved| saved.finish(State::Merged, None));
+                return Ok(Next::Finished);
+            }
             return Ok(self.landed(entry));
         }
         if state == "CLOSED" {
@@ -440,6 +455,7 @@ impl PullRequestWork {
         if entry.head != detail.head_ref_oid {
             entry.head = detail.head_ref_oid.clone();
             entry.head_since = now;
+            entry.changed = true;
             entry.updating = None;
             entry.unconfirmed = 0;
             entry.unknown_since = None;
@@ -495,7 +511,20 @@ impl PullRequestWork {
             .behind
             > 0;
         let displaced = detail.base_ref_name != trunk;
-        if let Some((parent, at)) = entry.landed {
+        if let Some((parent, at)) = entry.landed
+            // Once it was put on the trunk, another base is someone's choice.
+            && !(entry.placed && displaced)
+        {
+            if displaced
+                && github
+                    .flow_pull(&repository, parent)
+                    .await
+                    .map_err(other)?
+                    .head
+                    != detail.base_ref_name
+            {
+                return Ok(self.base_changed(&entry, &detail));
+            }
             if displaced || behind {
                 return self.move_onto_trunk(&entry, &own, parent, at).await;
             }
@@ -504,10 +533,7 @@ impl PullRequestWork {
             }
         }
         if displaced {
-            return Ok(self.drop_out(
-                &entry,
-                format!("Its base changed to {}.", detail.base_ref_name),
-            ));
+            return Ok(self.base_changed(&entry, &detail));
         }
         match detail.review_decision.to_ascii_uppercase().as_str() {
             "CHANGES_REQUESTED" => {
@@ -530,9 +556,11 @@ impl PullRequestWork {
             return self.join_github(&entry).await;
         }
         if behind {
-            return self
-                .bring_up_to_date(&entry, &own.head_ref_name, &trunk)
-                .await;
+            // A stack has to stay linear for GitHub to merge it.
+            if entry.view.stack.is_some() {
+                return self.move_to(&entry, &own, None).await;
+            }
+            return self.bring_up_to_date(&entry, &trunk).await;
         }
         if detail.ci.state != CiState::Unknown && entry.unknown_since.is_some() {
             self.update(&entry, |saved| saved.unknown_since = None);
@@ -564,6 +592,12 @@ impl PullRequestWork {
                     return Ok(Next::Hold(SOON));
                 }
             }
+            // The first check of a new commit can pass before GitHub has
+            // even listed the others.
+            _ if entry.changed && now - entry.head_since < SETTLE_MS => {
+                self.show(&entry, State::WaitingForChecks, None);
+                return Ok(Next::Hold(SOON));
+            }
             _ => {}
         }
         if !detail.mergeable.eq_ignore_ascii_case("MERGEABLE") && now - entry.head_since < SETTLE_MS
@@ -571,6 +605,13 @@ impl PullRequestWork {
             return Ok(Next::Hold(SOON));
         }
         self.merge(&entry).await
+    }
+
+    fn base_changed(&self, entry: &Queued, detail: &ChangeRequestDetail) -> Next {
+        self.drop_out(
+            entry,
+            format!("Its base changed to {}.", detail.base_ref_name),
+        )
     }
 
     async fn merge(&self, entry: &Queued) -> Result<Next, EngineError> {
@@ -623,12 +664,7 @@ impl PullRequestWork {
         }
     }
 
-    async fn bring_up_to_date(
-        &self,
-        entry: &Queued,
-        branch: &str,
-        trunk: &str,
-    ) -> Result<Next, EngineError> {
+    async fn bring_up_to_date(&self, entry: &Queued, trunk: &str) -> Result<Next, EngineError> {
         if entry.updating.as_deref() == Some(entry.head.as_str()) {
             // Requested; GitHub hasn't shown the new commit yet.
             if crate::now_ms() - entry.view.updated_at < CONFIRM_MS {
@@ -643,16 +679,7 @@ impl PullRequestWork {
         }) {
             return Ok(Next::Finished);
         }
-        // A stack has to stay linear for GitHub to merge it.
-        let rebase = entry.view.stack.is_some();
-        if rebase {
-            self.change(|state| state.rewriting(&entry.view.repository, branch, &entry.head))?;
-        }
-        let refused = self
-            .inner
-            .github
-            .flow_update_branch(&entry.view.url, rebase)
-            .await;
+        let refused = self.inner.github.flow_update_branch(&entry.view.url).await;
         match refused {
             Ok(None) => Ok(Next::Hold(SOON)),
             Ok(Some(reason)) if unanswered(&reason) => {
@@ -679,11 +706,11 @@ impl PullRequestWork {
         parent: u64,
         landed_at: i64,
     ) -> Result<Next, EngineError> {
-        let github = &self.inner.github;
-        let repository = &entry.view.repository;
         self.show(entry, State::Updating, None);
-        let linked = github
-            .flow_pull(repository, entry.view.number)
+        let linked = self
+            .inner
+            .github
+            .flow_pull(&entry.view.repository, entry.view.number)
             .await
             .map_err(other)?
             .stack
@@ -693,8 +720,23 @@ impl PullRequestWork {
         }
         // Once it left the merged one's commits behind, its own start at the
         // trunk; measured from the merged one again, they would include trunk's.
+        self.move_to(entry, own, (!entry.placed).then_some(parent))
+            .await
+    }
+
+    /// Rebase one of a stack onto the trunk, from `parent` when that one's
+    /// commits are still under it.
+    async fn move_to(
+        &self,
+        entry: &Queued,
+        own: &PullRequestStackEntry,
+        parent: Option<u64>,
+    ) -> Result<Next, EngineError> {
+        let github = &self.inner.github;
+        let repository = &entry.view.repository;
+        self.show(entry, State::Updating, None);
         let below = Below {
-            parent: (!entry.placed).then_some(parent),
+            parent,
             base: entry.trunk.clone(),
             trunk: true,
             closed: None,
@@ -719,10 +761,10 @@ impl PullRequestWork {
                 onto,
                 old_base,
             } => {
-                let (message, _) = self
+                let stopped = self
                     .hand_over(&checkout, own, &below, &files, &onto, &old_base)
                     .await;
-                Ok(self.drop_out(entry, message))
+                Ok(self.drop_out(entry, stopped.conflict))
             }
         }
     }

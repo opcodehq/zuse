@@ -33,7 +33,7 @@ const PR_PAGE_MAX_WIDTH: f32 = 768.0;
 const PR_PAGE_HORIZONTAL_PADDING: f32 = 32.0;
 const PR_TABLE_ROW_HEIGHT: f32 = 68.0;
 /// Row titles lead the card, a step above the page's 12px body text.
-const PR_ROW_TITLE_SIZE: f32 = 14.0;
+pub(crate) const PR_ROW_TITLE_SIZE: f32 = 14.0;
 /// Below this content width (the board beside an open pull request pane)
 /// rows drop what the pane's detail already shows: the commit, the Draft
 /// label the glyph carries, and the diff stats.
@@ -3130,7 +3130,8 @@ impl PullRequestsPage {
                 .when(first, |el| el.rounded_t(px(12.0)))
                 .when(last, |el| el.rounded_b(px(12.0)))
                 .children(board.queue.get(index).map(|entry| {
-                    MergeQueue::row(&self.merge_queue, entry, (first, last), theme, cx)
+                    let selected = self.selected_url.as_deref() == Some(entry.url.as_str());
+                    MergeQueue::row(&self.merge_queue, entry, (first, last), selected, theme, cx)
                 }))
                 .into_any_element(),
             BoardRow::Footer => self
@@ -3471,8 +3472,6 @@ fn render_pr_meta(
     removal: Option<String>,
     theme: &Theme,
 ) -> AnyElement {
-    // Why it left the queue matters more than the commit.
-    let tight = tight || removal.is_some();
     let assessment = Facts::from_item(item).assess();
     let status = row_status(item, tight);
     let tone = if item.mergeability == ChangeRequestMergeability::Conflicting {
@@ -3533,69 +3532,70 @@ fn render_pr_meta(
                     theme,
                 )),
         )
-        .child(
-            div()
-                .id(SharedString::from(format!(
-                    "pr-ci-{}",
-                    pull_request_key(item)
-                )))
-                .debug_selector(|| "pr-row-ci".into())
-                .flex_shrink(1.0)
-                .min_w_0()
-                .truncate()
-                .text_color(match item.ci.state {
-                    CiState::Failed => theme.danger_muted,
-                    CiState::Passed => theme.success_muted,
-                    _ => theme.text_muted,
-                })
-                .tooltip(widgets::text_tooltip(format!(
-                    "{} · Commit: {}\n{}\nNext: {}",
-                    item.ci.state.label(),
-                    if item.head_ref_oid.is_empty() {
-                        "unavailable"
-                    } else {
-                        &item.head_ref_oid
-                    },
-                    assessment
-                        .missing
-                        .iter()
-                        .map(|missing| missing.label())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                    assessment
-                        .actions
-                        .first()
-                        .map_or("No action suggested", |action| action.label())
-                )))
-                .child(row_ci_label(item, tight)),
-        )
-        .when(!status.is_empty(), |el| {
-            el.child(dot()).child(
-                div()
-                    .flex_shrink(1.0)
-                    .min_w_0()
-                    .truncate()
-                    .text_color(tone)
-                    .child(status.trim_start_matches("Open · ").to_string()),
-            )
-        })
-        .children(removal.into_iter().flat_map(|text| {
-            [
-                dot().into_any_element(),
+        .map(|el| {
+            // Why it left the queue says what its checks would say.
+            if let Some(text) = removal {
+                return el.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "pr-left-queue-{}",
+                            pull_request_key(item)
+                        )))
+                        .flex_shrink(1.0)
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.danger_muted)
+                        .tooltip(widgets::text_tooltip(SharedString::from(text.clone())))
+                        .child(text),
+                );
+            }
+            el.child(
                 div()
                     .id(SharedString::from(format!(
-                        "pr-left-queue-{}",
+                        "pr-ci-{}",
                         pull_request_key(item)
                     )))
+                    .debug_selector(|| "pr-row-ci".into())
                     .flex_shrink(1.0)
                     .min_w_0()
                     .truncate()
-                    .text_color(theme.danger_muted)
-                    .tooltip(widgets::text_tooltip(SharedString::from(text.clone())))
-                    .child(text)
-                    .into_any_element(),
-            ]
-        }))
+                    .text_color(match item.ci.state {
+                        CiState::Failed => theme.danger_muted,
+                        CiState::Passed => theme.success_muted,
+                        _ => theme.text_muted,
+                    })
+                    .tooltip(widgets::text_tooltip(format!(
+                        "{} · Commit: {}\n{}\nNext: {}",
+                        item.ci.state.label(),
+                        if item.head_ref_oid.is_empty() {
+                            "unavailable"
+                        } else {
+                            &item.head_ref_oid
+                        },
+                        assessment
+                            .missing
+                            .iter()
+                            .map(|missing| missing.label())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                        assessment
+                            .actions
+                            .first()
+                            .map_or("No action suggested", |action| action.label())
+                    )))
+                    .child(row_ci_label(item, tight)),
+            )
+            .when(!status.is_empty(), |el| {
+                el.child(dot()).child(
+                    div()
+                        .flex_shrink(1.0)
+                        .min_w_0()
+                        .truncate()
+                        .text_color(tone)
+                        .child(status.trim_start_matches("Open · ").to_string()),
+                )
+            })
+        })
         .into_any_element()
 }
 

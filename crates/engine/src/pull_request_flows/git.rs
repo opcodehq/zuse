@@ -18,6 +18,23 @@ pub(super) enum Blocked {
     Unpushed,
 }
 
+/// Why a push didn't go through.
+pub(super) enum Refused {
+    /// The branch isn't at the commit it was read at.
+    Moved(EngineError),
+    /// GitHub won't take it, and wouldn't later either.
+    Rejected(EngineError),
+    Failed(EngineError),
+}
+
+impl Refused {
+    pub fn into_error(self) -> EngineError {
+        match self {
+            Self::Moved(error) | Self::Rejected(error) | Self::Failed(error) => error,
+        }
+    }
+}
+
 pub(super) struct Repository {
     pub root: PathBuf,
     pub remote: String,
@@ -137,16 +154,35 @@ impl Repository {
     }
 
     /// Move the remote branch from `old` to `new`, or fail if it has moved.
-    pub async fn push(&self, branch: &str, old: &str, new: &str) -> Result<(), EngineError> {
+    pub async fn push(&self, branch: &str, old: &str, new: &str) -> Result<(), Refused> {
         let lease = format!("--force-with-lease=refs/heads/{branch}:{old}");
         let spec = format!("{new}:refs/heads/{branch}");
         git(
             &self.root,
-            &["push", "--no-verify", &lease, &self.remote, &spec],
+            // Only this branch, whatever this checkout pushes along otherwise.
+            &[
+                "push",
+                "--no-verify",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                &lease,
+                &self.remote,
+                &spec,
+            ],
             &[],
         )
         .await
         .map(|_| ())
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.contains("(stale info)") || text.contains("cannot lock ref") {
+                Refused::Moved(error)
+            } else if text.contains("rejected]") {
+                Refused::Rejected(error)
+            } else {
+                Refused::Failed(error)
+            }
+        })
     }
 
     /// The worktree that has `branch` checked out.
@@ -161,19 +197,27 @@ impl Repository {
             .map(PathBuf::from)
     }
 
+    /// The commit the local branch is at, if there is one.
+    async fn local(&self, branch: &str) -> Option<String> {
+        let local = format!("refs/heads/{branch}");
+        text(&self.root, &["rev-parse", "--verify", "--quiet", &local])
+            .await
+            .ok()
+    }
+
     /// Local work on `branch` must all be on GitHub before it is rewritten: in
     /// `head`, or in a commit it `was` at before a rewrite the local branch
-    /// hasn't followed yet.
+    /// hasn't followed yet. Returns the commit the local branch is at.
     pub async fn check_owner(
         &self,
         branch: &str,
         head: &str,
         was: &[String],
-    ) -> Result<(), Blocked> {
-        let local = format!("refs/heads/{branch}");
-        if let Ok(local) = text(&self.root, &["rev-parse", "--verify", "--quiet", &local]).await
-            && !self.contains(head, &local).await
-        {
+    ) -> Result<Option<String>, Blocked> {
+        let Some(local) = self.local(branch).await else {
+            return Ok(None);
+        };
+        if !self.contains(head, &local).await {
             let mut pushed = false;
             for was in was {
                 pushed |= self.contains(was, &local).await;
@@ -182,29 +226,49 @@ impl Repository {
                 return Err(Blocked::Unpushed);
             }
         }
-        if let Some(owner) = self.owner(branch).await
-            && text(&owner, &["status", "--porcelain", "--untracked-files=no"])
+        let settled = match self.owner(branch).await {
+            Some(owner) => text(&owner, &["status", "--porcelain", "--untracked-files=no"])
                 .await
-                .is_ok_and(|changes| !changes.is_empty())
-        {
+                .is_ok_and(|changes| changes.is_empty()),
+            // Git won't move a branch, not even to where it is, while a
+            // worktree is halfway through rebasing it.
+            None => git(
+                &self.root,
+                &["branch", "--force", "--no-track", branch, &local],
+                &[],
+            )
+            .await
+            .is_ok(),
+        };
+        if !settled {
             return Err(Blocked::Unpushed);
         }
-        Ok(())
+        Ok(Some(local))
     }
 
-    /// Bring the local branch to `new`, in its worktree when it has one. Git
-    /// refuses rather than lose an edit made since [`Self::check_owner`].
-    pub async fn follow(&self, branch: &str, new: &str) -> Result<(), EngineError> {
+    /// Bring the local branch from `seen`, where [`Self::check_owner`] found
+    /// it, to `new`, in its worktree when it has one. Work done here since
+    /// stays: a commit moved the branch, and Git keeps an edit.
+    pub async fn follow(
+        &self,
+        branch: &str,
+        seen: Option<&str>,
+        new: &str,
+    ) -> Result<(), EngineError> {
+        let local = self.local(branch).await;
+        if local.as_deref() != seen {
+            return Err(EngineError::Other("it has newer work.".into()));
+        }
+        let Some(local) = local else { return Ok(()) };
         if let Some(owner) = self.owner(branch).await {
             return git(&owner, &["reset", "--keep", new], &[])
                 .await
                 .map(|_| ());
         }
-        let local = format!("refs/heads/{branch}");
-        if let Ok(old) = text(&self.root, &["rev-parse", "--verify", "--quiet", &local]).await {
-            git(&self.root, &["update-ref", &local, new, &old], &[]).await?;
-        }
-        Ok(())
+        let name = format!("refs/heads/{branch}");
+        git(&self.root, &["update-ref", &name, new, &local], &[])
+            .await
+            .map(|_| ())
     }
 
     pub async fn finish(&self) {

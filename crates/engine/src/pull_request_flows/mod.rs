@@ -123,10 +123,15 @@ impl PullRequestWork {
                     _ = cancel.cancelled() => return,
                     _ = work.advance_queues(&mut schedule) => {}
                 }
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = work.follow_chats() => {}
+                }
                 if let Err(error) = work.change(|state| state.expire(crate::now_ms())) {
                     tracing::warn!(%error, "finished queue entries not cleared");
                 }
-                let idle = !work.store().state.queue.iter().any(store::Queued::active);
+                let queued = work.store().state.queue.iter().any(store::Queued::active);
+                let idle = !queued && work.handed_over().is_empty();
                 let nap = Duration::from_secs(if idle { 60 } else { 2 });
                 tokio::select! {
                     _ = cancel.cancelled() => return,

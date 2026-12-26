@@ -115,7 +115,7 @@ try {
   // The bottom changes, so the ones above need a restack.
   github.push("cart-totals", "main", "Count quantities in the total", { "src/totals.ts": "export const total = (cart: Cart) => cart.lines.reduce((sum, line) => sum + line.price * line.quantity, 0);\n" });
   await press('[aria-label="Refresh pull request"]');
-  await stackSays("#42 needs a restack: #41 below it changed.");
+  await stackSays("Needs restack");
   await shot("needs-restack");
   github.slowPushes(true);
   await pressText("Restack", '[aria-label="Stack"]');
@@ -123,7 +123,7 @@ try {
   await shot("restack-running");
   assert.ok(await page.eval(`document.querySelector('[aria-label="Stack"]').innerText.includes("Rebasing")`), "the restack was still running in the shot");
   github.slowPushes(false);
-  await page.waitFor(`!/Rebasing|Waiting|Needs restack/.test(document.querySelector('[aria-label="Stack"]').innerText) && !document.querySelector('[aria-label="Stack"]').innerText.includes('needs a restack')`, 60_000);
+  await page.waitFor(`!/Rebasing|Waiting|Needs restack/.test(document.querySelector('[aria-label="Stack"]').innerText)`, 60_000);
   for (const [above, below] of [[42, 41], [43, 42]]) github.git(github.work, "--git-dir", join(root, "github/remote.git"), "merge-base", "--is-ancestor", github.head(world.prs.get(below)), github.head(world.prs.get(above)));
   assert.equal(github.git(github.checkout("discount-codes"), "rev-parse", "HEAD"), github.head(world.prs.get(43)), "the chat's checkout follows its branch");
 
@@ -133,7 +133,8 @@ try {
   await page.waitFor(`!!document.querySelector('.menu')`);
   await shot("merge-stack-menu");
   await pressText("Squash and merge", ".menu");
-  await stackSays("1 of 3 merged", 90_000);
+  await stackSays("Stop merging");
+  await stackSays("Merged", 90_000);
   await stackSays("Waiting on checks", 60_000);
   await shot("merging-the-stack");
   await entry(43, "merged", 180_000);
@@ -180,9 +181,6 @@ try {
   await entry(39, "waitingForReview");
   await entry(37, "waitingForChecks");
   await says("3rd in queue");
-  await press('[aria-label="All pull requests"]');
-  await page.waitFor(`document.querySelector('.ws-linked-pr-list')?.innerText.includes("3rd in queue")`);
-  await shot("linked-list");
   await page.eval(`[...document.querySelectorAll('.sb-nav button, nav button, button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
   await page.waitFor(`document.querySelectorAll('.ws-queue-item').length === 3`);
   await says("Left the queue: Check test failed");
@@ -202,7 +200,7 @@ try {
   await stackSays("Needs restack");
   await pressText("Restack", '[aria-label="Stack"]');
   await stackSays("Conflict");
-  await page.waitFor(`!/Restack|Merge stack/.test(document.querySelector('[aria-label="Stack"] .ws-pr-section-head').innerText)`);
+  await page.waitFor(`!/Restack/.test(document.querySelector('[aria-label="Stack"] .ws-pr-section-head').innerText)`);
   await shot("conflict-handed-over");
 
   // A repository with GitHub's own queue uses that one.

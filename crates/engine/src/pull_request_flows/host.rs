@@ -27,7 +27,7 @@ pub(super) trait Host: Send + Sync {
     async fn create_worktree(&self, root: &Path, base: &str) -> Result<Worktree, EngineError>;
     async fn name_branch(&self, worktree: &Worktree, title: &str) -> Result<String, EngineError>;
     async fn delete_worktree(&self, root: &Path, worktree: &Worktree);
-    /// A chat in `worktree`, set up like `source`, that follows `url` through.
+    /// A chat in `worktree`, set up like `source`.
     fn start_chat(
         &self,
         source: Option<&str>,
@@ -35,8 +35,9 @@ pub(super) trait Host: Send + Sync {
         worktree: &Worktree,
         branch: &str,
         title: &str,
-        url: &str,
     ) -> Result<String, EngineError>;
+    /// Have a chat show a pull request as its own and follow it through.
+    async fn follow(&self, chat: &str, worktree: &Worktree, url: &str);
 }
 
 pub(super) struct EngineHost {
@@ -149,7 +150,6 @@ impl Host for EngineHost {
         worktree: &Worktree,
         branch: &str,
         title: &str,
-        url: &str,
     ) -> Result<String, EngineError> {
         let source = source.and_then(|id| self.workspace.chat(id).ok().flatten());
         // The new chat starts like the one it was opened from, ready to edit.
@@ -174,9 +174,13 @@ impl Host for EngineHost {
         )?;
         self.workspace.rename_chat(&id, title)?;
         self.workspace.set_chat_branch(&id, branch)?;
-        if let Err(error) = self.watches.adopt(&id, url, true) {
+        Ok(id)
+    }
+
+    async fn follow(&self, chat: &str, worktree: &Worktree, url: &str) {
+        self.docs.stamp_source_context(chat, &worktree.path).await;
+        if let Err(error) = self.watches.adopt(chat, url, true) {
             tracing::debug!(%error, "stacked pull request not watched");
         }
-        Ok(id)
     }
 }

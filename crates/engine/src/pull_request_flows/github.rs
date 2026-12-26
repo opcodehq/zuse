@@ -23,6 +23,9 @@ pub(super) struct Pull {
     pub reused: bool,
     pub merged: bool,
     pub base: String,
+    pub head: String,
+    /// Its branch is in this repository, not in a fork.
+    pub own_branch: bool,
     /// GitHub's stack number, when it is linked into one.
     pub stack: Option<u64>,
     pub default_branch: String,
@@ -50,7 +53,7 @@ fn encode(part: &str) -> String {
 }
 
 /// Names that only shared branches carry, for a new one nothing merged into yet.
-fn names_a_base(branch: &str) -> bool {
+pub(super) fn names_a_base(branch: &str) -> bool {
     let name = branch.to_ascii_lowercase();
     matches!(
         name.as_str(),
@@ -66,6 +69,9 @@ fn pull(value: &Value) -> Option<Pull> {
         reused: false,
         merged: value["merged_at"].is_string(),
         base: value["base"]["ref"].as_str()?.to_owned(),
+        head: value["head"]["ref"].as_str()?.to_owned(),
+        own_branch: value["head"]["repo"]["full_name"].is_string()
+            && value["head"]["repo"]["full_name"] == value["base"]["repo"]["full_name"],
         stack: value["stack"]["number"].as_u64(),
         default_branch: value["base"]["repo"]["default_branch"]
             .as_str()
@@ -294,16 +300,9 @@ impl GitHubCli {
         }
     }
 
-    /// Bring a pull request up to date with its base on GitHub.
-    pub(super) async fn flow_update_branch(
-        &self,
-        url: &str,
-        rebase: bool,
-    ) -> Result<Option<String>> {
-        let mut args = vec!["pr".to_owned(), "update-branch".into(), url.to_owned()];
-        if rebase {
-            args.push("--rebase".into());
-        }
+    /// Merge its base into a pull request on GitHub. Rewrites nothing.
+    pub(super) async fn flow_update_branch(&self, url: &str) -> Result<Option<String>> {
+        let args = ["pr", "update-branch", url].map(str::to_owned).to_vec();
         self.flow_command(args).await
     }
 
