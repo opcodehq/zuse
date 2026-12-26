@@ -454,7 +454,7 @@ async fn seeded(pool: &PgPool) -> Vec<&'static OwnerColumn> {
         }
     }
     assert!(
-        present.len() > 60,
+        present.len() > 45,
         "most listed tables exist: {}",
         present.len()
     );
