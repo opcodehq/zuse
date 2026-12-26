@@ -185,13 +185,13 @@ impl PullRequestWork {
                 stack.merge_service = MergeService::Github;
             }
         }
-        self.follow_conflicts(&stack)?;
+        self.follow_conflicts(&stack).await?;
         Ok(stack)
     }
 
     /// A conflict handed to a chat ends when its branch fits again, or when
     /// the chat stopped without getting there.
-    fn follow_conflicts(&self, stack: &PullRequestStack) -> Result<(), EngineError> {
+    async fn follow_conflicts(&self, stack: &PullRequestStack) -> Result<(), EngineError> {
         let handed: Vec<Restack> = self
             .store()
             .state
@@ -211,6 +211,8 @@ impl PullRequestWork {
             };
             if pr.needs_restack.is_none() {
                 self.change(|state| state.restacks.retain(|r| r.view.id != restack.id))?;
+                // An open page still shows the conflict.
+                self.inner.github.flow_forget(&stack.repository).await;
             } else if restack.state == RestackState::Conflict
                 && crate::now_ms() - restack.updated_at > HANDED_OVER_MS
                 && restack
