@@ -9167,10 +9167,10 @@ impl Transcript {
                             // Local paths must be read on the chat's device, never
                             // interpreted as paths on the desktop running the UI.
                             if let Ok(url) = crate::browser::model::transcript_address(&source) {
-                                let engine = this.state.read(cx).engine().cloned();
+                                let controller = this.state.read(cx).controller();
                                 let chat = this.link_source_session().unwrap_or_default();
                                 if !crate::port_forward::open_in_system_browser(
-                                    engine.as_ref(),
+                                    controller.as_ref(),
                                     &chat,
                                     &url,
                                     cx,

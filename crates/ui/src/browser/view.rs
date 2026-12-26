@@ -323,7 +323,9 @@ impl BrowserSurface {
     fn preview_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = &self.previews;
         let available = snapshot.error.is_none();
-        let other_computer = self.forwards_from().map(crate::port_forward::computer_name);
+        let other_computer = self
+            .forwards_from()
+            .map(|engine| crate::port_forward::computer_name(&engine));
         let subtitle = if let Some(name) = &other_computer {
             format!("Running on {name}")
         } else if snapshot.services.iter().any(|s| s.url.is_some()) {
@@ -673,7 +675,7 @@ impl BrowserSurface {
     fn port_card(&self, name: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let forwards = self
             .forwards_from()
-            .map(|engine| crate::port_forward::forwards_of(engine, cx))
+            .map(|engine| crate::port_forward::forwards_of(&engine, cx))
             .unwrap_or_default();
         let mut ports: Vec<(String, u16)> = self
             .previews
@@ -847,7 +849,7 @@ impl BrowserSurface {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        if let Some(engine) = this.forwards_from().cloned() {
+                        if let Some(engine) = this.forwards_from() {
                             crate::port_forward::stop(&engine, port, cx);
                         }
                     })),

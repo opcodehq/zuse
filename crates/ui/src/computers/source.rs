@@ -53,8 +53,6 @@ pub(crate) struct RemoteComputerSource {
     /// Messages held until this computer is back, by chat (the computer is
     /// this one, so the chat id is the whole `ChatRef`).
     held: BTreeMap<String, HeldMessage>,
-    /// The engine its forwarded ports go through.
-    forwards: Option<EngineHandle>,
     /// Held messages on their way to the engine.
     sending: HashMap<String, Task<()>>,
     // Only a settled, connected transcript is eligible for coalescing.
@@ -78,14 +76,12 @@ impl RemoteComputerSource {
                 && !state.workspace_content_revoked
                 && state.connection == crate::state::ConnectionStatus::Ready)
                 .then_some(state.transcript_revision);
-            let engine = state.engine().cloned();
             let streaming = matches!((this.last_revision, revision), (Some(a), Some(b)) if a != b);
             this.last_revision = revision;
             // A chat the client let go (archived, deleted) is no longer open.
             if state.selected_chat.is_none() {
                 this.open = None;
             }
-            this.follow_engine(engine, cx);
             this.release_held(cx);
             // Transcript and composer observe the client directly. Only coalesce
             // the secondary fan-out to the window (alerts and merged sidebar).
@@ -105,17 +101,9 @@ impl RemoteComputerSource {
                 }));
             }
         });
-        let client_engine = client.read(cx).engine().cloned();
         // Its forwarded ports hold its connection: let both go with it.
-        cx.on_release(|this, cx| {
-            for engine in [this.forwards.take(), this.engine(cx)]
-                .into_iter()
-                .flatten()
-            {
-                crate::port_forward::forget(&engine, cx);
-            }
-        })
-        .detach();
+        cx.on_release(|this, cx| crate::port_forward::forget(&this.client, cx))
+            .detach();
         Self {
             key,
             last_revision: None,
@@ -123,7 +111,6 @@ impl RemoteComputerSource {
             client,
             open: None,
             held: BTreeMap::new(),
-            forwards: client_engine,
             sending: HashMap::new(),
             _client: observation,
         }
@@ -138,17 +125,6 @@ impl RemoteComputerSource {
     /// computer's open chat (transcript, composer, terminals) render from it.
     pub(crate) fn client(&self) -> &Entity<AppState> {
         &self.client
-    }
-
-    /// A connection opened afresh is a new engine. Forwards through the one
-    /// it replaced can't work again, and would keep their ports taken here.
-    fn follow_engine(&mut self, engine: Option<EngineHandle>, cx: &mut App) {
-        let Some(engine) = engine else { return };
-        if let Some(old) = self.forwards.replace(engine.clone())
-            && !old.same_engine(&engine)
-        {
-            crate::port_forward::forget(&old, cx);
-        }
     }
 
     pub(crate) fn engine(&self, cx: &App) -> Option<EngineHandle> {
@@ -342,30 +318,41 @@ mod tests {
     }
 
     #[gpui::test]
-    fn forwards_end_when_a_fresh_engine_replaces_theirs(cx: &mut TestAppContext) {
+    fn forwards_follow_a_fresh_engine_and_end_with_their_computer(cx: &mut TestAppContext) {
         use crate::port_forward::{forwards_of, hold, listening};
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
-        let (first, second) = (engine(), engine());
         let client = cx.new(|_| AppState::new());
-        client.update(cx, |state, _| state.set_test_engine(first.clone()));
+        client.update(cx, |state, _| state.set_test_engine(engine()));
+        let controller = client.read_with(cx, |state, _| state.controller().unwrap());
         let source = cx.new(|cx| RemoteComputerSource::new("peer".into(), client.clone(), cx));
-        let forward = runtime.block_on(listening(&first, 3000));
-        cx.update(|cx| hold(&first, 3000, forward, cx));
-        // The same engine, reconnected or not, keeps its forwards.
-        client.update(cx, |_, cx| cx.notify());
-        assert_eq!(cx.update(|cx| forwards_of(&first, cx).len()), 1);
+        let forward = runtime.block_on(listening(&controller, 3000));
+        let local = forward.local_port();
+        cx.update(|cx| hold(&controller, 3000, forward, cx));
+
+        let fresh = engine();
         client.update(cx, |state, cx| {
-            state.set_test_engine(second.clone());
+            state.set_test_engine(fresh.clone());
             cx.notify();
         });
-        assert!(cx.update(|cx| forwards_of(&first, cx).is_empty()));
+        assert!(controller.engine().same_engine(&fresh));
+        assert_eq!(cx.update(|cx| forwards_of(&fresh, cx).len()), 1);
 
-        let forward = runtime.block_on(listening(&second, 3000));
-        cx.update(|cx| hold(&second, 3000, forward, cx));
         // Entities are released when an update ends.
         cx.update(|_| drop(source));
-        assert!(cx.update(|cx| forwards_of(&second, cx).is_empty()));
+        assert!(cx.update(|cx| forwards_of(&fresh, cx).is_empty()));
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while tokio::net::TcpListener::bind(("127.0.0.1", local))
+                    .await
+                    .is_err()
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the port stayed taken")
+        });
     }
 
     #[gpui::test]

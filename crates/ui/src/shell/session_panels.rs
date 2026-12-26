@@ -398,10 +398,10 @@ impl ChatSurface {
                 cx,
             )
         });
-        if let Some(handle) = self.source().read(cx).engine().cloned() {
+        if let Some(controller) = self.source().read(cx).controller() {
             let chat_id = self.chat.active_chat.clone();
             browser.update(cx, |browser, cx| {
-                browser.watch_previews(handle, chat_id, cx)
+                browser.watch_previews(controller, chat_id, cx)
             });
         }
         let owner = key.clone();

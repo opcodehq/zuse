@@ -209,7 +209,7 @@ pub struct BrowserSurface {
     previews_task: Option<gpui::Task<()>>,
     /// The computer and chat this tab belongs to. Another computer's
     /// `localhost` is forwarded here before the page loads.
-    source: Option<(crate::state::EngineHandle, String)>,
+    source: Option<(crate::state::Controller, String)>,
     forwarding: Option<gpui::Task<()>>,
     ports: crate::port_forward::PagePorts,
     /// The port row being edited, with the other computer's port and the one
@@ -482,14 +482,14 @@ impl BrowserSurface {
     /// checkout change cannot leave this tab discovering the previous project.
     pub fn watch_previews(
         &mut self,
-        handle: crate::state::EngineHandle,
+        controller: crate::state::Controller,
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.source = Some((handle.clone(), chat_id.clone()));
+        self.source = Some((controller.clone(), chat_id.clone()));
         self.previews_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                let subscription = handle
+                let subscription = controller
                     .client()
                     .subscribe(
                         zuse_rpc::methods::WATCH_PREVIEWS,
@@ -556,8 +556,8 @@ impl BrowserSurface {
         self.page.error = None;
         self.clear_favicon(cx);
         self.forwarding = None;
-        let local = self.source.clone().and_then(|(engine, chat)| {
-            crate::port_forward::local_address(&engine, &chat, &url, cx)
+        let local = self.source.clone().and_then(|(controller, chat)| {
+            crate::port_forward::local_address(&controller, &chat, &url, cx)
         });
         let Some(local) = local else {
             return self.load(url, window, cx);
@@ -591,11 +591,11 @@ impl BrowserSurface {
     }
 
     /// The other computer whose ports this tab opens, if it has one.
-    fn forwards_from(&self) -> Option<&crate::state::EngineHandle> {
+    fn forwards_from(&self) -> Option<crate::state::EngineHandle> {
         self.source
             .as_ref()
-            .map(|(engine, _)| engine)
-            .filter(|engine| crate::port_forward::applies(engine))
+            .map(|(controller, _)| controller.engine())
+            .filter(crate::port_forward::applies)
     }
 
     /// Edit the port `edit` has here, starting from `local`.
@@ -637,7 +637,11 @@ impl BrowserSurface {
         if self.forward_task.is_some() {
             return;
         }
-        let Some(engine) = self.forwards_from().cloned() else {
+        let Some((controller, _)) = self
+            .source
+            .clone()
+            .filter(|_| self.forwards_from().is_some())
+        else {
             return;
         };
         let typed = |input: &gpui::Entity<ComposerInput>| input.read(cx).text().trim().to_owned();
@@ -654,7 +658,7 @@ impl BrowserSurface {
             return;
         };
         self.forward_error = None;
-        let work = crate::port_forward::forward_to(&engine, remote, local, cx);
+        let work = crate::port_forward::forward_to(&controller, remote, local, cx);
         self.forward_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -671,7 +675,7 @@ impl BrowserSurface {
     fn load(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         let forwards = self
             .forwards_from()
-            .map(|engine| crate::port_forward::forwards_of(engine, cx));
+            .map(|engine| crate::port_forward::forwards_of(&engine, cx));
         self.ports.settle(forwards.unwrap_or_default());
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
@@ -725,7 +729,7 @@ impl BrowserSurface {
         if page.is_some_and(|page| crate::port_forward::same_port(page, &url)) {
             return self.ports.linked(&url);
         }
-        crate::port_forward::typed_address(engine, &url, cx)
+        crate::port_forward::typed_address(&engine, &url, cx)
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -969,8 +973,8 @@ impl BrowserSurface {
         {
             // Not forwarded yet: it still names the other computer.
             if self.ports.waiting()
-                && let Some((engine, chat)) = &self.source
-                && crate::port_forward::open_in_system_browser(Some(engine), chat, url, cx)
+                && let Some((controller, chat)) = &self.source
+                && crate::port_forward::open_in_system_browser(Some(controller), chat, url, cx)
             {
                 return;
             }

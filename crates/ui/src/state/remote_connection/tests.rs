@@ -377,7 +377,7 @@ async fn a_paired_computers_port_opens_here_and_survives_a_reconnect() {
             let _ = socket.write_all(&[b"page:", &request[..]].concat()).await;
         }
     });
-    let link = crate::port_forward::Link::new(engine.clone());
+    let link = crate::port_forward::Link::new(engine.clone().into());
     // Both ends are this machine, which is exactly what the check is for.
     assert!(bounded(link.shares_loopback()).await.unwrap());
     let forward = bounded(link.forward(port)).await.unwrap();

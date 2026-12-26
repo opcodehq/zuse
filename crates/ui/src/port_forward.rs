@@ -9,7 +9,7 @@
 //! The app owns the forwards, not a tab: a page keeps working in the system
 //! browser after its tab closes. They end when the user stops them, when
 //! their computer goes away, or when the app quits.
-use crate::state::EngineHandle;
+use crate::state::{AppState, Controller, EngineHandle};
 use futures::StreamExt;
 use gpui::{App, Global, Task};
 use gpui_tokio::Tokio;
@@ -39,7 +39,7 @@ pub(crate) struct Forwarded {
 }
 
 struct Computer {
-    engine: EngineHandle,
+    controller: Controller,
     link: Arc<Link>,
     ports: BTreeMap<u16, PortForward>,
     /// The ports opened as pages, with the project's other servers beside
@@ -48,10 +48,10 @@ struct Computer {
 }
 
 impl Computer {
-    fn new(engine: &EngineHandle) -> Self {
+    fn new(controller: &Controller) -> Self {
         Self {
-            engine: engine.clone(),
-            link: Link::new(engine.clone()),
+            controller: controller.clone(),
+            link: Link::new(controller.clone()),
             ports: BTreeMap::new(),
             opened: BTreeSet::new(),
         }
@@ -66,7 +66,7 @@ impl Global for PortForwards {}
 /// The connection a computer's forwards share. It is separate from the one
 /// its chats use, so a heavy page never delays a reply.
 pub(crate) struct Link {
-    engine: EngineHandle,
+    controller: Controller,
     client: tokio::sync::Mutex<Option<Arc<RpcClient>>>,
     /// Whether its loopback is this computer's (a WSL distribution can share
     /// it). Forwarding there would send a port back to itself.
@@ -74,9 +74,9 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub(crate) fn new(engine: EngineHandle) -> Arc<Self> {
+    pub(crate) fn new(controller: Controller) -> Arc<Self> {
         Arc::new(Self {
-            engine,
+            controller,
             client: Default::default(),
             shares_loopback: Default::default(),
         })
@@ -87,7 +87,7 @@ impl Link {
         if let Some(client) = &*current {
             return Ok(client.clone());
         }
-        let client = Arc::new(self.engine.media_client().await?);
+        let client = Arc::new(self.controller.engine().media_client().await?);
         *current = Some(client.clone());
         Ok(client)
     }
@@ -162,7 +162,7 @@ impl Link {
     async fn servers(&self, chat: &str) -> Option<PreviewSnapshot> {
         let first = async {
             let mut updates = self
-                .engine
+                .controller
                 .client()
                 .subscribe_scoped(methods::WATCH_PREVIEWS, serde_json::json!({"chatId": chat}))
                 .await
@@ -271,12 +271,13 @@ fn explain(error: RpcError, engine: &EngineHandle) -> String {
 /// often calls an API on a second local port. `address` always names the
 /// computer's own port, even when a forward here has the same number.
 pub(crate) fn local_address(
-    engine: &EngineHandle,
+    controller: &Controller,
     chat: &str,
     address: &str,
     cx: &mut App,
 ) -> Option<Task<Result<String, String>>> {
-    if !applies(engine) {
+    let engine = controller.engine();
+    if !applies(&engine) {
         return None;
     }
     let (url, port) = loopback_port(address)?;
@@ -286,7 +287,7 @@ pub(crate) fn local_address(
         .default_global::<PortForwards>()
         .0
         .entry(device.clone())
-        .or_insert_with(|| Computer::new(engine));
+        .or_insert_with(|| Computer::new(controller));
     if let Some(forward) = computer.ports.get(&port)
         && computer.opened.contains(&port)
     {
@@ -294,12 +295,11 @@ pub(crate) fn local_address(
     }
     let link = computer.link.clone();
     let taken: Vec<u16> = computer.ports.keys().copied().collect();
-    let engine = engine.clone();
     let chat = chat.to_owned();
     let work = Tokio::spawn(cx, async move {
         let servers = link.servers(&chat).await.unwrap_or_default();
         let (url, port) = behind_preview(url, port, &servers);
-        let explain = |error| explain(error, &link.engine);
+        let explain = |error| explain(error, &link.controller.engine());
         if link.shares_loopback().await.map_err(explain)? {
             let mut url = openable(url);
             let _ = url.set_port(Some(port));
@@ -375,18 +375,19 @@ pub(crate) fn typed_port(text: &str) -> Option<u16> {
 /// forwarded moves. Unlike opening a page, a taken port is an error: the user
 /// asked for that number.
 pub(crate) fn forward_to(
-    engine: &EngineHandle,
+    controller: &Controller,
     remote: u16,
     local: Option<u16>,
     cx: &mut App,
 ) -> Task<Result<(), String>> {
     let local = local.unwrap_or(remote);
+    let engine = controller.engine();
     prune(cx);
     let device = engine.engine_info().device_id.clone();
     let computers = &mut cx.default_global::<PortForwards>().0;
     let computer = computers
         .entry(device.clone())
-        .or_insert_with(|| Computer::new(engine));
+        .or_insert_with(|| Computer::new(controller));
     if computer
         .ports
         .get(&remote)
@@ -396,7 +397,7 @@ pub(crate) fn forward_to(
     }
     let link = computer.link.clone();
     let work = Tokio::spawn(cx, async move {
-        let explain = |error| explain(error, &link.engine);
+        let explain = |error| explain(error, &link.controller.engine());
         if local == remote && link.shares_loopback().await.map_err(explain)? {
             return Err(format!("localhost:{remote} already opens here."));
         }
@@ -413,7 +414,6 @@ pub(crate) fn forward_to(
                 _ => format!("Couldn’t listen on port {local} here: {error}"),
             })
     });
-    let engine = engine.clone();
     cx.spawn(async move |cx| {
         let forward = work.await.map_err(|error| error.to_string())??;
         cx.update(|cx| {
@@ -431,12 +431,14 @@ pub(crate) fn forward_to(
 /// Open a link from `chat` in the system browser. `false` when the link needs
 /// no forward and the caller opens it as usual.
 pub(crate) fn open_in_system_browser(
-    engine: Option<&EngineHandle>,
+    controller: Option<&Controller>,
     chat: &str,
     address: &str,
     cx: &mut App,
 ) -> bool {
-    let Some(local) = engine.and_then(|engine| local_address(engine, chat, address, cx)) else {
+    let Some(local) =
+        controller.and_then(|controller| local_address(controller, chat, address, cx))
+    else {
         return false;
     };
     cx.spawn(async move |cx| {
@@ -550,12 +552,15 @@ pub(crate) fn stop(engine: &EngineHandle, port: u16, cx: &mut App) {
     }
 }
 
-/// The window let go of this computer: stop listening for it.
-pub(crate) fn forget(engine: &EngineHandle, cx: &mut App) {
+/// The window let go of the computer `state` keeps: stop listening for it.
+/// Matched by its controller, which outlives the engines it was reached by.
+pub(crate) fn forget(state: &gpui::Entity<AppState>, cx: &mut App) {
+    let own = state.read(cx).own_controller().cloned();
+    let own = own.as_ref();
     if cx.has_global::<PortForwards>() {
         cx.global_mut::<PortForwards>()
             .0
-            .retain(|_, computer| !computer.engine.same_engine(engine));
+            .retain(|_, computer| !own.is_some_and(|own| own.same(&computer.controller)));
     }
 }
 
@@ -564,23 +569,23 @@ fn prune(cx: &mut App) {
     if cx.has_global::<PortForwards>() {
         cx.global_mut::<PortForwards>()
             .0
-            .retain(|_, computer| !computer.engine.connection_stopped());
+            .retain(|_, computer| !computer.controller.engine().connection_stopped());
     }
 }
 
 /// Forward a port nothing serves, without asking `engine`'s computer.
 #[cfg(test)]
-pub(crate) async fn listening(engine: &EngineHandle, remote: u16) -> PortForward {
-    let carry = Link::new(engine.clone()).carry(remote);
+pub(crate) async fn listening(controller: &Controller, remote: u16) -> PortForward {
+    let carry = Link::new(controller.clone()).carry(remote);
     PortForward::bind(0, carry).await.unwrap()
 }
 
 #[cfg(test)]
-pub(crate) fn hold(engine: &EngineHandle, remote: u16, forward: PortForward, cx: &mut App) {
+pub(crate) fn hold(controller: &Controller, remote: u16, forward: PortForward, cx: &mut App) {
     cx.default_global::<PortForwards>()
         .0
-        .entry(engine.engine_info().device_id.clone())
-        .or_insert_with(|| Computer::new(engine))
+        .entry(controller.engine().engine_info().device_id.clone())
+        .or_insert_with(|| Computer::new(controller))
         .ports
         .insert(remote, forward);
 }
