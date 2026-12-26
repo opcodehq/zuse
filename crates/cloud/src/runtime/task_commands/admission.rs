@@ -263,12 +263,9 @@ impl RuntimeControl {
         command: &str,
         now: i64,
     ) -> Result<(), ApiError> {
-        let row: Option<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row: Option<Value> =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?;
         let Some(row) = row else { return Ok(()) };
         if !needs_archive_restore(&row) {
             return Ok(());

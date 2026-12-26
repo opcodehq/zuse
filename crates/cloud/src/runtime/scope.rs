@@ -114,13 +114,10 @@ impl RuntimeControl {
                 return Ok(None);
             }
         }
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         let chat = WorkspaceChat::from_row(&row)?;
         if chat.scope() == &Scope::Personal {
             if let Some(authority) = self.scope_authority.get() {
@@ -325,13 +322,10 @@ impl RuntimeControl {
         credential: &str,
         now: i64,
     ) -> Result<(), ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         if !row["account_id"]
             .as_str()
             .is_some_and(|owner| owner.starts_with("organization:"))
@@ -349,13 +343,10 @@ impl RuntimeControl {
         request: &RenewRequest,
         now: i64,
     ) -> Result<(), ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         if !row["account_id"]
             .as_str()
             .is_some_and(|owner| owner.starts_with("organization:"))

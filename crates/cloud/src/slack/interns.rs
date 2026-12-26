@@ -159,12 +159,12 @@ impl Slack {
         access: &Access,
         workspace: &str,
     ) -> Result<(), ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+        let row: Value = crate::db::chat_row::optional(
+            &self.pool,
+            workspace,
+            Some(&access.owner_id),
+            crate::db::chat_row::Lock::None,
         )
-        .bind(workspace)
-        .bind(&access.owner_id)
-        .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         crate::access::WorkspaceChat::from_row(&row)?
@@ -336,12 +336,12 @@ impl Slack {
         scope_owner: &str,
         workspace: &str,
     ) -> Result<Access, ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+        let row: Value = crate::db::chat_row::optional(
+            &self.pool,
+            workspace,
+            Some(scope_owner),
+            crate::db::chat_row::Lock::None,
         )
-        .bind(workspace)
-        .bind(scope_owner)
-        .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         let chat = crate::access::WorkspaceChat::from_row(&row)?;

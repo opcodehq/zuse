@@ -519,13 +519,9 @@ impl RuntimeControl {
         let row = if upload {
             locked_workspace(tx, id).await?.0
         } else {
-            sqlx::query_scalar::<_, Value>(
-                "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE",
-            )
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or_else(|| ApiError::unauthorized("workspace_archive_capability_invalid"))?
+            crate::db::chat_row::optional(&mut **tx, id, None, crate::db::chat_row::Lock::Update)
+                .await?
+                .ok_or_else(|| ApiError::unauthorized("workspace_archive_capability_invalid"))?
         };
         let a = archive(&row)
             .map_err(|_| ApiError::unauthorized("workspace_archive_capability_invalid"))?;
@@ -917,11 +913,12 @@ impl RuntimeControl {
         job: &jobs::Job,
         now: i64,
     ) -> Result<bool, ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        let row: Value = crate::db::chat_row::optional(
+            &self.pool,
+            &job.resource_id,
+            None,
+            crate::db::chat_row::Lock::None,
         )
-        .bind(&job.resource_id)
-        .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         self.recreation_effect_scope(&row).await?;

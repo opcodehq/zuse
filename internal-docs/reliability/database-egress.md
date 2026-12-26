@@ -12,6 +12,8 @@ changed, never how long apps stay open or how many computers an account has.
 | 2026-12-25 | A Mac that was only switched on cost about 60 statements a minute per offered task, day and night. | Its connector offers, claims and waits every 8 s, and each request used up a proof, looked up the enrollment and asked for work in the database. | `routes::bridge_tasks::quiet::Quiet`: until a computer request changes, the answer comes from memory; an offer is written once in 40 s. |
 | 2026-12-25 | An app with an unfinished setup checklist read the base computer every 10 s: every saved version with its whole recipe, and two whole image rows. | The view was built from full rows on each read. | The view is held per account and read again when a version, an image or a repository changed; only the fields shown leave the database. |
 | 2026-12-25 | The Slack and Discord workers ran eight clean-up deletes every 2 s with nothing to clean. | The clean-up was part of each look for work. | It runs once a minute. |
+| 2026-12-26 | Each message, progress update and permission check read the chat's whole row (30 KB): 2.5 million reads in a month for 2,000 changes. | About 50 places selected `to_jsonb(w)` by id. | All read `db::chat_row`: the row is held, and the database sends it only when it is another version. The read and its lock still happen each time. |
+| 2026-12-26 | Opening a chat with one new message read its last 64 messages again, up to 1 MB. | The page was selected whole, also right after this server had written it. | `db::chat_messages`: messages written or read are held encrypted, and the database sends only the others. |
 
 ## Invariants
 
@@ -22,10 +24,12 @@ changed, never how long apps stay open or how many computers an account has.
 | EGRESS-4 | An open web page with nothing new asks the server for nothing, and one change elsewhere causes one read. | `apps/web-solid/e2e/hosted-chats.mjs`, step "an open page asks for nothing until something changed" | ADDED with the web change |
 | EGRESS-5 | A connector with nothing to do is answered from memory until a request, grant or enrollment changes; a proof accepted there is used up for every path. Limit: the memory is one process's, so for two minutes after a restart a captured proof with its access token could be sent once more. | `routes::bridge_tasks::quiet::tests` | ADDED |
 | EGRESS-6 | An unchanged base computer is not read again. | `project_caches::user_images::worker_tests::an_unchanged_base_computer_is_answered_from_memory` (Postgres, ignored by default) | ADDED |
+| EGRESS-7 | A chat's row is sent once per version, and the answer is always what the database has, inside a transaction, after one that was given up, and after waiting for a lock. | `db::chat_row::tests` (one Postgres, ignored by default; one source check that nothing reads the row past it) | ADDED |
+| EGRESS-8 | Opening a chat sends only the messages this server neither wrote nor read; which messages a page has is always the database's answer. | `db::chat_messages::tests::only_messages_that_changed_are_sent_again` (Postgres, ignored by default) | ADDED |
 | EGRESS-3 | An idle open app costs the database almost nothing. Spec: hold two event connections open for a minute on an account with 200 computers and assert the bytes the server's connections received stay under 100 KB. | none | MISSING |
 
 ## Before you write a query, read this
 
-1. Never select `to_jsonb(w)` or `request_config` for more than one computer. Lists and checks over an account's computers use `AccountComputers::rows`; permission checks in SQL use `access::PERMISSION_CONFIG`.
+1. Never select `to_jsonb(w)` or `request_config` for more than one computer. Lists and checks over an account's computers use `AccountComputers::rows`; permission checks in SQL use `access::PERMISSION_CONFIG`. One chat's row is read with `db::chat_row`.
 2. Anything on a timer or per open connection: ask what it costs per app per day. 5 MB every 10 s is 45 GB a day.
 3. Measure on the server, not by guessing: `ss -ti` inside the API container shows `bytes_received` per database connection; two samples a minute apart name the busy one.

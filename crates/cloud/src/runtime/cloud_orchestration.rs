@@ -75,13 +75,10 @@ impl RuntimeControl {
         request: &Request,
         now: i64,
     ) -> Result<(Access, Value, ChatConfig), ApiError> {
-        let source: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let source: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         mailbox::runtime_auth(&source, credential, now)?;
         target_owner(&source, &source)?;
         let registered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND thread_id=$3 AND state='active')")
@@ -108,8 +105,14 @@ impl RuntimeControl {
                 owner_id: owner.to_owned(),
                 membership: None,
             });
-        let target: Value = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2")
-            .bind(&request.workspace_id).bind(owner).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("cloud_workspace_not_found"))?;
+        let target: Value = crate::db::chat_row::optional(
+            &self.pool,
+            &request.workspace_id,
+            Some(owner),
+            crate::db::chat_row::Lock::None,
+        )
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         target_owner_for(&source, &target, Some(&request.action))?;
         // Organization targets must recheck the originating actor against their own policy.
         let target_access = self

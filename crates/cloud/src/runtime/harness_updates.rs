@@ -88,10 +88,7 @@ async fn runtime_row_on(
     now: i64,
 ) -> Result<Value, ApiError> {
     let row: Option<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
-            .bind(id)
-            .fetch_optional(conn)
-            .await?;
+        crate::db::chat_row::optional(conn, id, None, crate::db::chat_row::Lock::None).await?;
     let row = row.ok_or_else(rejected)?;
     mailbox::runtime_auth(&row, credential, now)?;
     if blocked(&row) || row["desired_state"] != "ready" {

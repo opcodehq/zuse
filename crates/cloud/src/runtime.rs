@@ -744,13 +744,10 @@ impl RuntimeControl {
             .map_err(|_| ApiError::bad_request("invalid_workspace_key"))?;
         let signing_thumbprint = signing_thumbprint(&request.signing_public_jwk)?;
         let token_hash = hash(token);
-        let early: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(rejected)?;
+        let early: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(rejected)?;
         if early["runtime_boot_token_hash"]
             .as_str()
             .is_none_or(|h| !equal(h, &token_hash))
@@ -1431,12 +1428,8 @@ impl RuntimeControl {
                 .execute(&mut *tx)
                 .await?;
         }
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+        let row: Value =
+            crate::db::chat_row::one(&mut *tx, id, None, crate::db::chat_row::Lock::None).await?;
         Self::reconcile_abandoned_allocation(&mut tx, &row, generation, now).await?;
         tx.commit().await?;
         Ok(crate::store::Workspace { row }.public())
@@ -1499,13 +1492,10 @@ impl RuntimeControl {
         now: i64,
         storage: Option<zuse_protocol::cloud::CloudStorageEnrollment>,
     ) -> Result<crate::gateway::Grant, ApiError> {
-        let early: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let early: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         let signed = self
             .signer
             .verify_gateway(credential, id, protocol, now)
@@ -1884,22 +1874,24 @@ async fn locked_workspace_with(
     // Materialize the ownership row first: the dependent workspace CTE cannot
     // lock a workspace before its Rust ownership/generation fence is held.
     // Keep both original lock modes while paying one network round trip.
-    let statement = match mode {
-        WorkspaceLock::Exclusive => {
-            "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), workspace AS MATERIALIZED (SELECT to_jsonb(w) AS row FROM api_cloud_workspaces w WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM owner) FOR UPDATE) SELECT (SELECT generation FROM owner),(SELECT row FROM workspace)"
-        }
-        WorkspaceLock::Command => {
-            "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), workspace AS MATERIALIZED (SELECT to_jsonb(w) AS row FROM api_cloud_workspaces w WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM owner) FOR NO KEY UPDATE) SELECT (SELECT generation FROM owner),(SELECT row FROM workspace)"
-        }
-        WorkspaceLock::Artifact => {
-            "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), workspace AS MATERIALIZED (SELECT to_jsonb(w) AS row FROM api_cloud_workspaces w WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM owner) FOR KEY SHARE) SELECT (SELECT generation FROM owner),(SELECT row FROM workspace)"
-        }
+    let lock = match mode {
+        WorkspaceLock::Exclusive => "UPDATE",
+        WorkspaceLock::Command => "NO KEY UPDATE",
+        WorkspaceLock::Artifact => "KEY SHARE",
     };
-    let (generation, row): (Option<i64>, Option<Value>) = sqlx::query_as(statement)
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(lock_busy)?;
+    let columns = crate::db::chat_row::COLUMNS;
+    let statement = format!(
+        "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), workspace AS MATERIALIZED (SELECT {columns} FROM api_cloud_workspaces w WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM owner) FOR {lock}) SELECT (SELECT generation FROM owner),(SELECT version FROM workspace),(SELECT row FROM workspace)"
+    );
+    let known = crate::db::chat_row::known(id);
+    let (generation, version, row): (Option<i64>, Option<String>, Option<String>) =
+        sqlx::query_as(&statement)
+            .bind(id)
+            .bind(crate::db::chat_row::Known::version(&known))
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(lock_busy)?;
+    let row = crate::db::chat_row::received(id, known, version, row)?;
     let owner_generation =
         generation.ok_or_else(|| ApiError::unauthorized("workspace_runtime_fenced"))?;
     let row = row.ok_or_else(rejected)?;
@@ -2208,11 +2200,12 @@ impl RuntimeControl {
         credential: &str,
         at: i64,
     ) -> Result<String, ApiError> {
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        let row: Value = crate::db::chat_row::optional(
+            &self.pool,
+            workspace,
+            None,
+            crate::db::chat_row::Lock::None,
         )
-        .bind(workspace)
-        .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))?;
         mailbox::runtime_auth(&row, credential, at)?;
@@ -2401,9 +2394,7 @@ async fn active_chat_senders(
     session: Option<&str>,
 ) -> Result<Vec<Option<String>>, ApiError> {
     let row: Option<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
-            .bind(workspace)
-            .fetch_optional(&mut *conn)
+        crate::db::chat_row::optional(&mut *conn, workspace, None, crate::db::chat_row::Lock::None)
             .await?;
     let Some(row) = row else {
         return active_message_senders(&mut *conn, workspace, session).await;

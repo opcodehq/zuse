@@ -34,11 +34,12 @@ impl RuntimeControl {
         let started = std::time::Instant::now();
         let mut connection = self.pool.acquire().await?;
         let acquired = std::time::Instant::now();
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        let row: Value = crate::db::chat_row::optional(
+            &mut *connection,
+            id,
+            None,
+            crate::db::chat_row::Lock::None,
         )
-        .bind(id)
-        .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(rejected)?;
         if personal_memory_resume(&row, request) {

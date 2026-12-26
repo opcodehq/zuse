@@ -23,12 +23,12 @@ impl RuntimeControl {
         session: &str,
     ) -> Result<Option<wire::RunSelection>, ApiError> {
         let mut tx = self.pool.begin().await?;
-        let workspace: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+        let workspace: Value = crate::db::chat_row::one(
+            &mut *tx,
+            id,
+            Some(&access.owner_id),
+            crate::db::chat_row::Lock::None,
         )
-        .bind(id)
-        .bind(&access.owner_id)
-        .fetch_one(&mut *tx)
         .await?;
         self.active_task_run_selection_tx(&mut tx, &workspace, session)
             .await

@@ -57,13 +57,10 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<(), ApiError> {
         let claims = self.signer.verify_allocation_scope(proof, id, now)?;
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         if blocked(&row)
             || row["desired_state"] != "ready"
             || row["request_config"]["rustAllocationOperationId"] != claims["operationId"]
