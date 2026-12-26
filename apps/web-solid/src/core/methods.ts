@@ -276,6 +276,7 @@ export const M = {
   MUTATE: "Mutate",
   NEGOTIATE_VOICE_V2: "NegotiateVoiceV2",
   OBSERVE_PR_WATCH: "ObservePrWatch",
+  OPEN_PORT_TUNNEL: "OpenPortTunnel",
   OPEN_SIMULATOR: "OpenSimulator",
   OPEN_TERMINAL: "OpenTerminal",
   OPEN_VISUAL: "OpenVisual",
@@ -448,6 +449,7 @@ export const M = {
   WATCH_WORKSPACE_FILES: "WatchWorkspaceFiles",
   WATCH_WORKSPACE_GIT_STATUS: "WatchWorkspaceGitStatus",
   WORKSPACE_SYNC_SNAPSHOT: "WorkspaceSyncSnapshot",
+  WRITE_PORT_TUNNEL: "WritePortTunnel",
   WRITE_TERMINAL: "WriteTerminal",
   WRITE_WORKSPACE_FILE: "WriteWorkspaceFile",
 } as const

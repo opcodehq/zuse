@@ -54,10 +54,11 @@ pub(crate) async fn runtime_capability_available(
     pool: &sqlx::PgPool,
     capability: &str,
 ) -> Result<bool, crate::error::ApiError> {
-    let present: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_rust_runtime_releases') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let present: bool = crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_rust_runtime_releases') IS NOT NULL",
+    )
+    .await?;
     if !present {
         return Ok(false);
     }

@@ -207,6 +207,19 @@ pub struct BrowserSurface {
     previews: zuse_protocol::PreviewSnapshot,
     previews_loading: bool,
     previews_task: Option<gpui::Task<()>>,
+    /// The computer and chat this tab belongs to. Another computer's
+    /// `localhost` is forwarded here before the page loads.
+    source: Option<(crate::state::Controller, String)>,
+    forwarding: Option<gpui::Task<()>>,
+    ports: crate::port_forward::PagePorts,
+    /// The port row being edited, with the other computer's port and the one
+    /// it gets here.
+    forward_edit: Option<ForwardEdit>,
+    forward_remote: gpui::Entity<ComposerInput>,
+    forward_local: gpui::Entity<ComposerInput>,
+    forward_error: Option<String>,
+    forward_task: Option<gpui::Task<()>>,
+    _forwards_sub: Subscription,
     #[cfg(feature = "browser-fixture")]
     fixture_preview_open: std::rc::Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
     presentation: Presentation,
@@ -238,6 +251,26 @@ impl Focusable for BrowserSurface {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForwardEdit {
+    /// A listed port, by its number on the other computer.
+    Port(u16),
+    /// One the user names.
+    New,
+}
+
+fn port_input(
+    placeholder: &'static str,
+    cx: &mut Context<BrowserSurface>,
+) -> gpui::Entity<ComposerInput> {
+    cx.new(|cx| {
+        ComposerInput::with_context(placeholder, "PaletteSearch", cx)
+            .with_text_metrics(crate::typography::TEXT_XS, 16.0)
+            .with_single_line()
+            .with_accessibility_role(gpui::Role::TextInput)
+    })
 }
 
 impl BrowserSurface {
@@ -318,6 +351,15 @@ impl BrowserSurface {
             previews: zuse_protocol::PreviewSnapshot::default(),
             previews_loading: true,
             previews_task: None,
+            source: None,
+            forwarding: None,
+            ports: Default::default(),
+            forward_edit: None,
+            forward_remote: port_input("5173", cx),
+            forward_local: port_input("Same", cx),
+            forward_error: None,
+            forward_task: None,
+            _forwards_sub: crate::port_forward::observe(cx),
             #[cfg(feature = "browser-fixture")]
             fixture_preview_open: Default::default(),
             presentation: Presentation::Hidden,
@@ -440,13 +482,14 @@ impl BrowserSurface {
     /// checkout change cannot leave this tab discovering the previous project.
     pub fn watch_previews(
         &mut self,
-        handle: crate::state::EngineHandle,
+        controller: crate::state::Controller,
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
+        self.source = Some((controller.clone(), chat_id.clone()));
         self.previews_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                let subscription = handle
+                let subscription = controller
                     .client()
                     .subscribe(
                         zuse_rpc::methods::WATCH_PREVIEWS,
@@ -512,6 +555,128 @@ impl BrowserSurface {
         self.page.title.clear();
         self.page.error = None;
         self.clear_favicon(cx);
+        self.forwarding = None;
+        let local = self.source.clone().and_then(|(controller, chat)| {
+            crate::port_forward::local_address(&controller, &chat, &url, cx)
+        });
+        let Some(local) = local else {
+            return self.load(url, window, cx);
+        };
+        self.page.loading = true;
+        self.ports.wait();
+        self.forwarding = Some(cx.spawn_in(window, async move |this, cx| {
+            let local = local.await;
+            let _ = this.update_in(cx, |this, window, cx| match local {
+                Ok(url) => {
+                    this.address
+                        .update(cx, |input, cx| input.set_text(url.clone(), cx));
+                    this.page.url = Some(url.clone());
+                    this.load(url, window, cx);
+                }
+                Err(error) => {
+                    this.page.loading = false;
+                    this.page.error = Some(error);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.emit(BrowserEvent::Changed);
+        cx.notify();
+    }
+
+    /// The address a saved tab keeps, as its own computer names it.
+    pub(crate) fn saved_url(&self) -> Option<String> {
+        let url = self.page.url.as_deref()?;
+        Some(self.ports.remote_address(url))
+    }
+
+    /// The other computer whose ports this tab opens, if it has one.
+    fn forwards_from(&self) -> Option<crate::state::EngineHandle> {
+        self.source
+            .as_ref()
+            .map(|(controller, _)| controller.engine())
+            .filter(crate::port_forward::applies)
+    }
+
+    /// Edit the port `edit` has here, starting from `local`.
+    fn edit_forward(
+        &mut self,
+        edit: ForwardEdit,
+        local: Option<u16>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_forward(cx);
+        self.forward_edit = Some(edit);
+        let (remote, hint) = match edit {
+            ForwardEdit::Port(port) => (port.to_string(), port.to_string()),
+            ForwardEdit::New => (String::new(), "Same".into()),
+        };
+        let first = match edit {
+            ForwardEdit::Port(_) => &self.forward_local,
+            ForwardEdit::New => &self.forward_remote,
+        };
+        window.focus(&first.focus_handle(cx), cx);
+        self.forward_remote
+            .update(cx, |input, cx| input.set_text(remote, cx));
+        self.forward_local.update(cx, |input, cx| {
+            input.set_placeholder(hint, cx);
+            input.set_text(local.map(|port| port.to_string()).unwrap_or_default(), cx);
+        });
+    }
+
+    fn cancel_forward(&mut self, cx: &mut Context<Self>) {
+        self.forward_edit = None;
+        self.forward_error = None;
+        self.forward_task = None;
+        cx.notify();
+    }
+
+    /// Forward the port being edited.
+    fn submit_forward(&mut self, cx: &mut Context<Self>) {
+        if self.forward_task.is_some() {
+            return;
+        }
+        let Some((controller, _)) = self
+            .source
+            .clone()
+            .filter(|_| self.forwards_from().is_some())
+        else {
+            return;
+        };
+        let typed = |input: &gpui::Entity<ComposerInput>| input.read(cx).text().trim().to_owned();
+        let (remote, local) = (typed(&self.forward_remote), typed(&self.forward_local));
+        let port = crate::port_forward::typed_port;
+        let ports = match (port(&remote), local.is_empty(), port(&local)) {
+            (Some(remote), true, _) => Some((remote, None)),
+            (Some(remote), false, Some(local)) => Some((remote, Some(local))),
+            _ => None,
+        };
+        cx.notify();
+        let Some((remote, local)) = ports else {
+            self.forward_error = Some("Enter a port from 1 to 65535.".into());
+            return;
+        };
+        self.forward_error = None;
+        let work = crate::port_forward::forward_to(&controller, remote, local, cx);
+        self.forward_task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.forward_task = None;
+                match result {
+                    Ok(()) => this.forward_edit = None,
+                    Err(error) => this.forward_error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let forwards = self
+            .forwards_from()
+            .map(|engine| crate::port_forward::forwards_of(&engine, cx));
+        self.ports.settle(forwards.unwrap_or_default());
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             #[cfg(any(target_os = "macos", windows))]
@@ -553,10 +718,27 @@ impl BrowserSurface {
         cx.notify();
     }
 
+    /// An address from the address bar, as this tab's computer names it.
+    fn typed(&self, url: String, cx: &App) -> String {
+        let Some(engine) = self.forwards_from() else {
+            return url;
+        };
+        // The bar shows the page's address here: edited or not, its port is
+        // the page's.
+        let page = self.page.url.as_deref().filter(|_| !self.ports.waiting());
+        if page.is_some_and(|page| crate::port_forward::same_port(page, &url)) {
+            return self.ports.linked(&url);
+        }
+        crate::port_forward::typed_address(&engine, &url, cx)
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.address.read(cx).text().to_owned();
         match model::address_bar_input(&input) {
-            Ok(url) => self.navigate(&url, window, cx),
+            Ok(url) => {
+                let url = self.typed(url, cx);
+                self.navigate(&url, window, cx)
+            }
             Err(message) => {
                 self.validation = Some(message.into());
                 cx.notify();
@@ -759,7 +941,13 @@ impl BrowserSurface {
         .detach();
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A page that never loaded may still need its port forwarded.
+        if self.page.error.is_some() && self.forwards_from().is_some() {
+            if let Some(url) = self.saved_url() {
+                return self.navigate(&url, window, cx);
+            }
+        }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         if let Some(native) = &self.native {
             if self.page.error.is_some() {
@@ -783,11 +971,21 @@ impl BrowserSurface {
             .as_deref()
             .filter(|url| model::allowed_navigation(url))
         {
+            // Not forwarded yet: it still names the other computer.
+            if self.ports.waiting()
+                && let Some((controller, chat)) = &self.source
+                && crate::port_forward::open_in_system_browser(Some(controller), chat, url, cx)
+            {
+                return;
+            }
             cx.open_url(url);
         }
     }
 
     fn history(&mut self, forward: bool) {
+        // Back to the page that is there, whatever was being opened.
+        self.forwarding = None;
+        self.ports.settle(Vec::new());
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         if let Some(native) = &self.native {
             native.history(forward);
@@ -848,6 +1046,9 @@ impl BrowserSurface {
             return;
         };
         match event {
+            // From the page before the one being opened.
+            native::NativeEvent::Changed | native::NativeEvent::Finished
+                if self.ports.waiting() => {}
             native::NativeEvent::Changed | native::NativeEvent::Finished => {
                 let finished = matches!(event, native::NativeEvent::Finished);
                 let mut page = native.state();
@@ -878,7 +1079,8 @@ impl BrowserSurface {
                 if finished && let Some(url) = &page.url {
                     native.discover_favicon(url.clone());
                     if page.error.is_none() {
-                        self.context.recent.borrow_mut().record(url, &page.title);
+                        let url = self.ports.linked(url);
+                        self.context.recent.borrow_mut().record(&url, &page.title);
                     }
                 }
                 if self.selecting_element
@@ -932,7 +1134,7 @@ impl BrowserSurface {
             }
             native::NativeEvent::NewTab(url) => {
                 if self.presentation == Presentation::Live {
-                    cx.emit(BrowserEvent::NewTab(Some(url)));
+                    cx.emit(BrowserEvent::NewTab(Some(self.ports.linked(&url))));
                 }
             }
             native::NativeEvent::Key(key) => {
@@ -1007,10 +1209,11 @@ impl BrowserSurface {
                         if this.favicon_generation == generation
                             && this.page.url.as_deref() == Some(&page)
                         {
+                            let visit = this.ports.linked(&page);
                             this.context
                                 .recent
                                 .borrow_mut()
-                                .set_icon(&page, bytes.clone());
+                                .set_icon(&visit, bytes.clone());
                             this.favicon = Some(std::sync::Arc::new(gpui::Image::from_bytes(
                                 gpui::ImageFormat::Png,
                                 bytes,

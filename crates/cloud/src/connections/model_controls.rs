@@ -33,10 +33,10 @@ impl ConnectionControl {
                 self.accounts.contains(*owner) && (owner == &workspace || personal_allowed)
             })
             .collect();
-        let preferences: bool = sqlx::query_scalar(
+        let preferences: bool = crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_workspace_model_connection_preferences') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?;
         let rows: Vec<(String, String, String, Option<String>, Option<String>, i64)> =
             if preferences {

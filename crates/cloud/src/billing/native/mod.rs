@@ -297,10 +297,10 @@ impl NativeBilling {
     }
     pub(super) async fn enrolled(&self, pool: &PgPool, owner: &str) -> Result<bool, ApiError> {
         self.engine.refresh(pool, owner).await?;
-        let bindings: bool = sqlx::query_scalar(
+        let bindings: bool = crate::db::schema::present(
+            pool,
             "SELECT to_regclass('zuse_brokeboy_financial_bindings') IS NOT NULL",
         )
-        .fetch_one(pool)
         .await?;
         if bindings && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_financial_bindings WHERE financial_owner=$1 AND workspace_owner<>$1)").bind(owner).fetch_one(pool).await? {
             return Err(ApiError::conflict("billing_workspace_migration_required"));
@@ -479,10 +479,10 @@ impl BillingControl {
         let Some(native) = &self.native else {
             return Ok(None);
         };
-        let has_bindings: bool = sqlx::query_scalar(
+        let has_bindings: bool = crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_brokeboy_financial_bindings') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?;
         let owners: Vec<String> = if has_bindings {
             sqlx::query_scalar("SELECT COALESCE(b.financial_owner, a.owner) FROM unnest($1::text[]) a(owner) LEFT JOIN zuse_brokeboy_financial_bindings b ON b.workspace_owner=a.owner")

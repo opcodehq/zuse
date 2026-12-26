@@ -24,10 +24,10 @@ impl Deref for FinancialEngine {
 impl FinancialEngine {
     /// Called before acquiring a host financial fence, never from inside a held transaction.
     pub(super) async fn refresh(&self, pool: &PgPool, owner: &str) -> Result<(), ApiError> {
-        let installed: bool = sqlx::query_scalar(
+        let installed: bool = crate::db::schema::present(
+            pool,
             "SELECT to_regclass('zuse_brokeboy_financial_bindings') IS NOT NULL",
         )
-        .fetch_one(pool)
         .await?;
         let bindings: Vec<(String, String)> = if installed {
             sqlx::query_as(
@@ -67,10 +67,10 @@ impl BillingControl {
         &self,
         owner: &str,
     ) -> Result<String, ApiError> {
-        let installed: bool = sqlx::query_scalar(
+        let installed: bool = crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_brokeboy_financial_bindings') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?;
         if !installed {
             return Ok(owner.into());
@@ -87,10 +87,10 @@ impl BillingControl {
         &self,
         financial: &str,
     ) -> Result<String, ApiError> {
-        let installed: bool = sqlx::query_scalar(
+        let installed: bool = crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_brokeboy_financial_bindings') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?;
         if !installed {
             return Ok(financial.into());

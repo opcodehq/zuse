@@ -1603,8 +1603,15 @@ pub async fn serve_ipc(
     service: std::sync::Arc<dyn zuse_rpc::RpcService>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    rpc::port_tunnels::reserve(listener.local_addr()?.port());
     tracing::info!(port, "IPC server listening");
     Ok(tokio::spawn(zuse_rpc::serve_ws_listener(listener, service)))
+}
+
+/// Keep `port` out of reach of connected computers. Call it for every
+/// listener that serves this process's local, unauthenticated RPC.
+pub fn reserve_local_port(port: u16) {
+    rpc::port_tunnels::reserve(port);
 }
 
 /// Best-effort human name for this device's registry row.

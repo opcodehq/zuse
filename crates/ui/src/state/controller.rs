@@ -32,7 +32,7 @@ impl Controller {
         self.0.subscribe()
     }
 
-    fn same(&self, other: &Self) -> bool {
+    pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
@@ -88,6 +88,12 @@ impl AppState {
             .filter(|_| self.engine.is_some() || self.replacing_foreground())
     }
 
+    /// This state's controller, connected right now or not. To recognize what
+    /// it opened, not to call with.
+    pub(crate) fn own_controller(&self) -> Option<&Controller> {
+        self.controller.as_ref()
+    }
+
     /// Whether `controller` is this state's, connected right now or not.
     pub(crate) fn is_controller(&self, controller: &Controller) -> bool {
         self.controller
@@ -112,6 +118,9 @@ mod tests {
         ("state/controller.rs", "Controller"),
         ("state/controller.rs", "ControllerClient"),
         ("state/cloud_connection.rs", "Watch"),
+        // Its own socket for forwarded ports, dialed again through the
+        // controller once it closes.
+        ("port_forward.rs", "Link"),
         // Published again from the state whenever its engine changes.
         ("computers.rs", "ThisComputerEngine"),
         // Views that compare theirs with the state's and take the new one.

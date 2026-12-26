@@ -72,10 +72,10 @@ impl BillingControl {
         owner: &str,
         now: i64,
     ) -> Result<Option<WorkspaceAgreement>, ApiError> {
-        let installed: bool = sqlx::query_scalar(
+        let installed: bool = crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?;
         if !installed {
             return Ok(None);
@@ -95,10 +95,10 @@ impl BillingControl {
         now: i64,
     ) -> Result<(), ApiError> {
         let terms = self.workspace_agreement(owner, now).await?;
-        let installed: bool = sqlx::query_scalar(
+        let installed: bool = crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?;
         if installed {
             let end:Option<Option<i64>> = sqlx::query_scalar("SELECT ends_at FROM zuse_brokeboy_workspace_agreements WHERE account_id=$1 AND effective_at<=$2 ORDER BY effective_at DESC LIMIT 1").bind(owner).bind(now).fetch_optional(&self.pool).await?;
@@ -151,10 +151,10 @@ impl BillingControl {
         owner: &str,
         now: i64,
     ) -> Result<(), ApiError> {
-        let installed: bool = sqlx::query_scalar(
+        let installed: bool = crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?;
         if !installed {
             return Ok(());
@@ -344,10 +344,10 @@ impl BillingControl {
         now: i64,
     ) -> Result<Value, ApiError> {
         let current = self.workspace_agreement(owner, now).await?;
-        let installed: bool = sqlx::query_scalar(
+        let installed: bool = crate::db::schema::present(
+            &self.pool,
             "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL",
         )
-        .fetch_one(&self.pool)
         .await?;
         let assignments: Vec<Value> = if installed {
             sqlx::query_scalar("SELECT jsonb_build_object('revision',revision,'planId',plan_id,'effectiveAt',effective_at,'endsAt',ends_at,'reason',reason,'createdAt',created_at) FROM zuse_brokeboy_workspace_agreements WHERE account_id=$1 ORDER BY revision DESC LIMIT 100").bind(owner).fetch_all(&self.pool).await?
