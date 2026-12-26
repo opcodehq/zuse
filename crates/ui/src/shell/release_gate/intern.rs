@@ -251,20 +251,19 @@ pub(super) fn delete(gate: &mut Gate, id: &str) -> Result<(), String> {
     )
 }
 
+/// Credit models good enough for these flows at a hundredth of the price of
+/// the largest ones: an Intern's turn sends over 20,000 tokens.
+pub(super) const CHEAP_CREDIT_MODELS: [&str; 2] = ["managed/gpt-6-luna", "managed/glm-5.3-flash"];
+
 /// Settings → Default model → a credit model the Cloud picker lists, as a
 /// person in a credits-only workspace does before creating a cloud Intern.
 fn choose_credit_default(gate: &mut Gate, models: &[String]) -> Result<String, String> {
-    const PREFERRED: [&str; 3] = [
-        "managed/kimi-k2.6",
-        "managed/aion-3.0-mini",
-        "managed/aion-2.0",
-    ];
     let credits: Vec<(&str, &str)> = models
         .iter()
         .filter_map(|id| id.split_once('/'))
         .filter(|(_, model)| zuse_protocol::cloud_launch::is_credit_model(model))
         .collect();
-    let (harness, model) = PREFERRED
+    let (harness, model) = CHEAP_CREDIT_MODELS
         .iter()
         .find_map(|preferred| credits.iter().find(|(_, model)| model == preferred))
         .or_else(|| credits.first())

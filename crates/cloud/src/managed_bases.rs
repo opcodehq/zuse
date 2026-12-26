@@ -1003,6 +1003,7 @@ mod inference_tests {
             .await;
         let model = Model {
             id: "fixture/model".into(),
+            upstream: None,
             label: "Fixture".into(),
             context_window_tokens: 10_000,
             max_output_tokens: 100,
