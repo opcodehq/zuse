@@ -240,8 +240,10 @@ impl Gate<'_> {
     }
 
     /// Type `text` in the composer in front and press Send. A question card
-    /// in front takes it as its answer, as it does for a person.
+    /// in front takes it as its answer, as it does for a person. A permission
+    /// card has no text field: a person answers it before they can type.
     pub(super) fn send(&mut self, text: &str) -> Result<String, String> {
+        super::team_intern::allow_permission(self);
         let shell = self.shell.clone();
         let composer = self
             .cx
@@ -1079,7 +1081,7 @@ fn quiet_through_restart(
     }
     gate.note("no strip for two minutes after the restart");
     let word = format!("again{}", super::team_intern::nonce());
-    gate.send(&format!("Reply with the single word: {word}"))?;
+    gate.send(&format!("Reply with this code, all of it: {word}"))?;
     gate.wait(
         "a message after the deploy gets its reply",
         Duration::from_secs(420),

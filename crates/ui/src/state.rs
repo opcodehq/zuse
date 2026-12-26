@@ -299,6 +299,7 @@ mod history_window;
 use history_window::{HistoryFrame, NativeHistory, WatchSeed};
 
 mod account_connection;
+pub(crate) mod change_feed;
 pub(crate) mod cloud_account;
 mod cloud_availability;
 mod cloud_computer_changes;
@@ -3168,6 +3169,7 @@ impl AppState {
         {
             let engine = handle.clone();
             self.cloud_intern_watch = Some(cx.spawn(async move |this, cx| {
+                let mut feed: Option<change_feed::ChangeFeed> = None;
                 loop {
                     let Ok((scope, enabled)) = this.update(cx, |state, cx| {
                         let scope = state.workspace_key();
@@ -3236,9 +3238,42 @@ impl AppState {
                             cx.notify();
                         });
                     }
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(15))
+                    let Ok(owner) = this.update(cx, |state, _| {
+                        state.cloud_user_id().map(|account| {
+                            (
+                                account.to_owned(),
+                                state.cloud_organization_id().map(str::to_owned),
+                            )
+                        })
+                    }) else {
+                        return;
+                    };
+                    let executor = cx.background_executor().clone();
+                    let Some((account, organization)) = owner.filter(|_| enabled) else {
+                        feed = None;
+                        executor.timer(std::time::Duration::from_secs(15)).await;
+                        continue;
+                    };
+                    if !feed
+                        .as_ref()
+                        .is_some_and(|feed| feed.follows(&account, organization.as_deref()))
+                    {
+                        feed = Some(change_feed::ChangeFeed::new(account, organization));
+                    }
+                    // A working Intern makes many changes; read them together.
+                    executor.timer(std::time::Duration::from_secs(5)).await;
+                    if let Some(feed) = &mut feed {
+                        // Not every change of an Intern's state is an event,
+                        // so a quiet feed is still checked once a minute.
+                        feed.changed(
+                            &engine,
+                            &executor,
+                            &["workspace", "conversation", "task-command-progress"],
+                            std::time::Duration::from_secs(10),
+                            std::time::Duration::from_secs(55),
+                        )
                         .await;
+                    }
                 }
             }));
         }

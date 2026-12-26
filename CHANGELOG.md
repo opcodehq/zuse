@@ -9,6 +9,7 @@
 ### Changed
 
 - On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.
+- The desktop app's setup checklist, Intern list and computer panel update when something changes instead of asking every few seconds.
 
 ### Fixed
 
