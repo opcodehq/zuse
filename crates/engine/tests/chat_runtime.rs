@@ -1534,9 +1534,12 @@ fn ask_and_end(dir: &Path, ending: Ending) -> ! {
         if ending == Ending::Shutdown {
             let facts = Arc::new(Mutex::new(Vec::new()));
             let observed = facts.clone();
+            // That it waits may be reported a moment after it does.
             runtime
                 .set_execution_observer(Arc::new(move |fact| {
-                    observed.lock().unwrap().push(fact.state);
+                    if fact.state != State::WaitingInput {
+                        observed.lock().unwrap().push(fact.state);
+                    }
                     Ok(())
                 }))
                 .unwrap();
@@ -1897,8 +1900,22 @@ async fn restarted_on(
     let runtime = &rig.core.chat_runtime;
     let ended = Arc::new(Mutex::new(Vec::new()));
     let observed = ended.clone();
+    // ZAP-52: a computer may shut down right after it reports the question,
+    // and keeps it only if the chat waits by then.
+    let sessions = Arc::new(Mutex::new(Some(rig.core.sessions.clone())));
+    let asked = sessions.clone();
+    let too_early = Arc::new(Mutex::new(Vec::new()));
+    let early = too_early.clone();
     runtime
         .set_execution_observer(Arc::new(move |fact| {
+            if fact.state == State::WaitingInput
+                && let Some(sessions) = &*asked.lock().unwrap()
+            {
+                let status = sessions.session_status(CHAT).map(|chat| chat.status);
+                if status != Some(zuse_protocol::SessionStatus::AwaitingInput) {
+                    early.lock().unwrap().push(status);
+                }
+            }
             observed.lock().unwrap().push(fact.state);
             Ok(())
         }))
@@ -1938,6 +1955,9 @@ async fn restarted_on(
         "every card",
     )
     .await;
+    sessions.lock().unwrap().take();
+    let too_early = std::mem::take(&mut *too_early.lock().unwrap());
+    assert!(too_early.is_empty(), "reported while {too_early:?}");
     wait_for(
         || input_cards(&rig.entries(), true).len() == count,
         "the cards on screen",
