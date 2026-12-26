@@ -68,7 +68,7 @@ export function statusLine(detail: ChangeRequestDetail): StatusLine {
   if (counts.failed) return open("Checks failing");
   if (counts.running) return open("Waiting on checks");
   if (review === "CHANGES_REQUESTED") return open("Changes requested");
-  if (review === "REVIEW_REQUIRED") return open("Review required");
+  if (review === "REVIEW_REQUIRED") return open("Awaiting review");
   return open("Ready to merge", true);
 }
 

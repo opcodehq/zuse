@@ -129,6 +129,8 @@ mod tests {
         ("files/mod.rs", "FilesSurface"),
         ("git_controls.rs", "GitPanel"),
         ("pr_watch.rs", "PrWatchControl"),
+        ("pull_request_flows.rs", "MergeQueue"),
+        ("pull_request_flows.rs", "PullRequestFlowControl"),
         ("pull_request_link.rs", "PullRequestLinkControl"),
         ("recovery.rs", "RecoveryCard"),
         ("settings/analytics.rs", "AnalyticsCard"),

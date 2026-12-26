@@ -852,6 +852,7 @@ pub struct EngineRpc {
     github: GitHubCli,
     source_control_refresh: crate::source_control_refresh::RefreshHub,
     pr_watches: Option<crate::pr_watch::PrWatches>,
+    pull_request_work: Option<crate::source_control::pull_request_flows::PullRequestWork>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -943,6 +944,7 @@ impl EngineRpc {
             github,
             source_control_refresh: Default::default(),
             pr_watches: None,
+            pull_request_work: None,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1253,6 +1255,22 @@ impl EngineRpc {
         }
         self.pr_watches = Some(watches);
         self
+    }
+
+    pub fn with_pull_request_work(
+        mut self,
+        work: crate::source_control::pull_request_flows::PullRequestWork,
+    ) -> Self {
+        self.pull_request_work = Some(work);
+        self
+    }
+
+    fn pull_request_work(
+        &self,
+    ) -> Result<&crate::source_control::pull_request_flows::PullRequestWork, RpcError> {
+        self.pull_request_work
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("Stacks and the merge queue are unavailable.".into()))
     }
 
     pub(crate) fn with_github_launcher(
@@ -3630,6 +3648,14 @@ impl EngineRpc {
         }
         if voice_remote::handles(method) {
             return self.voice_remote(method, params).await;
+        }
+        if crate::source_control::pull_request_flows::handles(method) {
+            let value = self
+                .pull_request_work()?
+                .handle(method, params)
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            return RpcReply::value(&value);
         }
         if crate::pull_request_links::handles(method) {
             let links = self.pull_request_links.as_ref().ok_or_else(|| {
@@ -6179,6 +6205,9 @@ impl EngineRpc {
                 })?;
                 Ok(RpcReply::Stream(watch_stream(links.subscribe())))
             }
+            methods::WATCH_PULL_REQUEST_FLOWS => Ok(RpcReply::Stream(watch_stream(
+                self.pull_request_work()?.subscribe(),
+            ))),
             methods::WATCH_PR_WATCHES => {
                 let watches = self
                     .pr_watches

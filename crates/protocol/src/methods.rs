@@ -568,6 +568,20 @@ pub const CLAIM_PULL_REQUEST: &str = "ClaimPullRequest";
 pub const RELEASE_PULL_REQUEST: &str = "ReleasePullRequest";
 /// Change which pull request events wake an owning chat (`{chatId, url, policy}`).
 pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
+/// A pull request's stack and whether it needs restacking (`PullRequestRequest`).
+pub const GET_PULL_REQUEST_STACK: &str = "GetPullRequestStack";
+/// Open a pull request on top of another, with its own branch, worktree and chat.
+pub const START_STACKED_PULL_REQUEST: &str = "StartStackedPullRequest";
+/// Rebase the pull requests above a changed or merged one (`PullRequestRequest`).
+pub const RESTACK_PULL_REQUESTS: &str = "RestackPullRequests";
+/// Merge a whole stack from the bottom up (`MergeQueueRequest`).
+pub const MERGE_PULL_REQUEST_STACK: &str = "MergePullRequestStack";
+/// Merge a pull request when it is ready, in queue order (`MergeQueueRequest`).
+pub const ADD_TO_MERGE_QUEUE: &str = "AddToMergeQueue";
+/// Take a pull request out of the queue, or clear its finished entry.
+pub const REMOVE_FROM_MERGE_QUEUE: &str = "RemoveFromMergeQueue";
+/// Restacks and queue entries on this engine (`PullRequestFlows`).
+pub const WATCH_PULL_REQUEST_FLOWS: &str = "WatchPullRequestFlows";
 /// Read cloud Git & pull request settings (personal, org defaults, effective, bot identity).
 pub const GET_GIT_PR_SETTINGS: &str = "GetGitPrSettings";
 /// Update personal Git commit identity and pull request policy overrides.

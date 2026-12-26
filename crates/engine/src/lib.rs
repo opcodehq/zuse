@@ -265,6 +265,7 @@ pub struct EngineCore {
     /// turn facts, park and retire) over `doc_host` and `sessions`.
     pub chat_runtime: ChatRuntime,
     pub pr_watches: pr_watch::PrWatches,
+    pub pull_request_work: source_control::pull_request_flows::PullRequestWork,
     pub usage: usage::Usage,
     pub doc_host: DocHost,
     pub workspace: WorkspaceHost,
@@ -814,6 +815,18 @@ impl EngineCore {
             pr_watch::PrWatches::open(profile.store_root(), workspace.clone(), doc_host.clone())?;
         pr_watches.start();
         pr_watches.follow_sessions(sessions.watch_sessions());
+        let pull_request_work = source_control::pull_request_flows::PullRequestWork::open(
+            profile.store_root(),
+            workspace.clone(),
+            doc_host.clone(),
+            repos.clone(),
+            pr_watches.clone(),
+            pr_watches
+                .github()
+                .unwrap_or_default()
+                .with_launcher(github_launcher.clone()),
+        )?;
+        pull_request_work.start();
         boot.mark("access_pr_watches");
         let analytics = zuse_analytics::Analytics::open(data_dir);
         for (provider, models) in zuse_providers::analytics_model_catalogs() {
@@ -862,6 +875,7 @@ impl EngineCore {
             ),
             analytics,
             pr_watches,
+            pull_request_work,
             usage,
             relay_access,
             direct_access,
@@ -1097,6 +1111,7 @@ impl EngineCore {
         )
         .with_analytics(self.analytics.clone())
         .with_pr_watches(self.pr_watches.clone())
+        .with_pull_request_work(self.pull_request_work.clone())
         .with_automations(self.automations.clone())
         .with_project_creation(self.project_creation.clone())
         .with_github_launcher(self.github_launcher.clone())
@@ -1152,6 +1167,7 @@ impl EngineCore {
         self.direct_access.begin_close();
         self.tailscale_access.begin_close();
         self.pr_watches.shutdown();
+        self.pull_request_work.shutdown();
         self.automations.shutdown().await;
         self.managed_host.begin_close();
         self.browser_access.begin_close();
