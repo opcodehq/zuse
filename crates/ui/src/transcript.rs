@@ -5623,11 +5623,12 @@ impl Transcript {
     /// for the titlebar, so an override instance keeps the ordinary gap.
     fn row_top_gap(&self, ix: usize, row: &Row) -> f32 {
         if ix == 0 {
-            if self.doc_override.is_some() {
+            let gap = if self.doc_override.is_some() {
                 Theme::SPACE_LG
             } else {
                 FIRST_ROW_TOP_GAP_PX + self.intern_top_clearance()
-            }
+            };
+            gap + self.find_bar_room()
         } else {
             top_gap_for(
                 ix.checked_sub(1).and_then(|i| self.row_model.rows().get(i)),
@@ -16162,7 +16163,10 @@ mod tests {
 
     /// A cloud chat's state as its conversation view builds it: the engine
     /// runs on the computer and reports the computer's device id.
-    fn cloud_chat_state(cx: &mut gpui::TestAppContext, device: &str) -> Entity<AppState> {
+    pub(super) fn cloud_chat_state(
+        cx: &mut gpui::TestAppContext,
+        device: &str,
+    ) -> Entity<AppState> {
         let chat: zuse_protocol::Chat = serde_json::from_value(serde_json::json!({
             "id": "cloud-chat",
             "deviceId": device,

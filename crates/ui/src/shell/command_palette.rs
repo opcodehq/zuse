@@ -52,6 +52,8 @@ pub(super) struct CommandPalette {
     active: Option<RowKey>,
     active_index: usize,
     enter_press: EnterPress,
+    /// Enter was pressed before the rows for the text it follows were there.
+    enter_waits: bool,
     // Claim focus during mount so the shell does not restore the composer
     // while this input is still absent from the dispatch tree.
     focus_pending: bool,
@@ -557,6 +559,20 @@ impl CommandPalette {
     fn reset_active(&mut self) {
         self.active = None;
         self.active_index = 0;
+        self.enter_waits = false;
+    }
+
+    /// Whether `row`, the highlighted one, is left from the text before, or is
+    /// missing because nothing has answered yet.
+    fn outdated(&self, row: Option<&PaletteRow>) -> bool {
+        let messages = self.messages.loading;
+        match row.map(|row| &row.kind) {
+            Some(RowKind::Message(_)) => messages,
+            // Under All they wait for the messages above them.
+            Some(RowKind::Content(_)) => self.content.loading || (messages && self.tab == Tab::All),
+            Some(_) => false,
+            None => messages || self.files.loading || self.content.loading,
+        }
     }
 }
 
@@ -610,6 +626,7 @@ impl Shell {
             active: None,
             active_index: 0,
             enter_press: EnterPress::default(),
+            enter_waits: false,
             focus_pending: true,
             scroll: gpui::ScrollHandle::new(),
             files: WorkspaceQuery::default(),
@@ -1195,6 +1212,7 @@ impl Shell {
             (current + count - 1) % count
         };
         palette.set_active(&rows, next);
+        palette.enter_waits = false;
         // A section's first row brings its header along, and the very first
         // row returns to the top, so a header never hides above the edge.
         if next == 0 {
@@ -1210,15 +1228,44 @@ impl Shell {
     fn activate_palette_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sections = self.palette_sections(cx);
         let rows = flat_rows(&sections);
-        let Some(row) = self
-            .command_palette
-            .as_ref()
-            .and_then(|palette| rows.get(palette.active_position(&rows)))
-            .map(|row| (*row).clone())
-        else {
+        let Some(palette) = self.command_palette.as_mut() else {
             return;
         };
-        self.activate_palette_row(row, window, cx);
+        let row = rows.get(palette.active_position(&rows)).copied();
+        palette.enter_waits = palette.outdated(row);
+        if let Some(row) = row.filter(|_| !palette.enter_waits) {
+            self.activate_palette_row(row.clone(), window, cx);
+        }
+    }
+
+    /// Open what an early Enter was meant for, once it is listed.
+    fn answer_palette_enter(
+        &mut self,
+        sections: &[PaletteSection],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(palette) = self.command_palette.as_mut().filter(|p| p.enter_waits) else {
+            return;
+        };
+        let rows = flat_rows(sections);
+        let row = rows.get(palette.active_position(&rows)).copied();
+        if palette.outdated(row) {
+            return;
+        }
+        palette.enter_waits = false;
+        // A row chosen by hand may be gone: then none is.
+        let chosen = palette.active.as_ref();
+        let Some(row) = row.filter(|row| chosen.is_none_or(|key| *key == row.key())) else {
+            return;
+        };
+        let row = row.clone();
+        let shell = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            shell
+                .update(cx, |shell, cx| shell.activate_palette_row(row, window, cx))
+                .ok();
+        });
     }
 
     fn activate_palette_row(
@@ -1716,6 +1763,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let sections = self.palette_sections(cx);
+        self.answer_palette_enter(&sections, window, cx);
         let palette = self.command_palette.as_mut()?;
         if std::mem::take(&mut palette.focus_pending) {
             window.focus(&palette.search.focus_handle(cx), cx);

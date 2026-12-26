@@ -5630,6 +5630,99 @@ mod tests {
         );
     }
 
+    /// Enter right after typing opens what was typed: not a row left from the
+    /// text before, and not nothing while the list is still empty.
+    #[gpui::test]
+    fn an_early_enter_waits_for_the_messages(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let macbook = remote_state(&root, "macbook", cx);
+        macbook.update(cx, |state, _| state.remote_reconnecting = true);
+        let (mut on_local, local_replies) = hold_root_engine(&root, cx);
+        let (mut on_server, server_replies) = hold_engine(&server, cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                runtime.block_on(tokio::time::sleep(Duration::from_millis(5)));
+                settings_redraw(cx);
+            }
+        };
+        let answer = |requests: &mut tokio::sync::mpsc::Receiver<String>,
+                      replies: &tokio::sync::mpsc::Sender<String>,
+                      chat: Option<&str>| {
+            let asked = drain(requests)
+                .into_iter()
+                .rfind(|frame| frame["method"] == "SearchMessages")
+                .expect("a search");
+            let hits: Vec<_> = chat
+                .map(|chat| {
+                    serde_json::json!({
+                        "chatId": chat, "messageId": "m", "partId": "p", "author": "agent",
+                        "at": Utc::now(), "snippet": "the backoff", "ranges": [],
+                        "find": "backoff",
+                    })
+                })
+                .into_iter()
+                .collect();
+            let ok = serde_json::json!({"indexing": false, "hits": hits});
+            replies
+                .try_send(serde_json::json!({"id": asked["id"], "ok": ok}).to_string())
+                .unwrap();
+        };
+        let mut found = |local, there, cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(80));
+            settle(cx);
+            answer(&mut on_local, &local_replies, local);
+            answer(&mut on_server, &server_replies, there);
+            settle(cx);
+        };
+        let toggle = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| root.toggle_command_palette(window, cx));
+            });
+            settle(cx);
+        };
+        let open = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, _| root.command_palette.is_some())
+        };
+
+        // A row from the text before is highlighted.
+        toggle(cx);
+        cx.simulate_input("backof");
+        found(Some("local-chat"), None, cx);
+        cx.simulate_input("f");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(open(cx), "not the old row");
+        found(None, Some("server-chat"), cx);
+        assert!(!open(cx));
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new("server", "server-chat"))
+        );
+
+        // Nothing is listed yet.
+        toggle(cx);
+        cx.simulate_input("backoff");
+        cx.simulate_keystrokes("enter");
+        found(Some("local-chat"), None, cx);
+        assert!(!open(cx));
+        assert_eq!(front(&root, cx), Some(ChatRef::new("local", "local-chat")));
+
+        // Typing on takes the key press back.
+        toggle(cx);
+        cx.simulate_input("backof");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("f");
+        found(None, Some("server-chat"), cx);
+        assert!(open(cx));
+        assert_eq!(front(&root, cx), Some(ChatRef::new("local", "local-chat")));
+    }
+
     fn remote_source(
         root: &Entity<Shell>,
         key: &str,

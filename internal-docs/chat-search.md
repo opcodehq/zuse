@@ -41,26 +41,37 @@ written without spaces are a word each.
 
 - Several words must all be in the message.
 - The last word matches as a prefix, because it is still being typed.
+- One of a letter or two after other words does not have to be there. It would
+  match nearly everything and read much of the index. Messages with it as a whole
+  word come first (`ready 3`). Written together with another word (`retry.rs`) it
+  must be there, unless no message has it (`retry.r`).
 - `"quoted words"` must be next to each other, and so must the parts of a path.
-- Fewer than three letters search nothing (two are enough in scripts where two
-  characters make a word). The engine applies `long_enough`; the clients check it
-  too, only to save a request.
+- Fewer than three letters search nothing (two are enough in Chinese, Japanese
+  and Korean). The engine applies `long_enough`; the clients check it too, only
+  to save a request.
 
-The best 400 text matches, at most twelve from one chat, are then reordered: the user's own messages count
-1.2 times, age takes away up to half, an archived chat counts half. A chat is
-listed once, with its best match. Its other matches are the next ones in find
-in chat, which opens with the result.
+A word in more than 10,000 messages is ranked in the 5,000 at either end of the
+index. Those are the newest: the first run starts with the most recent chats, and
+later messages are added at the end.
 
-The engine also cuts the snippet, which never runs from prose into a code block
-or back, marks the matches in it as byte ranges, and
-names the text to `find` in the opened chat. Clients do none of that.
+The best 400 text matches, at most twelve from one chat, are then reordered: the
+user's own messages count 1.2 times, age takes away up to half, an archived chat
+counts half. A chat is listed once, with its best match. Its other matches are the
+next ones in find in chat, which opens with the result.
+
+The engine also cuts the snippet: the message as its reader sees it, without list,
+quote and table marks, a link as its label. An address is shown only when nothing
+else matches. A snippet never runs from prose into a code block or back. The engine
+marks the matches in it as byte ranges, and names the text to `find` in the opened
+chat: the match, or the link's label when only its address matched. Clients do none
+of that.
 
 ## The file
 
 `chat-search.sqlite3`, beside `docs.sqlite3` in the profile. It holds nothing
 that cannot be read again, so it is never migrated or repaired: another
-`VERSION`, a failed `quick_check` at start, or a corruption error in use deletes
-the file and starts over. Raise `VERSION` when the tables, the word splitting or
+`VERSION` or a corruption error deletes the file and starts over. Any other error,
+such as a full disk, keeps it. Raise `VERSION` when the tables, the word splitting or
 what is indexed changes.
 
 `docs.sqlite3` counts the saves of each chat in `snapshot_versions`, with
@@ -68,8 +79,11 @@ triggers, so no writer can forget. The index stores the count it read. Comparing
 the two is the whole recovery story: the first run, a crash, a missed message
 and a rebuilt file all look like chats that are behind.
 
-Deleting a chat removes its rows. SQLite reuses those pages later; they are not
-wiped at once.
+Deleting a chat removes its rows and overwrites them (`secure_delete`). The word
+table only marks words as deleted, so once nothing else is waiting it is rewritten
+a few pages at a time until they are gone, and the write-ahead log is emptied. The
+`erasing` table remembers this across a restart. Other edits do not start it: words
+of a message that was rewritten stay in the file until then.
 
 ## Staying out of the way
 
@@ -81,6 +95,9 @@ One background thread does all the writing.
   times what the last read cost.
 - Only passages whose text changed are written.
 - One chat is in memory at a time. The two connections cache 4 MiB each.
+- After a failed write nothing is read for a minute, then two, up to sixteen.
+- One search runs at a time. The others wait outside the blocking threads the
+  engine shares, and a search whose caller is gone stops.
 
 While it catches up, answers say `indexing`. The palette shows what is there
 already and asks again. A file that cannot be opened or written does not count
@@ -89,22 +106,27 @@ as catching up, so the palette stops asking.
 ## Speed
 
 `cargo test -p zuse-engine --lib chat_search::tests::measure -- --ignored --nocapture`
-seeds 200 chats with 6,000 messages and prints the times.
+seeds 200 chats with 6,000 messages and prints the times. `CHATS=3400` makes it
+102,000 messages.
 
-An unoptimized test build on a shared Linux VM (5.8 MB of text, a 9.4 MB file,
-indexed in 1.7 s without the rests), 40 runs each:
+Median of 40 runs each, an unoptimized test build on a shared Linux VM. 6,000
+messages are 5.8 MB of text and an 8.4 MB file, indexed in 1.7 s without the rests.
 
-| Query | Median | Slowest |
+| Query | 6,000 messages | 102,000 messages |
 | --- | --- | --- |
-| `ses` | 13.0 ms | 28.8 ms |
-| `the` (in nearly every message) | 13.4 ms | 14.6 ms |
-| `session token` | 17.3 ms | 30.7 ms |
-| `"session token"` | 9.2 ms | 9.7 ms |
-| `session token ret` | 17.5 ms | 30.4 ms |
-| `src/module_12/file` | 4.4 ms | 4.7 ms |
-| no match | 0.2 ms | 0.4 ms |
+| `ses` | 18 ms | 37 ms |
+| `the` (in nearly every message) | 19 ms | 43 ms |
+| `session token` | 27 ms | 121 ms |
+| `session t` | 19 ms | 42 ms |
+| `the a` | 19 ms | 42 ms |
+| `"session token"` | 7 ms | 77 ms |
+| `session token ret` | 25 ms | 88 ms |
+| `src/module_12/file` | 7 ms | 39 ms |
+| no match | 0.2 ms | 2 ms |
 
-The palette waits 80 ms after the last keystroke before it asks.
+The palette waits 80 ms after the last keystroke before it asks. Enter pressed
+before the messages are there opens the first row once they are, unless more is
+typed or another tab or row is chosen first.
 
 ## Other computers
 

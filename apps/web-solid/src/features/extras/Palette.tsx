@@ -127,8 +127,10 @@ function searchError(error: unknown, what: "file" | "content") {
 /** `message_search::long_enough`, which the engine applies as well: here it only saves the request. */
 function longEnough(query: string) {
   const start = (query.match(/[\p{Alphabetic}\p{N}]/gu) ?? []).slice(0, 3);
-  return start.length === 3 || (start.length === 2 && start.every((c) => c > "\x7f"));
+  return start.length === 3 || (start.length === 2 && start.every((c) => STANDS_ALONE.test(c)));
 }
+/** Chinese, Japanese and Korean characters, each a word of its own. */
+const STANDS_ALONE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\u{20000}-\u{323af}]/u;
 
 /** Desktop's thread_search: every word must hit a field; title outranks metadata; word starts earn half again. */
 function scoreThread(fields: { title: string; project: string; branch: string; device: string; archived: boolean }, terms: string[]) {
@@ -178,6 +180,8 @@ export function Palette() {
   let typingTimer: ReturnType<typeof setTimeout> | undefined;
   let filesReadyFor: string | null = null;
   let enterDown = false;
+  /** Enter was pressed before the rows for the text it follows were there. */
+  const [enterWaits, setEnterWaits] = createSignal(false);
   onCleanup(() => {
     disposed = true;
     clearTimeout(typingTimer);
@@ -344,6 +348,7 @@ export function Palette() {
     (() => {
       setActiveKey(null);
       setActiveIndex(0);
+      setEnterWaits(false);
     })();
     if (list) list.scrollTop = 0;
   };
@@ -519,6 +524,21 @@ export function Palette() {
     }
   }
 
+  /** Whether the highlighted row is left from the text before, or is missing because nothing has answered yet. */
+  const outdated = (row: Row | undefined) => {
+    if (!row) return messages.loading || files.loading || content.loading;
+    if (row.kind === "message") return messages.loading;
+    // Under All they wait for the messages above them.
+    return row.kind === "content" && (content.loading || (messages.loading && tab() === "all"));
+  };
+  createEffect(() => enterWaits() && !outdated(activeRow()), (answered) => {
+    if (!answered) return;
+    setEnterWaits(false);
+    const row = activeRow();
+    // A row chosen by hand may be gone: then none is.
+    if (row && (activeKey() === null || activeKey() === row.key)) activate(row);
+  });
+
   const mod = (event: KeyboardEvent) => (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey);
 
   function onKeyDown(event: KeyboardEvent) {
@@ -526,12 +546,14 @@ export function Palette() {
     if (mod(event) && /^[1-4]$/.test(event.key)) {
       selectTab(TABS[Number(event.key) - 1]!.id);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      setEnterWaits(false);
       if (count) setActive(event.key === "ArrowDown" ? (active() + 1) % count : (active() + count - 1) % count, true);
     } else if (event.key === "Enter") {
       // Held keys repeat; one press opens one row.
       if (enterDown || event.repeat || event.isComposing) return event.preventDefault();
       enterDown = true;
-      activate(activeRow());
+      if (outdated(activeRow())) setEnterWaits(true);
+      else activate(activeRow());
     } else if (event.key === "Tab") {
       const index = TABS.findIndex((t) => t.id === tab());
       selectTab(TABS[(index + (event.shiftKey ? TABS.length - 1 : 1)) % TABS.length]!.id);

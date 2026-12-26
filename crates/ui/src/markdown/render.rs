@@ -1893,10 +1893,13 @@ fn paint_find_matches(
         });
     for (ix, range) in ranges.into_iter().enumerate() {
         let range = offsets.map_or_else(|| range.clone(), |map| map.displayed_range(range.clone()));
-        let rects = range_rects(layout, &range, 0.0, 0.0);
         if Some(ix) == active {
-            if let Some(first) = rects.first() {
-                crate::chat_find::note_active_bounds(*first);
+            let mut first = None;
+            match_rows(window, layout, &range, |_, row| {
+                first.get_or_insert(row.bounds);
+            });
+            if let Some(first) = first {
+                crate::chat_find::note_active_bounds(first);
             }
             crate::chat_find::set_active_match(Some(ActiveMatch {
                 range,
@@ -1905,16 +1908,9 @@ fn paint_find_matches(
             }));
             continue;
         }
-        for rect in rects {
-            window.paint_quad(quad(
-                rect,
-                px(2.0),
-                find.wash,
-                px(0.0),
-                gpui::transparent_black(),
-                BorderStyle::default(),
-            ));
-        }
+        match_rows(window, layout, &range, |window, row| {
+            fill_match(window, row.bounds, find.wash)
+        });
     }
 }
 
@@ -1937,10 +1933,58 @@ pub(crate) fn active_match_overlay(layout: &gpui::TextLayout) -> Option<impl Int
     })
 }
 
+fn fill_match(window: &mut Window, bounds: Bounds<gpui::Pixels>, fill: gpui::Hsla) {
+    window.paint_quad(quad(
+        bounds,
+        px(2.0),
+        fill,
+        px(0.0),
+        gpui::transparent_black(),
+        BorderStyle::default(),
+    ));
+}
+
 fn paint_active_match(
     window: &mut Window,
     layout: &gpui::TextLayout,
     found: &crate::chat_find::ActiveMatch,
+) {
+    match_rows(window, layout, &found.range, |window, row| {
+        fill_match(window, row.bounds, found.fill);
+        let text = row.text;
+        for run in &text.runs {
+            for glyph in run.glyphs.iter().filter(|g| row.range.contains(&g.index)) {
+                let at = row.origin + glyph.position;
+                let painted = if glyph.is_emoji {
+                    window.paint_emoji(at, run.font_id, glyph.id, text.font_size)
+                } else {
+                    window.paint_glyph(at, run.font_id, glyph.id, text.font_size, found.text)
+                };
+                if let Err(error) = painted {
+                    tracing::debug!(%error, "a found word could not be drawn");
+                }
+            }
+        }
+    });
+}
+
+/// The part of a match on one visual row.
+struct MatchRow<'a> {
+    bounds: Bounds<gpui::Pixels>,
+    text: &'a gpui::LineLayout,
+    /// Bytes of `text` in the match.
+    range: Range<usize>,
+    /// Where the baseline of `text` would start, were it not wrapped.
+    origin: gpui::Point<gpui::Pixels>,
+}
+
+/// Every visual row of a match. Unlike [`range_rects`] it follows the text's
+/// alignment, as in the centered and right-aligned columns of a table.
+fn match_rows(
+    window: &mut Window,
+    layout: &gpui::TextLayout,
+    range: &Range<usize>,
+    mut paint: impl FnMut(&mut Window, MatchRow),
 ) {
     let bounds = layout.bounds();
     let line_height = layout.line_height();
@@ -1956,8 +2000,8 @@ fn paint_active_match(
             .map(|wrap| text.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
         let mut row_start = 0;
         for row_end in wraps.chain([text.len]) {
-            let start = found.range.start.saturating_sub(line_start).max(row_start);
-            let end = found.range.end.saturating_sub(line_start).min(row_end);
+            let start = range.start.saturating_sub(line_start).max(row_start);
+            let end = range.end.saturating_sub(line_start).min(row_end);
             if start < end {
                 // Where this visual row begins, in the unwrapped line.
                 let row_x = text.x_for_index(row_start);
@@ -1969,35 +2013,16 @@ fn paint_active_match(
                         gpui::TextAlign::Right => spare,
                     };
                 let from = text.x_for_index(start);
-                window.paint_quad(quad(
-                    Bounds::new(
+                let row = MatchRow {
+                    bounds: Bounds::new(
                         point(left + from, top),
                         size(text.x_for_index(end) - from, line_height),
                     ),
-                    px(2.0),
-                    found.fill,
-                    px(0.0),
-                    gpui::transparent_black(),
-                    BorderStyle::default(),
-                ));
-                for run in &text.runs {
-                    for glyph in run
-                        .glyphs
-                        .iter()
-                        .filter(|g| (start..end).contains(&g.index))
-                    {
-                        let at = point(left + glyph.position.x, top + baseline + glyph.position.y);
-                        let painted = if glyph.is_emoji {
-                            window.paint_emoji(at, run.font_id, glyph.id, text.font_size)
-                        } else {
-                            let ink = found.text;
-                            window.paint_glyph(at, run.font_id, glyph.id, text.font_size, ink)
-                        };
-                        if let Err(error) = painted {
-                            tracing::debug!(%error, "a found word could not be drawn");
-                        }
-                    }
-                }
+                    text,
+                    range: start..end,
+                    origin: point(left, top + baseline),
+                };
+                paint(window, row);
             }
             row_start = row_end;
             top += line_height;

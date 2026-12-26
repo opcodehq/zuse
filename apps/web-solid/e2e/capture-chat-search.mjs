@@ -213,6 +213,12 @@ try {
   await capture("archived-chat-opened-other-theme");
   await scheme(theme);
 
+  // Enter right after typing waits for the messages.
+  await open();
+  await type("fresh timestamp");
+  await page.key("Enter", "Enter", 13);
+  await landed("search-webhook", "fresh timestamp");
+
   await open();
   await type("zeppelin schedule");
   await found("No results");

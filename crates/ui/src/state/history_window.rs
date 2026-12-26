@@ -119,6 +119,14 @@ impl AppState {
         }
     }
 
+    /// Whether the host has more, and how far back it was asked to go.
+    #[cfg(test)]
+    pub(crate) fn test_history(&mut self, has_more: bool) -> Option<String> {
+        self.transcript_history.has_more = has_more;
+        self.transcript_history.loading = false;
+        self.transcript_history.next_anchor.take()
+    }
+
     pub(crate) fn load_earlier_native(&mut self, doc: Option<&str>, cx: &mut Context<Self>) {
         let Some(handle) = self.engine.clone() else {
             return;
