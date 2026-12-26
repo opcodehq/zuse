@@ -2940,6 +2940,37 @@ pub fn diff_rows(old: &[Row], new: &[Row]) -> Option<(Range<usize>, usize)> {
     Some((prefix..old.len() - suffix, new.len() - suffix - prefix))
 }
 
+/// The parts of a replaced range that really came or went, as `(old range,
+/// new count)` in ascending order. Rows on both sides by id, in the same
+/// order, are left out: they changed content, not identity. So are rows
+/// swapped one for one, such as a sent message for the server's copy of it:
+/// the new row keeps the old one's place.
+fn structural_splices(
+    start: usize,
+    old: &[SharedString],
+    new: &[Row],
+) -> Vec<(Range<usize>, usize)> {
+    let places: HashMap<&SharedString, usize> =
+        old.iter().enumerate().map(|(ix, id)| (id, ix)).collect();
+    let mut splices = Vec::new();
+    let (mut old_ix, mut new_ix) = (0, 0);
+    let kept = new
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, row)| places.get(&row.id).map(|&place| (place, ix)));
+    for (old_at, new_at) in kept.chain([(old.len(), new.len())]) {
+        // A row that moved up past one already kept counts as new.
+        if old_at < old_ix {
+            continue;
+        }
+        if old_at - old_ix != new_at - new_ix {
+            splices.push((start + old_ix..start + old_at, new_at - new_ix));
+        }
+        (old_ix, new_ix) = (old_at + 1, new_at + 1);
+    }
+    splices
+}
+
 // ---------------------------------------------------------------------------
 // Tool summaries / chips (pure)
 // ---------------------------------------------------------------------------
@@ -4174,6 +4205,15 @@ impl PendingQueuedTurns {
         while self.items.len() > MAX_PENDING_QUEUED_TURNS {
             self.items.pop_front();
         }
+    }
+
+    fn has_materialized(&self, chat_id: &str, rows: &[Row]) -> bool {
+        self.items.iter().any(|(chat, message_id)| {
+            chat == chat_id
+                && rows
+                    .iter()
+                    .any(|row| row.turn_start && row.entry_id == message_id.as_ref())
+        })
     }
 
     /// Consume every candidate from this chat that is now present and return
@@ -6111,7 +6151,7 @@ impl Transcript {
             return;
         }
         let vp_top = f32::from(self.list.viewport_bounds().top());
-        for ix in 0..self.row_model.rows().len() {
+        for ix in 0..self.list.item_count() {
             if let Some(bounds) = self.list.bounds_for_item(ix)
                 && f32::from(bounds.bottom()) > vp_top + 0.5
             {
@@ -6126,7 +6166,7 @@ impl Transcript {
         // their actual end position using the measured height tree instead.
         // Preserve a negative first-row offset for the blank space above a
         // short chat; clamping it to zero would jump as the minimum is added.
-        if !self.row_model.rows().is_empty() {
+        if self.list.item_count() > 0 {
             let viewport_height = f32::from(self.list.viewport_bounds().size.height);
             self.list.scroll_by(px(-1.0));
             let content_height = -f32::from(self.list.scroll_px_offset_for_scrollbar().y) + 1.0;
@@ -6599,7 +6639,7 @@ impl Transcript {
     /// or anchored past the end) — states where the next layout hard-snaps to
     /// the new end instead of holding a pixel position.
     pub(crate) fn is_glued(&self) -> bool {
-        self.list.logical_scroll_top().item_ix >= self.row_model.rows().len()
+        self.list.logical_scroll_top().item_ix >= self.list.item_count()
     }
 
     /// One spring frame: observe target growth, step the stepper, apply the
@@ -7024,21 +7064,37 @@ impl Transcript {
                 for id in &change.replaced {
                     self.render_cache.borrow_mut().invalidate_row(id);
                 }
-                if old_range.len() == count {
-                    // In-place content change, same row count — notably the
-                    // live→complete flip, where EVERY row of the streamed
-                    // message changes version (streaming bit, tool live,
-                    // timestamp bit) with identical ids. `splice` would reset
-                    // those items to hint-less Unmeasured (heights read 0
-                    // until the next paint) and, when the viewport-top item is
-                    // inside the range, clobber the scroll anchor to the range
-                    // start — the end-of-turn up/down jump the spring then has
-                    // to walk back. `remeasure_items` keeps old sizes as hints
-                    // and holds the anchor across the remeasure.
-                    self.list.remeasure_items(old_range);
-                } else {
-                    self.list.splice(old_range, count);
+                // A queued message arriving takes the viewport over below.
+                // Fix the reader's place while every row on screen still has
+                // its measured height.
+                if !attached
+                    && self.chat_id.as_deref().is_some_and(|chat_id| {
+                        self.pending_queued_turns
+                            .has_materialized(chat_id, &self.row_model.rows())
+                    })
+                {
+                    self.materialize_scroll_anchor();
                 }
+                // Splice only the rows that came or went. The live→complete
+                // flip changes the version of EVERY row of the streamed
+                // message with identical ids, and a steer adds its prompt in
+                // that same frame. `splice` would reset those items to
+                // hint-less Unmeasured (heights read 0 until the next paint)
+                // and, when the viewport-top item is inside the range, move
+                // the scroll anchor to the range start — a jump to the top of
+                // a long reply. `remeasure_items` keeps old sizes as hints
+                // and holds the anchor across the remeasure.
+                let new_range = old_range.start..old_range.start + count;
+                let splices = structural_splices(
+                    old_range.start,
+                    &change.replaced,
+                    &self.row_model.rows()[new_range.clone()],
+                );
+                // Last first, so earlier indexes stay valid.
+                for (range, count) in splices.into_iter().rev() {
+                    self.list.splice(range, count);
+                }
+                self.list.remeasure_items(new_range);
                 self.viewport_layout_revision = self.viewport_layout_revision.wrapping_add(1);
             }
         }
@@ -16728,6 +16784,60 @@ mod tests {
             *retried.borrow(),
             ["retry first", "dismiss first", "diagnose first"]
         );
+    }
+
+    /// Steering a queued message ends the running reply, so every one of its
+    /// rows changes in the frame the message arrives. The view starts from
+    /// where the reader was, not from the top of the chat.
+    #[gpui::test]
+    fn steering_a_queued_message_keeps_the_view_near_the_end(cx: &mut gpui::TestAppContext) {
+        for authored_here in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            cx.update(|cx| {
+                gpui_base::init(cx);
+                cx.set_global(Theme::dark());
+                crate::settings::init(Default::default(), dir.path(), cx);
+            });
+            let state = cloud_chat_state(cx, "computer");
+            let user = |id: &str| {
+                let mut entry = assistant(id, MessageStatus::Complete, vec![text_part("t", id)]);
+                entry.role = MessageRole::User;
+                entry
+            };
+            let body = (0..80)
+                .map(|ix| format!("Paragraph {ix} of a long reply."))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let reply = |status| assistant("reply", status, vec![text_part("body", &body)]);
+            state.update(cx, |state, _| {
+                state.apply_transcript(vec![user("first"), reply(MessageStatus::Streaming)])
+            });
+            let (view, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+            cx.simulate_resize(gpui::size(px(900.), px(700.)));
+            cx.run_until_parked();
+            let before = view.update(cx, |view, cx| {
+                assert!(view.pinned && view.is_glued());
+                if authored_here {
+                    view.on_own_queued_send("cloud-chat".into(), "steered".into(), cx);
+                }
+                view.row_model.rows().len()
+            });
+            assert!(before > 60, "the reply spans many rows: {before}");
+
+            state.update(cx, |state, cx| {
+                state.apply_transcript(vec![
+                    user("first"),
+                    reply(MessageStatus::Complete),
+                    user("steered"),
+                ]);
+                cx.notify();
+            });
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.own_turn.is_some(), authored_here);
+                let top = view.list.logical_scroll_top().item_ix;
+                assert!(top + 30 > before, "jumped to row {top} of {before}");
+            });
+        }
     }
 
     #[gpui::test]
