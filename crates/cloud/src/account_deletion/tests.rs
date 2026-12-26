@@ -595,7 +595,7 @@ async fn everything_goes_except_billing_and_other_people() {
 INSERT INTO api_cloud_project_builds(build_id,project_id,account_id,provider,source_commit,template_version,configuration_digest,log_text,state,idempotency_key,next_action_at,created_at,updated_at) VALUES('b-alice','p-alice','user-alice','boxd','abc','1','x','private log','ready','k',1,1,1);
 INSERT INTO api_cloud_workspaces(workspace_id,account_id,project_id,build_id,provider,chat_id,initial_session_id,branch,base_ref,state,desired_state,status_code,idempotency_key,request_config,next_action_at,created_at,updated_at,last_activity_at,managed_release_id) VALUES('ws-alice','user-alice','p-alice','b-alice','boxd','c','s','secret-branch','main','ready','ready','ready','k','{\"runtimeGeneration\":1,\"gatewayEpoch\":1,\"runtimeRpcProtocol\":\"PROTOCOL\"}',1,1,1,1,NULL);
 INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-alice','rust',1,1);
-INSERT INTO api_cloud_workspace_usage(event_id,workspace_id,account_id,provider,kind,quantity,occurred_at,created_at) VALUES('u','ws-alice','user-alice','boxd','runtime-seconds',60,1,1);
+INSERT INTO api_cloud_billing_usage(entry_id,period_id,account_id,resource_kind,resource_id,provider,started_at,ended_at,vcpu_count,memory_mib,provider_cost_micros,status,created_at) VALUES('u','period','user-alice','workspace','ws-alice','boxd',1,2,1,1,1,'closed',1);
 ".replace("PROTOCOL", zuse_protocol::cloud_gateway::RUST_RPC).as_str()).await;
     f.run("INSERT INTO zuse_rust_update_attempts(workspace_id,component,update_id,target_sha256,state,progress_at,deadline_at,created_at) VALUES('ws-alice','runtime','attempt',repeat('a',64),'in-flight',1,1000,1); INSERT INTO zuse_rust_update_swaps VALUES('ws-alice','swap',1000); INSERT INTO zuse_rust_computers(workspace_id,generation,desired_presence,desired_reason,due_at,created_at,updated_at) VALUES('ws-alice',1,'asleep','idle',1,1,1); INSERT INTO zuse_rust_computer_steps VALUES('ws-alice','step',1,1,'sleep','idle',NULL,1,2)").await;
     f.people
@@ -684,7 +684,7 @@ INSERT INTO api_cloud_workspace_usage(event_id,workspace_id,account_id,provider,
         1
     );
     assert_eq!(
-        f.count("SELECT count(*) FROM api_cloud_workspace_usage WHERE account_id='user-alice'")
+        f.count("SELECT count(*) FROM api_cloud_billing_usage WHERE account_id='user-alice'")
             .await,
         1,
         "what was billed stays on record"
