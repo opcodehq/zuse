@@ -158,7 +158,9 @@ def local_environment(closure_workspaces=()):
         "STRIPE_PRICE_CLOUD_TRIAL_FEE_V1": "price_team_live_trial",
         "STRIPE_PREPAID_CREDIT_PRICE_ID": "price_team_live_minutes",
         "MACHINE_LIVE_CHECKOUT_ENABLED": "true",
-        "EXPLABS_API_KEY": "team-live-models", "ZUSE_INFERENCE_MODELS": json.dumps(CREDIT_MODELS),
+        "BOUNDLESS_INFERENCE_KEY": "team-live-models",
+        "BOUNDLESS_INFERENCE_URL": DIRECTORY + "/fixture-models/v1/responses",
+        "ZUSE_INFERENCE_MODELS": json.dumps(CREDIT_MODELS),
         "ZUSE_SLACK_ENABLED": "true", "SLACK_SIGNING_SECRET": CHAT_APP["signing_secret"],
         "SLACK_CLIENT_ID": "team-live-chat-app", "SLACK_CLIENT_SECRET": "local-only",
         # The connect flow insists on HTTPS; flows.py drives it over loopback.

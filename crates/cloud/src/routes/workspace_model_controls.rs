@@ -394,6 +394,7 @@ mod tests {
         sqlx::query("INSERT INTO zuse_workspace_model_policy VALUES('team',1,true,'[\"managed/fixture/a\"]')").execute(&pool).await.unwrap();
         let model = |id: &str, label: &str| crate::inference::Model {
             id: id.into(),
+            upstream: None,
             label: label.into(),
             context_window_tokens: 10_000,
             max_output_tokens: 100,

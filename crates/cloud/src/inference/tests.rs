@@ -5,6 +5,7 @@ use std::{collections::HashMap, sync::Mutex};
 fn model() -> Model {
     Model {
         id: "fixture/model".into(),
+        upstream: None,
         label: "Fixture model".into(),
         context_window_tokens: 100_000,
         max_output_tokens: 100,
@@ -333,6 +334,28 @@ fn validation_rejects_unpriced_and_server_executed_features() {
     free.output_micros_per_million = 0;
     assert_eq!(catalog::prepare(body(), &[free]).unwrap().2, 1);
 }
+/// The file tools of every released computer declare `u64::MAX` as their
+/// largest offset, and GPT-6 Luna refused the whole turn for it (INF-17).
+#[test]
+fn a_limit_too_large_to_mean_anything_is_not_sent_upstream() {
+    let mut request = body();
+    request["tools"][0]["parameters"]["properties"] = json!({
+        "offset":{"type":"integer","minimum":0,"maximum":u64::MAX,"default":0},
+        "limit":{"type":"integer","minimum":1,"maximum":2000},
+        "maximum":{"type":"string"},
+        "ranges":{"type":"array","items":{"anyOf":[{"type":"integer","maximum":u64::MAX},{"type":"null"}]}}
+    });
+    let (sent, _, _) = catalog::prepare(request, &[model()]).unwrap();
+    assert_eq!(
+        sent["tools"][0]["parameters"]["properties"],
+        json!({
+            "offset":{"type":"integer","minimum":0,"default":0},
+            "limit":{"type":"integer","minimum":1,"maximum":2000},
+            "maximum":{"type":"string"},
+            "ranges":{"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"null"}]}}
+        })
+    );
+}
 /// Inline images reach only a model the catalog marks as viewing them, and
 /// only as data URLs (ZUSE-303).
 #[test]
@@ -365,6 +388,15 @@ fn inline_images_are_accepted_only_for_a_model_that_views_them() {
     ]))
     .unwrap();
     assert!(!models[0].images && models[1].images);
+    // The provider's name for a model stays on the server.
+    let named: Model = serde_json::from_value(json!({"id":"a","upstream":"maker/a","label":"A","contextWindowTokens":10,"maxOutputTokens":1,"inputMicrosPerMillion":1,"outputMicrosPerMillion":1,"priceVersion":"v"})).unwrap();
+    assert_eq!((named.upstream(), models[0].upstream()), ("maker/a", "a"));
+    assert!(
+        serde_json::to_value(&named)
+            .unwrap()
+            .get("upstream")
+            .is_none()
+    );
     assert!(
         serde_json::to_value(&models[0])
             .unwrap()
@@ -1393,7 +1425,15 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
     let task = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    let mut inference = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    let mut inference = Inference::new(
+        "fixture-key".into(),
+        vec![Model {
+            upstream: Some("credits-maker/fixture-model".into()),
+            ..model()
+        }],
+        None,
+    )
+    .unwrap();
     inference.endpoint = format!("http://{address}/credits/responses");
     let inference = Arc::new(inference.with_plan(Arc::new(FixturePlan {
         endpoint: format!("http://{address}/plan/responses"),
@@ -1433,13 +1473,13 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
             (
                 "credits".into(),
                 "Bearer fixture-key".into(),
-                "fixture/model".into()
+                "credits-maker/fixture-model".into()
             ),
             // A plan that fails never strands the turn: it runs on credits.
             (
                 "credits".into(),
                 "Bearer fixture-key".into(),
-                "fixture/model".into()
+                "credits-maker/fixture-model".into()
             ),
         ]
     );
@@ -1491,13 +1531,11 @@ fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
         "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Funny coincidence: Zuse itself.\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n",
         "data: trailing-after-terminal\n\n",
     );
-    let mut accounting = stream::Accounting::new(true);
+    let mut accounting = stream::Accounting::default();
     let mut wire = Vec::new();
     // Feed in small chunks to exercise split-frame buffering.
     for part in dropped_prefix.as_bytes().chunks(17) {
-        let out = accounting
-            .push_chunk(axum::body::Bytes::copy_from_slice(part))
-            .unwrap();
+        let out = accounting.push(part).unwrap();
         wire.extend_from_slice(&out);
         if accounting.terminal {
             break;
@@ -1537,10 +1575,8 @@ fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello world!\"}]}],\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n",
     );
-    let mut accounting = stream::Accounting::new(true);
-    let out = accounting
-        .push_chunk(axum::body::Bytes::from_static(missing_suffix.as_bytes()))
-        .unwrap();
+    let mut accounting = stream::Accounting::default();
+    let out = accounting.push(missing_suffix.as_bytes()).unwrap();
     assert!(accounting.terminal);
     assert_eq!(accounting.usage, Some((4, 2)));
     let events = parse_sse_events(&out);
@@ -1561,7 +1597,7 @@ fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
 }
 
 #[tokio::test]
-async fn unlimited_plan_reconciles_stream_text_mismatch_while_credits_pass_through() {
+async fn a_mismatched_reply_is_reconciled_on_the_plan_and_on_credits() {
     let mismatched = concat!(
         "event: response.output_text.delta\n",
         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"coincidence\"}\n\n",
@@ -1636,7 +1672,7 @@ async fn unlimited_plan_reconciles_stream_text_mismatch_while_credits_pass_throu
         .unwrap();
     assert_eq!(
         credit_completed["response"]["output"][0]["content"][0]["text"],
-        "Funny coincidence"
+        "coincidence"
     );
 
     task.abort();
