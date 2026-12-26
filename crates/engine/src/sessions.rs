@@ -7928,6 +7928,10 @@ async fn drive_run(
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "question segment sync failed");
             }
+            // Then the chat counts as waiting, and only then is that reported.
+            // A shutdown right after the report keeps the question only of a
+            // chat that waits. INVARIANT ZAP-52.
+            inner.set_awaiting_input(&chat_id, zuse_protocol::AwaitingInputKind::of(questions));
             if let Some(message) = execution_message.as_deref() {
                 if !inner.observe_turn(&chat_id, message, Some(entry_id.clone()), |_| {
                     crate::execution_progress::State::WaitingInput
@@ -7935,7 +7939,6 @@ async fn drive_run(
                     break SessionStatus::Errored;
                 }
             }
-            inner.set_awaiting_input(&chat_id, zuse_protocol::AwaitingInputKind::of(questions));
         }
 
         if !analytics_turn_open
