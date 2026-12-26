@@ -47,6 +47,8 @@ def catalog(rates, models, version):
             "outputMicrosPerMillion": round(price.get("output", rate["outputPerMillionTokens"]) * 1_000_000),
             "priceVersion": version,
             "reasoning": [e for e in EFFORTS if e in (served.get("reasoning") or {}).get("values", [])],
+            # Without it the server sends this model no picture, only a note.
+            "images": "vision" in rate["supports"],
         })
     return out
 

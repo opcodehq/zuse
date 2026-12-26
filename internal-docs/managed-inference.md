@@ -109,7 +109,8 @@ Example catalog entry. Replace these limits and rates before enabling:
 sent. A server from before 2026-12-26 refuses to start with it, so deploy the
 server first, and put the old list back before going back to an older server.
 Write the list with `infra/cloud/credit_models.py`, which takes only models
-the real key can use. A chat on a model that is no longer listed is refused
+the real key can use. It marks the models that see pictures (`images`);
+a model without the mark gets a note in place of each picture. A chat on a model that is no longer listed is refused
 with `inference_model_unavailable`; it never runs on another one. Declare reasoning efforts only after checking their support.
 Rates above are customer prices in USD micros per million tokens: `1000000`
 means $1 per million. Cached input is billed at the configured input rate.
