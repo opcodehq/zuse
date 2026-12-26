@@ -43,7 +43,7 @@ pub static PLUGINS: &[&dyn ProviderPlugin] = &[&boxd::PLUGIN, &boat::PLUGIN, /* 
 
 To add a driver:
 
-1. Append a row to `providers!` in `crates/protocol/src/cloud_computers.rs`: variant, slug, API key variable. Pick a variable people would not also use for their own project, because it becomes a reserved secret name.
+1. Append a row to `providers!` in `crates/protocol/src/cloud_computers.rs`: variant, slug, API key variable. Pick a variable people would not also use for their own project, because it becomes a reserved secret name. Add the same variable to `PROVIDER_KEYS` in `infra/cloud/single-host/deploy.py` and to the `unset` lines in `infra/cloud/launch-runtime.sh` and `launch-recovery.sh`; `infra/cloud/tests` fails without them.
 2. Write `crates/cloud/src/providers/<name>.rs`: a `MANIFEST` that states only what differs from `ProviderManifest::sandbox`, the `Provider` calls, and `plugin!(Name);`. `drivers.rs` has the shared parts: plan sizes, input checks, receipts, and upload through a shell for providers without a usable file API.
 3. Add the module to `mod.rs` and its name to `drivers![…]` in `drivers.rs`.
 4. Add its mark as `crates/ui/assets/icons/cloud-<slug>.svg` (one colour, square) and list it in `crates/viewport/src/assets.rs`. Set `keys_url` to the page where people make a key.

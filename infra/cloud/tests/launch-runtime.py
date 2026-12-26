@@ -4,7 +4,6 @@ import ctypes
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import signal
 import subprocess
@@ -13,16 +12,9 @@ import tempfile
 import time
 import unittest
 
+from provider_keys import provider_keys
+
 ROOT = Path(__file__).resolve().parents[3]
-
-
-def provider_keys():
-    """Every ProviderId::api_key_env value, read from the Rust source of truth."""
-    source = (Path(__file__).resolve().parents[3] / "crates/protocol/src/cloud_computers.rs").read_text()
-    body = source[source.index("fn api_key_env"):]
-    keys = re.findall(r'Self::\w+ => "([A-Z0-9_]+)"', body[:body.index("\n    }\n")])
-    assert "PRIZED_API_KEY" in keys and len(keys) == len(set(keys)) >= 5, keys
-    return keys
 
 
 @unittest.skipUnless(sys.platform == 'linux' and shutil.which('setsid'), 'Linux provider process groups')
