@@ -221,9 +221,10 @@ impl BillingControl {
             Some(MACHINE_IMAGE) => ("cloud_machine_images", "owner_id", "image_id", "plan"),
             _ => return Err(invalid()),
         };
-        let current:Option<(String,i64,Value)>=sqlx::query_as(&format!("SELECT {account_column},created_at,{config_column} FROM {table} WHERE {id_column}=$1 FOR SHARE"))
+        let current:Option<(String,i64,String)>=sqlx::query_as(&format!("SELECT {account_column},created_at,md5({config_column}::text) FROM {table} WHERE {id_column}=$1 FOR SHARE"))
             .bind(resource["id"].as_str().ok_or_else(invalid)?).fetch_optional(&mut *tx).await?;
-        if current != Some((owner.to_owned(), created, resource["config"].clone())) {
+        let terms = resource["terms"].as_str().ok_or_else(invalid)?;
+        if current != Some((owner.to_owned(), created, terms.to_owned())) {
             return Err(pending());
         }
         let locked:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(p) FROM api_cloud_billing_periods p WHERE account_id=$1 AND period_start<$3 AND period_end>$2 ORDER BY period_start,period_id FOR UPDATE")
@@ -314,15 +315,17 @@ fn segments(periods: &[Value], start: i64, end: i64) -> Result<Vec<(i64, i64)>, 
     }
     Ok(result)
 }
+/// Whose machine this is. Asked for every machine of every pass, so its
+/// settings come as a fingerprint (`terms`), never whole (EGRESS-2).
 async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, ApiError> {
     // Old retired machine IDs remain attributed through their durable observation.
-    let direct:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',account_id,'kind','workspace','id',workspace_id,'createdAt',created_at,'config',request_config) FROM api_cloud_workspaces WHERE provider='boxd' AND provider_sandbox_id=$1 UNION ALL SELECT jsonb_build_object('accountId',account_id,'kind','build','id',build_id,'createdAt',created_at,'config',settings) FROM api_cloud_project_builds WHERE provider='boxd' AND provider_sandbox_id=$1 LIMIT 1").bind(machine).fetch_optional(pool).await?;
+    let direct:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',account_id,'kind','workspace','id',workspace_id,'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',request_config->'providerConnectionId'),'terms',md5(request_config::text)) FROM api_cloud_workspaces WHERE provider='boxd' AND provider_sandbox_id=$1 UNION ALL SELECT jsonb_build_object('accountId',account_id,'kind','build','id',build_id,'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',settings->'providerConnectionId'),'terms',md5(settings::text)) FROM api_cloud_project_builds WHERE provider='boxd' AND provider_sandbox_id=$1 LIMIT 1").bind(machine).fetch_optional(pool).await?;
     if direct.is_some() {
         return Ok(direct);
     }
     // Account machine image builder and verifier machines are billed to the
     // image's owner like any other machine the account caused.
-    let image:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',owner_id,'kind',$2::text,'id',image_id,'createdAt',created_at,'config',plan) FROM cloud_machine_images WHERE provider='boxd' AND plan IS NOT NULL AND (resources->'provider'->>'builderId'=$1 OR resources->'provider'->>'verifierId'=$1) LIMIT 1")
+    let image:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',owner_id,'kind',$2::text,'id',image_id,'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',plan->'providerConnectionId'),'terms',md5(plan::text)) FROM cloud_machine_images WHERE provider='boxd' AND plan IS NOT NULL AND (resources->'provider'->>'builderId'=$1 OR resources->'provider'->>'verifierId'=$1) LIMIT 1")
         .bind(machine).bind(MACHINE_IMAGE).fetch_optional(pool).await.or_else(|e| match &e {
             // Deployments that predate account machine images have no table.
             sqlx::Error::Database(d) if d.code().as_deref() == Some("42P01") => Ok(None),
@@ -340,7 +343,7 @@ async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, A
         Some("build") => ("api_cloud_project_builds", "build_id", "settings"),
         _ => return Ok(None),
     };
-    let result:Option<Value>=sqlx::query_scalar(&format!("SELECT jsonb_build_object('accountId',account_id,'kind',$2::text,'id',{id},'createdAt',created_at,'config',{config}) FROM {table} WHERE {id}=$1 AND provider='boxd'"))
+    let result:Option<Value>=sqlx::query_scalar(&format!("SELECT jsonb_build_object('accountId',account_id,'kind',$2::text,'id',{id},'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',{config}->'providerConnectionId'),'terms',md5({config}::text)) FROM {table} WHERE {id}=$1 AND provider='boxd'"))
         .bind(o["resourceId"].as_str()).bind(o["resourceKind"].as_str()).fetch_optional(pool).await?;
     Ok(result.filter(|r| r["accountId"] == o["accountId"]))
 }

@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Chat lists and live updates no longer load every cloud computer's full settings from the database again and again, only what changed.
 - On the web, an open cloud chat connects to its computer again, so replies, cost and files update while you watch.
 - On the web, a cloud chat's model list no longer waits for its computer, and says so with Retry if it can't load.
 - On the web, a chat no longer stays stuck when the connection drops while its computer wakes, and a reload no longer sends a finished account back to Connect GitHub.

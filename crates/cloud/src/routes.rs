@@ -4752,6 +4752,7 @@ mod http_compression_and_etag_tests {
             .connect_lazy("postgres://127.0.0.1:1/unused")
             .unwrap();
         let store = Store {
+            account_computers: Default::default(),
             account_deletions: None,
             staging_candidate: None,
             events: None,
