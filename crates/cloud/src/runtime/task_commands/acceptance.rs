@@ -16,11 +16,12 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin().await?;
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE",
+        let row: Value = crate::db::chat_row::one(
+            &mut *tx,
+            workspace_id,
+            None,
+            crate::db::chat_row::Lock::Update,
         )
-        .bind(workspace_id)
-        .fetch_one(&mut *tx)
         .await?;
         let owner = required(&row, "account_id")?;
         let access = Access {

@@ -414,6 +414,10 @@ fn deleted_without_policy(config: &Value) -> bool {
     config["rustDeleteOperation"]["phase"] == "deleted" && config.get("sharingPolicy").is_none()
 }
 
+/// The only settings [`WorkspaceChat::permission`] reads, as SQL: a query
+/// over many computers sends these, never the whole of `request_config`.
+pub(crate) const PERMISSION_CONFIG: &str = "jsonb_build_object('sharingPolicy',request_config->'sharingPolicy','computerPurpose',request_config->'computerPurpose','rustDeleteOperation',request_config->'rustDeleteOperation')";
+
 pub(crate) struct WorkspaceChat<'a> {
     owner: &'a str,
     scope: Scope,

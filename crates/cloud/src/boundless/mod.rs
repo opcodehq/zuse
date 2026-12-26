@@ -25,9 +25,25 @@ pub const DEFAULT_API_URL: &str = "https://api.inference.boundless.network";
 pub const PROVISIONING_KEY_ENV: &str = "BOUNDLESS_PROVISIONING_KEY";
 pub const API_URL_ENV: &str = "BOUNDLESS_API_URL";
 pub const INFERENCE_URL_ENV: &str = "BOUNDLESS_INFERENCE_URL";
-/// Optional team inference key (`sk-…`), only for reading the model list.
+/// Team inference key (`sk-…`): runs the credit models and reads the live
+/// model list.
 pub const INFERENCE_KEY_ENV: &str = "BOUNDLESS_INFERENCE_KEY";
 pub const PLAN_MAP_ENV: &str = "ZUSE_BOUNDLESS_PLAN_MAP";
+
+/// Where the add-on's API is.
+pub(crate) fn api_url() -> anyhow::Result<String> {
+    match std::env::var(API_URL_ENV) {
+        Ok(raw) if !raw.trim().is_empty() => validate_origin_url(&raw, API_URL_ENV),
+        _ => Ok(DEFAULT_API_URL.to_owned()),
+    }
+}
+/// Where model requests go, on an account's plan and on credits alike.
+pub(crate) fn inference_url() -> anyhow::Result<String> {
+    match std::env::var(INFERENCE_URL_ENV) {
+        Ok(url) if !url.trim().is_empty() => validate_origin_url(&url, INFERENCE_URL_ENV),
+        _ => Ok(format!("{}/v1/responses", api_url()?)),
+    }
+}
 
 /// Default Boundless add-on offer -> Boundless plan mapping.
 /// Currently sells one $209/mo add-on (`boundless-max-v1` -> `max`).

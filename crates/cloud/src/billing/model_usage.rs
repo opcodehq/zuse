@@ -97,24 +97,11 @@ async fn current_period(
         }
         _ => return Err(invalid()),
     }
-    provider(&period)?;
+    super::payer(&period)?;
     if period["usage_hold"] == true {
         return Err(ApiError::forbidden(CAP_REACHED));
     }
     Ok(period)
-}
-
-/// The payment provider that bills the period's pay-as-you-go charge;
-/// `None` for comped periods, whose overage is credited, never exported.
-fn provider(period: &Value) -> Result<Option<&str>, ApiError> {
-    match (
-        period["billing_provider"].as_str().unwrap_or("polar"),
-        period["status"].as_str(),
-    ) {
-        (p @ ("stripe" | "polar"), _) => Ok(Some(p)),
-        ("manual", Some("manual")) => Ok(None),
-        _ => Err(invalid()),
-    }
 }
 
 /// Credit of requests still running in a period, at their own rates.
@@ -440,7 +427,6 @@ async fn charge_period(
     if period["account_id"] != owner || plans::period_plan(period).is_none() {
         return Err(invalid());
     }
-    let provider = provider(period)?;
     let (before, charged) = plans::usage_totals(&mut **tx, id).await?;
     let deltas = super::settlement::deltas(period, before, charged, charge)?;
     let metadata = json!({"model":row["model"],"chatId":row["chat_id"],"providerCostMicros":cost,"rateBasisPoints":row["rate_basis_points"]});
@@ -478,9 +464,7 @@ async fn charge_period(
         )
         .await?;
     }
-    if let Some(provider) = provider {
-        super::settlement::export_overage(tx, period, owner, provider, now, now).await?;
-    }
+    super::settlement::export_overage(tx, period, owner, now, now).await?;
     plans::refresh_hold(tx, id).await?;
     Ok(())
 }

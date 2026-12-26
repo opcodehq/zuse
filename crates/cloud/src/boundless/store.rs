@@ -1,11 +1,10 @@
 //! Durable Postgres + AES-256-GCM storage for per-workspace Boundless keys
 //! and the upstream credential adapter for managed inference.
 use super::{
-    API_URL_ENV, BoundlessClient, BoundlessError, DEFAULT_API_URL, INFERENCE_KEY_ENV,
-    INFERENCE_URL_ENV, PLAN_MAP_ENV, PROVISIONING_KEY_ENV, PingStatus, ProvisioningBackend,
-    UsageReport,
+    BoundlessClient, BoundlessError, INFERENCE_KEY_ENV, PLAN_MAP_ENV, PROVISIONING_KEY_ENV,
+    PingStatus, ProvisioningBackend, UsageReport,
     coverage::{Coverage, DEFAULT_UNLIMITED_MODELS, UNLIMITED_MODELS_ENV, parse_allow_list},
-    default_plan_map, parse_plan_map, schema_present, validate_origin_url,
+    default_plan_map, parse_plan_map, schema_present,
 };
 use crate::{crypto::MasterKey, error::ApiError};
 use sqlx::PgPool;
@@ -65,14 +64,8 @@ impl BoundlessControl {
         if provisioning_key.is_none() && team_key.is_none() {
             return Ok(None);
         }
-        let api_url = match std::env::var(API_URL_ENV) {
-            Ok(raw) if !raw.trim().is_empty() => validate_origin_url(&raw, API_URL_ENV)?,
-            _ => DEFAULT_API_URL.to_owned(),
-        };
-        let inference_url = match std::env::var(INFERENCE_URL_ENV) {
-            Ok(url) if !url.trim().is_empty() => validate_origin_url(&url, INFERENCE_URL_ENV)?,
-            _ => format!("{api_url}/v1/responses"),
-        };
+        let api_url = super::api_url()?;
+        let inference_url = super::inference_url()?;
         let master = if provisioning_key.is_some() {
             let encryption_key = std::env::var("CLOUD_DATA_ENCRYPTION_KEY").map_err(|_| {
                 anyhow::anyhow!(

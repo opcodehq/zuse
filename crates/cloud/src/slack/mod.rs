@@ -112,6 +112,7 @@ pub struct Slack {
     locks: Arc<crate::db::session_lock::SessionLocks>,
     /// The worker lock's key in this pool's schema.
     lock_key: crate::db::session_lock::SchemaKey,
+    swept: crate::db::Every,
     master: Arc<MasterKey>,
     config: Arc<Config>,
     http: reqwest::Client,
@@ -181,6 +182,7 @@ impl Slack {
             app,
             locks: crate::db::session_lock::SessionLocks::shared(&pool),
             lock_key: Default::default(),
+            swept: Default::default(),
             pool,
             master: Arc::new(master),
             config: Arc::new(config),

@@ -15,13 +15,10 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("invalid_usage_resume_source"));
         }
         let refusal = || ApiError::forbidden("usage_resume_sender_access_changed");
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(refusal)?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(refusal)?;
         super::super::mailbox::runtime_auth(&row, credential, now)?;
         let chat = WorkspaceChat::from_row(&row)?;
         let org = chat.scope().organization_id().ok_or_else(refusal)?;

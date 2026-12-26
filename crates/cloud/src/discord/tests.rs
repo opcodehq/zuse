@@ -153,6 +153,7 @@ impl Fixture {
             pool: pool.clone(),
             locks: crate::db::session_lock::SessionLocks::shared(&pool),
             lock_key: Default::default(),
+            swept: Default::default(),
             master: Arc::new(master),
             http,
             api_origin,

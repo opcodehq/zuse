@@ -105,11 +105,12 @@ impl crate::runtime::RuntimeControl {
         // A failed anonymous proof is an optimization miss. Never expose cached
         // source to diagnostic ingress on a repository that became private.
         let mut tx = self.shared_pool().begin().await?;
-        let current: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE",
+        let current: Value = crate::db::chat_row::one(
+            &mut *tx,
+            &job.resource_id,
+            None,
+            crate::db::chat_row::Lock::Update,
         )
-        .bind(&job.resource_id)
-        .fetch_one(&mut *tx)
         .await?;
         let current_op:Value=sqlx::query_scalar("SELECT to_jsonb(a) FROM zuse_rust_allocations a WHERE operation_id=$1 AND workspace_id=$2 FOR UPDATE").bind(operation["operation_id"].as_str()).bind(&job.resource_id).fetch_one(&mut *tx).await?;
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_jobs j JOIN zuse_rust_control_owners o ON o.resource_id=j.resource_id AND o.resource_kind='workspace' AND o.backend='rust' AND o.generation=j.resource_generation WHERE j.job_id=$1 AND j.lease_token=$2 AND j.state='running' AND j.lease_expires_at>$3)").bind(&job.id).bind(&job.lease_token).bind(chrono::Utc::now().timestamp_millis()).fetch_one(&mut *tx).await?;

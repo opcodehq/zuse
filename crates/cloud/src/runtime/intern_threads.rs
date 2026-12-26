@@ -424,11 +424,12 @@ impl RuntimeControl {
             done().await?;
             return Ok(true);
         };
-        let row: Option<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        let row: Option<Value> = crate::db::chat_row::optional(
+            &self.pool,
+            &parent,
+            None,
+            crate::db::chat_row::Lock::None,
         )
-        .bind(&parent)
-        .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
             done().await?;
@@ -491,11 +492,12 @@ impl RuntimeControl {
         if let Some((reply, session, disk)) = &reply
             && state == "completed"
         {
-            let worker: Value = sqlx::query_scalar(
-                "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+            let worker: Value = crate::db::chat_row::optional(
+                &self.pool,
+                &child,
+                None,
+                crate::db::chat_row::Lock::None,
             )
-            .bind(&child)
-            .fetch_optional(&self.pool)
             .await?
             .unwrap_or_default();
             // Asked before the reply is looked for: one stored just before

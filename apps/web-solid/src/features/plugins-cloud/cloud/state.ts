@@ -7,6 +7,7 @@ import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { keepLists, savedLists } from "@/core/saved-start";
 import { bound, boundReply, errorText, newId, openExternal, owner, ownerKey, type Owner } from "../account";
+import { changesLive, followChanges } from "../changes";
 import { verifying } from "./agent-model";
 import { capDollars, capMicros, cloudSubscribed } from "./money";
 import { phoneErrorText, phonesMissing, readPhoneSettings } from "./phones";
@@ -214,25 +215,13 @@ onConnected(() => {
     (() => { draft["history"]["loading"] = false; })();
     (() => { draft["githubConnect"]["busy"] = null; })();
   });
-  rpc.subscribe(
-    M.CLOUD_EVENTS,
-    {},
-    (raw) => {
-      const frame = raw as { type?: string; events?: { kind?: string }[] } | null;
-      if (!frame || !owner()) return;
-      const billingChanged =
-        frame.type === "connected" ||
-        frame.type === "reset" ||
-        (Array.isArray(frame.events) && frame.events.some((event) => event?.kind === "billing"));
-      if (billingChanged) {
-        void loadSubscription();
-        if (cloud.billing.loaded) void loadBilling(false);
-        void import("@/features/sidebar/account").then((m) => m.loadPlan(true));
-      }
-    },
-    () => {},
-  );
 });
+if (typeof window !== "undefined") followChanges(["billing"], () => {
+  if (!owner() || cloud.billing.subscribed === null) return;
+  void loadSubscription();
+  if (cloud.billing.loaded) void loadBilling(false);
+  void import("@/features/sidebar/account").then((m) => m.loadPlan(true));
+}, 5 * 60_000);
 
 /** Calls an account-bound method; resolves to null when the owner changed meanwhile. */
 async function call<T>(method: string, params: Record<string, unknown>, who: Owner, verify = true): Promise<{ value: T } | { error: string } | null> {
@@ -521,9 +510,17 @@ const STARTING = new Set(["starting", "provisioning", "creating"]);
 const needsPoll = (rows: Workspace[]) =>
   rows.some((row) => row.state === "archiving" || isDeleting(row) || cleanupPending(row) || recoveryPending(row) || ["starting", "pausing", "provisioning", "creating"].includes(row.state));
 
-export async function loadWorkspaces() {
+/** A change told while the list was being read: that answer may predate it. */
+let changedMeanwhile = false;
+export async function loadWorkspaces(changed = false) {
   const who = owner();
-  if (!who || cloud.workspaces.loading) return;
+  if (!who) return;
+  if (cloud.workspaces.loading) { changedMeanwhile ||= changed; return; }
+  changedMeanwhile = false;
+  await readWorkspaces(who);
+  if (changedMeanwhile) void loadWorkspaces();
+}
+async function readWorkspaces(who: Owner) {
   setCloud(draft => { Object.assign(draft["workspaces"], { loaded: true, loading: true, error: null }); });
   const result = await call<{ workspaces?: Workspace[] }>(M.CLOUD_WORKSPACES, {}, who, false);
   if (!result) return;
@@ -558,7 +555,8 @@ export async function loadWorkspaces() {
   if (cloud.history.workspaceId && !rows.some((row) => row.workspaceId === cloud.history.workspaceId)) closeHistory();
   if (needsPoll(rows)) {
     const mine = generation;
-    later(3000, () => mine === generation && void loadWorkspaces());
+    // Each step is a change of its own; without the feed they are asked for.
+    later(3000, () => mine === generation && !changesLive() && void loadWorkspaces());
   }
 }
 

@@ -5,6 +5,10 @@ use super::*;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Model {
     pub id: String,
+    /// The provider's own name for it (`anthropic/claude-opus-5.6`), sent
+    /// upstream in place of `id`, which chats and settings keep. Not listed.
+    #[serde(default, skip_serializing)]
+    pub upstream: Option<String>,
     pub label: String,
     pub context_window_tokens: u64,
     pub max_output_tokens: u32,
@@ -13,8 +17,8 @@ pub struct Model {
     pub price_version: String,
     #[serde(default)]
     pub reasoning: Vec<String>,
-    /// Runs only on a plan that covers it (the Boundless add-on), because
-    /// the credits upstream cannot serve it. Accounts whose plan does not
+    /// Runs only on a plan that covers it (the Boundless add-on), never on
+    /// credits. Accounts whose plan does not
     /// cover it never see it, and it never falls back to credits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_only: bool,
@@ -26,6 +30,9 @@ pub struct Model {
     pub images: bool,
 }
 impl Model {
+    pub(super) fn upstream(&self) -> &str {
+        self.upstream.as_deref().unwrap_or(&self.id)
+    }
     /// The picker's row. `unlimited`: the account's plan covers it.
     pub(super) fn launch_model(&self, unlimited: bool) -> zuse_protocol::Model {
         zuse_protocol::Model {
@@ -48,9 +55,9 @@ impl Model {
 
     pub(super) fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.id.is_empty()
-                && self.id.len() <= 256
-                && !self.id.chars().any(char::is_whitespace),
+            [self.id.as_str(), self.upstream()].iter().all(|id| {
+                !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_whitespace)
+            }),
             "Invalid inference model id"
         );
         anyhow::ensure!(
@@ -93,6 +100,24 @@ impl Model {
     }
 }
 
+/// Removes every `maximum` above `i64::MAX`. It limits nothing, and some
+/// models refuse the whole request for it (INF-17): the file tools declare
+/// `u64::MAX` for their offsets.
+fn drop_unbounded_maximums(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            if fields
+                .get("maximum")
+                .is_some_and(|max| max.is_u64() && !max.is_i64())
+            {
+                fields.remove("maximum");
+            }
+            fields.values_mut().for_each(drop_unbounded_maximums);
+        }
+        Value::Array(items) => items.iter_mut().for_each(drop_unbounded_maximums),
+        _ => {}
+    }
+}
 pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model, i64), ApiError> {
     let object = body
         .as_object()
@@ -160,7 +185,8 @@ pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model
     {
         return Err(ApiError::bad_request("unsupported_inference_input"));
     }
-    if let Some(tools) = body.get("tools") {
+    if let Some(tools) = body.get_mut("tools") {
+        drop_unbounded_maximums(tools);
         let tools = tools
             .as_array()
             .ok_or_else(|| ApiError::bad_request("invalid_inference_tools"))?;

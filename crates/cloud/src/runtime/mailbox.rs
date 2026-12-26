@@ -179,12 +179,8 @@ impl RuntimeControl {
         };
         let chat: Option<Value> = match workspace {
             Some(id) => {
-                sqlx::query_scalar(
-                    "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-                )
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?
+                crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                    .await?
             }
             None => None,
         };
@@ -245,13 +241,10 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("cloud_mailbox_revision_invalid"));
         }
         // Authenticate the runtime before any external membership lookup.
-        let early: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let early: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         runtime_auth(&early, credential, now)?;
         let organization = self.scope_access(id, None, true).await?.is_some();
         let mut revoked_commands = Vec::new();

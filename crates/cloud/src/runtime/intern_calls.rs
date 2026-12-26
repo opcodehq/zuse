@@ -169,13 +169,10 @@ impl RuntimeControl {
             .scope_chat_actor(id, access, ChatOperation::Write)
             .await?;
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
-        let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let row: Value =
+            crate::db::chat_row::optional(&self.pool, id, None, crate::db::chat_row::Lock::None)
+                .await?
+                .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         self.authorize_task_command_row(&row, authorized, true)?;
         let found: Option<(String, Option<String>, Option<String>, Option<String>, Value)> =
             sqlx::query_as("SELECT state,category,result_iv,result_ciphertext,envelope FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")

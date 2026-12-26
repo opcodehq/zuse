@@ -497,10 +497,16 @@ pub(super) async fn forget(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let owner = person(&state, &headers).await?.actor.account_id;
+    let control = runtime(&state)?;
     sqlx::query("DELETE FROM api_bridge_computers WHERE owner_id=$1 AND enrollment_id=$2")
         .bind(owner)
         .bind(id)
-        .execute(&runtime(&state)?.shared_pool())
+        .execute(&control.shared_pool())
+        .await?;
+    // Its connector is refused from now on, also here and in other processes.
+    control.bridge_changed();
+    sqlx::query("SELECT pg_notify(left('zuse_cloud_work:' || current_schema(), 63), 'bridge')")
+        .execute(&control.shared_pool())
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

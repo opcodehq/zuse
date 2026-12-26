@@ -35,10 +35,6 @@ pub(crate) async fn settle_phone(
         return Ok(Settled::Nothing);
     }
     let period = p["period_id"].as_str().ok_or_else(invalid)?;
-    let provider = p["billing_provider"].as_str().unwrap_or("polar");
-    if !matches!(provider, "stripe" | "polar") {
-        return Err(invalid());
-    }
     let ms = (end - start).max(0);
     let metered = zuse_protocol::cloud_phones::phone_time_micros(ms);
     let minutes = metered / zuse_protocol::cloud_phones::RATE_MICROS_PER_MINUTE;
@@ -57,7 +53,7 @@ pub(crate) async fn settle_phone(
             return Ok(Settled::Nothing);
         }
     }
-    settlement::export_overage(tx, &p, owner, provider, end, now).await?;
+    settlement::export_overage(tx, &p, owner, end, now).await?;
     plans::refresh_hold(tx, period).await?;
     Ok(Settled::Charged(metered))
 }

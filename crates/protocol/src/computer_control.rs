@@ -2,7 +2,7 @@
 //! server sends one command at a time, the supervisor carries it out and
 //! reports facts. The supervisor never decides what a failure means.
 //!
-//! Design: `internal-docs/foundation/one-computer-controller.md`.
+//! No server sends commands today; released bases still understand them.
 //!
 //! This file is the only definition. The supervisor is Python and lives in
 //! the base image, so both sides read the same examples in
@@ -306,8 +306,8 @@ pub enum SwapOutcome {
     Unknown,
 }
 
-/// Why a computer is not doing what we want. One cause has one action
-/// (`crates/cloud/src/computer/policy.rs`). Stored with the computer, so a
+/// Why a computer is not doing what we want. One cause has one action.
+/// Stored with the computer, so a
 /// value a newer server wrote reads as [`Cause::Unrecognized`], which only
 /// ever repeats the same step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

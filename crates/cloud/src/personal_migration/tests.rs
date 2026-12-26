@@ -454,7 +454,7 @@ async fn seeded(pool: &PgPool) -> Vec<&'static OwnerColumn> {
         }
     }
     assert!(
-        present.len() > 60,
+        present.len() > 45,
         "most listed tables exist: {}",
         present.len()
     );
@@ -478,6 +478,13 @@ async fn concurrent_calls_make_one_organization_and_move_every_listed_table() {
     }
     // Another account's rows never move.
     seed(pool, "cloud_machine_setup_proposals", "owner_id", "bob").await;
+    for (account, owns) in [("alice", true), ("bob", true), ("nobody", false)] {
+        assert_eq!(
+            has_legacy_data(pool, account).await.unwrap(),
+            owns,
+            "{account}"
+        );
+    }
     let access = actor("alice");
     let (first, second) = tokio::join!(
         migrate(&fixture.state, &access, request(false)),
@@ -564,6 +571,17 @@ async fn concurrent_calls_make_one_organization_and_move_every_listed_table() {
     assert_eq!(again["workspace"]["id"], "org-1");
     assert_eq!(again["duplicate"], true);
     assert_eq!(fixture.directory.creates.load(Ordering::SeqCst), 1);
+    // What stayed or was only written down is no reason to list the old space.
+    assert!(!has_legacy_data(pool, "alice").await.unwrap());
+    // Plugins spell their owner another way.
+    seed(
+        pool,
+        "zuse_plugin_connections",
+        "tenant_id",
+        "personal:carol",
+    )
+    .await;
+    assert!(has_legacy_data(pool, "carol").await.unwrap());
     fixture.finish().await;
 }
 

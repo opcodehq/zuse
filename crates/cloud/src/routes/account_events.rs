@@ -212,7 +212,7 @@ async fn visible(
     if ids.is_empty() {
         return Ok(HashSet::new());
     }
-    let rows:Vec<(String,Value)>=sqlx::query_as("SELECT workspace_id,request_config FROM api_cloud_workspaces WHERE account_id=$1 AND workspace_id=ANY($2)").bind(&access.owner_id).bind(ids).fetch_all(&state.store.pool).await?;
+    let rows:Vec<(String,Value)>=sqlx::query_as(&format!("SELECT workspace_id,{} FROM api_cloud_workspaces WHERE account_id=$1 AND workspace_id=ANY($2)",crate::access::PERMISSION_CONFIG)).bind(&access.owner_id).bind(ids).fetch_all(&state.store.pool).await?;
     Ok(rows
         .into_iter()
         .filter_map(|(id, config)| {
@@ -222,6 +222,36 @@ async fn visible(
                 .then_some(id)
         })
         .collect())
+}
+/// Which of the `known` computers the viewer may still see, asked every few
+/// seconds by every open app, so it reads nothing that did not change
+/// (EGRESS-1). `None` when only an event can change the answer: a personal
+/// account's computers are its owner's until one is deleted, which is one.
+async fn still_visible(
+    state: &AppState,
+    access: &Access,
+    known: &HashSet<String>,
+) -> Result<Option<HashSet<String>>, ApiError> {
+    if access.scope == Scope::Personal {
+        return Ok(None);
+    }
+    let store = &state.store;
+    let rows = store
+        .account_computers
+        .rows(&store.pool, &access.owner_id)
+        .await?;
+    Ok(Some(
+        rows.iter()
+            .filter(|row| {
+                access
+                    .workspace_permission(&access.owner_id, &row["request_config"])
+                    .is_ok()
+            })
+            .filter_map(|row| row["workspace_id"].as_str())
+            .filter(|id| known.contains(*id))
+            .map(str::to_owned)
+            .collect(),
+    ))
 }
 // Cursor and visible-resource baseline share one database snapshot. Otherwise a
 // create/delete between separate reads could be skipped by a fresh-device cursor.
@@ -240,7 +270,7 @@ async fn baseline(
     } else {
         None
     };
-    let rows:Vec<(String,Value)>=sqlx::query_as("SELECT workspace_id,jsonb_build_object('sharingPolicy',request_config->'sharingPolicy') FROM api_cloud_workspaces WHERE account_id=$1 ORDER BY workspace_id LIMIT 4097").bind(&p.owner).fetch_all(&mut *tx).await?;
+    let rows:Vec<(String,Value)>=sqlx::query_as(&format!("SELECT workspace_id,{} FROM api_cloud_workspaces WHERE account_id=$1 ORDER BY workspace_id LIMIT 4097",crate::access::PERMISSION_CONFIG)).bind(&p.owner).fetch_all(&mut *tx).await?;
     if rows.len() > 4096 {
         return Err(ApiError::conflict("account_event_scope_resync_required"));
     }
@@ -412,7 +442,7 @@ async fn serve(
                 _=async{if let Some(changed)=&mut personal_changed{let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>{},
                 _=replaced.changed()=>return Err(ApiError::conflict("account_event_device_replaced")),
                 _=recheck.tick()=>{
-                    let access=authorize(&state,&p).await?;let ids:Vec<_>=known.iter().cloned().collect();let allowed=visible(&state,&access,&ids).await?;
+                    let access=authorize(&state,&p).await?;let Some(allowed)=still_visible(&state,&access,&known).await? else {continue};
                     let revoked:Vec<_>=known.difference(&allowed).cloned().collect();
                     if !revoked.is_empty(){
                         let cursor=checkpoint(&hub,&p,position,personal)?;

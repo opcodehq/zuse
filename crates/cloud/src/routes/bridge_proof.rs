@@ -130,6 +130,13 @@ pub(super) async fn host_key(
     headers: &HeaderMap,
     path: &str,
 ) -> Result<String, ApiError> {
+    let proof = host_proof(headers, path)?;
+    consume(pool, &proof).await?;
+    Ok(proof.thumbprint)
+}
+
+/// The proof a request carries, verified; the caller uses it up.
+pub(super) fn host_proof(headers: &HeaderMap, path: &str) -> Result<Proof, ApiError> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -141,15 +148,13 @@ pub(super) async fn host_key(
         .get("dpop")
         .and_then(|h| h.to_str().ok())
         .ok_or_else(|| ApiError::unauthorized("missing_bridge_proof"))?;
-    let proof = verify(
+    verify(
         proof,
         "POST",
         path,
         token,
         chrono::Utc::now().timestamp_millis(),
-    )?;
-    consume(pool, &proof).await?;
-    Ok(proof.thumbprint)
+    )
 }
 
 #[cfg(test)]

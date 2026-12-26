@@ -5,7 +5,7 @@ import { linkedPrRows, sumPrCounts } from "./linked-prs";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import type { Chat, Space } from "@/core/protocol";
-import { RpcError, type Subscription } from "@/core/rpc";
+import { RpcError, unsupported, type Subscription } from "@/core/rpc";
 import { state } from "@/core/store";
 import { errorText } from "@/core/util";
 import { setView, view, type RightPanel } from "@/core/view";
@@ -132,7 +132,7 @@ export function liveSubscribe<T>(method: string, params: unknown, onItem: (value
     sub = rpc.subscribe<T>(method, params, onItem, (error) => {
       if (cancelled || !error) return;
       onError?.(error);
-      if (rpc.connected) retry = setTimeout(open, 2000);
+      if (rpc.connected && !unsupported(error)) retry = setTimeout(open, 2000);
     });
   };
   open();

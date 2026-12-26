@@ -80,16 +80,20 @@ pub(super) async fn chat_member(
     let access = person(state, headers).await?;
     let person = access.actor.account_id.clone();
     let control = runtime(state)?;
-    let row: Option<(String, Value)> = sqlx::query_as(
-        "SELECT account_id, request_config FROM api_cloud_workspaces WHERE workspace_id=$1",
+    // Asked every few seconds while a chat is open (EGRESS-7).
+    let row = crate::db::chat_row::optional(
+        &control.shared_pool(),
+        workspace,
+        None,
+        crate::db::chat_row::Lock::None,
     )
-    .bind(workspace)
-    .fetch_optional(&control.shared_pool())
-    .await?;
-    let Some((account, config)) = row else {
-        return Err(ApiError::not_found("bridge_chat_unavailable"));
-    };
-    let chat = WorkspaceChat::from_config(&account, &config)?;
+    .await?
+    .ok_or_else(|| ApiError::not_found("bridge_chat_unavailable"))?;
+    let account = row["account_id"]
+        .as_str()
+        .ok_or_else(|| ApiError::unavailable("cloud_workspace_invalid"))?
+        .to_owned();
+    let chat = WorkspaceChat::from_config(&account, &row["request_config"])?;
     if chat.scope() == &access::Scope::Personal {
         if account != person {
             return Err(ApiError::not_found("bridge_chat_unavailable"));

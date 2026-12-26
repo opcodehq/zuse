@@ -2,7 +2,7 @@
 use super::*;
 /// Host ownership tables a cutover re-keys by `account_id`. Only these
 /// columns change; brokeboy_* financial scopes keep their original owner.
-pub(crate) const CUTOVER_ACCOUNT_TABLES: &str = "SELECT table_name::text FROM information_schema.columns WHERE table_schema=current_schema() AND column_name='account_id' AND (table_name LIKE 'api_cloud_billing_%' OR table_name LIKE 'api_stripe_%' OR table_name LIKE 'zuse_brokeboy_%' OR table_name IN ('api_entitlements','api_cloud_workspaces','api_cloud_projects','api_cloud_project_builds','api_cloud_snapshots','api_cloud_snapshot_leases','api_cloud_workspace_launch_intents','api_cloud_github_installations','api_cloud_usage_outbox','api_cloud_workspace_usage','api_cloud_catalog_heads','api_cloud_catalog_changes')) ORDER BY table_name";
+pub(crate) const CUTOVER_ACCOUNT_TABLES: &str = "SELECT table_name::text FROM information_schema.columns WHERE table_schema=current_schema() AND column_name='account_id' AND (table_name LIKE 'api_cloud_billing_%' OR table_name LIKE 'api_stripe_%' OR table_name LIKE 'zuse_brokeboy_%' OR table_name IN ('api_entitlements','api_cloud_workspaces','api_cloud_projects','api_cloud_project_builds','api_cloud_snapshots','api_cloud_snapshot_leases','api_cloud_workspace_launch_intents','api_cloud_github_installations','api_cloud_usage_outbox')) ORDER BY table_name";
 impl BillingControl {
     pub async fn cutover_workspace_billing(
         &self,
