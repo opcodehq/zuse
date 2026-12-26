@@ -8,8 +8,7 @@ use super::*;
 /// Workspace config key: the lifecycle's note that a wake was asked for while
 /// this pause was in flight. The wake rule (`messages/wake.rs`) does not need
 /// it: it looks at what waits when the pause completes. It stays for an
-/// answer sent meanwhile, and because the computer controller reads it
-/// (`computer/legacy.rs`).
+/// answer sent meanwhile.
 const WAKE_AFTER_PAUSE: &str = "rustWakeAfterPause";
 impl RuntimeControl {
     /// Caller retains control-owner SHARE and workspace command lock and has

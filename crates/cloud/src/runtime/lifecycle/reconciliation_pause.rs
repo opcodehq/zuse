@@ -29,7 +29,6 @@ impl RuntimeControl {
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locking::workspace(&mut tx, id, true).await?;
         if row["state"] != "ready"
-            || crate::computer::controlled(&row)
             || row["desired_state"] != "ready"
             || row["provider_sandbox_id"] != machine
             || deleted(&row)

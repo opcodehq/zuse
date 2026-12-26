@@ -597,7 +597,7 @@ INSERT INTO api_cloud_workspaces(workspace_id,account_id,project_id,build_id,pro
 INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-alice','rust',1,1);
 INSERT INTO api_cloud_billing_usage(entry_id,period_id,account_id,resource_kind,resource_id,provider,started_at,ended_at,vcpu_count,memory_mib,provider_cost_micros,status,created_at) VALUES('u','period','user-alice','workspace','ws-alice','boxd',1,2,1,1,1,'closed',1);
 ".replace("PROTOCOL", zuse_protocol::cloud_gateway::RUST_RPC).as_str()).await;
-    f.run("INSERT INTO zuse_rust_update_attempts(workspace_id,component,update_id,target_sha256,state,progress_at,deadline_at,created_at) VALUES('ws-alice','runtime','attempt',repeat('a',64),'in-flight',1,1000,1); INSERT INTO zuse_rust_update_swaps VALUES('ws-alice','swap',1000); INSERT INTO zuse_rust_computers(workspace_id,generation,desired_presence,desired_reason,due_at,created_at,updated_at) VALUES('ws-alice',1,'asleep','idle',1,1,1); INSERT INTO zuse_rust_computer_steps VALUES('ws-alice','step',1,1,'sleep','idle',NULL,1,2)").await;
+    f.run("INSERT INTO zuse_rust_update_attempts(workspace_id,component,update_id,target_sha256,state,progress_at,deadline_at,created_at) VALUES('ws-alice','runtime','attempt',repeat('a',64),'in-flight',1,1000,1); INSERT INTO zuse_rust_update_swaps VALUES('ws-alice','swap',1000)").await;
     f.people
         .unavailable
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -707,16 +707,6 @@ INSERT INTO api_cloud_billing_usage(entry_id,period_id,account_id,resource_kind,
         0,
         "swap fences are explicitly erased"
     );
-    for table in ["zuse_rust_computers", "zuse_rust_computer_steps"] {
-        assert_eq!(
-            f.count(&format!(
-                "SELECT count(*) FROM {table} WHERE workspace_id='ws-alice'"
-            ))
-            .await,
-            0,
-            "{table} is explicitly erased"
-        );
-    }
     // Nobody else is touched.
     for sql in [
         "SELECT count(*) FROM api_devices WHERE account_id='user-bob'",

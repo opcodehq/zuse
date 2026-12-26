@@ -30,4 +30,9 @@ DROP TABLE IF EXISTS
  cloud_messages,
  cloud_operations,
  cloud_outbox,
- cloud_tool_results;
+ cloud_tool_results,
+ zuse_rust_computer_comparisons,
+ zuse_rust_computer_rollout,
+ zuse_rust_computer_steps,
+ zuse_rust_computer_switch,
+ zuse_rust_computers;
