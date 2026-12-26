@@ -59,6 +59,8 @@ struct Tunnel {
     /// `None` once the viewer finished sending.
     writer: tokio::sync::Mutex<Option<OwnedWriteHalf>>,
     window: Semaphore,
+    /// The viewer finished sending.
+    uploaded: CancellationToken,
     closed: CancellationToken,
 }
 
@@ -92,6 +94,7 @@ impl Tunnels {
         let tunnel = Arc::new(Tunnel {
             writer: tokio::sync::Mutex::new(Some(writer)),
             window: Semaphore::new(WINDOW_CHUNKS),
+            uploaded: CancellationToken::new(),
             closed: CancellationToken::new(),
         });
         {
@@ -110,15 +113,26 @@ impl Tunnels {
         };
         let opened = futures::stream::iter(serde_json::to_value(PortTunnelItem::Opened { id }));
         let data = futures::stream::unfold(
-            (open, reader, vec![0; CHUNK]),
-            |(open, mut reader, mut buffer)| async move {
+            (open, Some(reader), vec![0; CHUNK]),
+            |(open, reader, mut buffer)| async move {
+                let Some(mut reader) = reader else {
+                    // The port sent all it had but may still be reading: the
+                    // tunnel lasts until the viewer has finished too.
+                    open.tunnel.uploaded.cancelled().await;
+                    return None;
+                };
                 open.tunnel.window.acquire().await.ok()?.forget();
-                let read = reader.read(&mut buffer).await.ok().filter(|n| *n > 0)?;
-                let item = serde_json::to_value(PortTunnelItem::Data {
-                    data: STANDARD.encode(&buffer[..read]),
-                })
-                .ok()?;
-                Some((item, (open, reader, buffer)))
+                let read = reader.read(&mut buffer).await.ok()?;
+                let (item, reader) = match read {
+                    0 => (PortTunnelItem::Eof, None),
+                    _ => (
+                        PortTunnelItem::Data {
+                            data: STANDARD.encode(&buffer[..read]),
+                        },
+                        Some(reader),
+                    ),
+                };
+                Some((serde_json::to_value(item).ok()?, (open, reader, buffer)))
             },
         );
         Ok(RpcReply::Stream(opened.chain(data).boxed()))
@@ -151,6 +165,7 @@ impl Tunnels {
             if params.eof {
                 let _ = socket.shutdown().await;
                 *writer = None;
+                tunnel.uploaded.cancel();
             }
             Ok(())
         };
@@ -187,11 +202,11 @@ impl RemotePort {
     pub async fn first_bytes(&mut self) -> Option<Vec<u8>> {
         match next(&mut self.items).await? {
             PortTunnelItem::Data { data } => STANDARD.decode(data).ok(),
-            PortTunnelItem::Opened { .. } => None,
+            PortTunnelItem::Opened { .. } | PortTunnelItem::Eof => None,
         }
     }
 
-    /// Carry `socket` until the port closes or either side fails.
+    /// Carry `socket` until both directions have ended or either side fails.
     pub async fn pipe(mut self, socket: TcpStream) {
         let _ = socket.set_nodelay(true);
         let (mut reader, mut writer) = socket.into_split();
@@ -216,7 +231,16 @@ impl RemotePort {
         };
         let download = async {
             let mut unacked = 0;
-            while let Some(PortTunnelItem::Data { data }) = next(&mut self.items).await {
+            while let Some(item) = next(&mut self.items).await {
+                let data = match item {
+                    PortTunnelItem::Data { data } => data,
+                    // The browser learns the reply is over and can still send.
+                    PortTunnelItem::Eof => {
+                        let _ = writer.shutdown().await;
+                        continue;
+                    }
+                    PortTunnelItem::Opened { .. } => return,
+                };
                 let Ok(data) = STANDARD.decode(data) else {
                     return;
                 };

@@ -208,12 +208,22 @@ fn loopback_port(address: &str) -> Option<(url::Url, u16)> {
     (unspecified || crate::browser::model::loopback(&url)).then_some((url, port))
 }
 
-/// `url` at `port` on this computer.
-fn at_port(mut url: url::Url, port: u16) -> String {
+/// `url` with a host that opens: `0.0.0.0` only means "every address".
+fn openable(mut url: url::Url) -> url::Url {
     let unspecified = matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_unspecified())
         || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_unspecified());
     if unspecified {
         let _ = url.set_host(Some("localhost"));
+    }
+    url
+}
+
+/// `url` at the forward listening on `port` here. Forwards listen on
+/// `127.0.0.1` and `::1` alone, not on the rest of `127.0.0.0/8`.
+fn at_port(url: url::Url, port: u16) -> String {
+    let mut url = openable(url);
+    if matches!(url.host(), Some(url::Host::Ipv4(_))) {
+        let _ = url.set_host(Some("127.0.0.1"));
     }
     let _ = url.set_port(Some(port));
     url.into()
@@ -258,7 +268,8 @@ fn explain(error: RpcError, engine: &EngineHandle) -> String {
 /// computer. `None` when it already does: a public page, or a chat here.
 ///
 /// The project's other running servers are forwarded with it, because a page
-/// often calls an API on a second local port.
+/// often calls an API on a second local port. `address` always names the
+/// computer's own port, even when a forward here has the same number.
 pub(crate) fn local_address(
     engine: &EngineHandle,
     chat: &str,
@@ -281,12 +292,6 @@ pub(crate) fn local_address(
     {
         return Some(Task::ready(Ok(at_port(url, forward.local_port()))));
     }
-    // An address already moved here, reloaded or edited in the address bar.
-    if !computer.ports.contains_key(&port)
-        && computer.ports.values().any(|f| f.local_port() == port)
-    {
-        return None;
-    }
     let link = computer.link.clone();
     let taken: Vec<u16> = computer.ports.keys().copied().collect();
     let engine = engine.clone();
@@ -296,7 +301,9 @@ pub(crate) fn local_address(
         let (url, port) = behind_preview(url, port, &servers);
         let explain = |error| explain(error, &link.engine);
         if link.shares_loopback().await.map_err(explain)? {
-            return Ok((at_port(url, port), None, Vec::new()));
+            let mut url = openable(url);
+            let _ = url.set_port(Some(port));
+            return Ok((String::from(url), None, Vec::new()));
         }
         // Say that nothing runs there instead of opening a page that can't load.
         drop(link.open(port).await.map_err(explain)?);
@@ -315,7 +322,7 @@ pub(crate) fn local_address(
             })
             .collect()
             .await;
-        Ok::<_, String>((url.into(), Some(port), forwards))
+        Ok::<_, String>((String::from(url), Some(port), forwards))
     });
     Some(cx.spawn(async move |cx| {
         let (address, port, forwards) = work.await.map_err(|error| error.to_string())??;
@@ -460,17 +467,76 @@ pub(crate) fn forwards_of(engine: &EngineHandle, cx: &App) -> Vec<Forwarded> {
         .unwrap_or_default()
 }
 
-/// `address` as its own computer names it: what a saved tab keeps, since the
-/// port here can differ next time.
-pub(crate) fn remote_address(engine: &EngineHandle, address: &str, cx: &App) -> String {
+/// An address the user typed or pasted, as `engine`'s computer names it. Its
+/// own port comes first. A number that only a forward has here is that
+/// forward's: Copy and the address bar show those. Links from the computer
+/// never go through this, they already name its ports.
+pub(crate) fn typed_address(engine: &EngineHandle, address: &str, cx: &App) -> String {
+    renamed(address, &forwards_of(engine, cx))
+}
+
+fn renamed(address: &str, forwards: &[Forwarded]) -> String {
     loopback_port(address)
+        .filter(|(_, port)| !forwards.iter().any(|forward| forward.remote == *port))
         .and_then(|(url, port)| {
-            let forward = forwards_of(engine, cx)
-                .into_iter()
-                .find(|forward| forward.local == port)?;
+            let forward = forwards.iter().find(|forward| forward.local == port)?;
             Some(at_port(url, forward.remote))
         })
         .unwrap_or_else(|| address.to_owned())
+}
+
+/// How one tab's page addresses map to its computer's. The tab keeps this
+/// itself: a forward can move or stop while its page stays open.
+#[derive(Default)]
+pub(crate) struct PagePorts {
+    /// The computer's port, by the port it had here.
+    remote: HashMap<u16, u16>,
+    waiting: bool,
+}
+
+impl PagePorts {
+    /// The tab's address is now one its computer named, not yet forwarded.
+    pub(crate) fn wait(&mut self) {
+        self.waiting = true;
+    }
+
+    /// The tab's address is now the page's own.
+    pub(crate) fn settle(&mut self, forwards: Vec<Forwarded>) {
+        self.waiting = false;
+        self.remote.extend(
+            forwards
+                .into_iter()
+                .map(|forward| (forward.local, forward.remote)),
+        );
+    }
+
+    /// Whether the tab asked for an address its page has not loaded. The
+    /// page still there is the previous one.
+    pub(crate) fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// The tab's `address`, as its computer names it.
+    pub(crate) fn remote_address(&self, address: &str) -> String {
+        if self.waiting {
+            address.to_owned()
+        } else {
+            self.linked(address)
+        }
+    }
+
+    /// An address the loaded page gave, as its computer names it.
+    pub(crate) fn linked(&self, address: &str) -> String {
+        loopback_port(address)
+            .and_then(|(url, port)| Some(at_port(url, *self.remote.get(&port)?)))
+            .unwrap_or_else(|| address.to_owned())
+    }
+}
+
+/// Whether two addresses name the same local port.
+pub(crate) fn same_port(a: &str, b: &str) -> bool {
+    let port = |address| loopback_port(address).map(|(_, port)| port);
+    port(a).is_some() && port(a) == port(b)
 }
 
 pub(crate) fn stop(engine: &EngineHandle, port: u16, cx: &mut App) {
@@ -500,6 +566,23 @@ fn prune(cx: &mut App) {
             .0
             .retain(|_, computer| !computer.engine.connection_stopped());
     }
+}
+
+/// Forward a port nothing serves, without asking `engine`'s computer.
+#[cfg(test)]
+pub(crate) async fn listening(engine: &EngineHandle, remote: u16) -> PortForward {
+    let carry = Link::new(engine.clone()).carry(remote);
+    PortForward::bind(0, carry).await.unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn hold(engine: &EngineHandle, remote: u16, forward: PortForward, cx: &mut App) {
+    cx.default_global::<PortForwards>()
+        .0
+        .entry(engine.engine_info().device_id.clone())
+        .or_insert_with(|| Computer::new(engine))
+        .ports
+        .insert(remote, forward);
 }
 
 /// Tell `view` when a forward starts or stops.
@@ -565,6 +648,67 @@ mod tests {
         for address in ["http://0.0.0.0:5173/x", "http://[::]:5173/x"] {
             assert_eq!(moved(address, 5173).unwrap(), "http://localhost:5173/x");
         }
+        // Forwards do not listen on the rest of 127.0.0.0/8.
+        assert_eq!(
+            moved("http://127.0.0.2:3000/x", 4000).unwrap(),
+            "http://127.0.0.1:4000/x"
+        );
+        assert_eq!(
+            moved("http://app.localhost:3000/", 4000).unwrap(),
+            "http://app.localhost:4000/"
+        );
+    }
+
+    #[test]
+    fn a_typed_address_means_the_computers_own_port_first() {
+        let forward = |remote, local| Forwarded { remote, local };
+        let copied = "http://localhost:4000/x";
+        assert_eq!(
+            renamed(copied, &[forward(3000, 4000)]),
+            "http://localhost:3000/x"
+        );
+        assert_eq!(
+            renamed(copied, &[forward(3000, 4000), forward(4000, 5000)]),
+            copied
+        );
+    }
+
+    #[test]
+    fn a_page_keeps_its_computers_address_when_its_forward_changes() {
+        let mut page = PagePorts::default();
+        page.wait();
+        // Requested as the computer names it, so nothing to translate.
+        assert_eq!(
+            page.remote_address("http://localhost:3000/"),
+            "http://localhost:3000/"
+        );
+        page.settle(vec![Forwarded {
+            remote: 3000,
+            local: 4000,
+        }]);
+        assert_eq!(
+            page.remote_address("http://localhost:4000/a"),
+            "http://localhost:3000/a"
+        );
+        // The forward moved and another page settled in this tab.
+        page.settle(vec![Forwarded {
+            remote: 3000,
+            local: 5000,
+        }]);
+        for port in [4000, 5000] {
+            let address = format!("http://localhost:{port}/a");
+            assert_eq!(page.remote_address(&address), "http://localhost:3000/a");
+        }
+        // The new address is waiting; the page still there keeps its own.
+        page.wait();
+        assert_eq!(
+            page.remote_address("http://localhost:4000/"),
+            "http://localhost:4000/"
+        );
+        assert_eq!(
+            page.linked("http://localhost:4000/"),
+            "http://localhost:3000/"
+        );
     }
 
     #[test]

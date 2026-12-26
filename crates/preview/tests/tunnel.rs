@@ -105,6 +105,30 @@ async fn both_directions_arrive_whole_past_the_window() {
 }
 
 #[tokio::test]
+async fn a_server_that_stops_sending_still_receives() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = client();
+    let forward = forwarded(&client, &server).await;
+    let host = tokio::spawn(async move {
+        let (mut socket, _) = visitor(&server).await;
+        socket.write_all(b"ready").await.unwrap();
+        socket.shutdown().await.unwrap();
+        let mut received = Vec::new();
+        socket.read_to_end(&mut received).await.unwrap();
+        received
+    });
+    let mut browser = connect(&forward).await;
+    browser.write_all(b"x").await.unwrap();
+    let mut reply = Vec::new();
+    bounded(browser.read_to_end(&mut reply)).await.unwrap();
+    assert_eq!(reply, b"ready");
+    let sent = pattern(1 << 20);
+    browser.write_all(&sent).await.unwrap();
+    browser.shutdown().await.unwrap();
+    assert!(bounded(host).await.unwrap() == sent);
+}
+
+#[tokio::test]
 async fn a_stalled_page_does_not_stop_the_one_beside_it() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = client();

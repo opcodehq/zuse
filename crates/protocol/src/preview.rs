@@ -75,8 +75,14 @@ pub struct OpenPortTunnelParams {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PortTunnelItem {
-    Opened { id: String },
-    Data { data: String },
+    Opened {
+        id: String,
+    },
+    Data {
+        data: String,
+    },
+    /// The port sends nothing more. It may still be reading.
+    Eof,
 }
 
 /// Bytes for the port, and how many of its chunks the viewer has consumed.

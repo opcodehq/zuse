@@ -211,6 +211,7 @@ pub struct BrowserSurface {
     /// `localhost` is forwarded here before the page loads.
     source: Option<(crate::state::EngineHandle, String)>,
     forwarding: Option<gpui::Task<()>>,
+    ports: crate::port_forward::PagePorts,
     /// The port row being edited, with the other computer's port and the one
     /// it gets here.
     forward_edit: Option<ForwardEdit>,
@@ -352,6 +353,7 @@ impl BrowserSurface {
             previews_task: None,
             source: None,
             forwarding: None,
+            ports: Default::default(),
             forward_edit: None,
             forward_remote: port_input("5173", cx),
             forward_local: port_input("Same", cx),
@@ -561,6 +563,7 @@ impl BrowserSurface {
             return self.load(url, window, cx);
         };
         self.page.loading = true;
+        self.ports.wait();
         self.forwarding = Some(cx.spawn_in(window, async move |this, cx| {
             let local = local.await;
             let _ = this.update_in(cx, |this, window, cx| match local {
@@ -582,12 +585,9 @@ impl BrowserSurface {
     }
 
     /// The address a saved tab keeps, as its own computer names it.
-    pub(crate) fn saved_url(&self, cx: &App) -> Option<String> {
+    pub(crate) fn saved_url(&self) -> Option<String> {
         let url = self.page.url.as_deref()?;
-        Some(match &self.source {
-            Some((engine, _)) => crate::port_forward::remote_address(engine, url, cx),
-            None => url.to_owned(),
-        })
+        Some(self.ports.remote_address(url))
     }
 
     /// The other computer whose ports this tab opens, if it has one.
@@ -669,6 +669,10 @@ impl BrowserSurface {
     }
 
     fn load(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let forwards = self
+            .forwards_from()
+            .map(|engine| crate::port_forward::forwards_of(engine, cx));
+        self.ports.settle(forwards.unwrap_or_default());
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             #[cfg(any(target_os = "macos", windows))]
@@ -710,10 +714,27 @@ impl BrowserSurface {
         cx.notify();
     }
 
+    /// An address from the address bar, as this tab's computer names it.
+    fn typed(&self, url: String, cx: &App) -> String {
+        let Some(engine) = self.forwards_from() else {
+            return url;
+        };
+        // The bar shows the page's address here: edited or not, its port is
+        // the page's.
+        let page = self.page.url.as_deref().filter(|_| !self.ports.waiting());
+        if page.is_some_and(|page| crate::port_forward::same_port(page, &url)) {
+            return self.ports.linked(&url);
+        }
+        crate::port_forward::typed_address(engine, &url, cx)
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.address.read(cx).text().to_owned();
         match model::address_bar_input(&input) {
-            Ok(url) => self.navigate(&url, window, cx),
+            Ok(url) => {
+                let url = self.typed(url, cx);
+                self.navigate(&url, window, cx)
+            }
             Err(message) => {
                 self.validation = Some(message.into());
                 cx.notify();
@@ -919,7 +940,7 @@ impl BrowserSurface {
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A page that never loaded may still need its port forwarded.
         if self.page.error.is_some() && self.forwards_from().is_some() {
-            if let Some(url) = self.page.url.clone() {
+            if let Some(url) = self.saved_url() {
                 return self.navigate(&url, window, cx);
             }
         }
@@ -946,11 +967,21 @@ impl BrowserSurface {
             .as_deref()
             .filter(|url| model::allowed_navigation(url))
         {
+            // Not forwarded yet: it still names the other computer.
+            if self.ports.waiting()
+                && let Some((engine, chat)) = &self.source
+                && crate::port_forward::open_in_system_browser(Some(engine), chat, url, cx)
+            {
+                return;
+            }
             cx.open_url(url);
         }
     }
 
     fn history(&mut self, forward: bool) {
+        // Back to the page that is there, whatever was being opened.
+        self.forwarding = None;
+        self.ports.settle(Vec::new());
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         if let Some(native) = &self.native {
             native.history(forward);
@@ -1011,6 +1042,9 @@ impl BrowserSurface {
             return;
         };
         match event {
+            // From the page before the one being opened.
+            native::NativeEvent::Changed | native::NativeEvent::Finished
+                if self.ports.waiting() => {}
             native::NativeEvent::Changed | native::NativeEvent::Finished => {
                 let finished = matches!(event, native::NativeEvent::Finished);
                 let mut page = native.state();
@@ -1041,7 +1075,8 @@ impl BrowserSurface {
                 if finished && let Some(url) = &page.url {
                     native.discover_favicon(url.clone());
                     if page.error.is_none() {
-                        self.context.recent.borrow_mut().record(url, &page.title);
+                        let url = self.ports.linked(url);
+                        self.context.recent.borrow_mut().record(&url, &page.title);
                     }
                 }
                 if self.selecting_element
@@ -1095,7 +1130,7 @@ impl BrowserSurface {
             }
             native::NativeEvent::NewTab(url) => {
                 if self.presentation == Presentation::Live {
-                    cx.emit(BrowserEvent::NewTab(Some(url)));
+                    cx.emit(BrowserEvent::NewTab(Some(self.ports.linked(&url))));
                 }
             }
             native::NativeEvent::Key(key) => {
@@ -1170,10 +1205,11 @@ impl BrowserSurface {
                         if this.favicon_generation == generation
                             && this.page.url.as_deref() == Some(&page)
                         {
+                            let visit = this.ports.linked(&page);
                             this.context
                                 .recent
                                 .borrow_mut()
-                                .set_icon(&page, bytes.clone());
+                                .set_icon(&visit, bytes.clone());
                             this.favicon = Some(std::sync::Arc::new(gpui::Image::from_bytes(
                                 gpui::ImageFormat::Png,
                                 bytes,

@@ -1592,6 +1592,12 @@ pub async fn serve_ipc(
     Ok(tokio::spawn(zuse_rpc::serve_ws_listener(listener, service)))
 }
 
+/// Keep `port` out of reach of connected computers. Call it for every
+/// listener that serves this process's local, unauthenticated RPC.
+pub fn reserve_local_port(port: u16) {
+    rpc::port_tunnels::reserve(port);
+}
+
 /// Best-effort human name for this device's registry row.
 fn local_device_name(device_id: &str) -> String {
     select_local_device_name(
