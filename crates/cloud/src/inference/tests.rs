@@ -334,6 +334,28 @@ fn validation_rejects_unpriced_and_server_executed_features() {
     free.output_micros_per_million = 0;
     assert_eq!(catalog::prepare(body(), &[free]).unwrap().2, 1);
 }
+/// The file tools of every released computer declare `u64::MAX` as their
+/// largest offset, and GPT-6 Luna refused the whole turn for it (INF-17).
+#[test]
+fn a_limit_too_large_to_mean_anything_is_not_sent_upstream() {
+    let mut request = body();
+    request["tools"][0]["parameters"]["properties"] = json!({
+        "offset":{"type":"integer","minimum":0,"maximum":u64::MAX,"default":0},
+        "limit":{"type":"integer","minimum":1,"maximum":2000},
+        "maximum":{"type":"string"},
+        "ranges":{"type":"array","items":{"anyOf":[{"type":"integer","maximum":u64::MAX},{"type":"null"}]}}
+    });
+    let (sent, _, _) = catalog::prepare(request, &[model()]).unwrap();
+    assert_eq!(
+        sent["tools"][0]["parameters"]["properties"],
+        json!({
+            "offset":{"type":"integer","minimum":0,"default":0},
+            "limit":{"type":"integer","minimum":1,"maximum":2000},
+            "maximum":{"type":"string"},
+            "ranges":{"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"null"}]}}
+        })
+    );
+}
 /// Inline images reach only a model the catalog marks as viewing them, and
 /// only as data URLs (ZUSE-303).
 #[test]

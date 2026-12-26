@@ -436,6 +436,12 @@ impl Inference {
             ledger.upstream_id(owner, id, upstream).await?;
         }
         if !response.status().is_success() {
+            tracing::warn!(
+                status = response.status().as_u16(),
+                model = %model.id,
+                request = %id,
+                "Model provider refused a request"
+            );
             // Only explicit request/auth/payment rejection proves no
             // generation was admitted. Provider billing details never reach
             // the chat: a 402 is its own code, nothing more.
