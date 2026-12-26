@@ -14,6 +14,8 @@ changed, never how long apps stay open or how many computers an account has.
 | 2026-12-25 | The Slack and Discord workers ran eight clean-up deletes every 2 s with nothing to clean. | The clean-up was part of each look for work. | It runs once a minute. |
 | 2026-12-26 | Each message, progress update and permission check read the chat's whole row (30 KB): 2.5 million reads in a month for 2,000 changes. | About 50 places selected `to_jsonb(w)` by id. | All read `db::chat_row`: the row is held, and the database sends it only when it is another version. The read and its lock still happen each time. |
 | 2026-12-26 | Opening a chat with one new message read its last 64 messages again, up to 1 MB. | The page was selected whole, also right after this server had written it. | `db::chat_messages`: messages written or read are held encrypted, and the database sends only the others. |
+| 2026-12-26 | An open chat still cost 30 KB every few seconds after the fix above. | The computer panel's permission check selected `request_config` by id, a form the source check did not know. | It reads `db::chat_row`; the check now refuses both forms. |
+| 2026-12-26 | The billing worker read 428 usage reports with their billing periods again in every pass, about 3 MB each time, and never finished one. | See the free-plan row in [machine-cost.md](machine-cost.md): work that can never succeed was put back as "try again soon". | The periods are accepted, so each report is settled once. |
 
 ## Invariants
 

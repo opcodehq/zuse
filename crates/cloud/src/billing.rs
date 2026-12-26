@@ -216,6 +216,18 @@ fn plan_capacity(period: &Value) -> Option<Result<(), ApiError>> {
         _ => Err(invalid()),
     })
 }
+/// The payment provider that bills the period's pay-as-you-go charge. `None`
+/// for comped periods: their use is recorded like any other, their overage is
+/// credited, and nothing about them is sent to a payment provider. Every kind
+/// of use asks here, so none can refuse a period another one accepts.
+fn payer(period: &Value) -> Result<Option<&str>, ApiError> {
+    match period["billing_provider"].as_str().unwrap_or("polar") {
+        payer @ ("stripe" | "polar") => Ok(Some(payer)),
+        "manual" => Ok(None),
+        _ => Err(invalid()),
+    }
+}
+
 fn invalid() -> ApiError {
     ApiError::unavailable("cloud_billing_policy_invalid")
 }

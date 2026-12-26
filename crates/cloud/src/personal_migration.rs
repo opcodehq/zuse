@@ -261,8 +261,6 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
         Stays("writer fence; the workspace gets its own on first write"),
     ),
     // Legacy tables without a reader.
-    col("cloud_tasks", "owner_id", LEGACY),
-    col("cloud_computers", "owner_id", LEGACY),
     col("api_cloud_workspace_api_messages", "account_id", LEGACY),
     col("api_machines", "account_id", LEGACY),
 ];

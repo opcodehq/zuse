@@ -150,11 +150,12 @@ mod tests {
                 }
             }
         }
-        let read = [
-            "SELECT to_jsonb(w) FROM ",
-            "api_cloud_workspaces w WHERE workspace_id=$1",
+        // The row, or the settings that are most of it.
+        let reads = [
+            ["SELECT to_jsonb(w) FROM ", "api_cloud_workspaces w"],
+            ["request_config FROM ", "api_cloud_workspaces"],
         ]
-        .concat();
+        .map(|read| read.concat() + " WHERE workspace_id=$1");
         let mut files = Vec::new();
         sources(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -165,10 +166,12 @@ mod tests {
             .iter()
             .filter(|path| {
                 let source = std::fs::read_to_string(path).unwrap();
-                source.split(&read).skip(1).any(|rest| {
-                    let rest = rest.strip_prefix(" AND account_id=$2").unwrap_or(rest);
-                    let statement = rest.split(';').next().unwrap();
-                    rest.starts_with('"') && !statement.contains(".unwrap()")
+                reads.iter().any(|read| {
+                    source.split(read).skip(1).any(|rest| {
+                        let rest = rest.strip_prefix(" AND account_id=$2").unwrap_or(rest);
+                        let statement = rest.split(';').next().unwrap();
+                        rest.starts_with('"') && !statement.contains(".unwrap()")
+                    })
                 })
             })
             .collect();
