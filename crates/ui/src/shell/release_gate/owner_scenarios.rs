@@ -604,7 +604,7 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
             says: "",
         },
     )?;
-    let reflects = reply.contains(&code);
+    let reflects = reply.to_lowercase().contains(&code.to_lowercase());
     gate.note(format!(
         "reply after the steer (has the code word: {reflects}): {:?}",
         reply.chars().take(160).collect::<String>()
