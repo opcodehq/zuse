@@ -1,5 +1,5 @@
 import { createEffect, createRoot } from "solid-js";
-import { repositoryKey } from "@/core/repository";
+import { projectKey as spaceProjectKey, repositoryKey } from "@/core/repository";
 import { state } from "@/core/store";
 import { shelfFor, type Shelf } from "@/core/activity-model";
 import { stateOf } from "@/core/attention-model";
@@ -33,8 +33,10 @@ function cloudProject(projectId: string | undefined, fallbackId: string) {
   const project = cloud.context.projects.find(project => project.projectId === projectId);
   const repository = String(project?.repositoryIdentity ?? "");
   const wanted = repositoryKey(repository);
-  const space = Object.values(state.spaces).find(space => wanted && [space.repositoryId, space.remoteRepository].some(remote => repositoryKey(remote) === wanted));
-  const projectKey = space ? space.repositoryId ? `repo:${space.repositoryId}` : space.remoteRepository ? `remote:${space.remoteRepository}` : `project:${space.id}` : `cloud-project:${projectId ?? fallbackId}`;
+  const matches = Object.values(state.spaces).filter(space => wanted && [space.repositoryId, space.remoteRepository].some(remote => repositoryKey(remote) === wanted));
+  // A subfolder project carries the same remote; the repository's root is the cloud project.
+  const space = matches.find(space => spaceProjectKey(space) === `repo:${wanted}`) ?? matches[0];
+  const projectKey = space ? spaceProjectKey(space) : `cloud-project:${projectId ?? fallbackId}`;
   return { projectKey, localSpaceId: space?.id, repository, project: project?.displayName ?? project?.name ?? "Cloud project" };
 }
 

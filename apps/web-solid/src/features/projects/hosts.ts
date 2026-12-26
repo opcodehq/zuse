@@ -65,5 +65,5 @@ export const spaceName = (space: Pick<Space, "name" | "path">) =>
   space.name && space.name.trim() ? space.name : folderName(space.path);
 
 /** Spaces of one project: a shared repository groups checkouts on several devices. */
-export const projectKey = (space: Space) => (space.repositoryId ? `repo:${space.repositoryId}` : space.id);
+export { projectKey } from "@/core/repository";
 
