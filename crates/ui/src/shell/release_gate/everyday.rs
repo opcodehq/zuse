@@ -240,8 +240,10 @@ impl Gate<'_> {
     }
 
     /// Type `text` in the composer in front and press Send. A question card
-    /// in front takes it as its answer, as it does for a person.
+    /// in front takes it as its answer, as it does for a person. A permission
+    /// card has no text field: a person answers it before they can type.
     pub(super) fn send(&mut self, text: &str) -> Result<String, String> {
+        super::team_intern::allow_permission(self);
         let shell = self.shell.clone();
         let composer = self
             .cx
