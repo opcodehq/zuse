@@ -139,7 +139,7 @@ export function StackSection(props: { target: Target; url: string; stack: PullRe
           <For each={rows()} keyed={(row) => row.url}>
             {(row) => (
               <div role="listitem">
-                <button type="button" class="ws-stack-row" aria-current={row().url === props.url ? "true" : undefined} title={row().branch || undefined} onClick={() => row().url !== props.url && openPullRequest(props.target.chatId, row().url)}>
+                <button type="button" class="ws-stack-row" aria-current={row().url === props.url ? "true" : undefined} title={row().branch ? `${row().title}\n${row().branch}` : row().title} onClick={() => row().url !== props.url && openPullRequest(props.target.chatId, row().url)}>
                   <PrStateIcon state={row().state} draft={row().isDraft} />
                   <span class="ws-linked-pr-number">#{row().number}</span>
                   <span class="ws-linked-pr-title">{row().title}</span>
@@ -161,6 +161,9 @@ export function StackSection(props: { target: Target; url: string; stack: PullRe
             <Show when={value().chatId && value().chatId !== props.target.chatId && state.chats[value().chatId!]}>
               <Button size="sm" variant="ghost" onClick={() => openChat(value().chatId!)}>Open chat</Button>
             </Show>
+            <Show when={value().clear}>
+              {(url) => <Button size="sm" variant="ghost" disabled={props.request.busy()} onClick={() => void props.request.send(M.REMOVE_FROM_MERGE_QUEUE, { url: url() })}>Clear</Button>}
+            </Show>
           </div>
         )}
       </Show>
@@ -177,7 +180,8 @@ export function QueueRow(props: { entry: MergeQueueEntry; request: FlowRequest }
       <Show when={detail()}>
         {(text) => <><span class="ws-faint">·</span><span class="ws-muted ws-truncate" title={text()}>{text()}</span></>}
       </Show>
-      <Remove entry={props.entry} request={props.request} />
+      {/* A stack has its own way to stop. */}
+      <Show when={!props.entry.stack}><Remove entry={props.entry} request={props.request} /></Show>
     </>
   );
 }
@@ -230,12 +234,15 @@ function focusAfterMenu(input: HTMLInputElement) {
 export function StartOnTop(props: { target: Target; url: string; number: number; branch: string; onClose: () => void }) {
   const [title, setTitle] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
+  /** GitHub didn't open it, but its branch and chat are there: starting again would make a second of each. */
+  const [refused, setRefused] = createSignal<{ chatId: string; refused?: string } | null>(null);
   const request = createFlowRequest(() => props.target, setError);
   const submit = (event: Event) => {
     event.preventDefault();
     if (!title().trim()) return;
-    void request.send<{ chatId: string; url: string }>(M.START_STACKED_PULL_REQUEST, { url: props.url, title: title().trim() }).then((started) => {
+    void request.send<{ chatId: string; url?: string; refused?: string }>(M.START_STACKED_PULL_REQUEST, { url: props.url, title: title().trim() }).then((started) => {
       if (!started) return;
+      if (!started.url) { setRefused(started); return; }
       props.onClose();
       toast("Draft pull request opened");
       openChat(started.chatId);
@@ -248,18 +255,24 @@ export function StartOnTop(props: { target: Target; url: string; number: number;
       open
       onOpenChange={(open) => !open && !request.busy() && props.onClose()}
       title={`Start a pull request on top of #${props.number}`}
-      description={`Creates a branch and worktree from ${props.branch}, opens a draft pull request into it, and starts a chat there.`}
+      description={refused() ? undefined : `Creates a branch and worktree from ${props.branch}, opens a draft pull request into it, and starts a chat there.`}
       footer={
         <>
-          <Button variant="ghost" disabled={request.busy()} onClick={() => props.onClose()}>Cancel</Button>
-          <Button variant="primary" type="submit" form="ws-stack-start" disabled={!title().trim() || request.busy()}>{request.busy() ? "Starting…" : "Start"}</Button>
+          <Button variant="ghost" disabled={request.busy()} onClick={() => props.onClose()}>{refused() ? "Close" : "Cancel"}</Button>
+          <Show when={refused()} fallback={<Button variant="primary" type="submit" form="ws-stack-start" disabled={!title().trim() || request.busy()}>{request.busy() ? "Starting…" : "Start"}</Button>}>
+            {(value) => <Button variant="primary" onClick={() => { const chatId = value().chatId; props.onClose(); openChat(chatId); }}>Open chat</Button>}
+          </Show>
         </>
       }
     >
-      <form id="ws-stack-start" class="ws-stack-start" onSubmit={submit}>
-        <TextField aria-label="Title" placeholder="Title" value={title()} onInput={(e) => setTitle(e.currentTarget.value)} ref={(input: HTMLInputElement) => { focusAfterMenu(input); }} />
-        <Show when={error()}><div class="ws-danger ws-small" role="alert">{error()}</div></Show>
-      </form>
+      <Show when={refused()} fallback={
+        <form id="ws-stack-start" class="ws-stack-start" onSubmit={submit}>
+          <TextField aria-label="Title" placeholder="Title" value={title()} onInput={(e) => setTitle(e.currentTarget.value)} ref={(input: HTMLInputElement) => { focusAfterMenu(input); }} />
+          <Show when={error()}><div class="ws-danger ws-small" role="alert">{error()}</div></Show>
+        </form>
+      }>
+        {(value) => <div class="ws-danger ws-small" role="alert">GitHub didn't open the pull request: {value().refused?.replace(/\.$/, "")}. Its branch is pushed and has its own chat.</div>}
+      </Show>
     </Dialog>
   );
 }

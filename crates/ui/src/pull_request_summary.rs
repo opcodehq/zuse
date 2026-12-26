@@ -2,7 +2,7 @@
 //! sections for the description, checks, feedback and folded agent tools.
 use super::*;
 use crate::localization::message as tr;
-use crate::pull_request_flows::PullRequestFlowControl;
+use crate::pull_request_flows::{PullRequestFlowControl, Tone as FlowTone};
 use zuse_i18n::messages as msg;
 use zuse_protocol::pull_request_flows::MergeService;
 
@@ -2053,7 +2053,9 @@ impl PullRequestDetailPage {
                             text.to_owned()
                         }))
                         .child(div().flex_1())
-                        .when(conflicting, |el| {
+                        // Not while a chat is on it: a second agent would
+                        // work on the same conflict.
+                        .when(conflicting && !self.flows.read(cx).resolving(), |el| {
                             el.child(self.fix_pill(
                                 Handoff::ResolveConflicts,
                                 "Merge conflicts".to_owned(),
@@ -2073,14 +2075,22 @@ impl PullRequestDetailPage {
             }
         };
 
+        let open = detail.state.eq_ignore_ascii_case("open");
+        let queued = open && self.flows.read(cx).queued();
         let queue_row = self
             .flows
             .read(cx)
             .queue_line()
+            // Merged, the row above says so as soon as the page has read it.
+            .filter(|(_, tone, _)| open || *tone != FlowTone::Merged)
             .map(|(text, tone, reason)| {
+                let glyph = match tone {
+                    FlowTone::Merged => crate::icons::GIT_MERGE,
+                    _ => crate::icons::CLOCK_CIRCLE,
+                };
                 status_row(
                     "pr-merge-queue-status",
-                    mark(crate::icons::CLOCK_CIRCLE, tone.color(theme)),
+                    mark(glyph, tone.color(theme)),
                     theme,
                 )
                 .aria_label(text.clone())
@@ -2108,12 +2118,9 @@ impl PullRequestDetailPage {
             .child(divider())
             .child(checks_row)
             // Its turn in the queue decides when it merges.
-            .when_some(
-                merge_row.filter(|_| {
-                    !detail.state.eq_ignore_ascii_case("open") || !self.flows.read(cx).queued()
-                }),
-                |el, row| el.child(divider()).child(row),
-            )
+            .when_some(merge_row.filter(|_| !queued), |el, row| {
+                el.child(divider()).child(row)
+            })
             .when_some(queue_row, |el, row| el.child(divider()).child(row))
             // Auto-fix acts on the rows above: last, as what happens next.
             .when_some(self.watch_control.clone(), |el, control| {
@@ -2418,6 +2425,7 @@ impl PullRequestDetailPage {
                         .flex_col()
                         .child(
                             div()
+                                .id("title")
                                 .truncate()
                                 .text_size(crate::typography::text_sm())
                                 .text_color(if current {
@@ -2425,6 +2433,7 @@ impl PullRequestDetailPage {
                                 } else {
                                     theme.text
                                 })
+                                .tip(entry.title.clone())
                                 .child(entry.title.clone()),
                         )
                         .child(

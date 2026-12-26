@@ -394,6 +394,8 @@ pub struct PullRequestsPage {
     /// The repository's merge queue, the first group of the results.
     merge_queue: Entity<MergeQueue>,
     _merge_queue: Subscription,
+    /// How many wait to merge here.
+    queued: usize,
     _search_events: Subscription,
     /// `None` keeps local calls direct; a value is forwarded by the relay.
     target_device: Option<String>,
@@ -588,12 +590,17 @@ impl PullRequestsPage {
         }
         board
     }
-    /// What is waiting to merge. A search or a personal view lists only what
-    /// it picks, so the queue steps aside.
+    /// What is waiting to merge, where open pull requests are listed. A search
+    /// or a personal view lists only what it picks, so the queue steps aside.
     fn waiting(&self, cx: &gpui::App) -> Vec<MergeQueueEntry> {
         match &self.repository {
             Some(repository)
-                if self.query.is_empty() && self.personal_view == PersonalView::Everything =>
+                if self.query.is_empty()
+                    && self.personal_view == PersonalView::Everything
+                    && matches!(
+                        self.filter,
+                        ChangeRequestFilter::All | ChangeRequestFilter::AllStates
+                    ) =>
             {
                 self.merge_queue.read(cx).waiting(repository)
             }
@@ -669,11 +676,22 @@ impl PullRequestsPage {
             }
         });
         let merge_queue = cx.new(|_| MergeQueue::new(state.clone()));
-        let queue_changes = cx.observe(&merge_queue, |_, _, cx| cx.notify());
+        let queue_changes = cx.observe(&merge_queue, |page: &mut Self, queue, cx| {
+            let waiting = page
+                .repository
+                .as_deref()
+                .map_or(0, |repository| queue.read(cx).waiting(repository).len());
+            // One merged or left, and others may have moved with it.
+            if std::mem::replace(&mut page.queued, waiting) > waiting && page.visible {
+                page.refresh(cx);
+            }
+            cx.notify();
+        });
         let mut page = Self {
             header_inset: 0.0,
             merge_queue,
             _merge_queue: queue_changes,
+            queued: 0,
             state,
             search,
             query: String::new(),
@@ -3102,7 +3120,10 @@ impl PullRequestsPage {
                     .content_width
                     .map(table_layout)
                     .unwrap_or(PullRequestTableLayout::Narrow);
-                let removal = self.merge_queue.read(cx).removal(&item.url);
+                let removal = self
+                    .merge_queue
+                    .read(cx)
+                    .removal(&item.url, &item.head_ref_oid);
                 // Each row paints its slice of the group's card.
                 div()
                     .w_full()
@@ -3545,7 +3566,7 @@ fn render_pr_meta(
                         .min_w_0()
                         .truncate()
                         .text_color(theme.danger_muted)
-                        .tooltip(widgets::text_tooltip(SharedString::from(text.clone())))
+                        .tooltip(widgets::text_tooltip(format!("Left the queue: {text}")))
                         .child(text),
                 );
             }

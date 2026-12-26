@@ -98,6 +98,16 @@ fn handed_over(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) ->
         .is_some_and(|item| stack.entries.iter().any(|pr| pr.url == item.url))
 }
 
+/// The first of `members` that couldn't merge. The rest left with it.
+fn stopped<'a>(
+    members: impl IntoIterator<Item = &'a MergeQueueEntry>,
+) -> Option<&'a MergeQueueEntry> {
+    members
+        .into_iter()
+        .filter(|entry| entry.state == MergeQueueState::Removed)
+        .min_by_key(|entry| (entry.added_at, entry.number))
+}
+
 /// What the stack's heading offers.
 #[derive(Debug, Default, PartialEq)]
 struct StackActions {
@@ -206,8 +216,10 @@ fn stack_status(
 struct Note {
     text: String,
     tone: Tone,
-    /// The chat resolving a conflict.
+    /// The chat a conflict went to.
     chat_id: Option<String>,
+    /// The pull request it can be cleared through, once nobody is on it.
+    clear: Option<String>,
 }
 
 /// Why a restack or a merge of the stack stopped. How far one has come shows
@@ -223,22 +235,21 @@ fn stack_note(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) -> 
     if members.iter().any(|entry| !entry.state.finished()) {
         return None;
     }
-    // The first that couldn't merge explains the rest, which left with it.
-    let stopped = members
-        .iter()
-        .filter(|entry| entry.state == MergeQueueState::Removed)
-        .min_by_key(|entry| (entry.added_at, entry.number));
+    let stopped = stopped(members);
     if let Some(restack) = restack
         && stopped.is_none_or(|stopped| restack.updated_at >= stopped.updated_at)
     {
+        let resolving = handed_over(stack, flows, url);
+        let item = restack
+            .items
+            .iter()
+            .find(|item| item.step == RestackStep::Conflict)
+            .or(restack.items.first());
         return Some(Note {
             text: restack.message.clone()?,
-            tone: if handed_over(stack, flows, url) {
-                Tone::Quiet
-            } else {
-                Tone::Bad
-            },
+            tone: if resolving { Tone::Quiet } else { Tone::Bad },
             chat_id: restack.chat_id.clone(),
+            clear: item.filter(|_| !resolving).map(|item| item.url.clone()),
         });
     }
     let stopped = stopped?;
@@ -250,7 +261,18 @@ fn stack_note(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) -> 
         ),
         tone: Tone::Bad,
         chat_id: None,
+        clear: Some(stopped.url.clone()),
     })
+}
+
+/// Whether `url` can queue on its own: what it is stacked on merges first.
+fn can_queue(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) -> bool {
+    stack
+        .entries
+        .iter()
+        .skip_while(|pr| pr.url != url)
+        .nth(1)
+        .is_none_or(|below| active(flows, &below.url) || merged(flows, &below.url))
 }
 
 /// One line of a stack.
@@ -438,6 +460,8 @@ pub(crate) struct PullRequestFlowControl {
     title: Entity<crate::composer::ComposerInput>,
     /// The dialog for a new pull request on top: this one's number and branch.
     starting: Option<(u64, String)>,
+    /// GitHub didn't open it: what to say, and the chat its branch has.
+    refused: Option<(String, String)>,
     /// One was just started on top; the page takes note.
     pub(crate) started_on_top: bool,
     /// Where the dialog is, so the new chat opens there.
@@ -499,6 +523,7 @@ impl PullRequestFlowControl {
             settled: None,
             title,
             starting: None,
+            refused: None,
             started_on_top: false,
             window: None,
             merge_open: false,
@@ -674,7 +699,25 @@ impl PullRequestFlowControl {
     }
 
     pub(crate) fn can_queue(&self) -> bool {
-        self.available() && self.stack.is_some() && !self.busy && !self.queued()
+        !self.busy
+            && !self.queued()
+            && matches!((&self.stack, &self.flows), (Some(stack), Some(flows))
+                if can_queue(stack, flows, &self.url))
+    }
+
+    /// A chat is resolving this one's conflict.
+    pub(crate) fn resolving(&self) -> bool {
+        self.flows
+            .as_ref()
+            .and_then(|flows| flows.restack(&self.url))
+            .is_some_and(|restack| {
+                restack.state == RestackState::Conflict
+                    && restack.chat_id.is_some()
+                    && restack
+                        .items
+                        .iter()
+                        .any(|item| item.url == self.url && item.step == RestackStep::Conflict)
+            })
     }
 
     /// The queue merges it, or just did and the page hasn't read that yet, so
@@ -709,7 +752,7 @@ impl PullRequestFlowControl {
 
     pub(crate) fn status(&self, url: &str) -> Option<(String, Tone)> {
         // On its own in the queue, the card says so.
-        if url == self.url && self.queue_line().is_some() {
+        if url == self.url && self.entry().is_some_and(|entry| entry.stack.is_none()) {
             return None;
         }
         stack_status(self.stack.as_ref(), self.flows.as_ref()?, url)
@@ -746,6 +789,7 @@ impl PullRequestFlowControl {
         cx: &mut Context<Self>,
     ) {
         self.starting = Some((number, branch));
+        self.refused = None;
         self.window = Some(window.window_handle());
         self.error = None;
         window.focus(&gpui::Focusable::focus_handle(self.title.read(cx), cx), cx);
@@ -754,7 +798,7 @@ impl PullRequestFlowControl {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         let title = self.title.read(cx).text().trim().to_owned();
-        if title.is_empty() || self.starting.is_none() {
+        if title.is_empty() || self.starting.is_none() || self.refused.is_some() {
             return;
         }
         self.send(
@@ -762,26 +806,41 @@ impl PullRequestFlowControl {
             serde_json::json!({ "title": title }),
             cx,
             |control, value, cx| {
+                control.title.update(cx, |input, cx| input.set_text("", cx));
+                let started = serde_json::from_value::<StartedPullRequest>(value).ok();
+                if let Some(started) = &started
+                    && let Some(reason) = &started.refused
+                {
+                    let text = format!(
+                        "GitHub didn't open the pull request: {}. Its branch is pushed and has its own chat.",
+                        reason.trim_end_matches('.')
+                    );
+                    control.refused = Some((text, started.chat_id.clone()));
+                    let focus = control.menu_focus.clone();
+                    if let Some(window) = control.window {
+                        let _ = window.update(cx, |_, window, cx| window.focus(&focus, cx));
+                    }
+                    return;
+                }
                 control.starting = None;
                 control.started_on_top = true;
-                control.title.update(cx, |input, cx| input.set_text("", cx));
                 control.refresh(cx);
-                if let Ok(started) = serde_json::from_value::<StartedPullRequest>(value)
+                if let Some(started) = started
                     && let Some(window) = control.window
                 {
-                    let open = Box::new(OpenPullRequestChat(started.chat_id, Some(started.url)));
+                    let open = Box::new(OpenPullRequestChat(started.chat_id, started.url));
                     let _ = window.update(cx, |_, window, cx| window.dispatch_action(open, cx));
                 }
             },
         );
     }
 
-    /// The queue's word on this pull request, for the status card, which
-    /// says itself once it is merged. A merging stack says it on its rows.
+    /// The queue's word on this pull request, for the status card. Why its
+    /// stack stopped is under the stack.
     pub(crate) fn queue_line(&self) -> Option<(String, Tone, Option<String>)> {
         let entry = self
             .entry()
-            .filter(|entry| entry.stack.is_none() && entry.state != MergeQueueState::Merged)?;
+            .filter(|entry| entry.stack.is_none() || entry.state != MergeQueueState::Removed)?;
         let (label, tone) = queue_status(entry);
         let about = entry
             .reason
@@ -801,7 +860,13 @@ impl PullRequestFlowControl {
     ) -> Option<AnyElement> {
         let control = entity.read(cx);
         let entry = control.entry()?;
-        if entry.state == MergeQueueState::Merging {
+        // A stack has its own way to stop.
+        if entry.stack.is_some()
+            || matches!(
+                entry.state,
+                MergeQueueState::Merging | MergeQueueState::Merged
+            )
+        {
             return None;
         }
         let label = if entry.state.finished() {
@@ -1010,6 +1075,7 @@ impl PullRequestFlowControl {
                 text,
                 tone: Tone::Bad,
                 chat_id: None,
+                clear: Some(control.url.clone()),
             })
             .or_else(|| stack_note(control.stack.as_ref()?, flows, &control.url))?;
         let chat = note.chat_id.filter(|id| {
@@ -1049,8 +1115,29 @@ impl PullRequestFlowControl {
                         },
                     )
                 }))
+                .children(note.clear.map(|url| {
+                    let entity = entity.clone();
+                    quiet_action("pr-stack-clear", None, "Clear", theme).on_click(
+                        move |_, _, cx| {
+                            entity.update(cx, |control, cx| control.clear(url.clone(), cx))
+                        },
+                    )
+                }))
                 .into_any_element(),
         )
+    }
+
+    fn clear(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.error.take().is_some() {
+            cx.notify();
+            return;
+        }
+        self.send(
+            methods::REMOVE_FROM_MERGE_QUEUE,
+            serde_json::json!({ "url": url }),
+            cx,
+            |_, _, _| {},
+        );
     }
 
     fn close_start(&mut self, cx: &mut Context<Self>) {
@@ -1074,9 +1161,17 @@ impl PullRequestFlowControl {
         let theme = Theme::of(cx).for_popup();
         let ready = !control.busy && !control.title.read(cx).text().trim().is_empty();
         let (for_key, for_cancel, for_start) = (entity.clone(), entity.clone(), entity.clone());
+        let problem = |text: String| {
+            div()
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.danger)
+                .child(text)
+        };
+        let refused = control.refused.clone();
         let card = popover::dialog_card(&theme)
             .w(px(420.0))
             .gap(px(12.0))
+            .track_focus(&control.menu_focus)
             .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
@@ -1087,24 +1182,27 @@ impl PullRequestFlowControl {
                 &theme,
                 &format!("Start a pull request on top of #{number}"),
             ))
-            .child(popover::dialog_body(
-                &theme,
-                format!(
-                    "Creates a branch and worktree from {branch}, opens a draft pull request into it, and starts a chat there."
-                ),
-            ))
-            .child(popover::dialog_field(control.title.clone().into_any_element()))
-            .children(control.error.clone().map(|error| {
-                div()
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.danger)
-                    .child(error)
-            }))
+            .map(|card| match &refused {
+                Some((text, _)) => card.child(problem(text.clone())),
+                None => card
+                    .child(popover::dialog_body(
+                        &theme,
+                        format!(
+                            "Creates a branch and worktree from {branch}, opens a draft pull request into it, and starts a chat there."
+                        ),
+                    ))
+                    .child(popover::dialog_field(control.title.clone().into_any_element()))
+                    .children(control.error.clone().map(problem)),
+            })
             .child(
                 popover::dialog_footer(&theme)
                     .mt(px(8.0))
                     .child(
-                        popover::btn_ghost(&theme, "Cancel", "pr-stack-start-cancel")
+                        popover::btn_ghost(
+                            &theme,
+                            if refused.is_some() { "Close" } else { "Cancel" },
+                            "pr-stack-start-cancel",
+                        )
                             .id("pr-stack-start-cancel")
                             .role(gpui::Role::Button)
                             .tab_index(0)
@@ -1112,8 +1210,21 @@ impl PullRequestFlowControl {
                                 for_cancel.update(cx, |control, cx| control.close_start(cx))
                             }),
                     )
-                    .child(
-                        popover::btn_primary(
+                    .child(match refused {
+                        // Starting again would make a second branch and chat.
+                        Some((_, chat)) => popover::btn_primary(&theme, "Open chat")
+                            .id("pr-stack-start-open")
+                            .debug_selector(|| "pr-stack-start-open".into())
+                            .role(gpui::Role::Button)
+                            .tab_index(0)
+                            .on_click(move |_, window, cx| {
+                                for_start.update(cx, |control, cx| control.close_start(cx));
+                                window.dispatch_action(
+                                    Box::new(OpenPullRequestChat(chat.clone(), None)),
+                                    cx,
+                                )
+                            }),
+                        None => popover::btn_primary(
                             &theme,
                             if control.busy { "Starting…" } else { "Start" },
                         )
@@ -1127,7 +1238,7 @@ impl PullRequestFlowControl {
                                 for_start.update(cx, |control, cx| control.start(cx))
                             })
                         }),
-                    ),
+                    }),
             );
         Some(popover::modal(
             "pr-stack-start",
@@ -1204,9 +1315,9 @@ impl MergeQueue {
         self.flows.as_ref().is_some_and(|flows| merged(flows, url))
     }
 
-    /// Why `url` is no longer in the queue.
-    pub(crate) fn removal(&self, url: &str) -> Option<String> {
-        removal_text(self.flows.as_ref()?.queued(url)?)
+    /// Why `url`, now at `head`, is no longer in the queue.
+    pub(crate) fn removal(&self, url: &str, head: &str) -> Option<String> {
+        removal(self.flows.as_ref()?, url, head)
     }
 
     fn remove(&mut self, url: String, cx: &mut Context<Self>) {
@@ -1352,11 +1463,18 @@ impl MergeQueue {
     }
 }
 
-fn removal_text(entry: &MergeQueueEntry) -> Option<String> {
-    (entry.state == MergeQueueState::Removed).then(|| match &entry.reason {
-        Some(reason) => format!("Left the queue: {reason}"),
-        None => "Left the queue".to_owned(),
-    })
+/// Those that only left with the one below have nothing of their own to say,
+/// and a new commit is a new start.
+fn removal(flows: &PullRequestFlows, url: &str, head: &str) -> Option<String> {
+    let entry = flows.queued(url)?;
+    let members = flows
+        .queue
+        .iter()
+        .filter(|other| other.url == url || (entry.stack.is_some() && other.stack == entry.stack));
+    if stopped(members)?.url != url || entry.head_ref_oid != head {
+        return None;
+    }
+    entry.reason.clone()
 }
 
 #[cfg(test)]
@@ -1391,6 +1509,7 @@ mod tests {
             number,
             title: String::new(),
             head_ref_name: format!("change-{number}"),
+            head_ref_oid: "a".into(),
             state,
             position: None,
             reason: reason.map(str::to_owned),
@@ -1461,6 +1580,11 @@ mod tests {
             (note.text.as_str(), note.tone),
             ("Stopped at #2: Check build failed.", Tone::Bad)
         );
+        assert_eq!(note.clear, Some(url(2)));
+        // The board says it on that one, until its next commit.
+        let removal = |number, head| removal(&flows, &url(number), head);
+        assert_eq!(removal(2, "a").as_deref(), Some("Check build failed"));
+        assert_eq!((removal(2, "b"), removal(3, "a")), (None, None));
         // Said once, not on every row that left with it.
         assert_eq!(stack_status(Some(&stack(None)), &flows, &url(3)), None);
         assert_eq!(
@@ -1495,14 +1619,30 @@ mod tests {
         );
         let note = stack_note(&stack, &flows, &url(1)).unwrap();
         assert_eq!(
-            (note.tone, note.chat_id.as_deref()),
-            (Tone::Quiet, Some("c"))
+            (note.tone, note.chat_id.as_deref(), note.clear),
+            (Tone::Quiet, Some("c"), None)
         );
         // The chat gave up: it can be tried again.
         flows.restacks[0].state = RestackState::Failed;
         let actions = stack_actions(&stack, &flows, &url(1));
         assert!(actions.restack.is_some() && actions.merge == MergeAction::Merge);
-        assert_eq!(stack_note(&stack, &flows, &url(1)).unwrap().tone, Tone::Bad);
+        let note = stack_note(&stack, &flows, &url(1)).unwrap();
+        assert_eq!((note.tone, note.clear), (Tone::Bad, Some(url(2))));
+    }
+
+    #[test]
+    fn one_stacked_on_another_queues_only_after_it() {
+        let nothing = PullRequestFlows::default();
+        assert!(can_queue(&stack(None), &nothing, &url(1)));
+        assert!(!can_queue(&stack(None), &nothing, &url(2)));
+        for state in [MergeQueueState::Queued, MergeQueueState::Merged] {
+            let flows = PullRequestFlows {
+                queue: vec![entry(1, state, None)],
+                ..Default::default()
+            };
+            assert!(can_queue(&stack(None), &flows, &url(2)));
+            assert!(!can_queue(&stack(None), &flows, &url(3)));
+        }
     }
 
     #[test]

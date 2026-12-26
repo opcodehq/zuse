@@ -27,7 +27,8 @@ use tokio_util::sync::CancellationToken;
 use zuse_protocol::{
     methods,
     pull_request_flows::{
-        MergeQueueRequest, PullRequestFlows, PullRequestRequest, StartStackedPullRequest,
+        MergeQueueEntry, MergeQueueRequest, PullRequestFlows, PullRequestRequest,
+        StartStackedPullRequest,
     },
 };
 
@@ -106,15 +107,16 @@ impl PullRequestWork {
     pub fn start(&self) {
         let weak = Arc::downgrade(&self.inner);
         let cancel = self.inner.shutdown.clone();
+        let (work, stop) = (self.clone(), cancel.clone());
+        // Offline, this waits; other repositories' queues don't.
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = stop.cancelled() => {}
+                _ = work.resume_restacks() => {}
+            }
+        });
         tokio::spawn(async move {
             let mut schedule = queue::Schedule::default();
-            if let Some(inner) = weak.upgrade() {
-                let work = Self { inner };
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = work.resume_restacks() => {}
-                }
-            }
             loop {
                 let Some(inner) = weak.upgrade() else { return };
                 let work = Self { inner };
@@ -125,13 +127,20 @@ impl PullRequestWork {
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => return,
-                    _ = work.follow_chats() => {}
+                    _ = async {
+                        work.follow_chats().await;
+                        work.withdraw(&mut schedule).await;
+                    } => {}
                 }
                 if let Err(error) = work.change(|state| state.expire(crate::now_ms())) {
                     tracing::warn!(%error, "finished queue entries not cleared");
                 }
-                let queued = work.store().state.queue.iter().any(store::Queued::active);
-                let idle = !queued && work.handed_over().is_empty();
+                let idle = {
+                    let state = &work.store().state;
+                    !state.queue.iter().any(store::Queued::active)
+                        && !state.restacks.iter().any(store::Restacking::handed_over)
+                        && state.leaving.is_empty()
+                };
                 let nap = Duration::from_secs(if idle { 60 } else { 2 });
                 tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -250,6 +259,10 @@ fn parts(url: &str) -> Result<(String, String, u64), ChangeRequestError> {
 }
 
 fn published(state: &State) -> PullRequestFlows {
+    let shown = |entry: &store::Queued| MergeQueueEntry {
+        head_ref_oid: entry.head.clone(),
+        ..entry.view.clone()
+    };
     let mut queue = Vec::new();
     let mut places: std::collections::HashMap<String, usize> = Default::default();
     for entry in state.queue.iter().filter(|e| e.active()) {
@@ -257,7 +270,7 @@ fn published(state: &State) -> PullRequestFlows {
             .entry(entry.view.repository.to_ascii_lowercase())
             .or_default();
         *place += 1;
-        let mut view = entry.view.clone();
+        let mut view = shown(entry);
         // GitHub's own queue also holds pull requests this engine didn't add.
         view.position = view.position.or(Some(*place));
         queue.push(view);
@@ -265,7 +278,7 @@ fn published(state: &State) -> PullRequestFlows {
     let mut finished: Vec<_> = state.queue.iter().filter(|e| !e.active()).collect();
     finished.sort_by_key(|e| std::cmp::Reverse(e.view.updated_at));
     queue.extend(finished.into_iter().map(|e| {
-        let mut view = e.view.clone();
+        let mut view = shown(e);
         view.position = None;
         view
     }));

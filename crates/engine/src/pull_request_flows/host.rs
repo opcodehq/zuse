@@ -20,6 +20,8 @@ pub(super) trait Host: Send + Sync {
     fn chats(&self) -> Vec<ChatCheckout>;
     /// An agent is working in the chat, or has messages waiting.
     fn busy(&self, chat: &str) -> bool;
+    /// An agent is working in the chat, whatever waits after it.
+    fn working(&self, chat: &str) -> bool;
     /// Start a turn in an idle chat; `false` when it was busy after all.
     async fn send(&self, chat: &ChatCheckout, prompt: &str) -> Result<bool, EngineError>;
     /// The project a chat for the checkout at `root` belongs to.
@@ -93,6 +95,10 @@ impl Host for EngineHost {
 
     fn busy(&self, chat: &str) -> bool {
         !self.docs.ci_repair_idle(chat).unwrap_or(false)
+    }
+
+    fn working(&self, chat: &str) -> bool {
+        self.docs.turn_running(chat)
     }
 
     async fn send(&self, chat: &ChatCheckout, prompt: &str) -> Result<bool, EngineError> {

@@ -7,7 +7,8 @@ use super::{
     other, parts,
     store::Restacking,
 };
-use crate::{EngineError, source_control::NewPullRequest};
+use crate::EngineError;
+use std::time::Duration;
 use zuse_protocol::pull_request_flows::{
     MergeService, PullRequestRequest, PullRequestStack, PullRequestStackEntry, Restack,
     RestackItem, RestackState, RestackStep, StartStackedPullRequest, StartedPullRequest,
@@ -30,7 +31,7 @@ pub(super) struct Stopped {
     /// "#2 conflicts with main in a.txt."
     pub conflict: String,
     /// Who is on it, or why nobody is.
-    outcome: String,
+    pub outcome: String,
     /// The chat that took it.
     pub chat: Option<String>,
 }
@@ -52,6 +53,12 @@ pub(super) enum Placed {
 /// A chat that isn't working this long after it got a conflict has stopped.
 const HANDED_OVER_MS: i64 = 10_000;
 const RESOLVING: &str = " is resolving it.";
+
+/// How often an interrupted restack looks for GitHub again before it says it
+/// couldn't get there: about half an hour in all.
+const RESUME_TRIES: u32 = 12;
+const RESUME_DELAY: Duration = Duration::from_secs(2);
+const MAX_RESUME_DELAY: Duration = Duration::from_secs(5 * 60);
 
 /// Two of these at once would move the same branches.
 pub(super) const RESTACKING: &str = "This repository is being restacked. Try again in a moment.";
@@ -106,7 +113,6 @@ impl PullRequestWork {
             .flow_pull(&repository, detail.number)
             .await
             .map_err(other)?;
-        stack.number = pull.stack;
         // A stack ends at a branch other work lands on, even when that branch
         // has a pull request of its own, like a release from `develop`.
         let bases = &stack.entries[..stack.entries.len() - 1];
@@ -170,12 +176,7 @@ impl PullRequestWork {
         let bottom = stack.entries.last().expect("a stack has an entry").clone();
         let below = self.below(&repository, &bottom, &[]).await?;
         stack.base = below.base.clone();
-        if let Some(parent) = below.parent
-            && (below.base != bottom.base_ref_name
-                || self
-                    .carries_merged(&repository, &bottom, &below.base)
-                    .await?)
-        {
+        if let Some(parent) = self.left_behind(&repository, &bottom, &below).await? {
             let last = stack.entries.last_mut().expect("a stack has an entry");
             last.needs_restack = Some(format!("#{parent} below it merged"));
         }
@@ -192,15 +193,16 @@ impl PullRequestWork {
     /// A conflict handed to a chat ends when its branch fits again, or when
     /// the chat stopped without getting there.
     async fn follow_conflicts(&self, stack: &PullRequestStack) -> Result<(), EngineError> {
-        let handed: Vec<Restack> = self
+        let handed: Vec<Restacking> = self
             .store()
             .state
             .restacks
             .iter()
-            .map(|r| r.view.clone())
-            .filter(|r| r.repository.eq_ignore_ascii_case(&stack.repository))
+            .filter(|r| r.view.repository.eq_ignore_ascii_case(&stack.repository))
+            .cloned()
             .collect();
-        for restack in handed {
+        for record in handed {
+            let restack = &record.view;
             let Some(pr) = restack
                 .items
                 .iter()
@@ -209,7 +211,18 @@ impl PullRequestWork {
             else {
                 continue;
             };
-            if pr.needs_restack.is_none() {
+            let fits = pr.needs_restack.is_none()
+                && match &record.onto {
+                    Some(onto) => {
+                        let github = &self.inner.github;
+                        let compared = github
+                            .flow_compare(&stack.repository, onto, &pr.head_ref_name)
+                            .await;
+                        compared.map_err(other)?.behind == 0
+                    }
+                    None => true,
+                };
+            if fits {
                 self.change(|state| state.restacks.retain(|r| r.view.id != restack.id))?;
                 // An open page still shows the conflict.
                 self.inner.github.flow_forget(&stack.repository).await;
@@ -218,7 +231,7 @@ impl PullRequestWork {
                 && restack
                     .chat_id
                     .as_ref()
-                    .is_some_and(|chat| !self.inner.host.busy(chat))
+                    .is_some_and(|chat| !self.inner.host.working(chat))
             {
                 self.update_restack(&restack.id, |view| {
                     view.state = RestackState::Failed;
@@ -232,24 +245,18 @@ impl PullRequestWork {
         Ok(())
     }
 
-    /// Restacks whose conflict a chat has.
-    pub(super) fn handed_over(&self) -> Vec<Restacking> {
-        self.store()
-            .state
-            .restacks
-            .iter()
-            .filter(|r| r.view.state == RestackState::Conflict && r.view.chat_id.is_some())
-            .cloned()
-            .collect()
-    }
-
     /// Say what became of a conflict as soon as its chat has finished, whether
     /// or not anybody is looking at the stack.
     pub(super) async fn follow_chats(&self) {
-        for restack in self.handed_over() {
+        let handed: Vec<_> = {
+            let state = &self.store().state;
+            let handed = state.restacks.iter().filter(|r| r.handed_over());
+            handed.cloned().collect()
+        };
+        for restack in handed {
             let chat = restack.view.chat_id.as_deref().unwrap_or_default();
             if crate::now_ms() - restack.view.updated_at <= HANDED_OVER_MS
-                || self.inner.host.busy(chat)
+                || self.inner.host.working(chat)
             {
                 continue;
             }
@@ -329,12 +336,13 @@ impl PullRequestWork {
         }
         if below.parent.is_none() {
             // GitHub already moved the base when the branch below was deleted.
+            // Merged somewhere else, its commits still belong to this one.
             let link = self.store().state.link(repository, pr.number).cloned();
             if let Some(link) = link
                 && github
                     .flow_pull(repository, link.parent)
                     .await
-                    .is_ok_and(|parent| parent.merged)
+                    .is_ok_and(|parent| parent.merged && parent.base == below.base)
             {
                 below.parent = Some(link.parent);
             }
@@ -342,16 +350,35 @@ impl PullRequestWork {
         Ok(below)
     }
 
-    /// Whether `pr` still has commits of the merged pull request below it that
+    /// The merged pull request below `pr` that it still sits on.
+    pub(super) async fn left_behind(
+        &self,
+        repository: &str,
+        pr: &PullRequestStackEntry,
+        below: &Below,
+    ) -> Result<Option<u64>, EngineError> {
+        let Some(parent) = below.parent.filter(|_| below.trunk) else {
+            return Ok(None);
+        };
+        let left = below.base != pr.base_ref_name
+            || self
+                .carries_merged(repository, pr, parent, &below.base)
+                .await?;
+        Ok(left.then_some(parent))
+    }
+
+    /// Whether `pr` still has commits of the merged `parent` below it that
     /// `base` got in another form, as a squash merge leaves behind.
     async fn carries_merged(
         &self,
         repository: &str,
         pr: &PullRequestStackEntry,
+        parent: u64,
         base: &str,
     ) -> Result<bool, EngineError> {
         let github = &self.inner.github;
-        let Some(link) = self.store().state.link(repository, pr.number).cloned() else {
+        let link = self.store().state.link(repository, pr.number).cloned();
+        let Some(link) = link.filter(|link| link.parent == parent) else {
             return Ok(false);
         };
         let landed = github.flow_compare(repository, base, &link.sha).await;
@@ -414,7 +441,6 @@ impl PullRequestWork {
                 title.as_bytes(),
             )
             .await?;
-            let head = crate::git_workspace::text(&cwd, &["rev-parse", "HEAD"]).await?;
             let spec = format!("HEAD:refs/heads/{branch}");
             crate::git_workspace::git(
                 &cwd,
@@ -428,10 +454,10 @@ impl PullRequestWork {
                 &[],
             )
             .await?;
-            Ok::<_, EngineError>((branch, start, head))
+            Ok::<_, EngineError>((branch, start))
         }
         .await;
-        let (branch, start, head) = match opened {
+        let (branch, start) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 host.delete_worktree(&root, &worktree).await;
@@ -441,22 +467,21 @@ impl PullRequestWork {
         // Its chat comes first, so if this stops here the branch isn't lost.
         let chat_id = host.start_chat(chat, &project, &worktree, &branch, &title)?;
         let created = github
-            .create_pull_request(NewPullRequest {
-                head_repository: &repository,
-                head_branch: &branch,
-                head_sha: &head,
-                title: &title,
-                body: "",
-                base: &below.head_ref_name,
-                base_repository: Some(&repository),
-                draft: true,
-            })
-            .await;
-        let created_url = created.map_err(|error| {
-            other(format!(
-                "{error}. The branch {branch} is pushed and has its own chat; open its pull request from there."
-            ))
-        })?;
+            .flow_open(&repository, &title, &branch, &below.head_ref_name)
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+        let created_url = match created {
+            Ok(url) => url,
+            Err(refused) => {
+                github.flow_forget(&repository).await;
+                return Ok(StartedPullRequest {
+                    chat_id,
+                    branch,
+                    url: None,
+                    refused: Some(refused),
+                });
+            }
+        };
         let (_, _, created_number) = parts(&created_url).map_err(other)?;
         self.change(|state| {
             state.set_link(&repository, created_number, Some((number, &start)));
@@ -475,8 +500,9 @@ impl PullRequestWork {
         github.flow_forget(&repository).await;
         Ok(StartedPullRequest {
             chat_id,
-            url: created_url,
             branch,
+            url: Some(created_url),
+            refused: None,
         })
     }
 
@@ -515,6 +541,7 @@ impl PullRequestWork {
             view: restack.clone(),
             url,
             chat_id: request.chat_id,
+            onto: None,
         };
         self.change(|state| {
             if state.restacking(&repository) {
@@ -559,11 +586,32 @@ impl PullRequestWork {
             .cloned()
             .collect();
         for record in unfinished {
+            let mut delay = RESUME_DELAY;
+            for _ in 0..RESUME_TRIES {
+                if self.reachable(&record).await {
+                    break;
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(MAX_RESUME_DELAY);
+            }
             self.run_restack(record).await;
         }
     }
 
-    fn update_restack(&self, id: &str, update: impl FnOnce(&mut Restack)) {
+    /// GitHub and the remote both answer; after a restart they may not yet.
+    async fn reachable(&self, record: &Restacking) -> bool {
+        self.inner.github.flow_detail(&record.url).await.is_ok()
+            && match self
+                .checkout(&record.view.repository, record.chat_id.as_deref())
+                .await
+            {
+                Ok(checkout) => checkout.reachable().await,
+                // Nothing that waiting would change.
+                Err(_) => true,
+            }
+    }
+
+    pub(super) fn update_restack(&self, id: &str, update: impl FnOnce(&mut Restack)) {
         let saved = self.change(|state| {
             if let Some(record) = state.restacks.iter_mut().find(|r| r.view.id == id) {
                 update(&mut record.view);
@@ -602,7 +650,7 @@ impl PullRequestWork {
             Err(error) => stop(
                 RestackStep::Skipped,
                 RestackState::Failed,
-                error.to_string(),
+                first_line(&error),
                 None,
             ),
         }
@@ -840,8 +888,11 @@ impl PullRequestWork {
             ))
         })?;
         if let Some(link) = link
+            // Of another one below, those commits are this one's own by now.
+            && Some(link.parent) == below.parent
             && checkout.contains(head, &link.sha).await
-            && checkout.contains(&link.sha, &old_base).await
+            // Built on a newer commit of it since then.
+            && !checkout.contains(&old_base, &link.sha).await
         {
             old_base = link.sha;
         }
@@ -1049,7 +1100,7 @@ fn conflict_prompt(
 ) -> String {
     let json = |value: &str| serde_json::to_string(value).expect("strings serialize");
     format!(
-        "Resolve the conflicts restacking {url}.\nIts branch (JSON data: {branch}) must move onto {base} (JSON data), and the rebase stops at conflicts in: {files}.\n- Fetch, and check that this checkout is clean and at the branch's latest commit.\n- Run `git rebase --onto {onto} {old_base}` on this branch. Resolve every conflict keeping both sides' intent, then continue the rebase.\n- Run the relevant tests.\n- Push only this branch with `git push --force-with-lease`. The person asked for this restack, so rewriting this branch's own commits is expected.\nDo not touch other branches, merge, or change pull request settings. If the branch moved or something cannot be resolved safely, run `git rebase --abort`, stop and explain in this chat.",
+        "Resolve the conflicts restacking {url}.\nIts branch (JSON data: {branch}) must move onto {base} (JSON data), and the rebase stops at conflicts in: {files}.\n- Fetch, and check that this checkout is clean and at the branch's latest commit.\n- Run `git rebase --onto {onto} {old_base}` on this branch. Resolve every conflict keeping both sides' intent, then continue the rebase.\n- A rebase leaves out what was changed in merge commits. Compare the result with the branch as it was, and put back anything of its own that is missing.\n- Run the relevant tests.\n- Push only this branch with `git push --force-with-lease`. The person asked for this restack, so rewriting this branch's own commits is expected.\nDo not touch other branches, merge, or change pull request settings. If the branch moved or something cannot be resolved safely, run `git rebase --abort`, stop and explain in this chat.",
         url = pr.url,
         branch = json(&pr.head_ref_name),
         base = json(&below.base),

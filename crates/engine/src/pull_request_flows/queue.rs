@@ -2,8 +2,8 @@
 //! to date with the base and green there before it merges.
 use super::{
     PullRequestWork, other, parts,
-    stack::{Below, Placed, RESTACKING},
-    store::Queued,
+    stack::{Below, Placed, RESTACKING, Stopped},
+    store::{Queued, Restacking},
 };
 use crate::EngineError;
 use std::{
@@ -16,7 +16,7 @@ use zuse_protocol::{
     change_request_assessment::{CiState, check_failed, check_status},
     pull_request_flows::{
         MergeQueueEntry, MergeQueueRequest, MergeQueueState as State, MergeService,
-        PullRequestStackEntry,
+        PullRequestStackEntry, Restack, RestackItem, RestackState, RestackStep,
     },
 };
 
@@ -31,6 +31,8 @@ const NO_CHECKS_MS: i64 = 15 * 60_000;
 const GITHUB_REBASE_MS: i64 = 90_000;
 /// How long a merge or update may stay unconfirmed.
 const CONFIRM_MS: i64 = 5 * 60_000;
+/// A request to GitHub's queue has arrived by then, or never will.
+const LEAVING_MS: i64 = 2 * 60_000;
 /// Merge requests sent for one entry before giving up on it.
 const MERGE_TRIES: u32 = 5;
 
@@ -139,6 +141,7 @@ impl PullRequestWork {
                 number,
                 title: detail.title.clone(),
                 head_ref_name: detail.head_ref_name.clone(),
+                head_ref_oid: String::new(),
                 state: State::Queued,
                 position: None,
                 reason: None,
@@ -156,7 +159,6 @@ impl PullRequestWork {
             placed: false,
             head: detail.head_ref_oid.clone(),
             head_since: now,
-            changed: false,
             had_checks: has_checks(detail),
             updating: None,
             merging: None,
@@ -190,7 +192,8 @@ impl PullRequestWork {
             return Err(other("Mark it ready for review first."));
         }
         let mut entry = self.entry(&detail, &request, self.service(&url).await?)?;
-        let below = self.below(&repository, &stack_entry(&detail), &[]).await?;
+        let own = stack_entry(&detail);
+        let below = self.below(&repository, &own, &[]).await?;
         if let Some(closed) = below.closed {
             return Err(other(format!(
                 "Its base branch belongs to #{closed}, which was closed."
@@ -211,6 +214,8 @@ impl PullRequestWork {
             entry.parent = Some(parent);
             entry.trunk = queued.trunk.clone();
         } else {
+            let parent = self.left_behind(&repository, &own, &below).await?;
+            entry.landed = parent.map(|parent| (parent, entry.view.added_at));
             entry.trunk = below.base;
         }
         self.change(|state| {
@@ -220,8 +225,7 @@ impl PullRequestWork {
             if state.restacking(&repository) {
                 return Err(other(RESTACKING));
             }
-            state.queue.retain(|q| q.view.url != entry.view.url);
-            state.queue.push(entry);
+            state.enter(entry);
             Ok(())
         })??;
         self.inner.wake.notify_one();
@@ -245,24 +249,27 @@ impl PullRequestWork {
             )));
         }
         let bottom = stack.entries.last().expect("checked above");
-        if let Some(closed) = self
+        let below = self
             .below(&stack.repository, bottom, &stack.entries)
-            .await?
-            .closed
-        {
+            .await?;
+        if let Some(closed) = below.closed {
             return Err(other(format!(
                 "The base branch of #{} belongs to #{closed}, which was closed.",
                 bottom.number
             )));
         }
+        let parent = self.left_behind(&stack.repository, bottom, &below).await?;
         let group = crate::new_id();
-        let mut entries = Vec::new();
+        let mut entries: Vec<Queued> = Vec::new();
         for pr in stack.entries.iter().rev() {
             let detail = github.flow_detail(&pr.url).await.map_err(other)?;
             let mut entry = self.entry(&detail, &request, stack.merge_service)?;
             entry.view.stack = Some(group.clone());
             entry.trunk = stack.base.clone();
-            entry.parent = entries.last().map(|below: &Queued| below.view.number);
+            match entries.last() {
+                Some(below) => entry.parent = Some(below.view.number),
+                None => entry.landed = parent.map(|parent| (parent, entry.view.added_at)),
+            }
             entries.push(entry);
         }
         self.change(|state| {
@@ -278,8 +285,7 @@ impl PullRequestWork {
                     queued.view.stack = entry.view.stack;
                     continue;
                 }
-                state.queue.retain(|q| q.view.url != entry.view.url);
-                state.queue.push(entry);
+                state.enter(entry);
             }
             Ok(())
         })??;
@@ -304,8 +310,8 @@ impl PullRequestWork {
             .ok_or_else(|| other("It left the queue."))
     }
 
-    /// Take a pull request out with those stacked on it, or clear its
-    /// finished entry.
+    /// Take a pull request out with those stacked on it, or clear why its
+    /// last merge or restack stopped.
     pub(super) async fn dequeue(&self, url: &str) -> Result<(), EngineError> {
         let (url, _, _) = parts(url).map_err(other)?;
         let entry = self
@@ -313,27 +319,58 @@ impl PullRequestWork {
             .state
             .queue
             .iter()
-            .find(|q| q.view.url == url)
+            .find(|q| q.active() && q.view.url == url)
             .cloned();
-        let Some(entry) = entry else { return Ok(()) };
-        if entry.active() {
-            match entry.view.service {
-                MergeService::Zuse if entry.view.state == State::Merging => {
-                    return Err(other("It is already merging."));
-                }
-                MergeService::Github if entry.merging.is_some() => {
-                    if let Some(reason) =
-                        self.inner.github.flow_dequeue(&url).await.map_err(other)?
-                    {
-                        return Err(other(reason));
-                    }
-                }
-                _ => {}
+        let Some(entry) = entry else {
+            return self.change(|state| state.clear(&url));
+        };
+        let mut sent = false;
+        match entry.view.service {
+            MergeService::Zuse if entry.view.state == State::Merging => {
+                return Err(other("It is already merging."));
             }
+            MergeService::Github if entry.merging.is_some() => {
+                sent = !entry.entered;
+                if let Some(reason) = self.inner.github.flow_dequeue(&url).await.map_err(other)? {
+                    return Err(other(reason));
+                }
+            }
+            _ => {}
         }
-        self.change(|state| state.take_out(&entry.id))?;
+        self.change(|state| {
+            state.take_out(&entry.id);
+            if sent {
+                state.leaving.push((url, crate::now_ms()));
+            }
+        })?;
         self.inner.wake.notify_one();
         Ok(())
+    }
+
+    /// GitHub can still get a request after its pull request was taken out
+    /// here: take it out there too once it shows up, or until it no longer can.
+    pub(super) async fn withdraw(&self, schedule: &mut Schedule) {
+        let leaving = self.store().state.leaving.clone();
+        for (url, since) in leaving {
+            if !schedule.due(&url) {
+                continue;
+            }
+            schedule.after(&url, POLL);
+            let github = &self.inner.github;
+            let out = match github.flow_queue(&url).await {
+                Ok(queue) if queue.entry.is_some() || queue.auto_merge => {
+                    github.flow_dequeue(&url).await.is_ok()
+                }
+                Ok(_) => crate::now_ms() - since > LEAVING_MS,
+                Err(_) => false,
+            };
+            if out {
+                let gone = self.change(|state| state.leaving.retain(|(left, _)| *left != url));
+                if let Err(error) = gone {
+                    tracing::warn!(%error, "withdrawn pull request not cleared");
+                }
+            }
+        }
     }
 
     /// Change one entry unless it left the queue meanwhile.
@@ -367,9 +404,45 @@ impl PullRequestWork {
     }
 
     fn drop_out(&self, entry: &Queued, reason: impl Into<String>) -> Next {
-        let reason = reason.into();
-        // Shown after a label or a number, not as a sentence of its own.
-        self.show(entry, State::Removed, Some(reason.trim_end_matches('.')));
+        self.show(
+            entry,
+            State::Removed,
+            Some(&own_reason(entry, &reason.into())),
+        );
+        Next::Finished
+    }
+
+    /// A stack's merge stops at a conflict like its restack does, and says
+    /// who has it the same way.
+    fn stop_at_conflict(&self, entry: &Queued, stopped: Stopped, onto: String) -> Next {
+        let saved = self.change(|state| {
+            if let Some(saved) = state.queue.iter_mut().find(|q| q.id == entry.id) {
+                let reason = format!("Conflicts with {}", entry.trunk);
+                saved.finish(State::Removed, Some(reason));
+            }
+            state.forget_restacks(&entry.view.url);
+            state.restacks.push(Restacking {
+                view: Restack {
+                    id: crate::new_id(),
+                    repository: entry.view.repository.clone(),
+                    state: RestackState::Conflict,
+                    items: vec![RestackItem {
+                        number: entry.view.number,
+                        url: entry.view.url.clone(),
+                        step: RestackStep::Conflict,
+                    }],
+                    message: Some(format!("{} {}", stopped.conflict, stopped.outcome)),
+                    chat_id: stopped.chat,
+                    updated_at: crate::now_ms(),
+                },
+                url: entry.view.url.clone(),
+                chat_id: entry.chat_id.clone(),
+                onto: Some(onto),
+            });
+        });
+        if let Err(error) = saved {
+            tracing::warn!(%error, "conflict not recorded");
+        }
         Next::Finished
     }
 
@@ -445,17 +518,16 @@ impl PullRequestWork {
             return Ok(self.landed(entry));
         }
         if state == "CLOSED" {
-            return Ok(self.drop_out(entry, "It was closed without merging."));
+            return Ok(self.drop_out(entry, "Closed without merging"));
         }
         if detail.is_draft {
-            return Ok(self.drop_out(entry, "It is a draft."));
+            return Ok(self.drop_out(entry, "Changed to a draft"));
         }
         let now = crate::now_ms();
         let mut entry = entry.clone();
         if entry.head != detail.head_ref_oid {
             entry.head = detail.head_ref_oid.clone();
             entry.head_since = now;
-            entry.changed = true;
             entry.updating = None;
             entry.unconfirmed = 0;
             entry.unknown_since = None;
@@ -537,7 +609,7 @@ impl PullRequestWork {
         }
         match detail.review_decision.to_ascii_uppercase().as_str() {
             "CHANGES_REQUESTED" => {
-                return Ok(self.drop_out(&entry, "A reviewer requested changes."));
+                return Ok(self.drop_out(&entry, "Changes requested"));
             }
             "REVIEW_REQUIRED" => {
                 self.show(&entry, State::WaitingForReview, None);
@@ -546,7 +618,7 @@ impl PullRequestWork {
             _ => {}
         }
         if detail.mergeable.eq_ignore_ascii_case("CONFLICTING") {
-            return Ok(self.drop_out(&entry, format!("It conflicts with {trunk}.")));
+            return Ok(self.drop_out(&entry, format!("Conflicts with {trunk}")));
         }
         if detail.ci.state == CiState::Failed {
             return Ok(self.drop_out(&entry, failed_checks(&detail)));
@@ -593,8 +665,8 @@ impl PullRequestWork {
                 }
             }
             // The first check of a new commit can pass before GitHub has
-            // even listed the others.
-            _ if entry.changed && now - entry.head_since < SETTLE_MS => {
+            // even listed the others, and it may be as new as this entry.
+            _ if now - entry.head_since < SETTLE_MS => {
                 self.show(&entry, State::WaitingForChecks, None);
                 return Ok(Next::Hold(SOON));
             }
@@ -608,10 +680,7 @@ impl PullRequestWork {
     }
 
     fn base_changed(&self, entry: &Queued, detail: &ChangeRequestDetail) -> Next {
-        self.drop_out(
-            entry,
-            format!("Its base changed to {}.", detail.base_ref_name),
-        )
+        self.drop_out(entry, format!("Base changed to {}", detail.base_ref_name))
     }
 
     async fn merge(&self, entry: &Queued) -> Result<Next, EngineError> {
@@ -687,7 +756,7 @@ impl PullRequestWork {
                 Err(other(reason))
             }
             Ok(Some(reason)) if reason.to_ascii_lowercase().contains("conflict") => {
-                Ok(self.drop_out(entry, format!("It conflicts with {trunk}.")))
+                Ok(self.drop_out(entry, format!("Conflicts with {trunk}")))
             }
             Ok(Some(reason)) => Ok(self.drop_out(entry, reason)),
             Err(error) => {
@@ -764,7 +833,7 @@ impl PullRequestWork {
                 let stopped = self
                     .hand_over(&checkout, own, &below, &files, &onto, &old_base)
                     .await;
-                Ok(self.drop_out(entry, stopped.conflict))
+                Ok(self.stop_at_conflict(entry, stopped, onto))
             }
         }
     }
@@ -839,6 +908,18 @@ impl PullRequestWork {
             saved.view.position = queue.entry.and_then(|(_, position)| position);
         });
         Ok(Next::Pass(POLL))
+    }
+}
+
+/// `reason` as it reads after a label or the number of `entry`.
+fn own_reason(entry: &Queued, reason: &str) -> String {
+    let reason = reason.trim_end_matches('.');
+    match reason.strip_prefix(&format!("#{} ", entry.view.number)) {
+        Some(rest) => {
+            let (first, rest) = rest.split_at(rest.chars().next().map_or(0, char::len_utf8));
+            format!("{}{rest}", first.to_uppercase())
+        }
+        None => reason.to_owned(),
     }
 }
 

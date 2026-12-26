@@ -31,8 +31,13 @@ pub struct StartStackedPullRequest {
 #[serde(rename_all = "camelCase")]
 pub struct StartedPullRequest {
     pub chat_id: String,
-    pub url: String,
     pub branch: String,
+    /// Absent when GitHub didn't open it, which `refused` explains: the branch
+    /// and its chat are there all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// `AddToMergeQueue` for one pull request, `MergePullRequestStack` for all of
@@ -83,9 +88,6 @@ pub struct PullRequestStack {
     /// Top first, like [`crate::ChangeRequestDetail::stack`]. A pull request
     /// that isn't stacked is its only entry.
     pub entries: Vec<PullRequestStackEntry>,
-    /// GitHub's number for the stack when it is linked there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub number: Option<u64>,
     pub merge_service: MergeService,
     /// How the repository merges unless told otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,10 +95,6 @@ pub struct PullRequestStack {
 }
 
 impl PullRequestStack {
-    pub fn needs_restack(&self) -> bool {
-        self.entries.iter().any(|pr| pr.needs_restack.is_some())
-    }
-
     /// What a restack finished no longer needs one, before the stack is read
     /// again.
     pub fn restacked(&mut self, restack: &Restack) {
@@ -201,6 +199,9 @@ pub struct MergeQueueEntry {
     pub title: String,
     #[serde(default)]
     pub head_ref_name: String,
+    /// The commit it was last seen at: why it left is about that one.
+    #[serde(default)]
+    pub head_ref_oid: String,
     pub state: MergeQueueState,
     /// 1-based place among the repository's unfinished entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]

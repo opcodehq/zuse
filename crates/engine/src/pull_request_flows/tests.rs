@@ -65,6 +65,8 @@ struct Github {
     /// A pull request's base can't be changed.
     fixed_bases: bool,
     own_queue: bool,
+    /// Opening a pull request is refused with this reason.
+    refuse: Option<&'static str>,
     in_queue: HashMap<u64, &'static str>,
     stacks: Vec<Vec<u64>>,
 }
@@ -222,6 +224,11 @@ impl FakeGithub {
                 .iter()
                 .filter(|p| p.base == branch && p.state != "OPEN");
             return Ok(found.map(|p| self.rest(github, p)).collect());
+        }
+        if path == "/pulls"
+            && let Some(reason) = github.refuse
+        {
+            return Err(reason.into());
         }
         if path == "/pulls" {
             let number = github.prs.iter().map(|p| p.number).max().unwrap_or(0) + 1;
@@ -392,6 +399,8 @@ struct FakeHost {
     root: PathBuf,
     chats: Arc<Mutex<Vec<ChatCheckout>>>,
     busy: Arc<Mutex<Vec<String>>>,
+    /// Chats whose agent stopped with messages still waiting.
+    paused: Arc<Mutex<Vec<String>>>,
     sent: Arc<Mutex<Vec<(String, String)>>>,
     followed: Arc<Mutex<Vec<(String, String)>>>,
 }
@@ -405,6 +414,9 @@ impl Host for FakeHost {
         self.chats.lock().unwrap().clone()
     }
     fn busy(&self, chat: &str) -> bool {
+        self.working(chat) || self.paused.lock().unwrap().iter().any(|id| id == chat)
+    }
+    fn working(&self, chat: &str) -> bool {
         self.busy.lock().unwrap().iter().any(|id| id == chat)
     }
     async fn send(&self, chat: &ChatCheckout, prompt: &str) -> Result<bool, EngineError> {
@@ -586,11 +598,31 @@ impl World {
         sh(&other, &["push", "--quiet", "origin", branch]);
     }
 
+    /// A chat working on the second pull request, in its own worktree.
+    fn second_chat(&self) -> PathBuf {
+        let chat = self.temp.path().join("chat-2");
+        sh(
+            &self.host.root,
+            &["worktree", "add", chat.to_str().unwrap(), "change-2"],
+        );
+        self.host.chats.lock().unwrap().push(ChatCheckout {
+            id: "two".into(),
+            title: "Second change".into(),
+            cwd: std::fs::canonicalize(&chat).unwrap(),
+            branch: "change-2".into(),
+        });
+        chat
+    }
+
     fn head(&self, branch: &str) -> String {
         sh(
             &self.github.bare,
             &["rev-parse", &format!("refs/heads/{branch}")],
         )
+    }
+
+    fn on_main(&self, file: &str) -> String {
+        sh(&self.github.bare, &["show", &format!("main:{file}")])
     }
 
     /// Subjects of the commits `branch` adds to `base`, newest first.
@@ -648,20 +680,28 @@ async fn queue(work: &PullRequestWork, number: u64) -> Result<(), EngineError> {
 
 /// One pass over the queue, as if every wait had elapsed.
 async fn pass(work: &PullRequestWork) {
+    // Half a minute goes by.
+    work.change(|state| {
+        for entry in &mut state.queue {
+            entry.head_since -= 30_000;
+        }
+    })
+    .unwrap();
+    pass_at_once(work).await;
+}
+
+async fn pass_at_once(work: &PullRequestWork) {
     work.advance_queues(&mut Schedule::default()).await;
 }
 
 async fn settle(work: &PullRequestWork) {
     for _ in 0..12 {
         pass(work).await;
-        // Half a minute goes by.
-        work.change(|state| {
-            for entry in &mut state.queue {
-                entry.head_since -= 30_000;
-            }
-        })
-        .unwrap();
     }
+}
+
+fn needs_restack(stack: &zuse_protocol::pull_request_flows::PullRequestStack) -> bool {
+    stack.entries.iter().any(|pr| pr.needs_restack.is_some())
 }
 
 fn shown(work: &PullRequestWork, number: u64) -> (State, Option<usize>, Option<String>) {
@@ -739,7 +779,7 @@ async fn a_conflict_with_the_new_base_removes_it_with_the_reason() {
     assert_eq!(shown(&work, 1).0, State::Merged);
     assert_eq!(
         shown(&work, 2),
-        (State::Removed, None, Some("It conflicts with main".into()))
+        (State::Removed, None, Some("Conflicts with main".into()))
     );
     assert_eq!(world.merges(), ["merge 1"]);
 }
@@ -816,12 +856,9 @@ async fn changes_made_by_someone_else_are_noticed() {
     });
     world.change(3, |pr| pr.draft = true);
     settle(&work).await;
-    assert_eq!(
-        shown(&work, 1).2.as_deref(),
-        Some("It was closed without merging")
-    );
+    assert_eq!(shown(&work, 1).2.as_deref(), Some("Closed without merging"));
     assert_eq!(shown(&work, 2).0, State::Merged);
-    assert_eq!(shown(&work, 3).2.as_deref(), Some("It is a draft"));
+    assert_eq!(shown(&work, 3).2.as_deref(), Some("Changed to a draft"));
     assert!(world.merges().is_empty());
 }
 
@@ -882,7 +919,7 @@ async fn a_change_below_needs_a_restack_that_keeps_each_ones_own_commits() {
         [3, 2, 1]
     );
     assert_eq!(stack.base, "main");
-    assert!(!stack.needs_restack());
+    assert!(!needs_restack(&stack));
     assert!(work.restack(request(2)).await.is_err(), "nothing to do");
 
     // The bottom one is rewritten, not just extended.
@@ -915,7 +952,7 @@ async fn a_change_below_needs_a_restack_that_keeps_each_ones_own_commits() {
     );
     assert_eq!(sh(&chat, &["rev-parse", "HEAD"]), world.head("change-3"));
     assert_eq!(sh(&chat, &["status", "--porcelain"]), "");
-    assert!(!work.stack(&url(2)).await.unwrap().needs_restack());
+    assert!(!needs_restack(&work.stack(&url(2)).await.unwrap()));
     let restack = work.subscribe().borrow().restacks[0].clone();
     assert_eq!(restack.state, RestackState::Done);
     assert_eq!(
@@ -1016,7 +1053,7 @@ async fn a_restack_is_still_needed_after_github_moved_the_base_itself() {
     );
     restacked(&work, 2).await;
     assert_eq!(world.commits("main", "change-2"), ["Change 2"]);
-    assert!(!work.stack(&url(2)).await.unwrap().needs_restack());
+    assert!(!needs_restack(&work.stack(&url(2)).await.unwrap()));
 }
 
 #[tokio::test]
@@ -1041,7 +1078,7 @@ async fn a_long_lived_base_is_not_mistaken_for_a_merged_pull_request() {
     }
     let stack = world.work().stack(&url(4)).await.unwrap();
     assert_eq!(stack.base, "develop");
-    assert!(!stack.needs_restack());
+    assert!(!needs_restack(&stack));
 }
 
 #[tokio::test]
@@ -1051,17 +1088,7 @@ async fn a_conflict_stops_the_restack_and_goes_to_that_ones_chat() {
     world.open(2, "change-1", "shared.txt", "from two\n");
     world.open(3, "change-2", "c.txt", "c\n");
     world.push_elsewhere("change-1", "shared.txt", "from one\n");
-    let chat = world.temp.path().join("chat-2");
-    sh(
-        &world.host.root,
-        &["worktree", "add", chat.to_str().unwrap(), "change-2"],
-    );
-    world.host.chats.lock().unwrap().push(ChatCheckout {
-        id: "two".into(),
-        title: "Second change".into(),
-        cwd: std::fs::canonicalize(&chat).unwrap(),
-        branch: "change-2".into(),
-    });
+    let chat = world.second_chat();
     let before = (world.head("change-2"), world.head("change-3"));
     let work = world.work();
     restacked(&work, 1).await;
@@ -1137,6 +1164,7 @@ async fn an_interrupted_restack_continues_from_where_it_stopped() {
                 },
                 url: url(1),
                 chat_id: None,
+                onto: None,
             })
         })
         .unwrap();
@@ -1232,7 +1260,7 @@ async fn a_pull_request_on_top_gets_its_own_branch_and_chat() {
         })
         .await
         .unwrap();
-    assert_eq!(started.url, url(2));
+    assert_eq!(started.url.as_deref(), Some(url(2).as_str()));
     assert_eq!(started.chat_id, "new");
     assert_eq!(
         *world.host.followed.lock().unwrap(),
@@ -1245,10 +1273,9 @@ async fn a_pull_request_on_top_gets_its_own_branch_and_chat() {
         ["The next step"]
     );
     assert_eq!(world.github().stacks, [vec![1, 2]]);
-    let stack = work.stack(&started.url).await.unwrap();
-    assert_eq!(stack.number, Some(900));
+    let stack = work.stack(&url(2)).await.unwrap();
     assert_eq!(stack.entries.len(), 2);
-    assert!(!stack.needs_restack());
+    assert!(!needs_restack(&stack));
 }
 
 /// The wait after an unanswered merge request is over.
@@ -1418,7 +1445,7 @@ async fn an_open_release_does_not_make_its_branch_part_of_a_stack() {
         let stack = work.stack(&url(4)).await.unwrap();
         assert_eq!(numbers(&stack), [5, 4], "{branch}");
         assert_eq!(stack.base, branch);
-        assert!(!stack.needs_restack(), "{branch}");
+        assert!(!needs_restack(&stack), "{branch}");
         assert_eq!(numbers(&work.stack(&url(3)).await.unwrap()), [3]);
         assert_eq!(merge_stack(&work, 4).await.unwrap(), 2);
         settle(&work).await;
@@ -1655,14 +1682,16 @@ async fn a_pull_request_with_nothing_left_is_not_emptied() {
 async fn green_on_a_new_commit_is_not_trusted_at_once() {
     let world = World::new();
     world.open(1, "main", "a.txt", "a\n");
-    world.checks(1, "PENDING");
     let work = world.work();
+    // Pushed a moment before: its first check passed before GitHub listed
+    // the others.
     queue(&work, 1).await.unwrap();
-    pass(&work).await;
-    // Its first check passed before GitHub listed the others.
+    pass_at_once(&work).await;
+    assert_eq!(shown(&work, 1).0, State::WaitingForChecks);
+    // And pushed again once that one had waited long enough.
+    work.change(|state| state.queue[0].head_since = 0).unwrap();
     world.push_elsewhere("change-1", "late.txt", "late\n");
-    pass(&work).await;
-    pass(&work).await;
+    pass_at_once(&work).await;
     assert_eq!(shown(&work, 1).0, State::WaitingForChecks);
     assert!(world.merges().is_empty());
     settle(&work).await;
@@ -1685,7 +1714,7 @@ async fn a_base_someone_chose_is_not_changed_back() {
     settle(&work).await;
     assert_eq!(
         shown(&work, 2).2.as_deref(),
-        Some("Its base changed to elsewhere")
+        Some("Base changed to elsewhere")
     );
     assert_eq!(world.base_of(2), "elsewhere");
     assert_eq!(world.head("change-2"), before);
@@ -1729,6 +1758,7 @@ async fn nothing_is_queued_while_its_branches_move() {
             },
             url: url(1),
             chat_id: None,
+            onto: None,
         })
     })
     .unwrap();
@@ -1771,17 +1801,7 @@ async fn a_conflict_says_when_its_chat_has_finished() {
     world.open(1, "main", "a.txt", "a\n");
     world.open(2, "change-1", "shared.txt", "from two\n");
     world.push_elsewhere("change-1", "shared.txt", "from one\n");
-    let chat = world.temp.path().join("chat-2");
-    sh(
-        &world.host.root,
-        &["worktree", "add", chat.to_str().unwrap(), "change-2"],
-    );
-    world.host.chats.lock().unwrap().push(ChatCheckout {
-        id: "two".into(),
-        title: "Second change".into(),
-        cwd: std::fs::canonicalize(&chat).unwrap(),
-        branch: "change-2".into(),
-    });
+    let chat = world.second_chat();
     let work = world.work();
     restacked(&work, 1).await;
     let age = || {
@@ -1817,4 +1837,307 @@ async fn a_conflict_says_when_its_chat_has_finished() {
     sh(&chat, &["push", "--quiet", "--force", "origin", "change-2"]);
     work.follow_chats().await;
     assert!(work.subscribe().borrow().restacks.is_empty());
+}
+
+#[tokio::test]
+async fn a_pull_request_folded_into_the_one_above_keeps_its_commits() {
+    let world = World::new();
+    world.stack();
+    let work = world.work();
+    work.stack(&url(2)).await.unwrap();
+    // #1 is closed, and #2 goes to main with both changes.
+    let kept = world.head("change-1");
+    world.change(1, |pr| {
+        pr.state = "CLOSED";
+        pr.kept = Some(kept);
+    });
+    world.change(2, |pr| pr.base = "main".into());
+    world.push_elsewhere("main", "other.txt", "other work\n");
+    merge_stack(&work, 2).await.unwrap();
+    settle(&work).await;
+    assert_eq!(shown(&work, 2).0, State::Merged);
+    assert_eq!(shown(&work, 3).0, State::Merged);
+    assert_eq!(
+        (world.on_main("a.txt"), world.on_main("b.txt")),
+        ("a".into(), "b".into())
+    );
+}
+
+#[tokio::test]
+async fn one_whose_base_merged_elsewhere_keeps_its_commits() {
+    let world = World::new();
+    world.stack();
+    let work = world.work();
+    work.stack(&url(2)).await.unwrap();
+    let kept = world.head("change-1");
+    world.change(1, |pr| {
+        pr.state = "MERGED";
+        pr.base = "elsewhere".into();
+        pr.kept = Some(kept);
+    });
+    world.change(2, |pr| pr.base = "main".into());
+    world.push_elsewhere("main", "other.txt", "other work\n");
+    queue(&work, 2).await.unwrap();
+    settle(&work).await;
+    assert_eq!(shown(&work, 2).0, State::Merged);
+    assert_eq!(world.on_main("a.txt"), "a");
+}
+
+/// #2 with the trunk merged in and `file` changed in that merge commit.
+fn merge_trunk_into_second(world: &World, trunk_file: &str, file: &str, text: &str) {
+    world.push_elsewhere("main", trunk_file, text);
+    let root = &world.host.root;
+    sh(root, &["fetch", "--quiet", "origin"]);
+    sh(root, &["checkout", "--quiet", "change-2"]);
+    sh(
+        root,
+        &["merge", "--quiet", "--no-commit", "--no-ff", "origin/main"],
+    );
+    write(root, file, text);
+    sh(root, &["commit", "--quiet", "-m", "Merge main"]);
+    sh(root, &["push", "--quiet", "origin", "change-2"]);
+    sh(root, &["checkout", "--quiet", "main"]);
+}
+
+#[tokio::test]
+async fn a_change_made_in_a_merge_commit_survives_a_restack_and_a_merge() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "b.txt", "calls old\n");
+    merge_trunk_into_second(&world, "main.txt", "b.txt", "calls new\n");
+    amend_bottom(&world);
+    let work = world.work();
+    restacked(&work, 1).await;
+    assert_eq!(restack_state(&work).0, RestackState::Done);
+    let bare = &world.github.bare;
+    assert_eq!(sh(bare, &["show", "change-2:b.txt"]), "calls new");
+    assert_eq!(
+        sh(bare, &["rev-list", "--merges", "change-1..change-2"]),
+        "",
+        "a stack stays linear"
+    );
+
+    merge_trunk_into_second(&world, "later.txt", "b.txt", "calls newer\n");
+    merge_stack(&work, 2).await.unwrap();
+    settle(&work).await;
+    assert_eq!(shown(&work, 2), (State::Merged, None, None));
+    assert_eq!(world.on_main("b.txt"), "calls newer");
+}
+
+#[tokio::test]
+async fn trunk_commits_merged_into_a_branch_are_not_replayed() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "b.txt", "b\n");
+    merge_trunk_into_second(&world, "main.txt", "b.txt", "one\n");
+    world.push_elsewhere("main", "main.txt", "two\n");
+    let work = world.work();
+    work.stack(&url(2)).await.unwrap();
+    merge_stack(&work, 2).await.unwrap();
+    settle(&work).await;
+    assert_eq!(shown(&work, 2), (State::Merged, None, None));
+    assert_eq!(world.on_main("main.txt"), "two");
+    assert_eq!(world.on_main("b.txt"), "one");
+}
+
+#[tokio::test]
+async fn a_rebase_that_loses_nothing_adds_no_commit() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "b.txt", "b\n");
+    merge_trunk_into_second(&world, "main.txt", "b.txt", "b\n");
+    amend_bottom(&world);
+    let work = world.work();
+    restacked(&work, 1).await;
+    assert_eq!(restack_state(&work).0, RestackState::Done);
+    let commits = world.commits("change-1", "change-2");
+    assert!(
+        !commits.iter().any(|c| c.starts_with("Keep")),
+        "{commits:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_rest_merges_after_the_bottom_one_was_merged_by_hand() {
+    for whole in [true, false] {
+        let world = World::new();
+        world.open(1, "main", "a.txt", "a\n");
+        world.open(2, "change-1", "a.txt", "a, then more\n");
+        world.open(3, "change-2", "c.txt", "c\n");
+        let work = world.work();
+        work.stack(&url(2)).await.unwrap();
+        // Its branch is still there, so #2 still targets it.
+        merge_bottom(&world, &work).await;
+        if whole {
+            merge_stack(&work, 3).await.unwrap();
+        } else {
+            queue(&work, 2).await.unwrap();
+        }
+        settle(&work).await;
+        assert_eq!(shown(&work, 2), (State::Merged, None, None));
+        assert_eq!(world.on_main("a.txt"), "a, then more");
+        if whole {
+            assert_eq!(shown(&work, 3), (State::Merged, None, None));
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_taken_out_while_github_gets_it_does_not_stay_there() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.github().own_queue = true;
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    // The request is on its way, and GitHub has nothing yet.
+    let entry = work.store().state.queue[0].clone();
+    work.change(|state| state.queue[0].merging = Some((entry.head, crate::now_ms())))
+        .unwrap();
+    work.dequeue(&url(1)).await.unwrap();
+    assert!(work.subscribe().borrow().queue.is_empty());
+    work.withdraw(&mut Schedule::default()).await;
+    // It gets there, and the engine was restarted meanwhile.
+    world.github().in_queue.insert(1, "QUEUED");
+    drop(work);
+    let work = world.work();
+    work.withdraw(&mut Schedule::default()).await;
+    assert!(world.github().in_queue.is_empty());
+    // Whoever puts it back there now means it.
+    world.github().in_queue.insert(1, "QUEUED");
+    work.withdraw(&mut Schedule::default()).await;
+    assert_eq!(world.github().in_queue.len(), 1);
+}
+
+#[tokio::test]
+async fn a_restack_interrupted_offline_waits_for_the_remote() {
+    let world = World::new();
+    world.stack();
+    amend_bottom(&world);
+    let root = world.host.root.clone();
+    let rewrite = format!("url.{}.insteadOf", world.github.bare.display());
+    let github = "https://github.com/acme/app.git";
+    {
+        let work = world.work();
+        let restack = work.restack(request(1)).await.unwrap();
+        // Stopped before it got anywhere.
+        work.shutdown();
+        work.update_restack(&restack.id, |view| view.state = RestackState::Running);
+    }
+    sh(&root, &["config", "--unset", &rewrite]);
+    sh(&root, &["config", "url./nowhere/x.git.insteadOf", github]);
+    let work = world.work();
+    let resuming = tokio::spawn({
+        let work = work.clone();
+        async move { work.resume_restacks().await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(restack_state(&work).0, RestackState::Running);
+    sh(
+        &root,
+        &["config", "--unset", "url./nowhere/x.git.insteadOf"],
+    );
+    sh(&root, &["config", &rewrite, github]);
+    resuming.await.unwrap();
+    assert_eq!(restack_state(&work), (RestackState::Done, None));
+}
+
+#[tokio::test]
+async fn a_conflict_while_merging_says_which_chat_has_it() {
+    let world = World::new();
+    world.open(1, "main", "shared.txt", "from one\n");
+    world.open(2, "change-1", "b.txt", "b\n");
+    let chat = world.second_chat();
+    // #2 builds on what #1 changed, and main changed it too.
+    write(&chat, "shared.txt", "from two\n");
+    sh(&chat, &["commit", "--quiet", "-m", "More of change 2"]);
+    sh(&chat, &["push", "--quiet", "origin", "change-2"]);
+    let work = world.work();
+    merge_stack(&work, 2).await.unwrap();
+    pass(&work).await;
+    assert_eq!(shown(&work, 1).0, State::Merged);
+    world.push_elsewhere("main", "shared.txt", "from main\n");
+    settle(&work).await;
+    assert_eq!(
+        shown(&work, 2),
+        (State::Removed, None, Some("Conflicts with main".into()))
+    );
+    let says = |text: &str| {
+        Some(format!(
+            "#2 conflicts with main in shared.txt. “Second change” {text}"
+        ))
+    };
+    assert_eq!(
+        restack_state(&work),
+        (RestackState::Conflict, says("is resolving it."))
+    );
+    let sent = world.host.sent.lock().unwrap().len();
+    assert_eq!(sent, 1);
+
+    // Reading the stack doesn't take a branch on the old main for resolved.
+    work.stack(&url(2)).await.unwrap();
+    let age = || {
+        work.change(|state| state.restacks[0].view.updated_at -= 60_000)
+            .unwrap()
+    };
+    // Its agent was stopped, with a message still waiting.
+    age();
+    world.host.paused.lock().unwrap().push("two".into());
+    work.follow_chats().await;
+    assert_eq!(
+        restack_state(&work),
+        (RestackState::Failed, says("stopped before resolving it."))
+    );
+
+    // Read and cleared, on the board too.
+    work.dequeue(&url(2)).await.unwrap();
+    let flows = work.subscribe().borrow().clone();
+    assert!(flows.restacks.is_empty());
+    assert!(flows.queue.iter().all(|e| e.state == State::Merged));
+}
+
+#[tokio::test]
+async fn a_merge_conflict_ends_once_the_branch_has_the_new_trunk() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "shared.txt", "from two\n");
+    let chat = world.second_chat();
+    let work = world.work();
+    merge_stack(&work, 2).await.unwrap();
+    pass(&work).await;
+    world.push_elsewhere("main", "shared.txt", "from main\n");
+    settle(&work).await;
+    assert_eq!(restack_state(&work).0, RestackState::Conflict);
+    work.stack(&url(2)).await.unwrap();
+    assert_eq!(restack_state(&work).0, RestackState::Conflict);
+    sh(&chat, &["fetch", "--quiet", "origin"]);
+    sh(&chat, &["reset", "--quiet", "--hard", "origin/main"]);
+    write(&chat, "shared.txt", "from both\n");
+    sh(&chat, &["commit", "--quiet", "-m", "Change 2"]);
+    sh(&chat, &["push", "--quiet", "--force", "origin", "change-2"]);
+    work.stack(&url(2)).await.unwrap();
+    let flows = work.subscribe().borrow().clone();
+    assert!(flows.restacks.is_empty());
+    assert!(flows.queue.iter().all(|e| e.state == State::Merged));
+}
+
+#[tokio::test]
+async fn a_refused_pull_request_on_top_says_why_and_where_its_branch_is() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.github().refuse = Some("A pull request already exists for acme:zuse/on-top.");
+    let work = world.work();
+    let started = work
+        .start_on_top(StartStackedPullRequest {
+            url: url(1),
+            chat_id: None,
+            title: "The next step".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!((started.url, started.chat_id.as_str()), (None, "new"));
+    assert_eq!(
+        started.refused.as_deref(),
+        Some("A pull request already exists for acme:zuse/on-top.")
+    );
+    assert_eq!(world.commits("change-1", "zuse/on-top"), ["The next step"]);
 }

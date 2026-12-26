@@ -25,7 +25,7 @@ import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, Loading, PrStateIcon, SectionHead } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueList, QueueRow, queueItem, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
-import { queued, removalText, repositoryQueue } from "./pull-request-flows";
+import { canQueue, queued, removal, repositoryQueue } from "./pull-request-flows";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
@@ -116,10 +116,10 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const flows = createFlows(() => props.target);
-  const waiting = () => { const value = flows(), repo = repository(); return value && repo ? repositoryQueue(value, repo) : []; };
+  const waiting = () => { const value = flows(), repo = repository(); return value && repo && filter() === "all" ? repositoryQueue(value, repo) : []; };
   /** One waiting in the queue is already listed there. */
   const rest = () => { const urls = new Set(waiting().map((entry) => entry.url)); return items().filter((item) => !urls.has(item.url)); };
-  const removed = (url: string) => { const value = flows(); return value ? removalText(queued(value, url)) : null; };
+  const removed = (item: ChangeRequestListItem) => { const value = flows(); return value ? removal(value, item.url, item.headRefOid) : null; };
   let seq = 0;
   const connected = () => state.connection.kind === "connected";
   const cwd = () => (props.target.archived ? props.target.space?.path ?? props.target.cwd : props.target.cwd);
@@ -229,13 +229,13 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
                     </div>
                     <div class="ws-faint ws-small ws-truncate">
                       #{item.number} · {item.author.login} ·{" "}
-                      <Show when={removed(item.url)} fallback={
+                      <Show when={removed(item)} fallback={
                         <>
                           updated {timeAgo(item.updatedAt)}
                           <Show when={item.ci && item.ci.state !== "unknown" && item.ci.state !== "noChecks"}> · <CiLabel state={item.ci!.state} /></Show>
                         </>
                       }>
-                        {(text) => <span class="ws-danger" title={text()}>{text()}</span>}
+                        {(text) => <span class="ws-danger" title={`Left the queue: ${text()}`}>{text()}</span>}
                       </Show>
                     </div>
                   </div>
@@ -370,8 +370,8 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   const stack = createStack(() => props.target, () => props.url, () => { const d = detail(); return d && `${d.state} ${d.headRefOid} ${d.baseRefName} ${refreshed()}`; }, flows);
   const flow = createFlowRequest(() => props.target, setNotice);
   const queueEntry = () => { const value = flows(); return value ? queued(value, props.url) : undefined; };
-  /** A merging stack says it on its rows, and a merged one in its status. */
-  const queueAlone = () => { const entry = queueEntry(); return entry && !entry.stack && entry.state !== "merged" ? entry : undefined; };
+  /** Merged, its status says so; why its stack stopped is under the stack. */
+  const queueShown = () => { const entry = queueEntry(); return entry && entry.state !== "merged" && !(entry.stack && entry.state === "removed") ? entry : undefined; };
   // Just merged by it counts too: the page hasn't read that yet.
   const inQueue = () => { const entry = queueEntry(); return !!entry && entry.state !== "removed"; };
   const connected = () => state.connection.kind === "connected";
@@ -568,7 +568,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
           <span class="ws-muted ws-small">{updating()}…</span>
         </Show>
         <Show when={open() && detail()}>
-          {(d) => <MergeControl detail={d()} busy={!!updating() || flow.busy()} queued={inQueue()} queue={stack() && !inQueue() ? queueItem(stack()!, (method) => void flow.send(M.ADD_TO_MERGE_QUEUE, { url: d().url, method })) : undefined} onMerge={(method) => update({ kind: "merge", method }, "Merging")} onReady={() => update({ kind: "markReady" }, "Marking ready")} />}
+          {(d) => <MergeControl detail={d()} busy={!!updating() || flow.busy()} queued={inQueue()} queue={stack() && flows() && canQueue(stack()!, flows()!, props.url) ? queueItem(stack()!, (method) => void flow.send(M.ADD_TO_MERGE_QUEUE, { url: d().url, method })) : undefined} onMerge={(method) => update({ kind: "merge", method }, "Merging")} onReady={() => update({ kind: "markReady" }, "Marking ready")} />}
         </Show>
         <IconButton icon="refresh" label="Refresh pull request" size="sm" iconSize={14} disabled={loading()} class={loading() ? "ws-turning" : undefined} onClick={() => { read(); setRefreshed((n) => n + 1); }} />
         <Show when={detail()}>
@@ -629,7 +629,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                     <Property icon="pull-request" label="Status">
                       <StatusText detail={d()} />
                     </Property>
-                    <Show when={queueAlone()}>
+                    <Show when={queueShown()}>
                       {(entry) => <Property icon="clock-circle" label="Queue"><QueueRow entry={entry()} request={flow} /></Property>}
                     </Show>
                     <Property icon="eye" label="Reviews">

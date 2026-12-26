@@ -106,11 +106,11 @@ try {
   await shot("stack-of-three-light");
   await theme("dark");
 
-  // Queueing the middle one alone is refused, with what to do instead.
+  // The middle one can't be queued alone.
   await press(".ws-pr-merge button");
-  await pressText("Merge when ready", ".menu");
-  await says("It is stacked on #41.");
-  await shot("refused");
+  await page.waitFor(`document.querySelector('.menu')?.innerText.includes("Squash and merge")`);
+  assert.ok(await page.eval(`!document.querySelector('.menu').innerText.includes("Merge when ready")`));
+  await page.key("Escape", "Escape", 27);
 
   // The bottom changes, so the ones above need a restack.
   github.push("cart-totals", "main", "Count quantities in the total", { "src/totals.ts": "export const total = (cart: Cart) => cart.lines.reduce((sum, line) => sum + line.price * line.quantity, 0);\n" });
@@ -182,8 +182,9 @@ try {
   await entry(37, "waitingForChecks");
   await says("3rd in queue");
   await page.eval(`[...document.querySelectorAll('.sb-nav button, nav button, button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
+  await pressText("All", '[aria-label="Filter pull requests"]');
   await page.waitFor(`document.querySelectorAll('.ws-queue-item').length === 3`);
-  await says("Left the queue: Check test failed");
+  await says("Check test failed");
   await shot("merge-queue");
   await theme("light");
   await shot("merge-queue-light");
@@ -213,6 +214,7 @@ try {
   await shot("github-merge-queue");
   for (const number of [39, 37, 38]) await engine.rpc("RemoveFromMergeQueue", { url: github.url(number) });
   await page.eval(`[...document.querySelectorAll('button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
+  await pressText("All", '[aria-label="Filter pull requests"]');
   await page.waitFor(`document.querySelector('.ws-queue')?.innerText.includes("GitHub's merge queue")`);
   await shot("github-merge-queue-list");
 
@@ -224,7 +226,8 @@ try {
   await page.type("Suggest related products");
   world.refuse = "Validation Failed";
   await pressText("Start", ".dialog-footer");
-  await page.waitFor(`document.querySelector('.ws-stack-start [role="alert"]')?.innerText.includes("has its own chat")`, 60_000);
+  await page.waitFor(`document.querySelector('.dialog [role="alert"]')?.innerText.includes("Validation Failed. Its branch is pushed and has its own chat")`, 60_000);
+  assert.ok(await page.eval(`!document.querySelector('.dialog input')`));
   await shot("start-failed");
 
   // The pane at its narrowest: titles give way before the status does.

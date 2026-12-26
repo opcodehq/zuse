@@ -32,9 +32,6 @@ pub(super) struct Queued {
     /// The commit it was last seen at, and since when.
     pub head: String,
     pub head_since: i64,
-    /// Its commit changed while it waited, so green can still be incomplete.
-    #[serde(default)]
-    pub changed: bool,
     /// Checks have reported on it, so a new commit without any isn't ready yet.
     pub had_checks: bool,
     /// The commit an update was requested for.
@@ -69,6 +66,21 @@ pub(super) struct Restacking {
     pub view: Restack,
     pub url: String,
     pub chat_id: Option<String>,
+    /// The commit its branch has to contain, when it conflicted on its way
+    /// into the trunk.
+    #[serde(default)]
+    pub onto: Option<String>,
+}
+
+impl Restacking {
+    /// A chat has the conflict.
+    pub fn handed_over(&self) -> bool {
+        self.view.state == RestackState::Conflict && self.view.chat_id.is_some()
+    }
+
+    pub fn has(&self, url: &str) -> bool {
+        self.view.items.iter().any(|item| item.url == url)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +107,8 @@ pub(super) struct State {
     pub restacks: Vec<Restacking>,
     pub links: Vec<Link>,
     pub rewrites: Vec<Rewrite>,
+    /// Taken out while GitHub's queue may still have been getting them, and when.
+    pub leaving: Vec<(String, i64)>,
 }
 
 impl State {
@@ -174,6 +188,15 @@ impl State {
             .filter(move |e| e.active() && e.view.repository.eq_ignore_ascii_case(repository))
     }
 
+    /// Queue `entry` in place of what earlier attempts left behind.
+    pub fn enter(&mut self, entry: Queued) {
+        let url = &entry.view.url;
+        self.forget_restacks(url);
+        self.leaving.retain(|(left, _)| left != url);
+        self.queue.retain(|q| q.view.url != *url);
+        self.queue.push(entry);
+    }
+
     /// Record that a pull request merged, and put the ones above on the trunk.
     pub fn landed(&mut self, id: &str) {
         let now = crate::now_ms();
@@ -236,20 +259,43 @@ impl State {
         }
     }
 
-    /// Why a pull request left the queue is about the commit it was at, and
-    /// so is why the rest of its stack did.
+    /// Why a pull request left the queue is about the commit it was at.
     pub fn moved_on(&mut self, url: &str, head: &str) {
+        if self
+            .queue
+            .iter()
+            .any(|e| e.view.url == url && e.head != head)
+        {
+            self.forget_removed(url);
+        }
+    }
+
+    /// Forget why a pull request left the queue, and why the rest of its
+    /// stack did.
+    fn forget_removed(&mut self, url: &str) {
         let removed = |e: &Queued| e.view.state == MergeQueueState::Removed;
         let Some(ix) = self
             .queue
             .iter()
-            .position(|e| removed(e) && e.view.url == url && e.head != head)
+            .position(|e| removed(e) && e.view.url == url)
         else {
             return;
         };
         let group = self.queue.remove(ix).view.stack;
         self.queue
             .retain(|e| !removed(e) || group.is_none() || e.view.stack != group);
+    }
+
+    /// Forget how earlier restacks of `url` ended.
+    pub fn forget_restacks(&mut self, url: &str) {
+        self.restacks
+            .retain(|r| r.view.state == RestackState::Running || r.handed_over() || !r.has(url));
+    }
+
+    /// Someone read why the last merge or restack of `url` stopped.
+    pub fn clear(&mut self, url: &str) {
+        self.forget_removed(url);
+        self.forget_restacks(url);
     }
 
     pub fn restacking(&self, repository: &str) -> bool {

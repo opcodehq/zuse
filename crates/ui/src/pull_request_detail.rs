@@ -1149,8 +1149,9 @@ impl PullRequestDetailPage {
         if let Some(pending) = pending {
             page.observe_submission(pending, cx);
         }
-        if page.detail.is_none() {
-            page.load(stale, cx);
+        // A kept copy shows at once, and is read again when it is old.
+        if page.is_stale() {
+            page.load(stale || page.detail.is_some(), cx);
         }
         page
     }
@@ -2191,12 +2192,14 @@ impl PullRequestDetailPage {
         if self.loading || self.updating_pr {
             return;
         }
-        if self
-            .detail_fetched
-            .is_none_or(|fetched| fetched.elapsed() >= REOPEN_REFRESH)
-        {
+        if self.is_stale() {
             self.refresh(cx);
         }
+    }
+
+    fn is_stale(&self) -> bool {
+        self.detail_fetched
+            .is_none_or(|fetched| fetched.elapsed() >= REOPEN_REFRESH)
     }
 
     /// Reload the details, and the diff now or on the next Code visit.
@@ -2376,12 +2379,7 @@ impl PullRequestDetailPage {
         } else {
             self.retry_unrouted(cx);
             // The watch says nothing of what changed while this was hidden.
-            if !self.loading
-                && !self.updating_pr
-                && self
-                    .detail_fetched
-                    .is_some_and(|fetched| fetched.elapsed() >= REOPEN_REFRESH)
-            {
+            if !self.loading && !self.updating_pr && self.is_stale() {
                 self.load(true, cx);
             }
             self.ensure_watch(cx);

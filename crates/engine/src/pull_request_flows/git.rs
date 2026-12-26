@@ -106,6 +106,11 @@ impl Repository {
             &[],
         )
         .await?;
+        // Stands for `onto` with `old_base` in it, so what the branch merged in
+        // from either is not replayed as its own.
+        let base = self
+            .commit(&format!("{onto}^{{tree}}"), &[onto, old_base], "Base")
+            .await?;
         let done = git(
             &self.scratch,
             &[
@@ -113,35 +118,100 @@ impl Repository {
                 &hooks,
                 "-c",
                 "rebase.autoStash=false",
+                "-c",
+                "rebase.rebaseMerges=false",
                 "rebase",
                 "--no-update-refs",
+                "--reapply-cherry-picks",
                 "--onto",
                 onto,
-                old_base,
+                &base,
             ],
             &[],
         )
         .await;
         let result = match done {
-            Ok(_) => text(&self.scratch, &["rev-parse", "HEAD"])
-                .await
-                .map(Rebased::Head),
-            Err(error) => {
-                let files = text(&self.scratch, &["diff", "--name-only", "--diff-filter=U"])
-                    .await
-                    .unwrap_or_default();
-                let _ = git(&self.scratch, &["rebase", "--abort"], &[]).await;
-                if files.is_empty() {
-                    Err(error)
-                } else {
-                    Ok(Rebased::Conflict(
-                        files.lines().map(str::to_owned).collect(),
-                    ))
-                }
-            }
+            Ok(_) => self.keep_merged_changes(&hooks, &base, head).await,
+            Err(error) => self.conflict(error).await,
         };
         self.remove_scratch().await;
         result
+    }
+
+    /// The files Git stopped at, or `error` when it stopped for another reason.
+    async fn conflict(&self, error: EngineError) -> Result<Rebased, EngineError> {
+        let files = text(&self.scratch, &["diff", "--name-only", "--diff-filter=U"])
+            .await
+            .unwrap_or_default();
+        if files.is_empty() {
+            return Err(error);
+        }
+        Ok(Rebased::Conflict(
+            files.lines().map(str::to_owned).collect(),
+        ))
+    }
+
+    /// A rebase replays no merge commits, and with them loses what was changed
+    /// there, like a resolved conflict. Merge `head` into `base` to see what it
+    /// should have come to, and commit what is missing.
+    async fn keep_merged_changes(
+        &self,
+        hooks: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Rebased, EngineError> {
+        let scratch = &self.scratch;
+        let rebased = text(scratch, &["rev-parse", "HEAD"]).await?;
+        let range = format!("{base}..{head}");
+        if text(
+            &self.root,
+            &["rev-list", "--merges", "--max-count=1", &range],
+        )
+        .await?
+        .is_empty()
+        {
+            return Ok(Rebased::Head(rebased));
+        }
+        git(
+            scratch,
+            &["-c", hooks, "checkout", "--quiet", "--detach", base],
+            &[],
+        )
+        .await?;
+        let merge = ["-c", hooks, "merge", "--no-commit", "--no-ff", head];
+        if let Err(error) = git(scratch, &merge, &[]).await {
+            return self.conflict(error).await;
+        }
+        let tree = text(scratch, &["write-tree"]).await?;
+        let replayed = text(scratch, &["rev-parse", &format!("{rebased}^{{tree}}")]).await?;
+        Ok(Rebased::Head(if tree == replayed {
+            rebased
+        } else {
+            let message = "Keep the changes made in merge commits";
+            self.commit(&tree, &[&rebased], message).await?
+        }))
+    }
+
+    async fn commit(
+        &self,
+        tree: &str,
+        parents: &[&str],
+        message: &str,
+    ) -> Result<String, EngineError> {
+        let mut args = vec!["commit-tree", tree, "-m", message];
+        args.extend(parents.iter().flat_map(|parent| ["-p", *parent]));
+        text(&self.root, &args).await
+    }
+
+    /// Whether the remote answers.
+    pub async fn reachable(&self) -> bool {
+        git(
+            &self.root,
+            &["ls-remote", "--quiet", &self.remote, "HEAD"],
+            &[],
+        )
+        .await
+        .is_ok()
     }
 
     async fn remove_scratch(&self) {

@@ -22,7 +22,6 @@ export interface PullRequestStack {
   base: string;
   /** Top first. A pull request that isn't stacked is its only entry. */
   entries: StackEntry[];
-  number?: number;
   mergeService: MergeService;
   /** How the repository merges unless told otherwise. */
   mergeMethod?: MergeQueueEntry["method"];
@@ -45,6 +44,8 @@ export interface MergeQueueEntry {
   number: number;
   title: string;
   headRefName?: string;
+  /** The commit it was last seen at: why it left is about that one. */
+  headRefOid?: string;
   state: MergeQueueState;
   position?: number;
   reason?: string;
@@ -101,10 +102,27 @@ export const queued = (flows: PullRequestFlows, url: string) => flows.queue.find
 export const repositoryQueue = (flows: PullRequestFlows, repository: string) =>
   flows.queue.filter((entry) => !finished(entry) && entry.repository.toLowerCase() === repository.toLowerCase());
 
-/** Why a pull request is no longer in the queue, for the lists it is in. */
-export function removalText(entry: MergeQueueEntry | undefined): string | null {
-  if (entry?.state !== "removed") return null;
-  return entry.reason ? `Left the queue: ${entry.reason}` : "Left the queue";
+/** The first of `members` that couldn't merge. The rest left with it. */
+const firstRemoved = (members: MergeQueueEntry[]) => members.filter((entry) => entry.state === "removed").sort((a, b) => a.addedAt - b.addedAt || a.number - b.number)[0];
+
+/**
+ * Why a pull request, now at `head`, is no longer in the queue, for the lists it is in. Those that only left
+ * with the one below have nothing of their own to say, and a new commit is a new start.
+ */
+export function removal(flows: PullRequestFlows, url: string, head?: string): string | null {
+  const entry = queued(flows, url);
+  if (!entry || entry.headRefOid !== head) return null;
+  const members = entry.stack ? flows.queue.filter((other) => other.stack === entry.stack) : [entry];
+  return firstRemoved(members) === entry ? (entry.reason ?? null) : null;
+}
+
+/** Whether `url` can queue on its own: what it is stacked on merges first. */
+export function canQueue(stack: PullRequestStack, flows: PullRequestFlows, url: string): boolean {
+  const own = queued(flows, url);
+  if (own && own.state !== "removed") return false;
+  const below = stack.entries[stack.entries.findIndex((entry) => entry.url === url) + 1];
+  const waits = below && queued(flows, below.url);
+  return !below || (!!waits && waits.state !== "removed");
 }
 
 /** The latest restack that touched the stack `url` is in: one that starts higher up doesn't list those below it. */
@@ -169,6 +187,8 @@ export interface StackNote {
   text: string;
   tone: "danger" | "muted";
   chatId?: string;
+  /** The pull request it can be cleared through, once nobody is on it. */
+  clear?: string;
 }
 
 /** Why a restack or a merge of the stack stopped. How far one has come shows on the rows themselves. */
@@ -177,10 +197,13 @@ export function stackNote(stack: PullRequestStack, flows: PullRequestFlows, url:
   const group = queued(flows, url)?.stack;
   const members = group ? flows.queue.filter((entry) => entry.stack === group) : [];
   if (members.some((entry) => !finished(entry))) return null;
-  // The first that couldn't merge explains the rest, which left with it.
-  const stopped = members.filter((entry) => entry.state === "removed").sort((a, b) => a.addedAt - b.addedAt || a.number - b.number)[0];
-  if (restack && (!stopped || restack.updatedAt >= stopped.updatedAt)) return restack.message ? { text: restack.message, tone: handedOver(stack, flows, url) ? "muted" : "danger", chatId: restack.chatId } : null;
-  return stopped ? { text: `Stopped at #${stopped.number}: ${stopped.reason ?? "It left the queue"}.`, tone: "danger" } : null;
+  const stopped = firstRemoved(members);
+  if (restack && (!stopped || restack.updatedAt >= stopped.updatedAt)) {
+    const resolving = handedOver(stack, flows, url);
+    const item = restack.items.find((row) => row.step === "conflict") ?? restack.items[0];
+    return restack.message ? { text: restack.message, tone: resolving ? "muted" : "danger", chatId: restack.chatId, clear: resolving ? undefined : item?.url } : null;
+  }
+  return stopped ? { text: `Stopped at #${stopped.number}: ${stopped.reason ?? "It left the queue"}.`, tone: "danger", clear: stopped.url } : null;
 }
 
 export interface StackActions {

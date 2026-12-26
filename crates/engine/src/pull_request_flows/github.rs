@@ -231,6 +231,39 @@ impl GitHubCli {
         .await
     }
 
+    /// Open a draft pull request for a branch of this repository. The inner
+    /// error is GitHub's reason not to.
+    pub(super) async fn flow_open(
+        &self,
+        repository: &str,
+        title: &str,
+        head: &str,
+        base: &str,
+    ) -> Result<std::result::Result<String, String>> {
+        let body = json!({ "title": title, "body": "", "head": head, "base": base, "draft": true });
+        let args = [
+            "--method",
+            "POST",
+            &format!("repos/{repository}/pulls"),
+            "--input",
+            "-",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let (ok, value) = self.stack_api(args, Some(&body), GITHUB_TIMEOUT).await?;
+        if ok {
+            let url = value["html_url"].as_str();
+            return validated_pull_request_url(url.unwrap_or_default()).map(Ok);
+        }
+        // "Validation Failed" says less than what failed.
+        let errors = value["errors"].as_array().into_iter().flatten();
+        let reason = errors
+            .filter_map(|error| error["message"].as_str())
+            .chain(value["message"].as_str())
+            .next();
+        Ok(Err(github_refusal(reason.unwrap_or_default().as_bytes())))
+    }
+
     /// Link pull requests (bottom first) into a stack on GitHub, extending the
     /// one the lower ones are already in. Repositories without stacks refuse.
     pub(super) async fn flow_link(&self, repository: &str, numbers: &[u64]) -> Result<()> {
