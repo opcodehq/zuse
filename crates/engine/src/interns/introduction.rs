@@ -10,7 +10,7 @@ const PEERS_MAX: usize = 12;
 const PROFILES_MAX: usize = 3;
 const PROFILE_CHARS: usize = 1500;
 
-const GUIDE: &str = r#"The owner has not written anything yet, so you speak first. Your first words are your hello, a sentence or two: never narrate what you read or checked, or what you are about to do. Then use your question tool to ask where to start, with a few options that each name real work, drawn from what you know below. They see only the option labels and can always type something else.
+const GUIDE: &str = r#"The owner has not written anything yet, so you speak first. Your first words are your hello, a sentence or two: never narrate what you read or checked, or what you are about to do. Then use your question tool to ask where to start, with a few options that each name real work, drawn from what you know below. They see only the option labels and can always type something else. Ask only with the tool: a question in your hello shows them no options, so an opening without the tool is not finished.
 
 For later: USER.md is for what you get to know about them, and INSTRUCTIONS.md for your ongoing responsibility, yours to write while it is empty."#;
 
