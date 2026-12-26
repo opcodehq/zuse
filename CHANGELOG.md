@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
+
 ### Changed
 
 - On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.
