@@ -45,7 +45,7 @@ pub(crate) fn require_runtime_capability(
 }
 
 pub(crate) async fn schema_ready(pool: &PgPool) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT to_regclass('zuse_rust_project_preparation_requests') IS NOT NULL AND to_regclass('zuse_rust_project_cache_entries') IS NOT NULL AND to_regclass('cloud_project_cache_capabilities') IS NOT NULL AND to_regclass('zuse_rust_project_cache_operations') IS NOT NULL AND to_regclass('zuse_rust_project_source_bundles') IS NOT NULL AND to_regclass('zuse_rust_project_preparation_keys') IS NOT NULL AND to_regclass('zuse_rust_project_cache_resources') IS NOT NULL AND to_regprocedure('zuse_rust_project_cache_capability_lock(text,text)') IS NOT NULL").fetch_one(pool).await?)
+    Ok(crate::db::schema::present(pool, "SELECT to_regclass('zuse_rust_project_preparation_requests') IS NOT NULL AND to_regclass('zuse_rust_project_cache_entries') IS NOT NULL AND to_regclass('cloud_project_cache_capabilities') IS NOT NULL AND to_regclass('zuse_rust_project_cache_operations') IS NOT NULL AND to_regclass('zuse_rust_project_source_bundles') IS NOT NULL AND to_regclass('zuse_rust_project_preparation_keys') IS NOT NULL AND to_regclass('zuse_rust_project_cache_resources') IS NOT NULL AND to_regprocedure('zuse_rust_project_cache_capability_lock(text,text)') IS NOT NULL").await?)
 }
 
 pub(crate) async fn schema_ready_tx(tx: &mut Transaction<'_, Postgres>) -> Result<bool, ApiError> {

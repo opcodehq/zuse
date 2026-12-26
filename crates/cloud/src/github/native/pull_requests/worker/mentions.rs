@@ -310,10 +310,11 @@ impl PullRequestWorker {
 
     /// The member's Slack task choice when they have one, else the cloud default.
     async fn launch_choice(&self, access: &Access) -> Result<(String, String), ApiError> {
-        let slack: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_members') IS NOT NULL")
-                .fetch_one(&self.github.pool)
-                .await?;
+        let slack: bool = crate::db::schema::present(
+            &self.github.pool,
+            "SELECT to_regclass('zuse_rust_slack_members') IS NOT NULL",
+        )
+        .await?;
         if slack {
             let settings: Option<Value> = sqlx::query_scalar("SELECT settings FROM zuse_rust_slack_members WHERE account_id=$1 AND actor_id=$2 ORDER BY revision DESC LIMIT 1")
                 .bind(&access.owner_id).bind(&access.actor.account_id)

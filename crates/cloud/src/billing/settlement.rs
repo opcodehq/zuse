@@ -98,6 +98,8 @@ impl BillingControl {
         pass: u64,
     ) -> Result<SettlementReport, ApiError> {
         let mut report = SettlementReport::default();
+        // Machines on the provider account that are not this database's.
+        let mut unknown = std::collections::HashSet::new();
         let selected = windows(config.cutover_at_ms, now, pass)?;
         let latest = selected.last().copied();
         for (start, end) in selected {
@@ -114,18 +116,22 @@ impl BillingControl {
                     continue;
                 }
             };
+            let event = |machine: &str| format!("usage:{machine}:{start}:{end}");
+            let events: Vec<String> = machines.iter().map(|m| event(&m.machine_id)).collect();
+            let open = unsettled(&self.pool, &events).await?;
             for machine in machines {
                 if !machine.complete {
                     report.latest_pending |= is_latest;
                     report.skipped += 1;
                     continue;
                 }
-                let event = format!("usage:{}:{start}:{end}", machine.machine_id);
-                if finalized(&self.pool, &event).await? {
+                let event = event(&machine.machine_id);
+                if !open.contains(&event) || unknown.contains(&machine.machine_id) {
                     report.skipped += 1;
                     continue;
                 }
                 let Some(resource) = resource(&self.pool, &machine.machine_id).await? else {
+                    unknown.insert(machine.machine_id);
                     report.skipped += 1;
                     continue;
                 };
@@ -283,6 +289,19 @@ impl BillingControl {
         tx.commit().await?;
         Ok(true)
     }
+}
+/// Those of `events` no pass has settled yet. A day has about a hundred, almost
+/// all settled long ago, so they are asked about together (EGRESS-10).
+async fn unsettled(
+    pool: &sqlx::PgPool,
+    events: &[String],
+) -> Result<std::collections::HashSet<String>, ApiError> {
+    Ok(sqlx::query_scalar("SELECT u.event FROM unnest($1::text[]) u(event) WHERE NOT EXISTS(SELECT 1 FROM api_provider_event_finalizations f WHERE f.provider='boxd' AND (f.event_id=u.event OR f.provider_execution_id=u.event))")
+        .bind(events)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect())
 }
 async fn finalized<'e, E: sqlx::Executor<'e, Database = Postgres>>(
     db: E,

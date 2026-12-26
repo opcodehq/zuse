@@ -30,10 +30,11 @@ pub(super) fn routes() -> Router<AppState> {
 /// `{newChatSharing, revision}` for a workspace; private with revision 0 when
 /// nothing was saved or the optional table is absent.
 pub(super) async fn defaults(pool: &sqlx::PgPool, organization: &str) -> Result<Value, ApiError> {
-    let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_workspace_settings') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let installed: bool = crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_workspace_settings') IS NOT NULL",
+    )
+    .await?;
     let row: Option<(String, i64)> = if installed {
         sqlx::query_as(
             "SELECT new_chat_sharing,revision FROM zuse_workspace_settings WHERE organization_id=$1",
