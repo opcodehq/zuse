@@ -261,6 +261,7 @@ export function chipLabel(item: ToolItem, text: () => string): [string, string] 
   const [label, detail] = toolChipContent(call);
   const pending = !part.resolved;
   switch (call.kind) {
+    case "exec": return [pending ? "Running" : "Ran", detail];
     case "readFile": return [pending ? "Reading" : label, detail];
     case "writeFile": return [pending ? "Writing" : "Wrote", detail];
     case "editFile": case "applyPatch": return [pending ? "Editing" : "Edited", detail];
@@ -473,16 +474,4 @@ export function agentBrand(agent: AgentIdentity) {
   if (id.startsWith("claude-")) return "claude-code";
   if (/^(gpt-|o1|o3|o4)/.test(id)) return "codex";
   return agent.harness;
-}
-
-/** The extension's icon in the bundled set; the desktop's full file-icon theme is not shipped to the web. */
-export function fileIcon(path: string) {
-  const clean = path.replace(/:\d+(?:-\d+|:\d+)?$/, "");
-  const ext = clean.split(".").pop()?.toLowerCase() ?? "";
-  if (/^(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/.test(ext)) return "file-image";
-  if (/^(md|mdx|markdown|txt|rst)$/.test(ext)) return "file-markdown";
-  if (/^(css|scss|sass|less|styl)$/.test(ext)) return "file-style";
-  if (/^(json|ya?ml|toml|csv|tsv|xml|lock|ini|env)$/.test(ext)) return "file-data";
-  if (ext && ext !== clean.toLowerCase()) return "file-code";
-  return "document";
 }

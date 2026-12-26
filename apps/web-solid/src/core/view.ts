@@ -1,6 +1,7 @@
 import { frameId } from "@/features/connection/multi/model";
 // Local view state: what is open, not what exists. Persisted preferences live here too.
-import { createEffect, createRoot, createSignal, createStore } from "solid-js";
+import { createEffect, createRoot, createSignal, createStore, untrack } from "solid-js";
+import { state } from "./store";
 import { hiddenInternChat, internForChat } from "./interns";
 import { experimentScope, internsEnabled } from "./experiments";
 
@@ -8,7 +9,6 @@ export type Route =
   | { kind: "chat" }
   | { kind: "cloudTask"; workspaceId: string }
   | { kind: "interns"; internId: string }
-  | { kind: "newIntern"; internId?: string }
   | { kind: "newProject" }
   | { kind: "settings"; section?: string; device?: string; focus?: string }
   | { kind: "plugins" }
@@ -16,7 +16,9 @@ export type Route =
   | { kind: "pullRequests" }
   | { kind: "archive"; projectKey?: string };
 
-export type RightPanel = "files" | "changes" | "terminal" | "browser" | "git" | "history" | "pullRequest" | "agents" | null;
+export type RightPanel = "files" | "changes" | "terminal" | "browser" | "git" | "history" | "pullRequest" | "agents"
+  /** Open with nothing in it yet: the panel lists what it can show. */
+  | "launcher" | null;
 
 export interface Preferences {
   theme: "system" | "dark" | "light";
@@ -27,6 +29,8 @@ export interface Preferences {
   rightPanelWidth: number;
   /** Set once the user drags the panel seam, so opening the panel restores that width instead of re-splitting. */
   rightPanelSized?: boolean;
+  /** The Intern panel beside its conversation. */
+  internPanelWidth: number;
   language: string;
   /** New-chat defaults (Settings → Default models). Null model follows the composer's own choice. */
   defaultPermissionMode: "approval-required" | "auto" | "full-access";
@@ -37,11 +41,12 @@ export interface Preferences {
 const PREFERENCES = "zuse.web.preferences.v1";
 const defaults: Preferences = {
   theme: "system",
-  sidebarView: "projects",
+  sidebarView: "threads",
   sidebarWidth: 232,
   sidebarOpen: true,
   collapsedProjects: [],
-  rightPanelWidth: 420,
+  rightPanelWidth: 516,
+  internPanelWidth: 408,
   language: "system",
   defaultPermissionMode: "approval-required",
   defaultModel: null,
@@ -50,7 +55,12 @@ const defaults: Preferences = {
 function load(): Preferences {
   try {
     const raw = localStorage.getItem(PREFERENCES);
-    return raw ? { ...defaults, ...(JSON.parse(raw) as Partial<Preferences>) } : defaults;
+    if (!raw) return { ...defaults, desktopSidebar: true };
+    const saved = JSON.parse(raw) as Partial<Preferences>;
+    // Projects used to be the default and was saved without being chosen. Move to desktop's Threads once;
+    // a view picked after that stays.
+    if (!saved["desktopSidebar"]) return { ...defaults, ...saved, sidebarView: "threads", desktopSidebar: true };
+    return { ...defaults, ...saved };
   } catch {
     return defaults;
   }
@@ -117,12 +127,12 @@ export function setSidebarVisible(open: boolean) {
 createRoot(() => {
   createEffect(() => {
     if (!experimentScope() || internsEnabled()) return false;
-    return hiddenInternChat(view.selectedChatId) || view.route.kind === "interns" || view.route.kind === "newIntern";
+    return hiddenInternChat(view.selectedChatId) || view.route.kind === "interns";
   }, blocked => {
     if (blocked) setView(draft => {
       draft.selectedChatId = null;
       draft.rightPanel = null;
-      if (draft.route.kind === "interns" || draft.route.kind === "newIntern") draft.route = { kind: "chat" };
+      if (draft.route.kind === "interns") draft.route = { kind: "chat" };
     });
   });
   createEffect(() => view.route.kind === "chat" ? internForChat(view.selectedChatId)?.id : undefined, id => {
@@ -152,15 +162,20 @@ export const [revealChatId, setRevealChatId] = createSignal<string | null>(null)
 
 let previousRoute: Route | null = null;
 
+/** Shows an Intern's thread beside the conversation and names the chat that stays in front; null when it has its own page. */
+type InternThreadOpener = (internId: string, chatId: string) => string | null;
+let openInternThread: InternThreadOpener = () => null;
+export const setInternThreadOpener = (open: InternThreadOpener) => { openInternThread = open; };
 export function openChat(chatId: string | null) {
   if (hiddenInternChat(chatId)) return;
   const owner = internForChat(chatId);
+  if (owner && chatId) chatId = openInternThread(owner.id, chatId) ?? chatId;
   const next: Route = owner ? { kind: "interns", internId: owner.id } : { kind: "chat" };
   if (view.route.kind !== next.kind) previousRoute = { ...view.route };
   setView(draft => { draft.selectedChatId = chatId; draft.route = next; });
 }
 export function navigate(route: Route) {
-  if ((route.kind === "interns" || route.kind === "newIntern") && !internsEnabled()) return;
+  if (route.kind === "interns" && !internsEnabled()) return;
   if (route.kind === "chat") {
     const owner = internForChat(view.selectedChatId);
     if (owner) route = { kind: "interns", internId: owner.id };
@@ -168,6 +183,38 @@ export function navigate(route: Route) {
   if (view.route.kind !== route.kind) previousRoute = { ...view.route };
   setView(draft => { draft["route"] = route; });
 }
+/** Where Back and Forward go, like desktop's title bar arrows. Chats deleted since are skipped. */
+interface Place { route: Route; chatId: string | null }
+const samePlace = (a: Place | undefined, b: Place) => !!a && JSON.stringify(a) === JSON.stringify(b);
+const [trail, setTrail] = createSignal<{ places: Place[]; at: number }>({ places: [], at: -1 });
+const reachable = (place: Place) => place.route.kind !== "chat" || !place.chatId || !!state.chats[place.chatId];
+function step(direction: -1 | 1) {
+  const { places, at } = trail();
+  const here = places[at];
+  for (let i = at + direction; i >= 0 && i < places.length; i += direction)
+    if (reachable(places[i]!) && !samePlace(here, places[i]!)) return i;
+  return null;
+}
+export const canStep = (direction: -1 | 1) => step(direction) !== null;
+export function stepHistory(direction: -1 | 1) {
+  const next = step(direction);
+  if (next === null) return;
+  const { places } = trail();
+  const place = places[next]!;
+  // Move the position first: the effect below then sees the place it already has and records nothing.
+  setTrail({ places, at: next });
+  setView(draft => { draft.selectedChatId = place.chatId; draft.route = { ...place.route }; });
+}
+createRoot(() => {
+  createEffect(() => JSON.stringify({ route: view.route, chatId: view.selectedChatId } satisfies Place), (text) => {
+    const { places, at } = untrack(trail);
+    const place = JSON.parse(text) as Place;
+    if (samePlace(places[at], place)) return;
+    const kept = [...places.slice(0, at + 1), place].slice(-50);
+    setTrail({ places: kept, at: kept.length - 1 });
+  });
+});
+
 export function goBack() {
   const target = previousRoute && previousRoute.kind !== view.route.kind ? previousRoute : { kind: "chat" as const };
   previousRoute = null;

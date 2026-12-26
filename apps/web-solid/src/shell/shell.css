@@ -1,5 +1,5 @@
 /* The window frame: the sidebar on the window surface, the conversation and the workspace panel as inset cards.
-   Metrics from crates/viewport/src/workspace_style.rs (4px gutter, 8px radius) and crates/ui/src/shell.rs. */
+   Metrics from crates/viewport/src/workspace_style.rs (4px gutter, 18px radius) and crates/ui/src/shell.rs. */
 .app { display: flex; height: 100%; background: var(--shell); position: relative; --app-card-line: color-mix(in srgb, var(--hairline) 70%, transparent); }
 .app[data-resizing] { cursor: col-resize; user-select: none; }
 /* Columns clip rather than scroll, so focus or a scrolled-to element can never shift the content behind the mask. */
@@ -9,12 +9,12 @@
 /* Both cards carry desktop's 5% hairline; the seams between them read as that line, not as extra rules. */
 .app-pane {
   flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
-  border: 1px solid var(--app-card-line); border-radius: var(--radius); overflow: hidden; position: relative;
+  border: 1px solid var(--app-card-line); border-radius: var(--radius-pane); overflow: hidden; position: relative;
 }
 .app-right-slot { flex-shrink: 0; height: 100%; position: relative; overflow: hidden; overflow: clip; }
 .app-right {
   display: flex; flex-direction: column; background: var(--bg);
-  border: 1px solid var(--app-card-line); border-radius: var(--radius); overflow: hidden;
+  border: 1px solid var(--app-card-line); border-radius: var(--radius-pane); overflow: hidden;
 }
 .app-right-slot > .app-right { position: absolute; top: 0; right: 0; bottom: 0; }
 .app-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }

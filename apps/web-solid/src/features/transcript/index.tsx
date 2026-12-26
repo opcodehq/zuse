@@ -24,12 +24,17 @@ import { AT_BOTTOM_PX, nextPinned } from "./pin";
 import { entryForNode, selectionWindow } from "./selection";
 import { pendingEntries, unrunEntries } from "@/features/composer/messages";
 import { placed } from "@/features/composer/messages/unrun";
+import { StartedAt } from "@/features/interns/StartedAt";
+import { coordinatorOf } from "@/features/interns/state";
 import "./transcript.css";
 
 const JUMP_SHOW_PX = 320;
 /** A scroll counts as the user's when it follows their input this closely. */
 const INTENT_MS = 400;
-const PAD_TOP = 16;
+/** Entries carry their own 16px above. */
+const PAD_TOP = 0;
+/** Phones give up desktop's wide side gutters. */
+const NARROW = 480;
 const PAD_BOTTOM = 32;
 /** Desktop GLIDE_MAX_VIEWPORTS: farther targets jump instead of gliding. */
 const GLIDE_VIEWPORTS = 2.5;
@@ -206,6 +211,8 @@ function ChatTranscript(props: { chatId: string }) {
     const resize = new ResizeObserver(() => {
       (() => {
         setWidth(scroller.clientWidth);
+        // The scrollbar comes out of the right gutter, so the column stays centred over the composer.
+        scroller.style.setProperty("--t-scrollbar", `${scroller.offsetWidth - scroller.clientWidth}px`);
         setHeight(scroller.clientHeight);
       })();
       stick();
@@ -362,7 +369,7 @@ function ChatTranscript(props: { chatId: string }) {
           aria-label="Conversation"
           aria-busy={(!state.transcript?.ready) ? "true" : "false"}
           style={{ "--t-column": `${width_()}px` }}
-          data-narrow={width() > 0 && width() < RAIL_MIN_WIDTH ? "true" : undefined}
+          data-narrow={width() > 0 && width() < NARROW ? "true" : undefined}
           onScroll={onScroll}
           onScrollEnd={onScrollEnd}
           onWheel={noteIntent}
@@ -390,6 +397,7 @@ function ChatTranscript(props: { chatId: string }) {
                   return (
                     <div ref={row} class="t-row" data-index={index()} data-entry={key}>
                       <div class="t-column">
+                        <Show when={index() === 0}><StartedAt chatId={props.chatId} /></Show>
                         <Show when={entry()}>{(e) => <Entry entry={e()} ctx={ctxFor(index)} />}</Show>
                         <Show when={entry() && activity().get(entry()!.id)}>{(events) => <ActivityGroup events={events()} chatId={props.chatId} references={references()} />}</Show>
                         <Show when={index() === messages().length - 1}>
@@ -414,19 +422,10 @@ function ChatTranscript(props: { chatId: string }) {
             <Show when={pending().length && state.sessions[props.chatId]?.status !== "working"}>
               <div class="t-row"><div class="t-column"><WorkingTrailer chatId={props.chatId} sending /></div></div>
             </Show>
-            <Show when={intern()}>
-              <div class="t-row zp-requests">
-                <div class="t-column">
-                  <InputDock chatId={props.chatId} />
-                  <Show when={!awaiting() && state.transcript?.ready && state.sessions[props.chatId]?.status !== "working" && messages().at(-1)?.status !== "streaming"}>
-                    <WaitingBar chatId={props.chatId} references={references()} />
-                  </Show>
-                </div>
-              </div>
-            </Show>
           </div>
           <Show when={empty()}>
-            <div class="t-empty">
+            <div class="t-empty" data-intern={coordinatorOf(props.chatId) ? "true" : undefined}>
+              <StartedAt chatId={props.chatId} />
               <WorkingTrailer chatId={props.chatId} />
             </div>
           </Show>
@@ -454,7 +453,13 @@ function ChatTranscript(props: { chatId: string }) {
         </Show>
       </div>
       <Annotations mounted={keys} chatId={props.chatId} scroller={() => scroller} onSelection={holdSelection} onEditing={setAnnotating} />
-      <Show when={!intern()}><InputDock chatId={props.chatId} /></Show>
+      {/* What an Intern asks sits right above the message box, so it never scrolls away. */}
+      <Show when={intern()} fallback={<InputDock chatId={props.chatId} />}>
+        <div class="zp-requests">
+          <InputDock chatId={props.chatId} />
+          <Show when={!awaiting() && state.transcript?.ready}><WaitingBar chatId={props.chatId} references={references()} /></Show>
+        </div>
+      </Show>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { isInternChat } from "@/core/interns";
+import { openNewIntern } from "@/features/interns/state";
 import { internsEnabled } from "@/core/experiments";
 // Global search over commands, threads and the selected chat's workspace, grouped in sections.
 // Mirrors crates/ui/src/shell/command_palette.rs: tabs narrow to one kind, rows keep identity across refreshes.
@@ -171,7 +172,7 @@ export function Palette() {
       },
     ];
     if (internsEnabled() && state.internsSupported !== false) {
-      list.push({ id: "new-intern", label: "New Intern", icon: "plus", run: () => navigate({ kind: "newIntern" }) });
+      list.push({ id: "new-intern", label: "New Intern", icon: "plus", run: openNewIntern });
       for (const intern of state.interns.filter(z => z.status !== "archived")) list.push({ id: `intern-${intern.id}`, label: `Open Intern ${intern.config.name}`, icon: "chat-round-line", run: () => openChat(intern.coordinatorChatId) });
     }
     if (view.preferences.theme !== "system")

@@ -174,7 +174,12 @@ try {
     assert.equal(await page.eval(`(() => { const f = document.querySelector(".sb-slab").firstElementChild.getBoundingClientRect(), l = document.querySelector(".sb-list").getBoundingClientRect(); return Math.round(l.top - f.bottom) })()`), 0, `${label}: the list starts where the header ends`);
 
     // Typing in Search keeps the search box and the first result in view, even with the tall header.
-    await page.click('[aria-label="Search threads"]');
+    await page.eval(`document.querySelector('[aria-label="View options"]').scrollIntoView({ block: "center" }); true`);
+    await settle();
+    await page.press('[aria-label="View options"]');
+    await page.waitFor(`!!document.querySelector(".menu")`);
+    await page.eval(`(() => { const item = [...document.querySelectorAll(".menu-item")].find((el) => el.textContent.trim() === "Search threads"); item.focus(); return true; })()`);
+    await page.key("Enter", "Enter", 13, 0);
     await page.waitFor(`!!document.querySelector(".sb-search input")`);
     await page.eval(`document.querySelector(".sb-slab").scrollTop = document.querySelector(".sb-search").offsetTop; true`);
     await settle();

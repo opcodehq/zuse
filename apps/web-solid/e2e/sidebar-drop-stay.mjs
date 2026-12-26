@@ -12,7 +12,11 @@ const pages = [];
 try {
   const page = await openBrowser(engine.url, { width: 1280, height: 640 });
   pages.push(page);
-  await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.localDeviceId`);
+  const ready = () => page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.localDeviceId`);
+  await ready();
+  // One-line rows under a project heading, so every section and its neighbours fit the window at once.
+  await page.eval(`localStorage.setItem("zuse.web.preferences.v1", JSON.stringify({ desktopSidebar: true, sidebarView: "projects", "sidebar.density": "compact" })); window.__zuse = undefined; location.reload(); true`);
+  await ready();
   const deviceId = await page.eval(`window.__zuse.state.localDeviceId`);
   const config = { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" };
   const change = (c) => engine.rpc("Mutate", { op: "changeSidebarPin", change: c });

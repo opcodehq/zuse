@@ -121,8 +121,9 @@ export function locationLabel(chat: Chat) {
 }
 
 export function branchOf(chat: Chat) {
+  // Older rows carry only a bare `branch`, which can describe a past checkout, so it is not shown.
   const source = chat.sourceContext as { branch?: string } | null | undefined;
-  return (source?.branch ?? chat.branch ?? "").trim();
+  return (source?.branch ?? "").trim();
 }
 
 export const harnessOf = (chat: Chat) => chatProvider(chat.config);
@@ -205,7 +206,7 @@ export type Item =
   | (Placed & { kind: "group"; groupKey: string; label: string; project: boolean; spaceId: string | null; cloud?: { projectId: string; repository: string }; open: boolean; count: number })
   | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone; showQuiet?: boolean; shelf?: Shelf; groupId?: string; groupColor?: string | null; lastInGroup?: boolean; groupActive?: boolean })
   | (Placed & { kind: "note"; text: string; zone: Zone | null })
-  | (Placed & { kind: "cloudThread"; workspaceId: string; title: string; indicator: Indicator; label: string | null; at: number; nested: boolean; pending: boolean });
+  | (Placed & { kind: "cloudThread"; workspaceId: string; title: string; indicator: Indicator; label: string | null; at: number; nested: boolean; twoLine: boolean; pending: boolean; project: string; repository: string; branch: string; provider: string });
 
 export type RowItem = Extract<Item, { kind: "row" }>;
 
@@ -297,7 +298,7 @@ export function layout(input: LayoutInput): Layout {
       .slice(0, 100);
     scored.forEach(({ chat }, index) => row(chat, index ? LIST_GAP : 0, true, false, { kind: "regular" }));
     const clouds = filter ? [] : cloudMatches(terms, kind, at).slice(0, 100);
-    clouds.forEach((entry, index) => items.push(cloudItem(entry, index || scored.length ? LIST_GAP : 0, false)));
+    clouds.forEach((entry, index) => items.push(cloudItem(entry, index || scored.length ? LIST_GAP : 0, false, true)));
     if (!scored.length && !clouds.length) items.push({ kind: "note", key: "empty", top: 0, size: 40, text: "No matching threads", zone: null });
     return { items, working, mode: "search", total: scored.length + clouds.length };
   }
@@ -307,7 +308,9 @@ export function layout(input: LayoutInput): Layout {
   const shown = roots.filter((chat) => inProjectFilter(chat, filter)).sort(compare(option("sort")));
   const compact = option("compact") && org !== "threads";
   const showLabel = option("showLocation") || org === "threads";
-  const twoLine = (nested: boolean) => !(compact || nested || !showLabel);
+  // Rows under a heading follow Density; Compact shapes the rest. A project's rows always have a second line, their branch.
+  const twoLine = !compact && showLabel;
+  const groupTwoLine = option("density") === "detailed" && (org === "projects" || showLabel);
 
   const byId = new Map(shown.map((chat) => [chat.id, chat]));
   const pins = [...new Set(pinnedIds())].filter((id) => byId.has(id));
@@ -320,9 +323,9 @@ export function layout(input: LayoutInput): Layout {
   if (pins.length || input.dragging) {
     const open = option("pinnedOpen");
     items.push({ kind: "pinned", key: "pinned", top: 0, size: HEADER, open, count: pins.length });
-    if (open) pins.forEach((id, index) => row(byId.get(id)!, index ? LIST_GAP : BODY_INSET, twoLine(false), false, { kind: "pinned" }));
+    if (open) pins.forEach((id, index) => row(byId.get(id)!, index ? LIST_GAP : BODY_INSET, twoLine, false, { kind: "pinned" }));
     // An empty Pinned shows only while a chat is dragged, so it needs a visible place to drop, as an empty section has.
-    if (open && !pins.length) items.push({ kind: "note", key: "pinned:empty", top: BODY_INSET, size: BODY_INSET + (twoLine(false) ? ROW_TWO : ROW_ONE), text: "Drop sessions here", zone: { kind: "pinned" } });
+    if (open && !pins.length) items.push({ kind: "note", key: "pinned:empty", top: BODY_INSET, size: BODY_INSET + (twoLine ? ROW_TWO : ROW_ONE), text: "Drop sessions here", zone: { kind: "pinned" } });
   }
 
   for (const section of custom) {
@@ -332,14 +335,14 @@ export function layout(input: LayoutInput): Layout {
     items.push({ kind: "section", key: `s:${section.id}`, top: SECTION_GAP, size: SECTION_GAP + HEADER, section, count: members.length });
     if (section.collapsed) continue;
     const zone: Zone = { kind: "section", id: section.id };
-    if (!members.length) items.push({ kind: "note", key: `s:${section.id}:empty`, top: BODY_INSET, size: BODY_INSET + (twoLine(false) ? ROW_TWO : ROW_ONE), text: "Drop sessions here", zone });
-    members.forEach((id, index) => row(byId.get(id)!, index ? LIST_GAP : BODY_INSET, twoLine(false), false, zone));
+    if (!members.length) items.push({ kind: "note", key: `s:${section.id}:empty`, top: BODY_INSET, size: BODY_INSET + (twoLine ? ROW_TWO : ROW_ONE), text: "Drop sessions here", zone });
+    members.forEach((id, index) => row(byId.get(id)!, index ? LIST_GAP : BODY_INSET, twoLine, false, zone));
   }
 
   const regularZone: Zone = { kind: "regular" };
   if (org === "threads") {
     const lead = items.length ? THREADS_GAP : 0;
-    regular.forEach((chat, index) => row(chat, index ? LIST_GAP : lead, twoLine(false), false, regularZone));
+    regular.forEach((chat, index) => row(chat, index ? LIST_GAP : lead, twoLine, false, regularZone));
     if (!regular.length && input.dragging && items.length)
       items.push({ kind: "note", key: "unpin", top: lead, size: lead + 48, text: "Drop here to unpin", zone: regularZone });
   } else {
@@ -375,11 +378,11 @@ export function layout(input: LayoutInput): Layout {
       if (!open) continue;
       if (!group.chats.length)
         items.push({ kind: "note", key: `g:${group.key}:empty`, top: BODY_INSET, size: BODY_INSET + 28, text: "No threads in this project", zone: regularZone });
-      group.chats.forEach((chat, index) => row(chat, index ? LIST_GAP : BODY_INSET, twoLine(project), project, regularZone));
+      group.chats.forEach((chat, index) => row(chat, index ? LIST_GAP : BODY_INSET, groupTwoLine, project, regularZone));
     }
   }
 
-  appendCloud(items, org, at);
+  appendCloud(items, org, at, groupTwoLine);
 
   if (!items.length) {
     const text = !state.workspaceSynced ? "Loading threads…"
@@ -421,8 +424,10 @@ function cloudEntries(at: number, all = false): CloudEntry[] {
   return entries;
 }
 
-const cloudItem = (entry: CloudEntry, top: number, nested: boolean): Item =>
-  ({ kind: "cloudThread", key: `w:${entry.id}`, top, size: top + ROW_ONE, workspaceId: entry.id, title: entry.title, indicator: entry.indicator, label: entry.label, at: entry.row?.updatedAt ?? entry.row?.createdAt ?? 0, nested, pending: entry.pending });
+const cloudItem = (entry: CloudEntry, top: number, nested: boolean, twoLine: boolean): Item =>
+  ({ kind: "cloudThread", key: `w:${entry.id}`, top, size: top + (twoLine ? ROW_TWO : ROW_ONE), twoLine,
+    project: cloudProjectName(entry.projectId), repository: String((cloudProject(entry.projectId) as { repositoryIdentity?: unknown } | undefined)?.repositoryIdentity ?? ""), branch: entry.row?.branch ?? "", provider: entry.row?.agent ?? "",
+    workspaceId: entry.id, title: entry.title, indicator: entry.indicator, label: entry.label, at: entry.row?.updatedAt ?? entry.row?.createdAt ?? 0, nested, pending: entry.pending });
 
 const cloudProject = (projectId: string | undefined) =>
   cloud.context.projects.find(p => p.projectId === projectId) ?? cloud.repos.projects.find(p => p.projectId === projectId);
@@ -433,12 +438,12 @@ const cloudProjectName = (projectId: string | undefined) => {
 
 /** Cloud chats share the project headings local checkouts use: one heading per repository in Projects, a Cloud
  *  heading in Devices, flat in Threads. A local project filter hides them, as it hides other projects. */
-function appendCloud(items: Item[], org: string, at: number) {
+function appendCloud(items: Item[], org: string, at: number, groupTwoLine: boolean) {
   if (option("spaceFilter")) return;
   const entries = cloudEntries(at);
   if (!entries.length) return;
   if (org === "threads") {
-    entries.forEach((entry, index) => items.push(cloudItem(entry, index ? LIST_GAP : items.length ? THREADS_GAP : 0, false)));
+    entries.forEach((entry, index) => items.push(cloudItem(entry, index ? LIST_GAP : items.length ? THREADS_GAP : 0, false, true)));
     return;
   }
   const groups: { key: string; label: string; entries: CloudEntry[] }[] = [];
@@ -455,7 +460,7 @@ function appendCloud(items: Item[], org: string, at: number) {
     const known = project ? cloudProject(group.entries[0]?.projectId) : undefined;
     items.push({ kind: "group", key: `g:${group.key}`, top: gap, size: gap + HEADER, groupKey: group.key, label: group.label, project, spaceId: null,
       cloud: known && { projectId: known.projectId, repository: String(known.repositoryIdentity ?? "") }, open, count: group.entries.length });
-    if (open) group.entries.forEach((entry, index) => items.push(cloudItem(entry, index ? LIST_GAP : BODY_INSET, project)));
+    if (open) group.entries.forEach((entry, index) => items.push(cloudItem(entry, index ? LIST_GAP : BODY_INSET, project, groupTwoLine)));
   }
 }
 

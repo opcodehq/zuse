@@ -4,7 +4,7 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { navigate, view } from "@/core/view";
 import { composer } from "@/features/composer/drafts";
-import { newChat, newProject, selectChat, setArchived, toggleRightPanel } from "@/features/sidebar/actions";
+import { newChat, newProject, selectChat, setArchived } from "@/features/sidebar/actions";
 import { closeSidebarUndo, undoSidebarAction, undoToken } from "@/features/sidebar/undo";
 import { changeAttention, chatTarget, chatAttentionState, openSnoozeDialog, policyFor } from "@/features/sidebar/attention";
 import { cloudActivityEntries } from "@/features/sidebar/cloud-activity";
@@ -22,13 +22,12 @@ import { hasUnsavedFiles } from "@/features/workspace/files/model";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { applyComputerSnapshot, computers, frameId, inComputerFrame, multiMode, type Snapshot } from "./model";
 const attentionTarget = (id: string) => id.startsWith("cloud:") ? { kind: "cloudWorkspace" as const, workspaceId: id.slice(6) } : chatTarget(id);
-export type ComputerAction = { kind: "git" } | { kind: "navigate"; route: "plugins" | "pullRequests" | "chat" } | { kind: "cloudLaunch" } | { kind: "snoozeDialog"; chat: string } | { kind: "drop"; chat: string; shelf: "pinned" | "active" | "settled"; after?: string; before?: string } | { kind: "undo"; token: number } | { kind: "attention"; chat: string; request: AttentionRequest } | { kind: "pin"; chat: string; pinned: boolean } | { kind: "chat"; chat: string } | { kind: "new"; project?: string } | { kind: "newProject" } | { kind: "settings"; section?: string } | { kind: "archive"; chat: string; archived: boolean };
+export type ComputerAction = { kind: "navigate"; route: "plugins" | "pullRequests" | "chat" } | { kind: "cloudLaunch" } | { kind: "snoozeDialog"; chat: string } | { kind: "drop"; chat: string; shelf: "pinned" | "active" | "settled"; after?: string; before?: string } | { kind: "undo"; token: number } | { kind: "attention"; chat: string; request: AttentionRequest } | { kind: "pin"; chat: string; pinned: boolean } | { kind: "chat"; chat: string } | { kind: "new"; project?: string } | { kind: "newProject" } | { kind: "settings"; section?: string } | { kind: "archive"; chat: string; archived: boolean };
 export type GlobalKey = { kind: "undo" } | { kind: "search" } | { kind: "cycle"; forward: boolean } | { kind: "jump"; slot: number } | { kind: "sidebar" };
 let keyHandler: ((key: GlobalKey) => void) | null = null;
 export function registerGlobalKeys(handler: (key: GlobalKey) => void) { keyHandler = handler; }
 export function dispatchComputerAction(action: ComputerAction) {
   if (action.kind === "undo") { if (undoToken() === action.token) undoSidebarAction(); }
-  else if (action.kind === "git") toggleRightPanel("git");
   else if (action.kind === "navigate") navigate({ kind: action.route });
   else if (action.kind === "cloudLaunch") openCloud("chats");
   else if (action.kind === "attention") { const target = attentionTarget(action.chat); if (target) changeAttention(target, action.request); }
@@ -79,7 +78,7 @@ export function installComputerBridge() {
     }
     if (!inComputerFrame() || event.source !== parent || event.origin !== location.origin || event.data?.type !== "zuse.computer.action" || event.data.frame !== frame) return;
     const action = event.data.action;
-    if (action && ["chat", "new", "newProject", "settings", "archive", "attention", "pin", "undo", "snoozeDialog", "drop", "cloudLaunch", "navigate", "git"].includes(action.kind)) dispatchComputerAction(action as ComputerAction);
+    if (action && ["chat", "new", "newProject", "settings", "archive", "attention", "pin", "undo", "snoozeDialog", "drop", "cloudLaunch", "navigate"].includes(action.kind)) dispatchComputerAction(action as ComputerAction);
   });
   window.addEventListener("keydown", event => {
     if (!inComputerFrame() && !multiMode()) return;
@@ -126,7 +125,7 @@ export function installComputerBridge() {
         })]),
         activityWakeAt: nextActivityWake(Date.now()), undoToken: undoToken(),
         deviceId: state.localDeviceId, label: device?.name ?? "", connected: state.connection.kind === "connected", synced: state.workspaceSynced,
-        selected: view.selectedChatId, gitOpen: view.rightPanel === "git", spaces: Object.values(state.spaces), chats: Object.values(state.chats), sessions: state.sessions,
+        selected: view.selectedChatId, spaces: Object.values(state.spaces), chats: Object.values(state.chats), sessions: state.sessions,
         dirty: hasUnsavedFiles() || Object.values(composer.drafts).some(draft => !!draft.text.trim()) || Object.values(composer.attachments).some(items => items.length > 0),
         catalog: catalog()?.subject === subject ? catalog() : undefined,
       };

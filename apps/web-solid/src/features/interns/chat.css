@@ -6,61 +6,26 @@
   --zp-soft: color-mix(in srgb, var(--text) 5%, transparent);
   --zp-measure: min(100%, 560px);
 }
+/* The Intern's name, centred over the conversation; it opens the panel (crates/ui/src/shell/tabs.rs). */
 .zp-context {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 5;
-  display: grid;
-  grid-template-columns: 1fr minmax(0, auto) 1fr;
-  align-items: center;
-  padding: 10px 16px 20px;
-  pointer-events: none;
+  position: absolute; inset: 0 0 auto; z-index: 5; display: grid; grid-template-columns: 1fr minmax(0, auto) 1fr; align-items: center;
+  padding: 5px 8px 18px; pointer-events: none;
   background: linear-gradient(var(--bg), color-mix(in srgb, var(--bg) 78%, transparent) 42%, transparent);
 }
-.zp-context > * { pointer-events: auto; }
-.zp-context-tools { display: flex; align-items: center; gap: 4px; justify-self: start; }
-.zp-context-name, .zp-more, .zp-context .zp-inspect-toggle.btn, .zp-context-tools .icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 34px;
-  padding: 0 14px;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--zp-line);
-  border-radius: 100px;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 450;
-  line-height: 1.2;
-  white-space: nowrap;
+.zp-context-side { display: flex; align-items: center; pointer-events: auto; justify-self: start; }
+.zp-context-side[data-end] { justify-self: end; }
+.zp-context-name {
+  position: relative; pointer-events: auto; display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 60cqw; height: 32px; padding: 0 12px 0 7px; border: 0; border-radius: 99px;
+  background: var(--raised); color: var(--text-strong); box-shadow: 0 1px 2px #0000000f, 0 3px 10px #00000012; font: inherit; font-size: 14px; cursor: pointer;
 }
-.zp-context .zp-context-name {
-  padding: 0 15px 0 9px;
-  height: 40px;
-  max-width: 56cqw;
-  min-width: 0;
-  gap: 6px;
-  font-size: 15px;
-  box-shadow: 0 2px 5px #00000006, 0 8px 24px #0000000d;
-}
-.zp-context-name strong { overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-.zp-role { flex: none; }
-.zp-more, .zp-context-tools .icon-btn { padding: 0; width: 34px; }
-.zp-context .zp-inspect-toggle.btn { justify-self: end; font-size: 13px; font-weight: 450; }
-.zp-context .zp-inspect-toggle > [data-icon] { display: none !important; }
-.zp-context button:hover { background: var(--zp-paper); }
-.zp-conversation-tools.ws-popover { width: min(540px, calc(100vw - 32px)); padding: 6px; display: flex; align-items: center; }
-.zp-conversation-tools .ws-topbar { flex: 1; min-width: 0; }
-@media (max-width: 520px) {
-  .zp-conversation-tools.ws-popover { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
-  .zp-conversation-tools .ws-topbar { display: contents; }
-  .zp-conversation-tools .ws-topbar-conversations, .zp-conversation-tools .ws-quiet-state { grid-column: 1 / -1; height: 36px; }
-  .zp-conversation-tools .au-trigger { grid-column: 2; }
-}
-.zp-conversation .t-scroller { scroll-padding-top: 70px; }
-.zp-conversation .t-empty { top: 72px; }
+.zp-context-name strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.zp-context-name[aria-expanded="true"] { background: var(--selected); background: color-mix(in srgb, var(--text) 9%, var(--bg)); }
+.zp-context-caret { width: 0 !important; margin-left: -7px; overflow: hidden; color: var(--text-muted); transition: width 120ms, margin 120ms; }
+.zp-context-name:hover .zp-context-caret, .zp-context-name:focus-visible .zp-context-caret { width: 12px !important; margin-left: 0; }
+@media (hover: none), (pointer: coarse) { .zp-context-caret { width: 12px !important; margin-left: 0; } }
+/* The header floats over the transcript, so the outline starts below its cost. */
+.zp-conversation[data-own] .t-rail { top: 46px; }
+.zp-conversation[data-own] .t-scroller { scroll-padding-top: 70px; }
 .zp-conversation .t-entry { padding-top: 12px; }
 .zp-conversation .t-meta { height: 23px; padding-top: 2px; }
 .zp-conversation .t-bubble, .zp-conversation .t-item[data-kind="text"] > .md {
@@ -85,16 +50,17 @@
 .zp-conversation .t-item[data-kind="text"] > .md:has(pre, table) { max-width: 100%; }
 .zp-conversation .t-root .tool-fold > .tool-group-head { color: var(--text-muted); height: 24px; }
 .zp-conversation .t-item:empty { display: none; }
-.zp-requests:has(.t-dock, .zp-decision, .t-waiting) { padding-bottom: 18px; }
+/* Lined up with the message box under it. */
+.zp-requests { flex: none; width: 100%; max-width: 760px; margin: 0 auto; padding: 0 12px; display: flex; flex-direction: column; gap: 8px; max-height: 60%; overflow-y: auto; }
+.zp-requests:has(> :is(.t-dock, .zp-decision, .t-waiting)) { padding-bottom: 8px; }
 .zp-requests .t-dock { padding: 0; justify-content: flex-start; }
 .zp-requests .t-dock > *, .zp-requests .zp-decision, .zp-requests .t-waiting {
-  width: var(--zp-measure);
+  width: 100%;
   min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--zp-line);
-  border-radius: 23px;
-  background: var(--bg);
-  box-shadow: 0 2px 8px #00000005;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--raised);
   overflow-wrap: anywhere;
 }
 .zp-requests .t-question { padding-bottom: 9px; }
@@ -152,14 +118,15 @@
   field-sizing: content;
   min-height: 34px;
   max-height: 140px;
+  border: 0;
   border-radius: 12px;
-  padding: 7px 10px;
-  background: var(--zp-soft);
+  padding: 7px 12px;
+  background: var(--bg);
   font-size: 14px;
   line-height: 20px;
 }
 .zp-requests .t-question-input[rows="4"] { min-height: 90px; }
-.zp-requests :is(button, textarea, input, [tabindex="0"]):focus-visible, .zp-context button:focus-visible {
+.zp-requests :is(button, textarea, input, [tabindex="0"]):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--text) 55%, transparent);
   outline-offset: 2px;
 }
@@ -175,6 +142,7 @@
   font-weight: 500;
   border-radius: 99px;
 }
+.zp-decision .btn:disabled { background: color-mix(in srgb, var(--text) 45%, var(--bg)); color: var(--bg); opacity: 0.8; }
 .zp-requests .t-ghost:not(.t-icon) { border: 1px solid var(--zp-line); }
 .zp-decision.zp-form { gap: 7px; font-size: 14px; }
 .zp-requests .zp-decision:first-child { margin-top: 0; }
@@ -213,13 +181,14 @@ figure.zp-summary > div { display: grid; grid-template-columns: 24% 1fr minmax(1
   .zp-requests .t-dock, .zp-requests .zp-decision { animation: zp-arrive .22s ease-out; }
 }
 @keyframes zp-arrive { from { opacity: 0; transform: translateY(5px); } }
-@container intern (max-width: 600px) {
-  .zp-context { padding-inline: 9px; }
-  .zp-context .zp-inspect-toggle.btn { width: 34px; padding: 0; }
-  .zp-inspect-toggle > span:not([data-icon]) { display: none; }
-  .zp-context .zp-inspect-toggle > [data-icon] { display: inline-flex !important; }
-  .zp-context .zp-context-name { max-width: calc(100cqw - 172px); font-size: 13px; padding: 0 10px 0 6px; gap: 4px; height: 36px; }
-}
-@container intern (max-width: 370px) {
-  .zp-role { display: none; }
-}
+/* An Intern's reply is a bubble (render.rs `intern_reply`): tighter lists, a quiet quote rail, headings no smaller than the text. */
+.zp-conversation .t-item[data-kind="text"] > .md { gap: 10px; }
+.zp-conversation .t-item[data-kind="text"] > .md :is(h1, h2, h3, h4, h5, h6) { font-size: 15px; line-height: 22px; }
+.zp-conversation .t-item[data-kind="text"] > .md h1 { font-size: 17px; }
+.zp-conversation .t-item[data-kind="text"] > .md :is(ul, ol) { padding-left: 20px; }
+.zp-conversation .t-item[data-kind="text"] > .md li::before { left: -20px; }
+.zp-conversation .t-item[data-kind="text"] > .md ul > li::before { left: -13px; background: var(--text-faint); }
+.zp-conversation .t-item[data-kind="text"] > .md li:has(> input[type="checkbox"]) { margin-left: -20px; }
+.zp-conversation .t-item[data-kind="text"] > .md blockquote { padding-block: 0; border-left-color: var(--text-faint); background: none; }
+/* Its header floats over the transcript and brings its own fade. */
+.zp-conversation .t-viewport::before { content: none; }

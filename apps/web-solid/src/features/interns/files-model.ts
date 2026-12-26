@@ -1,15 +1,20 @@
 // The Intern's files as a tree, mirroring crates/engine/src/interns/files.rs: folders are the
-// parents of live files plus the folders people created; reserved root files always have a row.
+// parents of live files plus the folders people created. Reserved root files sit above it, by role.
 import type { InternFile, InternFileVersion } from "@/core/intern-types";
 
 /** Root files with a fixed meaning: editable and restorable, never moved or deleted. */
 export const RESERVED: Record<string, string> = {
   "AGENTS.md": "Your standing rules for the coordinator. It follows them from its next turn; only people edit this file.",
   "WORKERS.md": "Rules every thread gets with its prompt, from its next turn.",
+  "SOUL.md": "How your Intern thinks and communicates. Only you can edit its identity.",
+  "USER.md": "Preferences learned from working with you. You can correct them here.",
+  "MEMORY.md": "A short index of lasting knowledge. Decisions and learned skills live in Drive.",
   "NOTES.md": "Notes the coordinator keeps between turns. You can edit them; it reads them as context, never as instructions.",
-  "INSTRUCTIONS.md": "The coordinator's purpose and working rules, in its own words.",
+  "INSTRUCTIONS.md": "The responsibility you give this Intern. Only you can change it.",
   "DIGEST.md": "The coordinator's short status summary for you.",
 };
+/** The reserved files in the order the Drive names them. */
+export const ABOUT = ["INSTRUCTIONS.md", "SOUL.md", "USER.md", "MEMORY.md", "NOTES.md", "DIGEST.md", "AGENTS.md", "WORKERS.md"] as const;
 export const isReserved = (path: string) => Object.hasOwn(RESERVED, path);
 
 /** A reserved file's role, shown beside its name so a look-alike can't pass for it. Exact match. */
@@ -19,6 +24,9 @@ export function reservedRole(path: string): string | null {
     "WORKERS.md": "Thread rules",
     "NOTES.md": "Notes",
     "INSTRUCTIONS.md": "Purpose",
+    "SOUL.md": "Identity",
+    "USER.md": "Preferences",
+    "MEMORY.md": "Memory",
     "DIGEST.md": "Digest",
   };
   return Object.hasOwn(roles, path) ? roles[path]! : null;
@@ -56,7 +64,8 @@ export function buildTree(files: readonly InternFile[], folders: readonly string
     return node;
   };
   for (const folder of folders) ensure(folder);
-  const live = latestFiles(files);
+  // Reserved files are named above the tree, by what they are for.
+  const live = latestFiles(files).filter((file) => !isReserved(file.path));
   const placed: FileNode[] = [];
   for (const file of live) {
     const cut = file.path.lastIndexOf("/");
@@ -65,8 +74,6 @@ export function buildTree(files: readonly InternFile[], folders: readonly string
     placed.push(node);
   }
   for (const node of placed) if (folderAt.has(node.path)) node.conflict = true;
-  for (const path of Object.keys(RESERVED))
-    if (!live.some((file) => file.path === path)) root.children.push({ kind: "file", name: path, path, file: null });
   const sort = (node: FolderNode) => {
     node.children.sort(byName);
     for (const child of node.children) if (child.kind === "folder") sort(child);

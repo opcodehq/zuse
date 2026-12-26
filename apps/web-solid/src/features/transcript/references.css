@@ -9,6 +9,8 @@
   text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
   text-underline-offset: 3px;
 }
+/* A file reads as text with a rule under its name; its icon carries the colour. */
+.t-root .md a.md-ref[data-ref-kind="file"] { color: var(--text); text-decoration: underline; text-decoration-color: var(--text-muted); text-underline-offset: 3px; }
 .md-ref-lead { white-space: nowrap; }
 .md-ref-icon {
   display: inline-block;

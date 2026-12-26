@@ -70,8 +70,9 @@ test("seals the Intern into its computer's launch", () => {
 });
 
 test("puts the computer on the status line", () => {
-  assert.deepEqual(overviewStatus(intern(1), 0, "Active", null), { text: "Active", danger: false });
-  assert.deepEqual(overviewStatus(intern(1), 0, "Active", "failed"), { text: "Computer failed to start", danger: true });
+  assert.deepEqual(overviewStatus(intern(1), 0, "Active", null), { text: "", dot: false, danger: false });
+  assert.deepEqual(overviewStatus(intern(1), 0, "Active", "failed"), { text: "Computer failed to start", dot: true, danger: true });
+  assert.deepEqual(overviewStatus(intern(1, { issues: [issue("done"), issue("todo")] }), 0, "Active", null), { text: "1 of 2 done", dot: false, danger: false });
   assert.equal(overviewStatus(intern(1, { status: "paused" }), 2, "Paused", "asleep").text, "Paused · Computer asleep");
   assert.equal(overviewStatus(intern(1, { issues: [issue("done"), issue("todo"), issue("canceled")] }), 1, "Active", "running").text, "1 thread working · Computer running · 1 of 2 done");
 });

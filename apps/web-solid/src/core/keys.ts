@@ -31,7 +31,8 @@ function matches(event: KeyboardEvent, keys: string) {
   const key = parts[parts.length - 1];
   const mod = parts.includes("mod");
   return (
-    event.key.toLowerCase() === key &&
+    // Alt changes the character on macOS (⌥B types ∫), so those shortcuts go by the physical key.
+    (event.key.toLowerCase() === key || (parts.includes("alt") && event.code === `Key${key?.toUpperCase()}`)) &&
     (mac ? event.metaKey : event.ctrlKey) === mod &&
     event.shiftKey === parts.includes("shift") &&
     event.altKey === parts.includes("alt")

@@ -5,7 +5,7 @@ import { selectCloudTab, type CloudTab } from "@/features/plugins-cloud/cloud";
 import { pageReply, git } from "../all-pages/data";
 import type { Route, RightPanel } from "@/core/view";
 import type { Intern } from "@/core/intern-types";
-import { setTab, setInspectorOpen } from "@/features/interns/state";
+import { setTab, openInternSettings, setInspectorOpen } from "@/features/interns/state";
 import { App } from "@/shell/App";
 import { view, setView } from "@/core/view";
 import { catalog, defaults, resolve, setCatalog, type ChatAccount } from "@/features/composer/catalog";
@@ -60,6 +60,7 @@ Object.assign(rpc, {
     if (method === M.GET_CHANGE_REQUEST_REPOSITORY) return "opcodehq/zuse";
     if (method === M.LIST_CHANGE_REQUEST_PAGE) return { items: [{ number: 42, title: "Match the desktop workspace", url: "https://github.com/opcodehq/zuse/pull/42", repository: "opcodehq/zuse", state: "open", isDraft: false, author: { login: "developer" }, additions: 24, deletions: 8, updatedAt: new Date().toISOString() }], totalCount: 1, nextCursor: null };
     if (method === M.CONTROL_INTERN_EVENTS) return [];
+    if (method === M.INTERN_USAGE_SUMMARY) return { generatedAt: new Date().toISOString(), summary: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 1.25, runs: 1 }, partial: false, byDay: [], byModel: [], byMachine: [], byChat: [], chatMachines: {}, compute: null };
     if (method === M.CONTROL_INTERN_FILES) return [{path:"INSTRUCTIONS.md",version:1,content:"Generated instructions"},{path:"notes/plan.md",version:1,content:"# First version"},{path:"notes/plan.md",version:2,content:"# Current plan\n\nShip the desktop-aligned Intern panel."}];
     if (method === M.CONTROL_INTERN_COMMAND) {
       const request = params as {action:{type:string;issueId:string;details:Intern["issues"][number]["details"]}};
@@ -169,7 +170,7 @@ function Fixture() {
     openQueued: () => {setView(draft=>{draft.selectedChatId="worker";draft.route={kind:"interns",internId:"captain"};});flush();},
     openAgentPage: () => {openSubagent("parent","parent--sub--worker");flush();},
     reviewChanges: () => {setView(draft=>{draft.rightPanel="changes";});flush();},
-    configureIntern: () => {setView(draft=>{draft.route={kind:"newIntern",internId:"captain"};});flush();},
+    configureIntern: () => {openInternSettings(state.interns[0]!);flush();},
     actionTerminal: () => { openPanel("terminal"); flush(); },
     panels: () => { setView(draft => { draft.rightPanel="files"; }); flush(); },
     newChatPicker: () => { setView(draft => { draft.selectedChatId=null; draft.route={kind:"chat"}; draft.draftProjectPath="/workspace/zuse"; draft.rightPanel=null; }); flush(); },

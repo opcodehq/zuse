@@ -1,6 +1,7 @@
 // Shiki runs here, off the main thread: grammar loading, regex compilation and tokenizing never block the UI.
 // Replies are compact: one Int32Array of [offset, length, colour index, font style] per token, transferred.
 import type { HighlighterCore } from "shiki/core";
+import { tokenPieces } from "./token-color";
 
 let core: Promise<HighlighterCore> | null = null;
 const loaded = new Map<string, Promise<string | null>>();
@@ -60,23 +61,22 @@ self.onmessage = async (event: MessageEvent<TokenizeRequest>) => {
     const lines = (await highlighter()).codeToTokensBase(code, { lang: grammar, theme: "zuse" });
     const colors: string[] = [];
     const index = new Map<string, number>();
-    let count = 0;
-    for (const line of lines) count += line.length;
-    const data = new Int32Array(count * 4);
-    let at = 0;
+    const out: number[] = [];
     for (const line of lines) {
       for (const token of line) {
-        let colour = -1;
-        if (token.color) {
-          colour = index.get(token.color) ?? colors.push(token.color) - 1;
-          index.set(token.color, colour);
+        let offset = token.offset;
+        for (const [length, color] of tokenPieces(token.content, token.color)) {
+          let colour = -1;
+          if (color) {
+            colour = index.get(color) ?? colors.push(color) - 1;
+            index.set(color, colour);
+          }
+          out.push(offset, length, colour, token.fontStyle ?? 0);
+          offset += length;
         }
-        data[at++] = token.offset;
-        data[at++] = token.content.length;
-        data[at++] = colour;
-        data[at++] = token.fontStyle ?? 0;
       }
     }
+    const data = Int32Array.from(out);
     reply({ id, result: { colors, data } }, [data.buffer]);
   } catch {
     reply({ id, result: null });

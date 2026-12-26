@@ -1,6 +1,6 @@
 import { inComputerFrame } from "@/features/connection/multi/model";
-import { narrowLayout, setSidebarVisible, sidebarVisible } from "@/core/view";
-import { IconButton } from "@/ui/primitives";
+import { narrowLayout, sidebarVisible } from "@/core/view";
+import { WindowControls } from "./WindowControls";
 import { Show } from "solid-js";
 
 /** The top bar of a full page that has none of its own (Plugins, Pull requests, the Interns list). It brings back
@@ -10,7 +10,7 @@ export function PageBar() {
   return (
     <Show when={!inComputerFrame() && (!sidebarVisible() || narrowLayout())}>
       <header class="ws-topbar" aria-label="Page">
-        <IconButton icon="split-columns" label="Show sidebar" size="sm" iconSize={14} onClick={() => setSidebarVisible(true)} />
+        <WindowControls />
       </header>
     </Show>
   );

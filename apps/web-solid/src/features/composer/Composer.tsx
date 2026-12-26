@@ -15,7 +15,7 @@ import { AccessPicker, AddMenu, ContextRing, PlanChip, PluginsButton, SendKey, t
 import { composer, draftFor, focusComposer, setDraft, snapshotDraft, clearDraft } from "./drafts";
 import { Editor, type EditorApi } from "./Editor";
 import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHistory, showFlash, StashButton, stashDraft, stashKeys } from "./Lists";
-import { cycleReasoning, ModelPill, openModelPicker, toggleFastMode } from "./ModelPicker";
+import { cycleReasoning, ModelPill, modelPickerOpen, openModelPicker, toggleFastMode } from "./ModelPicker";
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
 import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
 import { ContextRow } from "./Targets";
@@ -94,6 +94,10 @@ function Live() {
   const mode = (): SendMode => (editing() ? "send" : live() && !hasContent() ? "stop" : live() ? "queue" : "send");
   // An Intern hears a message while it works; nothing waits in line for its turn to end.
   const intern = () => coordinatorOf(view.selectedChatId);
+  // Before a word is typed to an Intern the box is one line: add, write, send.
+  const slim = () => !!intern() && !editing() && !hasContent() && !composerList() && !modelPickerOpen();
+  /** Desktop's hint changes once the chat has messages. */
+  const started = () => !!view.selectedChatId && !!state.transcript?.messages?.length;
   const sendLabel = () => (editing() ? "Save to queue" : mode() === "queue" && !intern() ? "Queue message" : "Send message");
 
   // Up/Down recall of sent prompts while the draft is empty or still a recalled prompt.
@@ -290,6 +294,8 @@ function Live() {
           </Show>
           <div
             class="cmp-card"
+            data-intern={intern() ? "true" : undefined}
+            data-slim={slim() ? "true" : undefined}
             data-drop={(dragging()) ? "true" : "false"}
             data-drop-label="Drop files to attach"
             onMouseDown={(event) => {
@@ -303,7 +309,7 @@ function Live() {
           >
             <Editor
               draftKey={key()}
-              placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : intern() ? "Message your Intern…" : "Do anything…"}
+              placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : intern() ? "Message your Intern…" : started() ? "Ask anything, @ files, / commands or sessions" : "Describe what you want to build, @ files, / commands or sessions"}
               suppressSuggestion={editing() || !!composerList()}
               onSubmit={(steer) => send(steer)}
               onModifiedSubmit={modifiedSubmit}
@@ -314,17 +320,26 @@ function Live() {
             />
             <div class="cmp-toolbar">
               <div class="cmp-toolbar-lead">
-                <AddMenu onAttach={() => fileInput?.click()} />
-                <Show when={!cloudTarget()} fallback={<CloudAccess />}><AccessPicker /></Show>
-                <PlanChip />
-                <PluginsButton />
+                <Show when={!intern()} fallback={
+                  <>
+                    <button type="button" class="cmp-key" aria-label="Attach images or files" title="Attach images or files" onClick={() => fileInput?.click()}><Icon name="plus" size={14} /></button>
+                    <Show when={!slim()}><PluginsButton /></Show>
+                  </>
+                }>
+                  <AddMenu onAttach={() => fileInput?.click()} />
+                  <Show when={!cloudTarget()} fallback={<CloudAccess />}><AccessPicker /></Show>
+                  <PlanChip />
+                  <PluginsButton />
+                </Show>
               </div>
-              <div class="cmp-toolbar-trail">
-                <StashButton draftKey={key()} />
-                <ModelPill />
-              </div>
+              <Show when={!slim()}>
+                <div class="cmp-toolbar-trail">
+                  <StashButton draftKey={key()} />
+                  <ModelPill />
+                </div>
+              </Show>
               <div class="cmp-toolbar-end">
-                <Show when={!cloudTarget()}><ContextRing /></Show>
+                <Show when={!cloudTarget() && !slim()}><ContextRing /></Show>
                 <SendKey
                   mode={mode()}
                   blocked={cloudTarget() ? cloudSendBlocked() : blocked()}

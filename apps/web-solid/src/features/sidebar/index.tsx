@@ -42,15 +42,19 @@ function Heading() {
   const org = () => organization();
   const activity = () => sidebarLayout() === "activity";
   const label = () => (activity() ? "Activity" : org() === "projects" ? "Projects" : org() === "threads" ? "Threads" : "Devices");
-  const toggleSearch = () => {
-    const next = !searchOpen();
-    setSearchOpen(next);
-    if (!next) setQuery("");
-  };
   return (
     <div class="sb-heading" data-tour="chats">
       <span class="sb-heading-label" id="sb-heading-label">{label()}</span>
-      <HeadButton label="Search threads" icon="magnifer" active={searchOpen()} onClick={toggleSearch} />
+      <EntriesMenu
+        label="View options"
+        placement="right-start"
+        entries={viewEntries}
+        trigger={(p) => (
+          <button type="button" {...p} class="sb-hbtn" title="View options">
+            <Icon name="more-horizontal" size={14} />
+          </button>
+        )}
+      />
       <Show when={(activity() || org() === "threads") && option("showProjectFilter")}>
         <FilterMenu
           placement="bottom-end"
@@ -61,15 +65,6 @@ function Heading() {
           )}
         />
       </Show>
-      <EntriesMenu
-        label="View options"
-        entries={viewEntries}
-        trigger={(p) => (
-          <button type="button" {...p} class="sb-hbtn" title="View options">
-            <Icon name="more-horizontal" size={14} />
-          </button>
-        )}
-      />
       <Show when={!activity() && org() === "projects"}>
         <HeadButton label="New project" icon="folder-with-files" onClick={newProject} />
       </Show>

@@ -229,7 +229,7 @@ export function Terminal(props: { target: Target; active: boolean; onHide?: () =
                   onAuxClick={(e) => e.button === 1 && closeTab(props.target, tab.key)}
                   title={tab.title}
                 >
-                  <Icon name="terminal" size={12} class="ws-muted" />
+                  <Icon name="terminal" size={14} class="ws-muted" />
                   <span class="ws-truncate">{tab.title}</span>
                   <Show when={tab.exited !== null}>
                     <span class="ws-faint">· exited</span>
@@ -242,8 +242,9 @@ export function Terminal(props: { target: Target; active: boolean; onHide?: () =
             )}
           </For>
         </div>
-        <IconButton icon="plus" label="New terminal" size="sm" iconSize={14} disabled={!connected() || props.target.archived} onClick={() => newTab(chatId)} />
-        <Show when={props.onHide}><IconButton icon="close" label="Hide terminal" size="sm" iconSize={14} onClick={() => props.onHide?.()} /></Show>
+        <IconButton icon="plus" label="New terminal" size="sm" class="ws-term-add" iconSize={14} disabled={!connected() || props.target.archived} onClick={() => newTab(chatId)} />
+        <div class="ws-grow" />
+        <Show when={props.onHide}><IconButton icon="alt-arrow-down" label="Hide terminal" size="sm" iconSize={14} onClick={() => props.onHide?.()} /></Show>
       </div>
       <Show when={data()?.error}>
         <Empty icon="terminal" title="Terminal unavailable" detail={data()?.error ?? undefined}>

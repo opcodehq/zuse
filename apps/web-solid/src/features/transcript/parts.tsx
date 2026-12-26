@@ -8,7 +8,7 @@ import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { pendingInput } from "./Input";
 import { LiveMascot } from "@/features/interns/LiveMascot";
-import { selectedIntern } from "@/features/interns/state";
+import { coordinatorOf, selectedIntern } from "@/features/interns/state";
 import { activityLabel, internActivity } from "./turn-activity";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
@@ -16,7 +16,8 @@ import { GlyphSpinner } from "@/ui/loaders";
 import { Dialog } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { copyText } from "./clipboard";
-import { agentBrand, agentLabel, fileBadgeName, fileIcon, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
+import { FileIcon } from "@/features/workspace/parts";
+import { agentBrand, agentLabel, fileBadgeName, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
 import { blobState, fetchBlob, imageState, loadImage } from "./resources";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
@@ -148,7 +149,7 @@ export function Attachments(props: { items: MessageAttachment[]; device: string 
 export function FilePill(props: { name: string; path: string }) {
   return (
     <span class="t-file-pill" title={props.path}>
-      <Icon name={fileIcon(props.name)} size={14} />
+      <FileIcon name={props.name} />
       <span class="truncate">{props.name}</span>
     </span>
   );
@@ -307,15 +308,17 @@ export function WorkingTrailer(props: { chatId: string; sending?: boolean }) {
   const session = () => state.sessions[props.chatId];
   const current = createMemo(() => intern() ? internActivity(state.transcript?.messages.at(-1)) : "thinking");
   const working = () => props.sending === true || turnWorking(props.chatId);
+  // A new Intern speaks first: it reads as thinking from the moment it exists until it does.
+  const starting = () => !working() && !!coordinatorOf(props.chatId) && state.transcript?.chatId === props.chatId && state.transcript.ready && !state.transcript.messages.length;
   const waiting = () => (working() ? 0 : Number(session()?.runningSubagents ?? 0));
-  const phase = () => working() ? current() : "wait";
+  const phase = () => working() || starting() ? current() : "wait";
   const activity = () => activityLabel(phase(), waiting());
   const started = () => {
     const at = session()?.startedAt;
     return typeof at === "string" ? Date.parse(at) : NaN;
   };
   return (
-    <Show when={(working() || waiting() > 0) && !(intern() && pendingInput())}>
+    <Show when={(working() || starting() || waiting() > 0) && !(intern() && pendingInput())}>
       <div class="t-working">
         <Show when={intern() && selectedIntern()} fallback={<>
           <GlyphSpinner cell={2.5} box={14} tone="glyph" decorative />

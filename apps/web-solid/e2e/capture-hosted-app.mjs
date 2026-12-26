@@ -31,6 +31,8 @@ try {
   await page.waitFor("!document.querySelector('.ob') && !!document.querySelector('.app')");
   await says("Fix the cart total");
   await shot("home");
+  await page.eval("import('/src/features/sidebar/prefs.ts').then(prefs => { prefs.setOrganization('projects'); return true; })");
+  await page.waitFor("[...document.querySelectorAll('.sb-head')].some(e => e.textContent.includes('acme/api'))");
   const point = await page.eval("(() => { const r = [...document.querySelectorAll('.sb-head')].find(e => e.textContent.includes('acme/api')).getBoundingClientRect(); return { x: r.x + 60, y: r.y + 14 }; })()");
   await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
   await shot("home-project-hover");
