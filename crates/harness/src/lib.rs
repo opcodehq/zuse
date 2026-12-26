@@ -8,6 +8,7 @@ pub mod journal;
 pub mod native;
 #[cfg(unix)]
 pub mod native_tools;
+pub mod picture;
 pub mod processes;
 pub mod prompt;
 pub mod settings;

@@ -88,24 +88,29 @@ fn image_not_shown(model: &str, path: Option<&str>) -> String {
         "[Image not shown: {model} can't view images.{saved} Tell the user you couldn't see it.]"
     )
 }
-/// `message` with each image (inline, or in a tool result) replaced by
-/// [`image_not_shown`]. A tool result keeps its text as a plain text output.
-fn without_images(message: &Message, model: &str) -> Message {
+/// `message` with each image (inline, or in a tool result) replaced by the
+/// note `instead` gives for its path. `keep` names the parts left as they are.
+/// A tool result keeps its text as a plain text output.
+fn without_images(
+    message: &Message,
+    keep: impl Fn(usize) -> bool,
+    instead: impl Fn(Option<&str>) -> String,
+) -> Message {
     if !has_images(message) {
         return message.clone();
     }
     let content = parts(message)
         .iter()
-        .map(|part| match kind(part) {
-            Some("image") => {
-                json!({"type":"text","text":image_not_shown(model, part["path"].as_str())})
-            }
+        .enumerate()
+        .map(|(at, part)| match kind(part) {
+            _ if keep(at) => part.clone(),
+            Some("image") => json!({"type":"text","text":instead(part["path"].as_str())}),
             Some("tool-result") if tool_images(&part["output"]) => {
                 let text = tool_parts(&part["output"])
                     .into_iter()
                     .flatten()
                     .map(|p| match p["type"].as_str() {
-                        Some("file" | "image") => image_not_shown(model, p["path"].as_str()),
+                        Some("file" | "image") => instead(p["path"].as_str()),
                         _ => p["text"].as_str().unwrap_or_default().to_owned(),
                     })
                     .filter(|t| !t.is_empty())
@@ -123,6 +128,57 @@ fn without_images(message: &Message, model: &str) -> Message {
         content: Value::Array(content).into(),
         metadata: message.metadata.clone(),
     }
+}
+/// The most picture data one request to Zuse credits carries. The server
+/// refuses a request over 8 MB, and the history repeats every picture: without
+/// this, a few photos fail every later message of the chat.
+const PICTURE_ROOM: usize = 5 * 1024 * 1024;
+/// How many bytes of picture data `part` carries.
+fn picture_bytes(part: &Value) -> usize {
+    let length = |value: &Value| value.as_str().map_or(0, str::len);
+    match kind(part) {
+        Some("image") => length(&part["image"]),
+        Some("tool-result") => tool_parts(&part["output"])
+            .into_iter()
+            .flatten()
+            .map(|p| length(&p["data"]["data"]))
+            .sum(),
+        _ => 0,
+    }
+}
+/// `messages` with the newest pictures that fit in [`PICTURE_ROOM`]. An older
+/// one leaves a note that says where it is saved. None when all of them fit.
+fn newest_pictures(messages: &[Message]) -> Option<Vec<Message>> {
+    let mut room = PICTURE_ROOM;
+    let (last, part) = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .flat_map(|(at, message)| {
+            let parts = parts(message).iter().enumerate().rev();
+            parts.map(move |(part, value)| (at, part, picture_bytes(value)))
+        })
+        .find_map(|(at, part, bytes)| match room.checked_sub(bytes) {
+            Some(left) => {
+                room = left;
+                None
+            }
+            None => Some((at, part)),
+        })?;
+    let note = |path: Option<&str>| {
+        let saved = path.map(|p| format!(" Saved at {p}.")).unwrap_or_default();
+        format!(
+            "[Picture left out to keep the request small.{saved} Open it again if you need it.]"
+        )
+    };
+    let shown = messages.iter().enumerate().map(|(at, message)| {
+        if at > last {
+            message.clone()
+        } else {
+            without_images(message, |p| at == last && p > part, note)
+        }
+    });
+    Some(shown.collect())
 }
 fn text_result(output: &Value) -> String {
     if output["type"] == "mixed" {
@@ -289,18 +345,16 @@ pub(super) fn body(input: &ModelInput, credential: &Credential) -> Result<Value,
     // the history, past turns included, reaches it as a short note instead.
     // Refusing here failed the image turn and every later turn of the chat,
     // because the image stays in the durable history (ZUSE-303).
-    let shown;
-    let messages: &[Message] =
-        if !route.capabilities.images && input.messages.iter().any(has_images) {
-            shown = input
-                .messages
-                .iter()
-                .map(|m| without_images(m, &input.model))
-                .collect::<Vec<_>>();
-            &shown
-        } else {
-            &input.messages
-        };
+    let shown = if !route.capabilities.images && input.messages.iter().any(has_images) {
+        let note = |path: Option<&str>| image_not_shown(&input.model, path);
+        let shown = input.messages.iter();
+        Some(shown.map(|m| without_images(m, |_| false, note)).collect())
+    } else if route.authentication == Authentication::ManagedInference {
+        newest_pictures(&input.messages)
+    } else {
+        None
+    };
+    let messages: &[Message] = shown.as_deref().unwrap_or(&input.messages);
     let system = messages
         .iter()
         .filter(|m| m.role == Role::System)

@@ -1000,6 +1000,71 @@ fn images_reach_a_route_without_vision_as_a_note_not_a_failure() {
     assert!(!wire.contains("Image not shown"));
 }
 
+/// The history repeats every picture. The credits server refuses a request over
+/// its limit, so a few photos would fail every later message of the chat.
+#[test]
+fn a_credit_request_carries_only_the_newest_pictures_that_fit() {
+    let data = |mark: &str| mark.repeat(2 * 1024 * 1024 / mark.len());
+    let photo = |mark: &str| {
+        Message {
+        role: Role::User,
+        content: json!([
+            {"type":"text","text":format!("photo {mark}")},
+            {"type":"image","image":data(mark),"mediaType":"image/jpeg","path":format!("/uploads/{mark}.jpg")}
+        ])
+        .into(),
+        metadata: Default::default(),
+    }
+    };
+    let opened = |mark: &str| {
+        [
+            Message {
+                role: Role::Assistant,
+                content: json!([{"type":"tool-call","toolCallId":mark,"toolName":"read_image","input":{}}]).into(),
+                metadata: Default::default(),
+            },
+            Message {
+                role: Role::Tool,
+                content: json!([{"type":"tool-result","toolCallId":mark,"toolName":"read_image","output":{"type":"content","value":[{"type":"file","data":{"type":"data","data":data(mark)},"mediaType":"image/jpeg"}]}}]).into(),
+                metadata: Default::default(),
+            },
+        ]
+    };
+    let wire = |messages: Vec<Message>, authentication| {
+        let mut request = input();
+        request.messages = Arc::new(messages);
+        let mut route = Route::subscription("chatgpt").unwrap();
+        route.authentication = authentication;
+        let credential = Credential {
+            connection_id: "account".into(),
+            access_token: "unused".into(),
+            authorization_generation: 0,
+            route,
+        };
+        request::body(&request, &credential).unwrap().to_string()
+    };
+    let own = Route::subscription("chatgpt").unwrap().authentication;
+    let mut history = vec![photo("AAAA"), photo("BBBB")];
+    history.extend(opened("CCCC"));
+    history.push(photo("DDDD"));
+
+    let sent = wire(history.clone(), Authentication::ManagedInference);
+    let has = |mark: &str| sent.contains(&mark.repeat(8));
+    assert_eq!(
+        ["AAAA", "BBBB", "CCCC", "DDDD"].map(has),
+        [false, false, true, true]
+    );
+    assert!(sent.len() < 6 * 1024 * 1024, "{}", sent.len());
+    assert!(sent.contains("photo AAAA"), "the words stay");
+    assert!(sent.contains("Saved at /uploads/AAAA.jpg."));
+    assert_eq!(sent.matches("Picture left out").count(), 2);
+
+    // All of them fit, or the request goes to the person's own account.
+    let few = wire(history[4..].to_vec(), Authentication::ManagedInference);
+    assert!(!few.contains("Picture left out"));
+    assert!(!wire(history, own).contains("Picture left out"));
+}
+
 /// The note of a stopped turn keeps its place, behind the results of the calls
 /// and before the next message, and leaves the standing instructions alone.
 #[test]

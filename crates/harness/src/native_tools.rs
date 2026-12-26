@@ -513,11 +513,12 @@ impl NativeTools {
                     } else {
                         return Err(error("Unsupported image format"));
                     };
+                    let (media_type, data) = crate::picture::fit(media_type, data);
                     Ok(ToolOutput::Content {
                         r#type: "content".into(),
                         value: vec![ImageContent {
                             r#type: "file".into(),
-                            media_type: media_type.into(),
+                            media_type,
                             data: ImageData {
                                 r#type: "data".into(),
                                 data: STANDARD.encode(data),
