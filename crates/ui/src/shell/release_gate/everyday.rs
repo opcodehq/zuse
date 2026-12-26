@@ -1081,7 +1081,7 @@ fn quiet_through_restart(
     }
     gate.note("no strip for two minutes after the restart");
     let word = format!("again{}", super::team_intern::nonce());
-    gate.send(&format!("Reply with the single word: {word}"))?;
+    gate.send(&format!("Reply with this code, all of it: {word}"))?;
     gate.wait(
         "a message after the deploy gets its reply",
         Duration::from_secs(420),
