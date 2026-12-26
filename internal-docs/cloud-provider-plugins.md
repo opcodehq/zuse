@@ -41,6 +41,18 @@ pub trait ProviderPlugin: Sync {
 pub static PLUGINS: &[&dyn ProviderPlugin] = &[&boxd::PLUGIN, &boat::PLUGIN, /* … */];
 ```
 
+To add a driver:
+
+1. Append a row to `providers!` in `crates/protocol/src/cloud_computers.rs`: variant, slug, API key variable. Pick a variable people would not also use for their own project, because it becomes a reserved secret name.
+2. Write `crates/cloud/src/providers/<name>.rs`: a `MANIFEST` that states only what differs from `ProviderManifest::sandbox`, the `Provider` calls, and `plugin!(Name);`. `drivers.rs` has the shared parts: plan sizes, input checks, receipts, and upload through a shell for providers without a usable file API.
+3. Add the module to `mod.rs` and its name to `drivers![…]` in `drivers.rs`.
+4. Add its mark as `crates/ui/assets/icons/cloud-<slug>.svg` (one colour, square) and list it in `crates/viewport/src/assets.rs`. Set `keys_url` to the page where people make a key.
+5. Test it in `drivers_tests.rs` against a stand-in that answers as the provider's API reference says, then run `provider_lifecycle_probe --live` with a real key.
+
+The registry, connection catalog, settings page and probe need no change: labels and fields come from the manifest.
+
+Rules that are easy to miss: a listing that did not reach its last page is an error, never an absence; `memory_sleep` requires both `sleep_memory` and `memory_operation`; and the provider's own idle or lifetime limit must end in a saved disk, never a delete.
+
 `ProviderConfig` is a validated map of the manifest's fields. The worker environment becomes one source of config: the *managed connection*, i.e. our own accounts. The five places that build adapters straight from env (`registry.rs`, `user_images/worker.rs`, `project_preparation.rs`, and the image and billing workers in `apps/cloud/src/main.rs`) all go through `PLUGINS`.
 
 The provider id becomes a slug string in the database and protocol. The CHECK constraints listing provider names are dropped once and validated in Rust against `PLUGINS`, so a new provider needs no migration. Clients already treat unknown providers as hidden.

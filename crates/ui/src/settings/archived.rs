@@ -1163,7 +1163,6 @@ impl ArchivedPage {
             .into_any_element();
         zuse_viewport::settings_style::frame()
             .id(SharedString::from(format!("archived-group-{key}")))
-            .bg(theme.settings_frame_bg())
             .child(zuse_viewport::settings_style::header_bar(
                 heading,
                 Some(actions),

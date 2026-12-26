@@ -43,6 +43,8 @@ pub(crate) fn receipt_names_source(
 pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
     config: &[super::manifest::ConfigField::api_key("BOAT_API_KEY")],
     id: zuse_protocol::cloud_computers::ProviderId::Boat,
+    label: "Boat",
+    keys_url: "https://boat.dev/dashboard?tab=api-keys",
     layout: super::manifest::MachineLayout::Root,
     memory_sleep: false,
     first_start: super::manifest::FirstStart::GuestStart,

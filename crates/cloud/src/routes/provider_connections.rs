@@ -40,9 +40,11 @@ fn invalid() -> ApiError {
 
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    Ok(Json(
-        json!({"connections": control(&state)?.list(&access.owner_id).await?}),
-    ))
+    let connections = control(&state)?;
+    Ok(Json(json!({
+        "connections": connections.list(&access.owner_id).await?,
+        "providers": connections.catalog(),
+    })))
 }
 
 async fn create(

@@ -106,6 +106,15 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     {
         return Err(ApiError::bad_request("cloud_provider_unavailable"));
     }
+    if body.provider_connection_id.as_deref().is_some_and(|id| {
+        id.is_empty()
+            || id.len() > 128
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    }) {
+        return Err(ApiError::bad_request("invalid_provider_connection"));
+    }
     if body.size_id.as_deref().is_some_and(|s| {
         s.is_empty()
             || s.len() > 64
@@ -1192,6 +1201,19 @@ impl RuntimeControl {
             config["rustMemorySleepVersion"] = json!(1);
         }
         config["rustProviderControllerVersion"] = json!(1);
+        if let Some(connection_id) = &body.provider_connection_id {
+            let provider_id = crate::providers::manifest::by_name(&body.provider_id)
+                .map(|m| m.id)
+                .ok_or_else(|| ApiError::bad_request("cloud_provider_unavailable"))?;
+            let connections = self
+                .provider_connections
+                .as_deref()
+                .ok_or_else(|| ApiError::conflict("cloud_provider_connection_unavailable"))?;
+            connections
+                .verify_usable(&mut tx, owner, connection_id, provider_id)
+                .await?;
+            config["providerConnectionId"] = json!(connection_id);
+        }
         config["computerSizeId"] = json!(body.size_id.as_deref().unwrap_or("default"));
         config["rustPreparationVersion"] = json!(1);
         config["managedReleaseId"] = build["settings"]["managedReleaseId"].clone();

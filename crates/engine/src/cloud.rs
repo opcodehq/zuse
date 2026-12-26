@@ -937,6 +937,24 @@ impl CloudApi {
                     );
                 }
             }
+            // Connected clouds name their outcome (key refused, still in use)
+            // so the dialog can say what to do next.
+            if path.starts_with(&["v1", "cloud", "provider-connections"]) {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(code) = error["error"]
+                    .as_str()
+                    .filter(|code| code.contains("provider_connection"))
+                {
+                    return Err(zuse_rpc::RpcError::Capability(code.to_owned()).into());
+                }
+                // No such routes: this cloud service doesn't offer them.
+                if status.as_u16() == 404 {
+                    return Err(zuse_rpc::RpcError::Capability(
+                        "provider_connections_missing".into(),
+                    )
+                    .into());
+                }
+            }
             if path.last() == Some(&"tool-output") {
                 let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 if body["error"] == "tool_output_not_published" {
@@ -2348,7 +2366,11 @@ impl CloudApi {
             | zuse_protocol::methods::CLOUD_MACHINE_SETUP_DISCARD
             | zuse_protocol::methods::CLOUD_PROJECT_SECRETS
             | zuse_protocol::methods::CLOUD_PROJECT_SECRET_SAVE
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRET_REVOKE => {
+            | zuse_protocol::methods::CLOUD_PROJECT_SECRET_REVOKE
+            | zuse_protocol::methods::CLOUD_PROVIDER_CONNECTIONS
+            | zuse_protocol::methods::CLOUD_PROVIDER_CONNECTION_CREATE
+            | zuse_protocol::methods::CLOUD_PROVIDER_CONNECTION_ROTATE
+            | zuse_protocol::methods::CLOUD_PROVIDER_CONNECTION_DELETE => {
                 let org = organization.clone();
                 ensure!(
                     params["expectedAccountId"].as_str() == Some(account.as_str())
@@ -2520,6 +2542,74 @@ impl CloudApi {
                             },
                         )
                         .await?
+                    }
+                    zuse_protocol::methods::CLOUD_PROVIDER_CONNECTIONS => {
+                        self.request_scoped_verb(
+                            &token,
+                            &["v1", "cloud", "provider-connections"],
+                            None,
+                            org.as_deref(),
+                            &[],
+                            reqwest::Method::GET,
+                        )
+                        .await?
+                    }
+                    zuse_protocol::methods::CLOUD_PROVIDER_CONNECTION_CREATE => {
+                        self.request_scoped_verb(
+                            &token,
+                            &["v1", "cloud", "provider-connections"],
+                            Some(input),
+                            org.as_deref(),
+                            &[],
+                            reqwest::Method::POST,
+                        )
+                        .await?
+                    }
+                    zuse_protocol::methods::CLOUD_PROVIDER_CONNECTION_ROTATE
+                    | zuse_protocol::methods::CLOUD_PROVIDER_CONNECTION_DELETE => {
+                        let delete =
+                            method == zuse_protocol::methods::CLOUD_PROVIDER_CONNECTION_DELETE;
+                        let connection_id = input["connectionId"]
+                            .as_str()
+                            .filter(|id| {
+                                !id.is_empty()
+                                    && id.len() <= 128
+                                    && id
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                            })
+                            .ok_or_else(|| anyhow::anyhow!("Unknown provider connection."))?
+                            .to_owned();
+                        if let Some(object) = input.as_object_mut() {
+                            object.remove("connectionId");
+                        }
+                        if delete {
+                            self.request_scoped_verb(
+                                &token,
+                                &["v1", "cloud", "provider-connections", &connection_id],
+                                None,
+                                org.as_deref(),
+                                &[],
+                                reqwest::Method::DELETE,
+                            )
+                            .await?
+                        } else {
+                            self.request_scoped_verb(
+                                &token,
+                                &[
+                                    "v1",
+                                    "cloud",
+                                    "provider-connections",
+                                    &connection_id,
+                                    "rotate",
+                                ],
+                                Some(input),
+                                org.as_deref(),
+                                &[],
+                                reqwest::Method::POST,
+                            )
+                            .await?
+                        }
                     }
                     zuse_protocol::methods::CLOUD_MACHINE_REBUILD => {
                         self.request_scoped_verb(

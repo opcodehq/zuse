@@ -1,5 +1,9 @@
 //! Sandbox infrastructure. Guest RPC owns interactive tools and agent execution.
+//!
+//! Adding a provider: a row in `ProviderId` (protocol crate), one driver file
+//! here, and its name in the list in [`drivers`].
 pub mod artifact;
+pub mod blaxel;
 pub mod boat;
 #[cfg(test)]
 mod boat_tests;
@@ -12,12 +16,19 @@ mod boxd_tests;
 pub(crate) mod boxd_wire;
 pub mod contract;
 pub mod daytona;
+pub mod drivers;
+#[cfg(test)]
+mod drivers_tests;
 pub mod e2b;
+pub mod instabox;
 pub mod manifest;
+pub mod morph;
 pub mod plugin;
 pub mod prized;
 pub mod registry;
+pub mod sprites;
 mod transport;
+pub mod vercel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderError {
