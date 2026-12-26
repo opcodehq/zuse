@@ -33,6 +33,7 @@ changed, never how long apps stay open or how many computers an account has.
 | EGRESS-8 | Opening a chat sends only the messages this server neither wrote nor read; which messages a page has is always the database's answer. | `db::chat_messages::tests::only_messages_that_changed_are_sent_again` (Postgres, ignored by default) | ADDED |
 | EGRESS-9 | Whether an account still has an old personal space takes two statements, however many tables there are. | `personal_migration::tests::concurrent_calls_make_one_organization_and_move_every_listed_table` checks the answers (Postgres, ignored by default); the number of statements is not asserted | ADDED |
 | EGRESS-10 | A settlement pass asks once per day of reports which are still open. | `billing::settlement::tests` settle through it; the number of statements is not asserted | ADDED |
+| EGRESS-12 | A closed day is settled when it closes and once more when the next one closes, then no pass asks about it again. Before, every pass asked about every day since billing began (41 on 2026-12-26), and a machine without a plan made it repeat every few minutes. | `billing::settlement::tests::boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries`, last part (Postgres, ignored by default) | ADDED |
 | EGRESS-3 | An idle open app costs the database almost nothing. Spec: hold two event connections open for a minute on an account with 200 computers and assert the bytes the server's connections received stay under 100 KB. | none | MISSING |
 
 ## Before you write a query, read this
