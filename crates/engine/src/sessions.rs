@@ -8012,12 +8012,18 @@ async fn drive_run(
                     }
                 };
                 // Every message of the turn ends with it, the same way.
+                let lost = inner.stopping() && !by_person;
+                // On purpose: the computer is replaced or its chat archived.
+                let replaced = inner
+                    .questions_end
+                    .load(std::sync::atomic::Ordering::Acquire);
                 last_end = match status {
                     DoneStatus::Completed => State::Completed,
-                    _ if inner.stopping() && !by_person => {
+                    DoneStatus::Interrupted if lost && !replaced => {
                         State::OutcomeUnknown(FailureClass::RuntimeLost)
                     }
                     DoneStatus::Interrupted => State::Cancelled,
+                    DoneStatus::Errored if lost => State::OutcomeUnknown(FailureClass::RuntimeLost),
                     DoneStatus::Errored => State::Failed(class()),
                 };
                 let reported =
