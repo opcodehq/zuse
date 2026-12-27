@@ -1,0 +1,48 @@
+name: Real window build
+on:
+  push:
+    branches: ["swarajbachu/scratch-real-window"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
+    steps:
+      - name: Free runner disk space
+        run: sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
+      - uses: actions/checkout@v4
+      - run: python3 scripts/cargo_dev.py --github-env
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Configure the Linux test linker
+        run: bash scripts/ci-linux-linker.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
+          prefix-key: v2-ci
+          save-if: false
+          cache-workspace-crates: true
+          cache-directories: .context/ci-source-cache.json
+      - name: Restore unchanged source timestamps
+        run: python3 scripts/ci_source_cache.py restore
+      # Cached .debs only match the image they came from; a newer image
+      # rejects them and leaves dpkg half-upgraded.
+      - name: Key the package cache on the runner image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/apt-debs
+          key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-build-essential-cmake-clang-lld-libclang-dev-pkg-config-libssl-dev-libfontconfig-dev-libfreetype-dev-libxcb1-dev-libxcb-shape0-dev-libxcb-xfixes0-dev-libxkbcommon-dev-libxkbcommon-x11-dev-libwayland-dev-libvulkan-dev-libasound2-dev-libwebkit2gtk-4.1-dev-libjson-glib-dev
+      - run: bash scripts/ci-apt-install.sh ~/apt-debs build-essential cmake clang lld libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev
+      - run: cargo build --locked --profile ci -p zuse -p zuse-engine --features zuse-engine/test-support --bin zuse
+      - run: |
+          mkdir out; bin=$(find target -type f -name zuse -perm -u+x -path '*ci/zuse' | head -1); strip -o out/zuse "$bin"; ls -la out; ldd out/zuse | awk '{print $1}' > out/libs.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window
+          path: out
+          retention-days: 1
