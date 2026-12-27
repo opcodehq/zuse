@@ -358,7 +358,8 @@ impl Interns {
         for intern in self.list()? {
             // Only another device is sent the rules. This runs every few
             // seconds, and a cloud Intern's files are requests to the server.
-            let elsewhere = |w: &zuse_protocol::interns::InternWorker| w.device_id != self.inner.device;
+            let elsewhere =
+                |w: &zuse_protocol::interns::InternWorker| w.device_id != self.inner.device;
             let instructions = if intern.workers.iter().any(elsewhere) {
                 self.worker_rules(&intern.id)?
             } else {
