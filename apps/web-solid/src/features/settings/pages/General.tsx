@@ -717,8 +717,8 @@ function About() {
 
 function UsageResume() {
   const recovery = useUsageResume(() => null);
-  return <Group title="Usage limits" description="Continue interrupted work when your provider's usage limit resets.">
-    <Card><Row title="Auto-resume after usage limits" description="Resume chats on this engine at the reset time supplied by Claude Code or Codex. Schedules survive an app restart.">
+  return <Group title="Usage limits">
+    <Card><Row title="Auto-resume after usage limits" description="Continue paused chats on this computer when Claude Code or Codex limits reset.">
       <Switch checked={recovery.status()?.enabled ?? false} label="Auto-resume after usage limits" disabled={!recovery.status() || recovery.busy()} onChange={(enabled) => void recovery.setEnabled(enabled)} />
     </Row></Card>
     <Show when={recovery.error()}>{(error) => <ErrorStrip>{error()}</ErrorStrip>}</Show>
