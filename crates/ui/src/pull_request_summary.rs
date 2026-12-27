@@ -726,10 +726,17 @@ impl PullRequestDetailPage {
                                 ("Merge when ready", "Updated and merged in turn")
                             }
                         };
+                        // The queue merges later, on its own.
+                        let about = if self.merge_comment.read(cx).text().trim().is_empty() {
+                            about
+                        } else {
+                            "Doesn't post your comment"
+                        };
                         footer.push(
                             choice("pr-merge-queue", title, about.into(), true, false)
                                 .on_click(cx.listener(|page, _, _, cx| {
                                     page.merge_menu = MergeMenu::Closed;
+                                    page.keep_merge_comment(cx);
                                     page.flows.update(cx, |flows, cx| flows.queue(cx));
                                     cx.notify();
                                 }))
@@ -830,6 +837,20 @@ impl PullRequestDetailPage {
         )
     }
 
+    /// Keep the menu's comment past the page and the menu closing, to be
+    /// offered again if it never posts.
+    fn keep_merge_comment(&self, cx: &gpui::App) -> Option<String> {
+        let comment = self.merge_comment.read(cx).text().trim().to_owned();
+        if comment.is_empty() {
+            return None;
+        }
+        self.cache
+            .borrow_mut()
+            .merge_comments
+            .insert((self.target.clone(), self.url.clone()), comment.clone());
+        Some(comment)
+    }
+
     /// Merge or arm auto-merge, then post the menu's comment once GitHub
     /// accepts. A refused or uncertain merge keeps the comment for later.
     pub(super) fn submit_merge(
@@ -837,15 +858,8 @@ impl PullRequestDetailPage {
         update: zuse_protocol::ChangeRequestUpdate,
         cx: &mut Context<Self>,
     ) {
-        let comment = self.merge_comment.read(cx).text().trim().to_owned();
-        if !comment.is_empty() {
-            // Kept before the merge goes out: it survives the page closing.
-            self.cache
-                .borrow_mut()
-                .merge_comments
-                .insert((self.target.clone(), self.url.clone()), comment.clone());
-        }
-        self.merge_comment_outbox = (!comment.is_empty()).then_some(comment);
+        // Kept before the merge goes out: it survives the page closing.
+        self.merge_comment_outbox = self.keep_merge_comment(cx);
         self.update_pr(update, cx);
     }
 
