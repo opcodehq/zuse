@@ -140,7 +140,12 @@ impl EngineRpc {
                             .is_some_and(|other| other.checkout == record.checkout);
                 }
             }
-            if !shared {
+            if shared {
+                self.archives
+                    .discard_owned(&record.checkout, &family)
+                    .await
+                    .map_err(failed)?;
+            } else {
                 self.archives
                     .discard(&record.repo, &record.checkout)
                     .await
