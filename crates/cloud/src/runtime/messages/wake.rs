@@ -431,6 +431,11 @@ impl RuntimeControl {
     /// computer acts as the member it was created for, and the lifecycle
     /// worker checks that they still belong before a machine starts
     /// (`worker_scope.rs`). The automation worker cannot look members up.
+    ///
+    /// A computer whose machine was removed after its backup has nothing to
+    /// wake. It is restored, and a restore that failed is started again, as
+    /// Resume does: its row says "provisioning" either way, which the
+    /// lifecycle's wake takes for a computer on its way up.
     pub(in crate::runtime) async fn wake_for_automation(
         &self,
         id: &str,
@@ -440,9 +445,23 @@ impl RuntimeControl {
     ) -> Result<(), ApiError> {
         self.require_workspace_plan(owner, now).await?;
         let mut tx = self.pool.begin().await?;
-        let (row, _, _) = locked_workspace(&mut tx, id).await?;
+        // A restore moves the owner row to a new generation, so that row is
+        // locked for it first, before the workspace's.
+        let (row, _, _) = lifecycle::locking::workspace(&mut tx, id, true).await?;
         if row["account_id"] != owner {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
+        }
+        // A recreation restores its computer itself.
+        if recreation::leases_blocked(&row) {
+            return Err(ApiError::conflict("computer_recreation_in_progress"));
+        }
+        let resume = zuse_protocol::cloud_lifecycle::Action::Resume;
+        if self
+            .recovery_action(&mut tx, &row, resume, command, now)
+            .await?
+        {
+            tx.commit().await?;
+            return Ok(());
         }
         let chat = crate::access::WorkspaceChat::from_row(&row)?;
         let actor = match chat.scope() {

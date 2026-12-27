@@ -577,6 +577,41 @@ async fn give_to_team(f: &Fixture) {
     sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:team',request_config=request_config || $1 WHERE workspace_id='ws-bob'").bind(team).execute(&f.control.pool).await.unwrap();
 }
 
+/// The same, for a workspace with a plan.
+async fn give_to_paying_team(f: &Fixture) {
+    give_to_team(f).await;
+    sqlx::raw_sql("UPDATE api_entitlements SET account_id='organization:team' WHERE account_id='user-bob'; CREATE TABLE zuse_personal_workspace_migrations(organization_id text,state text); INSERT INTO zuse_personal_workspace_migrations VALUES('team','migrated')").execute(&f.control.pool).await.unwrap();
+}
+
+/// The machine of `ws-bob`, asleep with a schedule, was removed after its
+/// backup, which is at `phase`.
+async fn machine_removed_after_backup(f: &Fixture, owner: &str, phase: &str, t: i64) {
+    for sql in [
+        crate::gateway::MIGRATION,
+        crate::runtime::recovery::MIGRATION,
+        crate::runtime::restore::MIGRATION,
+        include_str!("../../../migrations/0013_recovery_receipts.sql"),
+        include_str!("../../../migrations/0014_restore_receipts.sql"),
+    ] {
+        sqlx::raw_sql(sql).execute(&f.control.pool).await.unwrap();
+    }
+    let digest = "a".repeat(64);
+    let manifest = json!({"version":1,"operationId":"backup","workspaceId":"ws-bob","chatId":"chat-bob","sessionId":"session-bob","chunks":[digest],"archiveSha256":digest});
+    let archive = json!({"recoveryArchive":{"version":1,"id":"backup","sourceSandboxId":"machine-bob","archivedAtMs":t,"expiresAtMs":t+RETENTION,"phase":phase,"verifiedChunks":1,"manifest":manifest}});
+    let binding = json!({"workspaceId":"ws-bob","chatId":"chat-bob","sessionId":"session-bob","rustStorage":{"accountId":owner}});
+    sqlx::query("INSERT INTO zuse_rust_recovery_operations(operation_id,workspace_id,generation,source_machine_id,storage_incarnation_id,binding,phase,manifest,expires_at,verified_at,verified_archive_sha256,created_at,updated_at) VALUES('backup','ws-bob',1,'machine-bob','fixture-storage',$1,$2,$3,$4,$5,$6,$5,$5)")
+        .bind(binding).bind(phase).bind(manifest).bind(t + RETENTION).bind(t).bind(&digest).execute(&f.control.pool).await.unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET provider_sandbox_id=NULL,request_config=request_config || $1 WHERE workspace_id='ws-bob'").bind(archive).execute(&f.control.pool).await.unwrap();
+}
+
+/// The restore jobs of `ws-bob`: state, attempts used, last error.
+async fn restores_of(f: &Fixture) -> Vec<(String, i64, Option<String>)> {
+    sqlx::query_as("SELECT state,attempts::bigint,last_error_code FROM zuse_rust_jobs WHERE kind='workspace-restore' AND resource_id='ws-bob'")
+        .fetch_all(&f.control.pool)
+        .await
+        .unwrap()
+}
+
 /// `ws-bob`'s state, its resumes, and the waiting event's state and code.
 async fn wake_of(f: &Fixture) -> (String, i64, String, Option<String>) {
     sqlx::query_as("SELECT w.state,(SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE action='resume'),e.state,e.error_code FROM api_cloud_workspaces w JOIN zuse_rust_automation_events e USING(workspace_id) WHERE w.workspace_id='ws-bob'")
@@ -594,8 +629,7 @@ async fn wake_of(f: &Fixture) -> (String, i64, String, Option<String>) {
 async fn a_workspaces_sleeping_computer_wakes_for_its_schedule() {
     let f = Fixture::new().await;
     let t = now();
-    give_to_team(&f).await;
-    sqlx::raw_sql("UPDATE api_entitlements SET account_id='organization:team' WHERE account_id='user-bob'; CREATE TABLE zuse_personal_workspace_migrations(organization_id text,state text); INSERT INTO zuse_personal_workspace_migrations VALUES('team','migrated')").execute(&f.control.pool).await.unwrap();
+    give_to_paying_team(&f).await;
     let due = asleep_with_a_schedule(&f, "organization:team", t).await;
     assert!(!f.control.scope_authority_configured());
     f.control.automation_once(due).await.unwrap();
@@ -636,6 +670,97 @@ async fn a_workspace_without_a_plan_keeps_its_scheduled_event_and_its_computer_a
         )
     );
     f.close().await;
+}
+
+/// A restore that stopped leaves its computer "provisioning", which reads like
+/// one on its way up. The schedule starts the restore again, as Resume does.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_schedule_starts_a_failed_restore_again() {
+    for owner in ["user-bob", "organization:team"] {
+        let f = Fixture::new().await;
+        let t = now();
+        if owner != "user-bob" {
+            give_to_paying_team(&f).await;
+        }
+        let due = asleep_with_a_schedule(&f, owner, t).await;
+        machine_removed_after_backup(&f, owner, "restoring", t).await;
+        sqlx::raw_sql("UPDATE api_cloud_workspaces SET state='provisioning',desired_state='ready',request_config=request_config || '{\"rustRestoreOperationId\":\"restore\"}' WHERE workspace_id='ws-bob'").execute(&f.control.pool).await.unwrap();
+        let mut tx = f.control.pool.begin().await.unwrap();
+        crate::jobs::enqueue(
+            &mut tx,
+            "restore:restore",
+            crate::runtime::restore::JOB_KIND,
+            "ws-bob",
+            1,
+            &json!({"operationId":"restore"}),
+            t,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query("UPDATE zuse_rust_jobs SET state='failed',attempts=9,last_error_code=$1 WHERE kind='workspace-restore'").bind(crate::runtime::restore::LAUNCH_TIMED_OUT).execute(&f.control.pool).await.unwrap();
+
+        f.control.automation_once(due).await.unwrap();
+        assert_eq!(
+            restores_of(&f).await,
+            [("pending".into(), 0, None)],
+            "{owner}"
+        );
+        // It wakes no machine beside the one being restored.
+        assert_eq!(
+            wake_of(&f).await,
+            ("provisioning".into(), 0, "pending".into(), None),
+            "{owner}"
+        );
+
+        // One that is at work is left alone.
+        sqlx::raw_sql("UPDATE zuse_rust_jobs SET state='running',attempts=1")
+            .execute(&f.control.pool)
+            .await
+            .unwrap();
+        f.control.automation_once(due + 3000).await.unwrap();
+        assert_eq!(
+            restores_of(&f).await,
+            [("running".into(), 1, None)],
+            "{owner}"
+        );
+        f.close().await;
+    }
+}
+
+/// An unarchived computer sleeps without a machine once its backup replaced
+/// it. There is nothing to wake: the schedule restores it, as Resume does.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_schedule_restores_a_sleeping_computer_whose_machine_was_removed() {
+    for owner in ["user-bob", "organization:team"] {
+        let f = Fixture::new().await;
+        let t = now();
+        if owner != "user-bob" {
+            give_to_paying_team(&f).await;
+        }
+        let due = asleep_with_a_schedule(&f, owner, t).await;
+        machine_removed_after_backup(&f, owner, "retired", t).await;
+        sqlx::raw_sql("CREATE TABLE api_cloud_project_builds(account_id text,project_id text,provider text,state text,snapshot_id text,settings jsonb,updated_at bigint); CREATE TABLE api_cloud_snapshots(account_id text,provider text,snapshot_id text,state text)").execute(&f.control.pool).await.unwrap();
+        sqlx::query("INSERT INTO api_cloud_project_builds VALUES($1,'project','boxd','ready','snapshot','{\"runtimeRpcProtocol\":\"zuse-rpc-v1\",\"rustRuntimeStorageFormat\":\"zuse-rust-engine-v1\"}',1)").bind(owner).execute(&f.control.pool).await.unwrap();
+
+        f.control.automation_once(due).await.unwrap();
+        assert_eq!(
+            wake_of(&f).await,
+            ("provisioning".into(), 0, "pending".into(), None),
+            "{owner}"
+        );
+        assert_eq!(
+            restores_of(&f).await,
+            [("pending".into(), 0, None)],
+            "{owner}"
+        );
+        // Asking again while it is restored queues nothing more.
+        f.control.automation_once(due + 3000).await.unwrap();
+        assert_eq!(restores_of(&f).await.len(), 1, "{owner}");
+        f.close().await;
+    }
 }
 
 /// A schedule that comes due while the computer falls asleep is not lost to

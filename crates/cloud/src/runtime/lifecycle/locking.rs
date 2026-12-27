@@ -19,7 +19,7 @@ pub(super) fn validate_workspace(
     }
     Ok((row, generation, epoch))
 }
-pub(super) async fn workspace(
+pub(in crate::runtime) async fn workspace(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
     exclusive_owner: bool,

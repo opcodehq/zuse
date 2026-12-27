@@ -10,6 +10,11 @@
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
 
+### Fixed
+
+- A cloud Intern checks in on schedule while its chat is closed. In a workspace, its sleeping computer never woke for a check-in, so it only ran once you opened the chat.
+- An automation restores a cloud computer you brought back from the archive, and tries again when restoring it failed. It used to wait until you opened the chat.
+
 ## 0.30.1 - 2026-12-27
 
 ### Added
@@ -32,7 +37,6 @@
 
 ### Fixed
 
-- A cloud Intern checks in on schedule while its chat is closed. In a workspace, its sleeping computer never woke for a check-in, so it only ran once you opened the chat.
 - Pull request activity and Slack replies run with the chat's own access. A Full access chat no longer stops to ask for approval.
 - Comments on a chat's pull request start a turn only when their author can write to the repository. Other people's comments wait for the next turn.
 - Only bots on your bot list reach a chat. An empty list used to let every bot in, deploy notices included. A review bot's status comment no longer starts a turn.
