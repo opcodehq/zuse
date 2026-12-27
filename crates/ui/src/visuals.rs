@@ -905,7 +905,7 @@ fn status_line(message: SharedString, color: Hsla) -> AnyElement {
         .text_size(crate::typography::text_xs())
         .line_height(crate::typography::ui_rems(18.0))
         .text_color(color)
-        .child(message)
+        .child(SensitiveText::new(message))
         .into_any_element()
 }
 
@@ -1336,7 +1336,7 @@ impl VisualFrame {
                             .line_height(crate::typography::ui_rems(22.0))
                             .font_weight(TABLE_HEADER_WEIGHT)
                             .text_color(theme.text)
-                            .child(column.label.clone()),
+                            .child(SensitiveText::new(column.label.clone())),
                     ),
                 );
             }

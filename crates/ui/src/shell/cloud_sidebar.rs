@@ -632,7 +632,7 @@ impl Shell {
                         cx,
                     ))
                 })
-                .child(div().flex_1().min_w_0().child(label))
+                .child(div().flex_1().min_w_0().child(SensitiveText::new(label)))
                 .child(
                     div()
                         .id("cloud-sidebar-retry")

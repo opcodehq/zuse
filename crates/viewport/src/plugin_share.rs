@@ -2,7 +2,7 @@
 //! badges, the per-row sharing actions and the "Share with workspace" dialog.
 //! The host sends the requests and reconciles them through `PluginState`.
 use crate::plugin_setup::SetupColors;
-use crate::privacy;
+use crate::privacy::{self, SensitiveText};
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputEvent, InputState};
 use serde_json::{Value, json};
@@ -585,7 +585,7 @@ impl Render for PluginShare {
                                     .role(Role::Alert)
                                     .text_size(px(11.))
                                     .text_color(st::destructive_text())
-                                    .child(error)
+                                    .child(SensitiveText::new(error))
                                     .into_any_element(),
                                 None => st::description_text("Unique in this workspace.")
                                     .into_any_element(),

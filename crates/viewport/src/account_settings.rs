@@ -461,7 +461,7 @@ impl Render for AccountCard {
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .text_color(c.danger)
-                    .child(error.to_owned()),
+                    .child(SensitiveText::new(error.to_owned())),
             );
         }
         if let Some(error) = self.clipboard_error {

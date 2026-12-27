@@ -152,6 +152,8 @@ impl Composer {
                             .hover(|s| s.underline())
                             .child("View full request")
                             .on_click(move |_, window, cx| {
+                                let shown = |text| zuse_viewport::privacy::with_dots(text, cx);
+                                let (title, detail) = (shown(&title), shown(&detail));
                                 let _ = window.prompt(
                                     gpui::PromptLevel::Info,
                                     &title,

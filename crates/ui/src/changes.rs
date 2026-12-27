@@ -3935,7 +3935,7 @@ impl Changes {
                     } else {
                         theme.text_dim
                     })
-                    .child(SharedString::from(file.path.clone()))
+                    .child(SensitiveText::new(file.path.clone()))
                     .into_any_element()
             } else {
                 let (dir, name) = match file.path.rsplit_once('/') {
@@ -3956,7 +3956,7 @@ impl Changes {
                             .whitespace_nowrap()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_strong)
-                            .child(SharedString::from(name)),
+                            .child(SensitiveText::new(name)),
                     )
                     .when(!dir.is_empty(), |el| {
                         el.child(
@@ -3965,7 +3965,7 @@ impl Changes {
                                 .ml(px(6.0))
                                 .truncate()
                                 .text_color(theme.text_faint)
-                                .child(SharedString::from(dir)),
+                                .child(SensitiveText::new(dir)),
                         )
                     })
                     .into_any_element()
@@ -4234,7 +4234,7 @@ impl Changes {
                         .truncate()
                         .text_size(px(12.0))
                         .text_color(theme.text)
-                        .child(SharedString::from(commit.subject.clone())),
+                        .child(SensitiveText::new(commit.subject.clone())),
                 )
                 .child(
                     crate::surface_chrome::control_group(&theme)
@@ -4894,7 +4894,7 @@ pub(crate) fn notice_row(notice: String, theme: &Theme) -> AnyElement {
         .px(px(Theme::SPACE_LG))
         .text_size(px(11.0))
         .text_color(theme.text_faint)
-        .child(SharedString::from(notice))
+        .child(SensitiveText::new(notice))
         .into_any_element()
 }
 
@@ -5737,7 +5737,7 @@ impl Render for Changes {
                 } else {
                     theme.text_faint
                 })
-                .child(message)
+                .child(SensitiveText::new(message))
                 .into_any_element()
         } else {
             match phase {
@@ -5838,7 +5838,7 @@ impl Render for Changes {
                         .border_color(theme.border)
                         .text_size(px(11.0))
                         .text_color(theme.warning)
-                        .child(message),
+                        .child(SensitiveText::new(message)),
                 )
             })
             .when(

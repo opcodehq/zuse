@@ -598,7 +598,7 @@ impl Render for PullRequestReview {
                                 } else {
                                     theme.text_faint
                                 })
-                                .child(line)
+                                .child(SensitiveText::new(line))
                         }),
                 )
         });
@@ -664,7 +664,7 @@ impl Render for PullRequestReview {
                                 .truncate()
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_faint)
-                                .child(finding_location(row)),
+                                .child(SensitiveText::new(finding_location(row))),
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(OpenFinding {
@@ -690,11 +690,11 @@ impl Render for PullRequestReview {
                             div()
                                 .text_size(crate::typography::text_sm())
                                 .text_color(theme.text)
-                                .child(if title.is_empty() {
+                                .child(SensitiveText::new(if title.is_empty() {
                                     status_line(latest.as_ref(), self.head.as_deref())
                                 } else {
                                     title
-                                }),
+                                })),
                         )
                         .child(
                             div()

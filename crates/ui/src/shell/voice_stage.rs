@@ -334,7 +334,7 @@ impl Shell {
                                     .left_0()
                                     .right_0()
                                     .opacity(opacity)
-                                    .child(previous)
+                                    .child(SensitiveText::new(previous))
                             })),
                     ),
             );

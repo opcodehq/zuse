@@ -3,6 +3,7 @@ use crate::localization::message as tr;
 use crate::{
     assets::icon,
     palette::rgb,
+    privacy::SensitiveText,
     settings_style as s,
     shell::{MUTED, TEXT},
 };
@@ -233,7 +234,7 @@ fn error(key: &'static str, text: &str) -> Stateful<Div> {
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(s::destructive_text())
-        .child(text.to_owned())
+        .child(SensitiveText::new(text.to_owned()))
 }
 pub fn panel<C: 'static>(
     rows: &[Workspace],
@@ -555,7 +556,7 @@ pub fn sessions<C: 'static>(
                 })
                 .when(!busy, |v| v.cursor_pointer().hover(|v| v.bg(s::frame_bg())))
                 .when(busy, |v| v.opacity(0.5))
-                .child(div().truncate().child(title))
+                .child(div().truncate().child(SensitiveText::new(title)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if !busy {
                         handler(this, id.clone(), window, cx);

@@ -3,7 +3,9 @@
 
 /// The end of the run of bytes that `wanted` accepts from `at` on.
 pub(crate) fn end(text: &str, at: usize, wanted: impl Fn(u8) -> bool) -> usize {
-    let run = text.as_bytes()[at..].iter().take_while(|byte| wanted(**byte));
+    let run = text.as_bytes()[at..]
+        .iter()
+        .take_while(|byte| wanted(**byte));
     at + run.count()
 }
 

@@ -39,7 +39,8 @@ const KEY_KINDS: &[&str] = &[
 
 impl Name {
     fn of(name: &str) -> Option<Self> {
-        let is = |word: &str, names: &[&str]| names.iter().any(|name| word.eq_ignore_ascii_case(name));
+        let is =
+            |word: &str, names: &[&str]| names.iter().any(|name| word.eq_ignore_ascii_case(name));
         let (qualifiers, last) = last_word(name);
         let kind = last_word(qualifiers).1;
         if is(last, &["password", "passwd", "passphrase", "passcode"]) {
@@ -55,8 +56,10 @@ impl Name {
         if is(last, &["usd", "eur", "gbp"]) {
             return Some(Self::Amount);
         }
-        let generated = is(last, &["token", "secret", "credential", "credentials", "apikey"])
-            || is(last, &["key"]) && is(kind, KEY_KINDS);
+        let generated = is(
+            last,
+            &["token", "secret", "credential", "credentials", "apikey"],
+        ) || is(last, &["key"]) && is(kind, KEY_KINDS);
         generated.then_some(Self::Generated)
     }
 }
@@ -309,18 +312,37 @@ fn is_type(text: &str) -> bool {
 /// `your-api-key`, `xxxx`, `None`.
 fn is_placeholder(text: &str) -> bool {
     const WORDS: &[&str] = &[
-        "none", "null", "nil", "undefined", "true", "false", "string", "value", "token", "secret",
-        "key", "password", "pass", "changeme", "redacted",
+        "none",
+        "null",
+        "nil",
+        "undefined",
+        "true",
+        "false",
+        "string",
+        "value",
+        "token",
+        "secret",
+        "key",
+        "password",
+        "pass",
+        "changeme",
+        "redacted",
     ];
     let first = text.chars().next();
     // `value6` and `token1` are variables.
     let digits = run::start(text, text.len(), |byte| byte.is_ascii_digit());
-    let word = if text.len() - digits > 2 { text } else { &text[..digits] };
+    let word = if text.len() - digits > 2 {
+        text
+    } else {
+        &text[..digits]
+    };
     text.starts_with(['$', '<', '{', '%', '[', '…', '•'])
         || text.contains("${")
         || text.contains("...")
         || text.chars().all(|c| Some(c) == first)
-        || text.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("your"))
+        || text
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case("your"))
         || WORDS.iter().any(|known| word.eq_ignore_ascii_case(known))
 }
 
@@ -333,7 +355,8 @@ fn is_random(text: &str) -> bool {
             .filter(|(at, byte)| wanted(byte) && (*at == 0 || !wanted(&bytes[at - 1])))
             .count()
     };
-    let count = |part: &str, wanted: fn(&u8) -> bool| part.as_bytes().iter().filter(|b| wanted(b)).count();
+    let count =
+        |part: &str, wanted: fn(&u8) -> bool| part.as_bytes().iter().filter(|b| wanted(b)).count();
     let (digit, lower, upper): (fn(&u8) -> bool, fn(&u8) -> bool, fn(&u8) -> bool) = (
         u8::is_ascii_digit,
         u8::is_ascii_lowercase,
@@ -352,7 +375,9 @@ fn is_random(text: &str) -> bool {
         });
     // Words in a name have longer runs of small letters: `Ed25519PrivateKey`.
     let mixed = text.len() >= 16
-        && [digit, lower, upper].iter().all(|wanted| count(text, *wanted) > 0)
+        && [digit, lower, upper]
+            .iter()
+            .all(|wanted| count(text, *wanted) > 0)
         && count(text, lower) * 2 <= groups(text, lower) * 5;
     text.len() >= 8 && (scattered || mixed)
 }

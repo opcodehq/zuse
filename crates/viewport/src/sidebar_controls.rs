@@ -510,7 +510,12 @@ impl SidebarControls {
                 ),
         );
         if let Some(error) = &account.usage_error {
-            view = view.child(div().text_size(px(12.)).pb(px(4.)).child(error.clone()));
+            view = view.child(
+                div()
+                    .text_size(px(12.))
+                    .pb(px(4.))
+                    .child(SensitiveText::new(error.clone())),
+            );
         }
         if !account.usage_windows.is_empty() {
             for window in &account.usage_windows {
@@ -624,7 +629,7 @@ impl SidebarControls {
                     .px(px(8.))
                     .py(px(4.))
                     .text_size(px(12.))
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         if self.pending("usage") {

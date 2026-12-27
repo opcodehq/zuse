@@ -8353,7 +8353,12 @@ impl Transcript {
                     .text_size(px(TOOL_TEXT_SIZE))
                     .text_color(theme.text_faint)
                     .child(tr(cx, msg::chat::image_gallery_unavailable))
-                    .child(div().max_w_full().truncate().child(name)),
+                    .child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .child(SensitiveText::new(name)),
+                    ),
             }
         });
         div()
@@ -11604,7 +11609,7 @@ impl Transcript {
                     .gap(px(6.0))
                     .text_size(crate::typography::text_sm())
                     .text_color(theme.text_muted)
-                    .child(label.clone());
+                    .child(SensitiveText::new(label.clone()));
                 match open {
                     Some((thread, title)) => line
                         .role(gpui::Role::Link)
@@ -13527,7 +13532,7 @@ fn user_file_pill(id: SharedString, name: &str, theme: &Theme) -> AnyElement {
             div()
                 .min_w_0()
                 .truncate()
-                .child(SharedString::from(user_chip_name(name))),
+                .child(SensitiveText::new(user_chip_name(name))),
         )
         .into_any_element()
 }
@@ -13595,7 +13600,7 @@ fn inline_image_link(
             inline_image_icon_path(&image.source),
             theme,
         ))
-        .child(inline_image_label(theme).child(label))
+        .child(inline_image_label(theme).child(SensitiveText::new(label)))
 }
 
 /// The file whose type picks an inline image's icon: the image itself, or a
@@ -14082,7 +14087,7 @@ fn automation_saved_marker(
                 .min_w_0()
                 .truncate()
                 .text_color(theme.text)
-                .child(name.clone()),
+                .child(SensitiveText::new(name.clone())),
         );
     if !enabled {
         line = line.child(dot()).child(
@@ -14604,7 +14609,7 @@ fn chip_header_row(
                 div()
                     .min_w_0()
                     .truncate()
-                    .child(SharedString::from(file_badge_name(path).to_owned())),
+                    .child(SensitiveText::new(file_badge_name(path).to_owned())),
             )
             .when_some(pill_stats, |badge, (added, removed)| {
                 badge.child(diff_stats_label(added, removed, theme))

@@ -238,7 +238,7 @@ pub fn empty(text: impl Into<SharedString>) -> Div {
         .text_size(px(11.))
         .line_height(px(14.85))
         .text_color(rgb(MUTED))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }
 
 pub fn dialog_panel(

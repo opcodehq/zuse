@@ -4270,5 +4270,10 @@ fn history_error(theme: &Theme, message: impl Into<SharedString>) -> gpui::Div {
                 .flex_none()
                 .text_color(theme.danger),
         )
-        .child(div().min_w_0().truncate().child(message.into()))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(message)),
+        )
 }

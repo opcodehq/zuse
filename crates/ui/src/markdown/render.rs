@@ -835,7 +835,13 @@ pub fn render_block(
                     .text_size(crate::typography::text_sm())
                     .text_color(theme.text_muted)
                     .hover(|style| style.text_color(theme.text))
-                    .child(div().flex_1().min_w_0().truncate().child(summary_text))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SensitiveText::new(summary_text)),
+                    )
                     .child(chevron)
                     .on_click(toggle)
                     .into_any_element()

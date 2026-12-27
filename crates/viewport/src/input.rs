@@ -42,6 +42,7 @@ pub struct TextInput {
     single_line_metrics: (f32, f32),
     /// Shell scripts: monospace, and Enter inserts a newline.
     mono: bool,
+    sensitive_text: bool,
     clipboard_error: Option<&'static str>,
     menu: Option<edit_menu::EditMenu>,
     _events: Subscription,
@@ -80,6 +81,7 @@ impl TextInput {
             single_line_metrics: (12., 16.),
             fixed_colors: None,
             mono: false,
+            sensitive_text: false,
             clipboard_error: None,
             menu: None,
             _events: events,
@@ -112,6 +114,7 @@ impl TextInput {
             single_line_metrics: (12., 16.),
             fixed_colors: None,
             mono: false,
+            sensitive_text: false,
             clipboard_error: None,
             menu: None,
             _events: events,
@@ -146,6 +149,7 @@ impl TextInput {
             single_line_metrics: (12., 16.),
             fixed_colors: None,
             mono: true,
+            sensitive_text: false,
             clipboard_error: None,
             menu: None,
             _events: events,
@@ -172,6 +176,7 @@ impl TextInput {
             single_line_metrics: (12., 16.),
             fixed_colors: None,
             mono: false,
+            sensitive_text: false,
             clipboard_error: None,
             menu: None,
             _events: events,
@@ -208,6 +213,13 @@ impl TextInput {
             Editor::Multi(state) => state.update(cx, |state, _| state.set_editor_style(style)),
             Editor::Code(state) => state.update(cx, |state, _| state.set_editor_style(style)),
         }
+    }
+
+    /// For a field that takes something sensitive, such as a one-time code or
+    /// an amount of money, whatever it looks like.
+    pub fn with_sensitive_text(mut self) -> Self {
+        self.sensitive_text = true;
+        self
     }
 
     pub fn with_single_line_metrics(mut self, size: f32, line_height: f32) -> Self {
@@ -360,6 +372,7 @@ impl Render for TextInput {
             self.light_style = light;
             self.apply_style(cx);
         }
+        let whole = self.sensitive_text;
         div()
             .w_full()
             .when(matches!(self.editor, Editor::Code(_)), |d| d.h_full())
@@ -385,9 +398,9 @@ impl Render for TextInput {
                     .map_or_else(|| rgb(crate::shell::TEXT).into(), |(text, _)| text),
             )
             .child(match &self.editor {
-                Editor::Single(state) => privacy::editor(state).into_any_element(),
-                Editor::Multi(state) => privacy::editor(state).into_any_element(),
-                Editor::Code(state) => privacy::editor(state).into_any_element(),
+                Editor::Single(state) => privacy::covered_editor(state, whole).into_any_element(),
+                Editor::Multi(state) => privacy::covered_editor(state, whole).into_any_element(),
+                Editor::Code(state) => privacy::covered_editor(state, whole).into_any_element(),
             })
             .when_some(self.clipboard_error, |d, error| {
                 d.child(

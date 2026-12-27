@@ -4,7 +4,9 @@ use crate::{
     assets::icon,
     composer_menu as menu,
     input::TextInput,
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     shell::{MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
@@ -502,7 +504,7 @@ impl Render for SourcePicker {
                         .text_size(px(11.))
                         .max_w(px(180.))
                         .truncate()
-                        .child(self.error.clone().unwrap()),
+                        .child(SensitiveText::new(self.error.clone().unwrap())),
                 )
                 .child(
                     div()

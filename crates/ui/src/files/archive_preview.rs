@@ -650,7 +650,12 @@ impl ArchivePreview {
                             .flex()
                             .items_baseline()
                             .gap(px(8.0))
-                            .child(div().truncate().text_color(theme.text).child(name))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(theme.text)
+                                    .child(SensitiveText::new(name)),
+                            )
                             .when(searching && !parent(&path).is_empty(), |el| {
                                 el.child(
                                     div()
@@ -658,7 +663,7 @@ impl ArchivePreview {
                                         .truncate()
                                         .text_size(crate::typography::text_xs())
                                         .text_color(theme.text_faint)
-                                        .child(parent(&path).to_owned()),
+                                        .child(SensitiveText::new(parent(&path).to_owned())),
                                 )
                             }),
                     )
@@ -704,7 +709,7 @@ impl ArchivePreview {
                             view.show_folder(target.clone(), cx);
                         }))
                 })
-                .child(label)
+                .child(SensitiveText::new(label))
         };
         let mut crumbs = vec![crumb(0, self.name.to_string(), String::new(), !nested)];
         let parts: Vec<_> = current.split('/').filter(|part| !part.is_empty()).collect();
@@ -869,7 +874,7 @@ fn message(text: String, theme: &Theme) -> AnyElement {
         .px(px(28.0))
         .text_center()
         .text_color(theme.text_muted)
-        .child(text)
+        .child(SensitiveText::new(text))
         .into_any_element()
 }
 

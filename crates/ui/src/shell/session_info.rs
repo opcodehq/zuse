@@ -1430,7 +1430,7 @@ impl ChatSurface {
             sub_row(theme)
                 .py(px(4.0))
                 .text_color(color)
-                .child(text)
+                .child(SensitiveText::new(text))
                 .into_any_element()
         };
         match &status {

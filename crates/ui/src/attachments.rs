@@ -27,6 +27,7 @@ use gpui::{
 use crate::state::EngineHandle;
 use crate::theme::ink;
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 /// use-attachments.ts `MAX_ATTACHMENT_BYTES`.
 pub const MAX_ATTACHMENT_BYTES: u64 = 24 * 1024 * 1024;
@@ -1631,7 +1632,7 @@ pub(crate) fn lightbox_gallery(
                             .min_w_0()
                             .truncate()
                             .text_color(theme.text)
-                            .child(preview.name.clone()),
+                            .child(SensitiveText::new(preview.name.clone())),
                     )
                     .child(preview_close_button(on_close.clone())),
             )
@@ -1677,7 +1678,12 @@ pub(crate) fn lightbox_gallery(
                             nav.count
                         ))
                     }))
-                    .child(div().min_w_0().truncate().child(preview.name.clone())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SensitiveText::new(preview.name.clone())),
+                    ),
             )
             .children(
                 nav.as_ref()

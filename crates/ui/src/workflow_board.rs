@@ -670,7 +670,7 @@ fn script_control(
                         .font_family(theme.font_mono.clone())
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(path),
+                        .child(SensitiveText::new(path)),
                 )
             })
             .into_any_element(),
@@ -874,7 +874,7 @@ fn phase_block(
                 } else {
                     theme.text
                 })
-                .child(SharedString::from(
+                .child(SensitiveText::new(
                     section.title.clone().unwrap_or_else(|| "Agents".into()),
                 )),
         )

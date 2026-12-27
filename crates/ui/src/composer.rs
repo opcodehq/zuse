@@ -913,7 +913,7 @@ fn mention_file_row(
                 .truncate()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text_strong)
-                .child(name),
+                .child(SensitiveText::new(name)),
         )
         .child(
             div()
@@ -924,7 +924,7 @@ fn mention_file_row(
                 .truncate()
                 .text_size(crate::typography::text_xs())
                 .text_color(theme.text_muted)
-                .child(directory),
+                .child(SensitiveText::new(directory)),
         )
 }
 const MENTION_TOOLTIP_HEIGHT: f32 = 24.0;
@@ -2230,7 +2230,7 @@ pub struct ComposerInput {
     /// Typed text in the muted foreground, for secondary fields such as a
     /// description under a title.
     muted_text: bool,
-    secret_text: bool,
+    sensitive_text: bool,
     single_line: bool,
     enter_inserts_newline: bool,
     overflow_fade: bool,
@@ -2361,7 +2361,7 @@ impl ComposerInput {
             text_size: INPUT_TEXT_SIZE,
             configured_line_height: INPUT_LINE_HEIGHT,
             muted_text: false,
-            secret_text: false,
+            sensitive_text: false,
             single_line: false,
             enter_inserts_newline: false,
             overflow_fade: true,
@@ -5415,7 +5415,7 @@ impl Render for MentionPathTooltip {
                         .truncate()
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(self.path.clone()),
+                        .child(SensitiveText::new(self.path.clone())),
                 );
             return motion::fade_quick(
                 ("file-mention-path-tooltip", self.activation),
@@ -5437,7 +5437,12 @@ impl Render for MentionPathTooltip {
             .font_family(theme.font_mono.clone())
             .text_size(px(11.0))
             .text_color(theme.text_muted)
-            .child(div().min_w_0().truncate().child(self.path.clone()));
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(SensitiveText::new(self.path.clone())),
+            );
         motion::fade_quick(
             ("file-mention-path-tooltip", self.activation),
             div().child(crate::frost::frosted(
@@ -8892,7 +8897,7 @@ impl Composer {
                         .text_size(px(12.5))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_strong)
-                        .child(source),
+                        .child(SensitiveText::new(source)),
                 );
             if let Some(icon) = &appshot.app_icon {
                 card = card.child(crate::frost::layered(
@@ -9620,7 +9625,7 @@ impl Composer {
                     .py(px(10.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.danger_muted)
-                    .child(error),
+                    .child(SensitiveText::new(error)),
             );
         } else if self.mention.results.is_empty() && attachment_rows.is_empty() {
             card = card.child(
@@ -10327,7 +10332,7 @@ impl Composer {
                     .py(px(10.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.danger_muted)
-                    .child(error),
+                    .child(SensitiveText::new(error)),
             );
         }
         if self.slash.loading && commands.is_empty() {

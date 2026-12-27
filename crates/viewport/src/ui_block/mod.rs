@@ -493,13 +493,14 @@ impl UiBlockView {
                 let lines = narrow_lines(row);
                 let cell_at = |index: usize| {
                     let text = row.get(index).map_or("", String::as_str);
+                    let header = columns.get(index).cloned().unwrap_or_default();
                     body_cell(index == 0)
                         .child(
                             div()
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(p.muted_foreground)
-                                .child(columns.get(index).cloned().unwrap_or_default()),
+                                .child(SensitiveText::new(header)),
                         )
                         .child(SensitiveText::new(text.to_string()))
                 };
@@ -544,7 +545,7 @@ impl UiBlockView {
                         .line_height(px(16.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.muted_foreground)
-                        .child(column.clone())
+                        .child(SensitiveText::new(column.clone()))
                 }));
             table
                 .child(header)
@@ -755,7 +756,11 @@ impl UiBlockView {
                         this.tabs.insert(key.clone(), index);
                         cx.notify();
                     }))
-                    .child(div().truncate().child(tab.label.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(SensitiveText::new(tab.label.clone())),
+                    )
             }));
         let panel = tabs
             .get(active)
@@ -953,7 +958,7 @@ fn stat(p: &UiBlockPalette, label: &str, value: &str, hint: Option<&str>) -> Any
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(p.muted_foreground)
-                .child(label.to_string()),
+                .child(SensitiveText::new(label.to_string())),
         )
         .child(
             div()
@@ -1000,7 +1005,7 @@ fn key_value(p: &UiBlockPalette, pairs: &[zuse_ui_block::KeyValuePair]) -> AnyEl
                         .flex_1()
                         .min_w_0()
                         .text_color(p.muted_foreground)
-                        .child(pair.key.clone()),
+                        .child(SensitiveText::new(pair.key.clone())),
                 )
                 .child(
                     div()
@@ -1035,7 +1040,7 @@ fn progress(p: &UiBlockPalette, label: &str, percent: f64) -> AnyElement {
                         .min_w_0()
                         .truncate()
                         .text_color(p.foreground.opacity(0.9))
-                        .child(label.to_string()),
+                        .child(SensitiveText::new(label.to_string())),
                 )
                 .child(
                     div()
@@ -1093,7 +1098,7 @@ fn badge(p: &UiBlockPalette, label: &str, tone: Tone) -> AnyElement {
                 .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
-                .child(label.to_string()),
+                .child(SensitiveText::new(label.to_string())),
         )
         .into_any_element()
 }

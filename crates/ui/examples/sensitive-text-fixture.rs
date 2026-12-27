@@ -1,15 +1,15 @@
 //! Sensitive text shown and then hidden, in the real shell over a local
-//! engine: a chat, a terminal and the General page. The keys, addresses and
-//! amounts are made up, and no agent runs.
+//! engine: a chat, a terminal and the providers in Settings. The keys,
+//! addresses and amounts are made up, and no agent runs.
 //!
 //! Usage: `sensitive-text-fixture <directory>` writes `<screen>-shown.png`
 //! and `<screen>-hidden.png` for each screen. `FIXTURE_THEME=light` uses the
 //! light theme. `FIXTURE_HOLD_MS` keeps the window open afterwards, to click
-//! around in it. `SHELL=/bin/sh PS1='$ '` keeps your own prompt out of the
-//! terminal.
+//! around in it. `HOME=$(mktemp -d) SHELL=/bin/sh PS1='$ '` keeps your own
+//! accounts and prompt out of the pictures.
 use gpui::{
-    AnyWindowHandle, AppContext, AsyncApp, Bounds, Keystroke, WindowBounds, WindowOptions, point,
-    px, size,
+    AnyWindowHandle, AppContext, AsyncApp, Bounds, Keystroke, WindowBounds, WindowDecorations,
+    WindowOptions, point, px, size,
 };
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -89,7 +89,7 @@ fn main() -> anyhow::Result<()> {
     let project = temp.path().join("reports");
     std::fs::create_dir_all(&project)?;
     std::fs::write(project.join(".env"), env_file())?;
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = zuse_engine::runtime()?;
     let core = runtime.block_on(async {
         zuse_engine::EngineCore::assemble(
             &temp.path().join("engine"),
@@ -105,7 +105,7 @@ fn main() -> anyhow::Result<()> {
     core.workspace
         .create_chat("chat", Some("project"), None, None, Some(cwd))?;
     core.workspace
-        .rename_chat("chat", "Fix the nightly report")?;
+        .rename_chat("chat", "Report for maya@example.com")?;
     let ipc_port = port();
     let _ipc = runtime.block_on(zuse_engine::serve_ipc(ipc_port, core.rpc_service()))?;
     let data = temp.path().join("ui");
@@ -121,6 +121,11 @@ fn main() -> anyhow::Result<()> {
         default_harness: HarnessId::ClaudeCode,
     };
     let handle = runtime.block_on(state::EngineHandle::bootstrap(boot.clone()))?;
+    runtime.block_on(handle.client().call(
+        zuse_protocol::methods::SAVE_INFERENCE_ENDPOINT,
+        json!({"label": "Team gateway", "endpoint": "https://203.0.113.24/v1",
+            "models": [{"id": "sonnet", "label": "Sonnet"}]}),
+    ))?;
     let (chats, spaces) = (core.workspace.read_chats()?, core.workspace.read_spaces()?);
     let device = core.device_id.clone();
 
@@ -188,6 +193,7 @@ fn main() -> anyhow::Result<()> {
                 point(px(0.), px(0.)),
                 size(px(1180.), px(760.)),
             ))),
+            window_decorations: Some(WindowDecorations::Client),
             ..Default::default()
         };
         let shell = cx
@@ -211,7 +217,7 @@ fn main() -> anyhow::Result<()> {
                     "terminal" => {
                         window.dispatch_action(Box::new(terminal::panel::ToggleTerminal), cx)
                     }
-                    "settings" => shell.fixture_review_route("settings/general", cx),
+                    "settings" => shell.fixture_review_route("settings/providers", cx),
                     _ => {}
                 });
                 run(window, 2000, cx).await;

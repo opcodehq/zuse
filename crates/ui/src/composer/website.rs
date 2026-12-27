@@ -780,7 +780,10 @@ impl Render for Panel {
                 div()
                     .flex_none()
                     .text_color(theme.text_muted)
-                    .child(format!("{} asks · {}", site.name, site.purpose)),
+                    .child(SensitiveText::new(format!(
+                        "{} asks · {}",
+                        site.name, site.purpose
+                    ))),
             );
         if self.submitted {
             body = body.child(target("website-waiting", "Waiting for the website…"));

@@ -325,6 +325,7 @@ impl CloudBillingPage {
         .detach();
         let cap = cx.new(|cx| {
             zuse_viewport::input::TextInput::new("Monthly overage cap in dollars", window, cx)
+                .with_sensitive_text()
         });
         let phone_key =
             cx.new(|cx| zuse_viewport::input::TextInput::password("Revyl API key", window, cx));

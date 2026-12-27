@@ -47,7 +47,7 @@ pub(super) struct AccountsState {
 
 impl AccountsState {
     pub fn new(cx: &mut Context<HarnessesPage>) -> Self {
-        let code = cx.new(|cx| ComposerInput::new("Paste the code here", cx).with_secret_text());
+        let code = cx.new(|cx| ComposerInput::new("Paste the code here", cx).with_sensitive_text());
         let label_input = cx.new(|cx| ComposerInput::new("Work, Personal…", cx));
         let subscriptions = vec![
             cx.subscribe(&code, |page: &mut HarnessesPage, _, event, cx| {
@@ -563,7 +563,7 @@ impl HarnessesPage {
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.warning)
-                        .child(SharedString::from(warning)),
+                        .child(SensitiveText::new(warning)),
                 )
             })
             .when_some(accounts::provider_note(harness), |el, note| {

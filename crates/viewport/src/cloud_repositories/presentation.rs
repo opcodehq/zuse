@@ -422,7 +422,7 @@ impl RepositoryPanel {
                     .bg(s::destructive_text().opacity(0.1))
                     .text_size(px(12.))
                     .text_color(s::destructive_text())
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         // A picker appears either in the populated header or in the empty card.

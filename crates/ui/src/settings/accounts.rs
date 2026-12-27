@@ -552,8 +552,8 @@ impl AccountsPage {
             }
             cx.notify();
         });
-        let code_input =
-            cx.new(|cx| ComposerInput::new("Paste the authorization code", cx).with_secret_text());
+        let code_input = cx
+            .new(|cx| ComposerInput::new("Paste the authorization code", cx).with_sensitive_text());
         let code_events = cx.subscribe(&code_input, |this: &mut Self, _, event, cx| {
             if matches!(event, ComposerInputEvent::Submitted) {
                 this.submit_code(cx);

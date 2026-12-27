@@ -486,7 +486,7 @@ impl PullRequestDetailPage {
                 None => div()
                     .text_size(crate::typography::text_sm())
                     .text_color(theme.text)
-                    .child(comment.body.clone())
+                    .child(SensitiveText::new(comment.body.clone()))
                     .into_any_element(),
             };
             card = card.child(
@@ -977,7 +977,7 @@ impl PullRequestDetailPage {
                             .text_size(crate::typography::text_sm())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(if viewed { theme.text_muted } else { theme.text })
-                            .child(name),
+                            .child(SensitiveText::new(name)),
                     )
                     .child(
                         div()
@@ -986,7 +986,7 @@ impl PullRequestDetailPage {
                             .text_ellipsis_start()
                             .text_size(crate::typography::text_xs())
                             .text_color(theme.text_muted)
-                            .child(folder),
+                            .child(SensitiveText::new(folder)),
                     )
             })
             .when(status != crate::changes::FileStatus::Modified, |el| {
@@ -1174,7 +1174,12 @@ impl PullRequestDetailPage {
                         .size(px(14.0))
                         .flex_none(),
                     )
-                    .child(div().min_w_0().truncate().child(path.to_owned()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SensitiveText::new(path.to_owned())),
+                    )
                     .into_any_element(),
                 TreeEntry::File { index, name, depth } => {
                     let selected = active == Some(index);
@@ -1212,7 +1217,13 @@ impl PullRequestDetailPage {
                             .size(px(14.0))
                             .flex_none(),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SensitiveText::new(name.to_owned())),
+                        )
                         .child(counts(additions, deletions, 10.0, theme))
                         .on_click(cx.listener(move |page, _, window, cx| {
                             page.select_code_file(index, cx);
@@ -1512,7 +1523,13 @@ impl PullRequestDetailPage {
                         .py(px(4.0))
                         .gap(px(8.0))
                         .text_size(crate::typography::text_xs())
-                        .child(div().flex_1().min_w_0().truncate().child(title))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SensitiveText::new(title)),
+                        )
                         .children(short.map(|short| {
                             div()
                                 .flex_none()

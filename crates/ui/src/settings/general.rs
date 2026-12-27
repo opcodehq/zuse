@@ -3,6 +3,7 @@ use super::*;
 use crate::appearance::{self, AppearanceMode};
 use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 impl ShortcutsPage {
     pub(super) fn general_header(&self, theme: &Theme, cx: &gpui::App) -> gpui::Div {
         widgets::section_title(
@@ -344,7 +345,7 @@ impl ShortcutsPage {
                     .when_some(
                         cx.try_global::<crate::localization::LanguageSaveError>()
                             .and_then(|state| state.0.clone()),
-                        |view, error| view.child(error),
+                        |view, error| view.child(SensitiveText::new(error)),
                     ),
             ),
         )
@@ -402,7 +403,7 @@ impl ShortcutsPage {
                             .py(px(8.))
                             .text_size(crate::typography::text_xs())
                             .text_color(theme.text)
-                            .child(error),
+                            .child(SensitiveText::new(error)),
                     )
                 })
                 .child(

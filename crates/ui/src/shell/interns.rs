@@ -494,7 +494,7 @@ impl ChatSurface {
                             .border_color(theme.border)
                             .text_size(crate::typography::ui_rems(12.5))
                             .text_color(theme.text)
-                            .child(objective),
+                            .child(SensitiveText::new(objective)),
                     ),
             )
             .into_any_element()
@@ -2455,7 +2455,7 @@ impl Shell {
                         .line_height(crate::typography::ui_rems(18.0))
                         .text_color(theme.text_muted)
                         .line_clamp(3)
-                        .child(intern.config.purpose.clone()),
+                        .child(SensitiveText::new(intern.config.purpose.clone())),
                 )
             });
         // Issues and decisions waiting on the user are the Needs you section
@@ -2872,7 +2872,7 @@ impl Shell {
                                     .truncate()
                                     .text_size(crate::typography::ui_rems(13.0))
                                     .text_color(theme.text)
-                                    .child(name),
+                                    .child(SensitiveText::new(name)),
                             )
                             .child(
                                 div()
@@ -3320,7 +3320,7 @@ impl Shell {
                     } else {
                         theme.text
                     })
-                    .child(row.name.clone()),
+                    .child(SensitiveText::new(row.name.clone())),
             )
             .children(
                 zuse_protocol::presentation::intern_files::reserved_role(&row.path)
@@ -3460,7 +3460,7 @@ impl Shell {
                     .text_size(crate::typography::ui_rems(13.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_strong)
-                    .child(file.path.clone()),
+                    .child(SensitiveText::new(file.path.clone())),
             )
             .children(reserved_role(path).map(|role| {
                 div()
@@ -3561,7 +3561,7 @@ impl Shell {
                             .truncate()
                             .text_size(crate::typography::ui_rems(12.5))
                             .text_color(theme.text)
-                            .child(file.path.clone()),
+                            .child(SensitiveText::new(file.path.clone())),
                     )
                     .child(
                         div()

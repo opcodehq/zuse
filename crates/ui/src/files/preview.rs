@@ -2752,7 +2752,7 @@ impl FilesSurface {
             .font_family(theme.font_sans.clone())
             .text_size(crate::typography::text_sm())
             .text_color(theme.text)
-            .child(name.to_string())
+            .child(SensitiveText::new(name.to_string()))
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
                 cx.new(|_| FileEditorTooltip {
                     text: tooltip_path.clone(),
@@ -3667,7 +3667,7 @@ impl FilesSurface {
                             .font_family(theme.font_mono.clone())
                             .text_size(px(11.0))
                             .text_color(theme.text_faint)
-                            .child(SharedString::from(comment.location())),
+                            .child(SensitiveText::new(comment.location())),
                     )
                     .child(crate::comment_ui::render_comment_edit(
                         &comment,
@@ -3710,7 +3710,7 @@ impl FilesSurface {
                     .text_size(px(12.0))
                     .line_height(px(comments::CARD_LINE_HEIGHT))
                     .text_color(theme.text_dim)
-                    .child(SharedString::from(comment.body)),
+                    .child(SensitiveText::new(comment.body)),
             );
         crate::frost::frosted(crate::popover::CARD_RADIUS, crate::frost::MENU_BLUR, card)
             .into_any_element()
@@ -3993,7 +3993,7 @@ fn centered_state(message: impl Into<SharedString>, color: gpui::Hsla) -> AnyEle
         .text_center()
         .text_size(px(11.5))
         .text_color(color)
-        .child(message.into())
+        .child(SensitiveText::new(message))
         .into_any_element()
 }
 

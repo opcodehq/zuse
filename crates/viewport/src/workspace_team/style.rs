@@ -462,7 +462,7 @@ pub(super) fn empty(
                 .text_size(px(13.))
                 .line_height(px(19.))
                 .text_color(look::muted())
-                .child(body.into()),
+                .child(SensitiveText::new(body)),
         )
         .when_some(action, |v, action| v.child(div().pt(px(10.)).child(action)))
 }

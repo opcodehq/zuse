@@ -20,6 +20,7 @@ use std::{
     time::Duration,
 };
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 /// The variant of `image` the preview draws: a `<picture>`'s dark source
@@ -1210,7 +1211,7 @@ impl MarkdownPreview {
                                 .p(px(12.0))
                                 .text_size(px(12.0))
                                 .text_color(theme.warning_muted)
-                                .child(error.clone())
+                                .child(SensitiveText::new(error.clone()))
                                 .into_any_element(),
                             None => div()
                                 .p(px(12.0))
@@ -1370,7 +1371,7 @@ impl MarkdownPreview {
                                         .hover(|style| style.text_color(theme.text))
                                         .role(gpui::Role::Link)
                                         .aria_label(label.clone())
-                                        .child(label)
+                                        .child(SensitiveText::new(label))
                                         .on_click(move |_, window, cx| {
                                             render::activate_link(
                                                 render::LinkTarget::new(&target, &target),
@@ -1397,7 +1398,7 @@ impl MarkdownPreview {
                                 div()
                                     .id(id)
                                     .text_color(theme.text_muted)
-                                    .child(text)
+                                    .child(SensitiveText::new(text))
                                     .into_any_element()
                             }
                         }

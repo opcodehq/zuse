@@ -285,7 +285,7 @@ pub fn hosting<T: 'static>(
                 .text_size(px(11.))
                 .line_height(px(16.))
                 .text_color(s::destructive_text())
-                .child(error.to_owned()),
+                .child(SensitiveText::new(error.to_owned())),
         );
     }
     root = root.child(group("Hosting",Some("Hosting pays for the machines. Agents and GitHub use your own accounts, connected through Zuse or already signed in on your snapshot."),None,body));

@@ -641,7 +641,7 @@ impl HarnessesPage {
                 .p(px(14.))
                 .text_size(px(12.))
                 .text_color(theme.text_muted)
-                .child(SharedString::from(format!(
+                .child(SensitiveText::new(format!(
                     "Couldn't load the agent list ({error}). You can still add your own command."
                 )))
                 .into_any_element(),

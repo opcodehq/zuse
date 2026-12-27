@@ -513,7 +513,7 @@ impl UiBlockView {
                             .text_size(px(10.))
                             .line_height(px(15.))
                             .text_color(p.muted_foreground)
-                            .child(heading),
+                            .child(SensitiveText::new(heading)),
                     )
                     .child(
                         div()
@@ -533,7 +533,7 @@ impl UiBlockView {
                             .child(
                                 div()
                                     .text_color(p.muted_foreground)
-                                    .child(title.to_string()),
+                                    .child(SensitiveText::new(title.to_string())),
                             )
                             .child(
                                 div()

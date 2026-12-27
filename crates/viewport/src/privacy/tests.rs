@@ -3,8 +3,8 @@ use super::{
     with_dots,
 };
 use gpui::{
-    AppContext as _, AvailableSpace, Context, Entity, IntoElement, ParentElement as _, Pixels,
-    Point, Render, Size, Styled as _, TestAppContext, VisualTestContext, Window, div, size,
+    AppContext as _, AvailableSpace, Bounds, Context, Entity, IntoElement, ParentElement as _,
+    Pixels, Point, Render, Size, Styled as _, TestAppContext, VisualTestContext, Window, div, size,
 };
 use gpui_base::input::TextareaState;
 use std::ops::Range;
@@ -113,13 +113,17 @@ fn an_editors_sensitive_lines_get_a_cover_each(cx: &mut TestAppContext) {
         Editing(cx.new(|cx| TextareaState::new(window, cx).default_value(text)))
     });
     cx.run_until_parked();
-    let (clip, rows) = view.read_with(cx, |view, cx| hidden_rows(view.0.read(cx)).unwrap());
-    let line_height = rows[0].size.height;
-    let lines: Vec<_> = rows
-        .iter()
-        .map(|row| ((row.top() - clip.top()) / line_height).round())
-        .collect();
-    assert_eq!(lines, [1., 3.]);
+    // The line of each cover, and whether it takes in the start of it.
+    let covers = |whole| {
+        let state = view.read_with(cx, |view, _| view.0.clone());
+        let (clip, rows) = state.read_with(cx, |state, _| hidden_rows(state, whole).unwrap());
+        let line = |row: &Bounds<Pixels>| (row.top() - clip.top()) / row.size.height;
+        rows.iter()
+            .map(|row| (line(row).round(), row.left() == clip.left()))
+            .collect::<Vec<_>>()
+    };
     // The value is covered, its name is not.
-    assert!(rows[0].left() > clip.left() && rows[1].left() == clip.left());
+    assert_eq!(covers(false), [(1., false), (3., true)]);
+    let all = [0., 1., 2., 3.].map(|line| (line, true));
+    assert_eq!(covers(true), all);
 }

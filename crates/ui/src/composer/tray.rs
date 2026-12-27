@@ -3090,7 +3090,7 @@ impl Composer {
                     let input = cx.new(|cx| {
                         ComposerInput::new("Paste the authorization code", cx)
                             .with_single_line()
-                            .with_secret_text()
+                            .with_sensitive_text()
                     });
                     login._code_events =
                         Some(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
@@ -3435,7 +3435,7 @@ fn annotation_file_chip(comment: &crate::comments::ReviewComment, theme: &Theme)
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_strong)
-                .child(SharedString::from(name)),
+                .child(SensitiveText::new(name)),
         )
         .child(
             div()

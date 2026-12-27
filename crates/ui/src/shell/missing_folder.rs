@@ -351,7 +351,7 @@ impl Shell {
                     .text_size(px(12.))
                     .text_color(theme.text)
                     .font_family(theme.font_mono.clone())
-                    .child(dialog.path.clone()),
+                    .child(SensitiveText::new(dialog.path.clone())),
             );
         let cancel = popover::btn_ghost(&theme, "Cancel", "missing-folder-cancel")
             .id("missing-folder-cancel")

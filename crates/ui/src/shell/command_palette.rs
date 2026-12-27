@@ -1548,7 +1548,7 @@ impl Shell {
                                         .min_w_0()
                                         .truncate()
                                         .text_color(theme.text_muted)
-                                        .child(SharedString::from(parent.to_owned())),
+                                        .child(SensitiveText::new(parent.to_owned())),
                                 )
                             }),
                     )
@@ -1587,7 +1587,7 @@ impl Shell {
                             .max_w(px(200.0))
                             .truncate()
                             .text_color(theme.text_muted)
-                            .child(SharedString::from(format!("{}:{}", found.path, found.line))),
+                            .child(SensitiveText::new(format!("{}:{}", found.path, found.line))),
                     )
                     .child(
                         div()
@@ -1727,7 +1727,7 @@ impl Shell {
                                 div()
                                     .text_size(crate::typography::text_xs())
                                     .text_color(theme.text_muted)
-                                    .child(detail),
+                                    .child(SensitiveText::new(detail)),
                             ),
                     )
                     .into_any_element()
@@ -2320,7 +2320,7 @@ pub(super) mod cmd {
             .truncate()
             .text_size(crate::typography::text_xs())
             .text_color(theme.text_muted.opacity(0.8))
-            .child(text.into())
+            .child(SensitiveText::new(text))
     }
 
     pub(in crate::shell) fn trailing(theme: &Theme, text: &'static str) -> Div {

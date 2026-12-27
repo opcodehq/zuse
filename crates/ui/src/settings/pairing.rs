@@ -128,8 +128,8 @@ impl PairingCard {
         let origin = cx.new(|cx| ComposerInput::new("https://your-computer.example:27656", cx));
         let certificate = cx.new(|cx| ComposerInput::new("Certificate file path", cx));
         let key = cx.new(|cx| ComposerInput::new("Private key file path", cx));
-        let destination =
-            cx.new(|cx| ComposerInput::new("Paste a private pairing link", cx).with_secret_text());
+        let destination = cx
+            .new(|cx| ComposerInput::new("Paste a private pairing link", cx).with_sensitive_text());
         let relay_origin = cx.new(|cx| ComposerInput::new("https://relay.example.com", cx));
         let relay_credential =
             cx.new(|cx| ComposerInput::new("Private host credential file on this computer", cx));

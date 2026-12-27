@@ -884,7 +884,7 @@ impl Composer {
                     .child(
                         div()
                             .text_color(theme.text_muted)
-                            .child(request.cwd.clone()),
+                            .child(SensitiveText::new(request.cwd.clone())),
                     )
                     .child(SensitiveText::new(format!("$ {}", request.command))),
             )

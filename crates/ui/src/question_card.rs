@@ -432,7 +432,13 @@ pub(crate) fn eyebrow(
             .text_size(px(11.))
             .line_height(px(NOTE_LINE))
             .text_color(theme.text_muted)
-            .child(div().flex_1().min_w_0().truncate().children(label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .children(label.map(SensitiveText::new)),
+            )
             .when(paged, |row| {
                 row.child(
                     div()

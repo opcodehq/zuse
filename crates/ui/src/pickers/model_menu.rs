@@ -263,12 +263,16 @@ impl Pickers {
                         .debug_selector(move || selector)
                         .truncate()
                         .tip(address.to_owned())
-                        .child(address.to_owned())
+                        .child(SensitiveText::new(address.to_owned()))
                         .into_any_element(),
                     div().child(after.to_owned()).into_any_element(),
                 ]
             }
-            None => vec![div().child(message.clone()).into_any_element()],
+            None => vec![
+                div()
+                    .child(SensitiveText::new(message.clone()))
+                    .into_any_element(),
+            ],
         };
         let device = self.proxy_device(cx);
         Some(

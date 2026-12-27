@@ -19,6 +19,7 @@ use zuse_protocol::{
 use zuse_rpc::{RpcError, capability_errors, methods};
 
 use zuse_protocol::change_request_assessment::{Blocker, CiState, Facts};
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::composer::{ComposerInput, ComposerInputEvent};
 use crate::icons::{self, icon};
@@ -2462,7 +2463,7 @@ impl PullRequestsPage {
                     .text_size(crate::typography::text_sm())
                     .line_height(crate::typography::ui_rems(20.0))
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(body)),
+                    .child(SensitiveText::new(body)),
             )
             .when(
                 self.repository.is_none()
@@ -3404,7 +3405,7 @@ fn render_table_row(
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_strong)
                             .tooltip(widgets::text_tooltip(title.clone()))
-                            .child(title),
+                            .child(SensitiveText::new(title)),
                     )
                     .child(date),
             )
@@ -3576,7 +3577,7 @@ fn render_pr_meta(
                         .truncate()
                         .text_color(theme.danger_muted)
                         .tooltip(widgets::text_tooltip(format!("Left the queue: {text}")))
-                        .child(text),
+                        .child(SensitiveText::new(text)),
                 );
             }
             el.child(

@@ -1712,7 +1712,11 @@ impl Render for SurfaceTabGhost {
             .text_size(crate::typography::text_xs())
             .text_color(theme.text)
             .opacity(0.85)
-            .child(div().truncate().child(self.title.clone()))
+            .child(
+                div()
+                    .truncate()
+                    .child(SensitiveText::new(self.title.clone())),
+            )
     }
 }
 
@@ -3408,9 +3412,10 @@ impl Shell {
                     .unwrap_or_else(|| target.origin().to_owned());
                 let shell = cx.entity().downgrade();
                 let _ = window.update(cx, move |_, window, cx| {
+                    let question = format!("Connect to the computer at {host}?");
                     let answer = window.prompt(
                         gpui::PromptLevel::Info,
-                        &format!("Connect to the computer at {host}?"),
+                        &zuse_viewport::privacy::with_dots(&question, cx),
                         Some("Only connect to computers you own or trust. The link works once."),
                         &["Connect", "Cancel"],
                         cx,
@@ -16615,7 +16620,7 @@ impl Shell {
                     div()
                         .text_size(crate::typography::text_md())
                         .text_color(theme.text_muted)
-                        .child(SharedString::from(error.clone())),
+                        .child(SensitiveText::new(error.clone())),
                 )
                 .child(
                     div()

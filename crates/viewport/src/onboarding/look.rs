@@ -55,7 +55,7 @@ pub fn subtitle(label: impl Into<SharedString>) -> Div {
         .text_size(px(15.))
         .line_height(px(22.))
         .text_color(muted())
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 pub fn note(label: impl Into<SharedString>) -> Div {
@@ -63,7 +63,7 @@ pub fn note(label: impl Into<SharedString>) -> Div {
         .text_size(px(13.))
         .line_height(px(19.))
         .text_color(muted())
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 pub fn error(label: impl Into<SharedString>) -> Div {
@@ -71,7 +71,7 @@ pub fn error(label: impl Into<SharedString>) -> Div {
         .text_size(px(13.))
         .line_height(px(19.))
         .text_color(s::destructive_text())
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 /// The step's one primary, full-width action.
@@ -374,7 +374,7 @@ pub fn connected(label: impl Into<SharedString>) -> Div {
                 .size(px(15.))
                 .text_color(crate::cloud_settings::kit::accent()),
         )
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 pub fn spinner(id: impl Into<ElementId>, size: f32) -> AnyElement {

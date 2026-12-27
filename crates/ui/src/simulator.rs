@@ -16,7 +16,7 @@ use zuse_protocol::simulators::{
     AgentStatus, Device, Frame, FrameEvent, Input, Platform, Setup, SetupStatus, State,
 };
 use zuse_rpc::methods;
-use zuse_viewport::privacy;
+use zuse_viewport::privacy::{self, SensitiveText};
 
 pub struct SimulatorPane {
     #[cfg(feature = "simulator-fixture")]
@@ -532,7 +532,9 @@ impl SimulatorPane {
                                                     .text_size(px(11.))
                                                     .line_height(px(16.))
                                                     .text_color(theme.text_muted)
-                                                    .child(requirement.detail.clone()),
+                                                    .child(SensitiveText::new(
+                                                        requirement.detail.clone(),
+                                                    )),
                                             )
                                         }),
                                 )
@@ -542,7 +544,7 @@ impl SimulatorPane {
                                             .text_size(px(11.))
                                             .line_height(px(16.))
                                             .text_color(theme.text_muted)
-                                            .child(requirement.detail.clone()),
+                                            .child(SensitiveText::new(requirement.detail.clone())),
                                     )
                                 }),
                         ),
@@ -674,7 +676,7 @@ impl SimulatorPane {
                         .text_size(px(11.))
                         .line_height(px(16.))
                         .text_color(theme.danger)
-                        .child(detail.clone()),
+                        .child(SensitiveText::new(detail.clone())),
                 )
                 .child(
                     self.button("simulator-retry", "Try again", cx, move |this, _, cx| {
@@ -705,7 +707,7 @@ impl SimulatorPane {
                         .line_height(px(16.))
                         .text_center()
                         .text_color(theme.text_muted)
-                        .child(detail.clone()),
+                        .child(SensitiveText::new(detail.clone())),
                 )
                 .child(
                     self.button("simulator-cancel", "Cancel setup", cx, |this, _, cx| {
@@ -744,7 +746,7 @@ impl SimulatorPane {
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .text_color(theme.danger)
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         div()
@@ -1047,7 +1049,7 @@ impl Render for SimulatorPane {
                 div()
                     .p(px(12.0))
                     .text_color(theme.text_muted)
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         if let Some((detail, agents)) = self
@@ -1068,7 +1070,9 @@ impl Render for SimulatorPane {
                             .text_size(px(11.))
                             .line_height(px(16.))
                             .text_color(theme.danger)
-                            .child(format!("Local devices aren't set up: {detail}")),
+                            .child(SensitiveText::new(format!(
+                                "Local devices aren't set up: {detail}"
+                            ))),
                     )
                     .child(self.button(
                         "simulator-local-retry",
@@ -1085,7 +1089,7 @@ impl Render for SimulatorPane {
             );
         }
         if let Some(notice) = &self.notice {
-            body = body.child(div().px(px(12.0)).child(notice.clone()));
+            body = body.child(div().px(px(12.0)).child(SensitiveText::new(notice.clone())));
         }
         if self.busy {
             body = body.child(
@@ -1147,7 +1151,7 @@ impl Render for SimulatorPane {
                         div()
                             .text_color(theme.text_muted)
                             .line_height(px(20.))
-                            .child(r.message)
+                            .child(SensitiveText::new(r.message))
                     })),
             );
         } else if let Some(device) = self.selected.clone() {
@@ -1440,7 +1444,7 @@ impl Render for SimulatorPane {
                             .py(px(8.))
                             .text_color(theme.text_muted)
                             .line_height(px(20.))
-                            .child(r.message.clone()),
+                            .child(SensitiveText::new(r.message.clone())),
                     );
                 }
             }

@@ -8,8 +8,8 @@ use zuse_viewport::privacy;
 impl ComposerInput {
     /// For a field that takes a secret, such as an API key. All of its text
     /// is sensitive, whatever it looks like.
-    pub(crate) fn with_secret_text(mut self) -> Self {
-        self.secret_text = true;
+    pub(crate) fn with_sensitive_text(mut self) -> Self {
+        self.sensitive_text = true;
         self
     }
 
@@ -18,7 +18,7 @@ impl ComposerInput {
     pub(super) fn sensitive_parts(&self, displayed: &str) -> Vec<Range<usize>> {
         if self.content.is_empty() && self.prompt_suggestion.is_none() {
             Vec::new()
-        } else if self.secret_text {
+        } else if self.sensitive_text {
             std::iter::once(0..displayed.len()).collect()
         } else {
             privacy::ranges(privacy::find(displayed))
@@ -82,7 +82,7 @@ mod tests {
     fn all_of_a_secret_is_covered(cx: &mut TestAppContext) {
         let hidden = hidden(
             cx,
-            |cx| ComposerInput::new("Paste your key", cx).with_secret_text(),
+            |cx| ComposerInput::new("Paste your key", cx).with_sensitive_text(),
             &[|field, cx| field.set_text("plain words", cx)],
         );
         assert_eq!(hidden, [vec![], vec![0..11]]);

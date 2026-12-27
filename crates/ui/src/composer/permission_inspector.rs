@@ -143,7 +143,7 @@ impl Composer {
                     .text_size(px(12.))
                     .text_color(theme.danger)
                     .mb(px(10.))
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         if let Some(snapshot) = &inspector.snapshot {

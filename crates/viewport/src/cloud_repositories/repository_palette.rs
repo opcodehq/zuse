@@ -1111,7 +1111,7 @@ impl RepositoryPanel {
                     .text_size(px(12.5))
                     .line_height(px(18.))
                     .text_color(palette::rgb(TEXT))
-                    .child(message),
+                    .child(SensitiveText::new(message)),
             )
             .child(
                 div()

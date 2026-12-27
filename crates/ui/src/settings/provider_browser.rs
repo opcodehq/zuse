@@ -78,14 +78,14 @@ impl BrowserState {
         let model_input = cx.new(|cx| ComposerInput::new("Model ID, e.g. claude-opus-5-5", cx));
         let proxy_url_input = cx.new(|cx| ComposerInput::new("http://127.0.0.1:8317", cx));
         let proxy_key_input =
-            cx.new(|cx| ComposerInput::new("Access key (optional)", cx).with_secret_text());
+            cx.new(|cx| ComposerInput::new("Access key (optional)", cx).with_sensitive_text());
         let api_key_input =
-            cx.new(|cx| ComposerInput::new("Paste your API key", cx).with_secret_text());
+            cx.new(|cx| ComposerInput::new("Paste your API key", cx).with_sensitive_text());
         let endpoint_name_input = cx.new(|cx| ComposerInput::new("Vercel Token Pass", cx));
         let endpoint_url_input =
             cx.new(|cx| ComposerInput::new("https://ai-gateway.vercel.sh/v1", cx));
         let endpoint_key_input =
-            cx.new(|cx| ComposerInput::new("Paste API key", cx).with_secret_text());
+            cx.new(|cx| ComposerInput::new("Paste API key", cx).with_sensitive_text());
         let endpoint_models_input = cx
             .new(|cx| ComposerInput::new("Optional: model-1, model-2 (auto-fetched if empty)", cx));
         let subscriptions = vec![

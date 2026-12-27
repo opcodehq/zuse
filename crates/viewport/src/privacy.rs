@@ -315,7 +315,7 @@ fn range_in_shortened(text: &str, shown: &str, range: &Range<usize>) -> Range<us
 /// Paints the block that stands for hidden text on one visual row.
 pub fn cover(window: &mut Window, row: Bounds<Pixels>, font_size: Pixels) {
     // As tall as the letters it stands for, so rows stay apart.
-    let height = (font_size * 1.2).min(row.size.height);
+    let height = (font_size * 1.25).min(row.size.height);
     let top = row.top() + (row.size.height - height) / 2.;
     let block = Bounds::new(point(row.left(), top), size(row.size.width, height));
     window.paint_quad(fill(block, palette::hidden_text()).corner_radii(px(3.)));
@@ -324,6 +324,15 @@ pub fn cover(window: &mut Window, row: Bounds<Pixels>, font_size: Pixels) {
 /// An editor, with blocks over its sensitive parts while they are hidden. It
 /// takes the place the editor itself would take.
 pub fn editor<M: InputModeKind>(state: &Entity<InputBaseState<M>>) -> impl IntoElement {
+    covered_editor(state, false)
+}
+
+/// An [`editor`] that may hold a value known to be sensitive: then a block
+/// covers its `whole` text, whatever it looks like.
+pub fn covered_editor<M: InputModeKind>(
+    state: &Entity<InputBaseState<M>>,
+    whole: bool,
+) -> impl IntoElement + use<M> {
     let covered = state.clone();
     let covers = canvas(
         |_, _, _| (),
@@ -333,7 +342,7 @@ pub fn editor<M: InputModeKind>(state: &Entity<InputBaseState<M>>) -> impl IntoE
             if !is_hidden(cx) || state.presentation().is_masked() {
                 return;
             }
-            let Some((clip, rows)) = hidden_rows(state) else {
+            let Some((clip, rows)) = hidden_rows(state, whole) else {
                 return;
             };
             let font_size = window.text_style().font_size;
@@ -354,10 +363,11 @@ pub fn editor<M: InputModeKind>(state: &Entity<InputBaseState<M>>) -> impl IntoE
         .child(covers.absolute().inset_0())
 }
 
-/// The visual rows of an editor's sensitive parts and the box its text
-/// scrolls in, from its last layout.
+/// The visual rows of an editor's sensitive parts, or of its whole text, and
+/// the box that text scrolls in, from its last layout.
 fn hidden_rows<M: InputModeKind>(
     editor: &InputBaseState<M>,
+    whole: bool,
 ) -> Option<(Bounds<Pixels>, Vec<Bounds<Pixels>>)> {
     let visible = editor.visible_row_range()?;
     let line_height = editor.line_height()?;
@@ -373,8 +383,15 @@ fn hidden_rows<M: InputModeKind>(
     let mut lines = Lines::below((0..visible.start).rev().map(line));
     for row in visible {
         let start = text.line_start_offset(row);
-        for part in lines.read(&line(row)) {
-            let part = start + part.range.start..start + part.range.end;
+        let line = line(row);
+        let all = 0..line.len();
+        let parts = if whole {
+            vec![all]
+        } else {
+            ranges(lines.read(&line))
+        };
+        for part in parts {
+            let part = start + part.start..start + part.end;
             let bounds = Bounds::new(first, input.size);
             rows.extend(text_paint::row_bounds(bounds, line_height, &part, position));
         }

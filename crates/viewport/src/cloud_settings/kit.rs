@@ -534,7 +534,7 @@ pub fn changes_bar(
                             } else {
                                 palette::rgb(MUTED).into()
                             })
-                            .child(detail),
+                            .child(SensitiveText::new(detail)),
                     )
                 }),
         )

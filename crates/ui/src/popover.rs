@@ -439,7 +439,7 @@ pub fn completion_row_content(
                 .text_size(crate::typography::text_sm())
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text_strong)
-                .child(label),
+                .child(SensitiveText::new(label)),
         )
         .when(!detail.is_empty(), |row| {
             row.child(
@@ -450,7 +450,7 @@ pub fn completion_row_content(
                     .truncate()
                     .text_size(crate::typography::text_sm())
                     .text_color(theme.text_muted)
-                    .child(detail),
+                    .child(SensitiveText::new(detail)),
             )
         })
 }
@@ -1501,7 +1501,7 @@ pub fn dialog_title(theme: &Theme, title: &str) -> gpui::Div {
         .text_size(crate::typography::text_lg())
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.text_strong)
-        .child(SharedString::from(title.to_string()))
+        .child(SensitiveText::new(title.to_string()))
 }
 
 /// Dialog body copy: `text-[13px] leading-relaxed text-muted-foreground`.
@@ -1510,7 +1510,7 @@ pub fn dialog_body(theme: &Theme, copy: impl Into<SharedString>) -> gpui::Div {
         .text_size(crate::typography::text_sm())
         .line_height(px(19.0))
         .text_color(theme.text_muted)
-        .child(copy.into())
+        .child(SensitiveText::new(copy))
 }
 
 /// Dialog text-field frame: `rounded-lg border border-white/[0.08]
@@ -1739,7 +1739,7 @@ pub fn error_row(theme: &Theme, message: &str) -> gpui::Div {
                         .flex_1()
                         .min_w_0()
                         .text_color(theme.text_muted)
-                        .child(gpui::SharedString::from(message.to_string())),
+                        .child(SensitiveText::new(message.to_string())),
                 ),
         )
 }

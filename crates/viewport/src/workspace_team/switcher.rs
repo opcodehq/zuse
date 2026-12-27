@@ -388,7 +388,7 @@ impl TeamCard {
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(s::destructive_text())
-                            .child(error.clone()),
+                            .child(SensitiveText::new(error.clone())),
                     )
                     .child(
                         div()

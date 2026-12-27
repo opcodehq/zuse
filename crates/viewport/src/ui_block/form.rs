@@ -3,7 +3,7 @@
 
 use super::layout::{js_number, snap_slider};
 use super::{UiBlockPalette, UiBlockView, eid, heading, icon, tabular, width_probe};
-use crate::privacy;
+use crate::privacy::{self, SensitiveText};
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputEvent, InputState, TextareaState};
 use std::cell::Cell;
@@ -111,7 +111,7 @@ fn field_label(p: &UiBlockPalette, label: &str) -> Div {
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(p.muted_foreground)
-        .child(label.to_string())
+        .child(SensitiveText::new(label.to_string()))
 }
 
 fn labeled(p: &UiBlockPalette, label: &str, control: impl IntoElement) -> AnyElement {
@@ -245,7 +245,7 @@ impl UiBlockView {
                 .text_size(px(12.))
                 .text_color(p.muted_foreground)
                 .child(icon("check", 14., p.success))
-                .child(label)
+                .child(SensitiveText::new(label))
                 .into_any_element()
         } else {
             div()
@@ -265,7 +265,7 @@ impl UiBlockView {
                 .font_weight(FontWeight::MEDIUM)
                 .role(Role::Button)
                 .aria_label(label.clone())
-                .child(label)
+                .child(SensitiveText::new(label))
                 .when(disabled, |d| d.opacity(DISABLED_OPACITY))
                 .when(!disabled, |d| {
                     d.cursor_pointer()
@@ -490,7 +490,13 @@ impl UiBlockView {
                     .absolute()
                     .inset_0(),
             )
-            .child(div().flex_1().min_w_0().truncate().child(current.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SensitiveText::new(current.clone())),
+            )
             .child(
                 icon("alt-arrow-down", 14.0, p.foreground)
                     .opacity(0.8)
@@ -538,7 +544,7 @@ impl UiBlockView {
                             .w(px(14.))
                             .when(selected, |d| d.child(icon("check", 14.0, p.foreground))),
                     )
-                    .child(div().min_w_0().child(option.clone()))
+                    .child(div().min_w_0().child(SensitiveText::new(option.clone())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_field_value(&form, &name, FieldValue::Text(value.clone()));
                         this.open_select = None;
@@ -610,11 +616,11 @@ impl UiBlockView {
                         .text_size(px(13.))
                         .line_height(px(19.))
                         .text_color(p.foreground)
-                        .child(if current.is_empty() {
+                        .child(SensitiveText::new(if current.is_empty() {
                             "—".to_string()
                         } else {
                             current
-                        }),
+                        })),
                 )
                 .into_any_element();
         }
@@ -667,7 +673,12 @@ impl UiBlockView {
                                 d.child(div().size(px(6.)).rounded_full().bg(p.primary_foreground))
                             }),
                     )
-                    .child(div().flex_1().min_w_0().child(option.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SensitiveText::new(option.clone())),
+                    )
             } else {
                 // Short choices: compact pills, the chosen one tinted and checked.
                 button
@@ -676,7 +687,12 @@ impl UiBlockView {
                     .gap(px(5.))
                     .rounded_full()
                     .when(selected, |d| d.child(icon("check", 13.0, p.primary)))
-                    .child(div().min_w_0().truncate().child(option.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SensitiveText::new(option.clone())),
+                    )
             };
             button.when(!disabled, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
@@ -750,7 +766,7 @@ impl UiBlockView {
                         }
                     }),
             )
-            .child(div().min_w_0().child(label.to_string()))
+            .child(div().min_w_0().child(SensitiveText::new(label.to_string())))
             .when(disabled, |d| d.opacity(DISABLED_OPACITY))
             .when(!disabled, |d| {
                 d.cursor_pointer()
@@ -956,7 +972,12 @@ impl UiBlockView {
                     .when(disabled && chosen == Some(index), |d| {
                         d.child(icon("check", 14.0, p.foreground))
                     })
-                    .child(div().min_w_0().truncate().child(item.label.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SensitiveText::new(item.label.clone())),
+                    )
                     .when(!disabled, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             if this.disabled() {

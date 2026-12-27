@@ -32,6 +32,7 @@ pub(crate) use summary::status_card_fill;
 use zuse_protocol::change_request_assessment::{CiState, Facts, check_failed, check_status};
 use zuse_protocol::{ChangeRequestDetail, ChangeRequestListItem};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
@@ -1987,7 +1988,7 @@ impl PullRequestDetailPage {
                     .font_family(theme.font_mono.clone())
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child(short_location(&location)),
+                    .child(SensitiveText::new(short_location(&location))),
             )
             .child(
                 crate::icons::icon(if expanded {

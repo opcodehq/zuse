@@ -15,6 +15,7 @@ use zuse_protocol::{
     },
 };
 use zuse_rpc::{RpcError, methods};
+use zuse_viewport::privacy::SensitiveText;
 
 const METHODS: [(&str, Method); 3] = [
     ("Squash and merge", Method::Squash),
@@ -1127,7 +1128,7 @@ impl PullRequestFlowControl {
                         .flex_1()
                         .min_w_0()
                         .text_color(note.tone.color(theme))
-                        .child(note.text),
+                        .child(SensitiveText::new(note.text)),
                 )
                 .children(chat.map(|id| {
                     quiet_action("pr-stack-open-chat", None, "Open chat", theme).on_click(
@@ -1190,7 +1191,7 @@ impl PullRequestFlowControl {
             div()
                 .text_size(crate::typography::text_xs())
                 .text_color(theme.danger)
-                .child(text)
+                .child(SensitiveText::new(text))
         };
         let refused = control.refused.clone();
         let card = popover::dialog_card(&theme)
@@ -1472,7 +1473,7 @@ impl MergeQueue {
                             ))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_strong)
-                            .child(entry.title.clone()),
+                            .child(SensitiveText::new(entry.title.clone())),
                     )
                     // Under the title, which keeps the width.
                     .child(
@@ -1482,12 +1483,11 @@ impl MergeQueue {
                             .text_color(theme.text_muted)
                             .child(div().flex_none().child(format!("#{number} · ")))
                             .child(div().flex_none().text_color(tone.color(theme)).child(label))
-                            .children(
-                                entry
-                                    .reason
-                                    .as_ref()
-                                    .map(|reason| div().truncate().child(format!(" · {reason}"))),
-                            ),
+                            .children(entry.reason.as_ref().map(|reason| {
+                                div()
+                                    .truncate()
+                                    .child(SensitiveText::new(format!(" · {reason}")))
+                            })),
                     ),
             )
             .children(remove)

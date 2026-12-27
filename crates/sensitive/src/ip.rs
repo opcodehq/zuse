@@ -20,9 +20,8 @@ fn v4(line: &str, at: usize) -> Option<Range<usize>> {
     let everywhere = address.is_loopback() || first == 0 || first == 255;
     // `1.4.99.1` is a version and `2.5.29.15` an object identifier, as nearly
     // everything that starts so small. `10.0.0.0/8` is a network.
-    let version = first < 10 && second < 10
-        || second == 0 && rest == [0, 0]
-        || follows_version(line, at);
+    let version =
+        first < 10 && second < 10 || second == 0 && rest == [0, 0] || follows_version(line, at);
     // An SVG path joins numbers: `1.5 3.18.75.75 0 0 1` draws an arc.
     let arc = matches!(
         &line.as_bytes()[end..],
@@ -62,8 +61,7 @@ fn v6(line: &str, at: usize) -> Option<Range<usize>> {
     let text = line[at..end].trim_end_matches('.');
     let address: Ipv6Addr = text.parse().ok()?;
     let end = at + text.len();
-    let inside_name =
-        matches!(run::before(line, at), Some(b':' | b'.')) || continues(line, end);
+    let inside_name = matches!(run::before(line, at), Some(b':' | b'.')) || continues(line, end);
     let [first, rest @ ..] = address.segments();
     // Global, local to a site or local to a link. Paths such as `f32::add`
     // read as addresses too, but never in these ranges.

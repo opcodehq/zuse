@@ -494,7 +494,7 @@ impl AccountRows {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .line_height(px(15.))
-                            .child(title),
+                            .child(SensitiveText::new(title)),
                     )
                     .child(
                         div()
@@ -513,7 +513,7 @@ impl AccountRows {
                         .pb(px(10.))
                         .text_size(px(12.))
                         .text_color(s::destructive_text())
-                        .child(error),
+                        .child(SensitiveText::new(error)),
                 )
             })
             .child(
@@ -789,7 +789,7 @@ impl Render for AccountRows {
                             .px(px(10.))
                             .text_size(px(11.))
                             .text_color(s::destructive_text())
-                            .child(error),
+                            .child(SensitiveText::new(error)),
                     )
                 },
             );
@@ -865,7 +865,7 @@ impl Render for AccountRows {
                         );
                     }
                     if let Some(error) = &account.usage_error {
-                        details = details.child(error.clone());
+                        details = details.child(SensitiveText::new(error.clone()));
                     } else if account.usage_windows.is_empty() {
                         details =
                             details.child(tr(cx, msg::native::usage_not_reported_for_this_account));

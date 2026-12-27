@@ -348,7 +348,7 @@ impl Shell {
                 .py(px(6.0))
                 .text_size(crate::typography::text_sm())
                 .text_color(theme.text_muted)
-                .child(SharedString::from(text))
+                .child(SensitiveText::new(text))
         };
         let settings_row = popover::menu_row(theme, false, format!("slack-settings-{chat_id}"))
             .id("slack-link-settings")
@@ -582,7 +582,7 @@ impl Shell {
                 .py(px(6.0))
                 .text_size(crate::typography::text_sm())
                 .text_color(theme.text_muted)
-                .child(SharedString::from(text))
+                .child(SensitiveText::new(text))
                 .into_any_element()
         };
         let channels = match &self.slack_links.channels {
