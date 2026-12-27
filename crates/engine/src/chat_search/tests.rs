@@ -636,6 +636,30 @@ fn a_chat_whose_read_failed_is_read_again() {
 }
 
 #[test]
+fn a_save_after_a_failed_read_is_read_at_once() {
+    let pace = Pace {
+        settle: Duration::from_millis(500),
+        retry: Duration::from_secs(600),
+        ..FAST
+    };
+    let fixture = fixture_at(pace, &[("chat", vec![user("a", "before")])]);
+    fixture.hits("before");
+    let read = fixture.chats_read();
+    save(&fixture.store, "chat", &[user("a", "afterwards")]);
+    let store = rusqlite::Connection::open(fixture.dir.path().join("docs.sqlite3")).unwrap();
+    store
+        .execute_batch("ALTER TABLE snapshots RENAME TO away")
+        .unwrap();
+    until("the failed read", || fixture.chats_read() > read);
+    std::thread::sleep(Duration::from_millis(50));
+    store
+        .execute_batch("ALTER TABLE away RENAME TO snapshots")
+        .unwrap();
+    save(&fixture.store, "chat", &[user("a", "finally")]);
+    until("the next save", || fixture.messages("finally") == ["a"]);
+}
+
+#[test]
 fn a_running_chat_is_read_now_and_then_not_on_every_save() {
     let pace = Pace {
         settle: Duration::from_millis(300),

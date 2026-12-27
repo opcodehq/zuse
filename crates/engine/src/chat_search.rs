@@ -502,7 +502,9 @@ impl Worker {
         }
         let now = Instant::now();
         let at = self.next_read.get(&doc).copied().unwrap_or(now).max(now);
-        self.due.entry(doc).or_insert(at);
+        // A save does not wait out the pause after a failed read.
+        let due = self.due.entry(doc).or_insert(at);
+        *due = at.min(*due);
     }
 
     fn compare_soon(&mut self, after: Duration) {
