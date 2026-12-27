@@ -83,6 +83,7 @@ mod file_mutations;
 mod files_panel;
 mod first_run;
 mod harness_updates;
+mod help_menu;
 mod keyboard_commands;
 mod main_tabs;
 mod missing_folder;
@@ -2884,6 +2885,7 @@ pub struct Shell {
     toast_anchor: Option<(f32, f32)>,
     harness_update_scroll: settings::widgets::PageScroll,
     user_menu: popover::Popup<()>,
+    help_menu: popover::Popup<()>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
     /// Cloud tasks with an archive request in flight (one per task).
@@ -3752,6 +3754,7 @@ impl Shell {
             toast_anchor: None,
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
+            help_menu: popover::Popup::default(),
             sidebar_notice: None,
             update_restart: None,
             update_restart_task: None,
@@ -13714,13 +13717,15 @@ impl Shell {
     fn render_sidebar_footer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         self.update_sidebar_controls(cx);
         let update = self.render_update_pill(theme, cx);
+        let help = self.render_help_trigger(theme, cx);
         let settings = self.render_settings_trigger(theme, cx);
-        self.sidebar_footer_layout(update, settings)
+        self.sidebar_footer_layout(update, help, settings)
     }
 
     fn sidebar_footer_layout(
         &self,
         update: Option<AnyElement>,
+        help: AnyElement,
         settings: AnyElement,
     ) -> AnyElement {
         div()
@@ -13738,6 +13743,7 @@ impl Shell {
                     .child(crate::tour::anchor(crate::tour::Anchor::Workspace)),
             )
             .when_some(update, |el, update| el.child(update))
+            .child(help)
             .child(
                 div()
                     .relative()
@@ -14002,6 +14008,10 @@ impl Shell {
         }
         if self.user_menu.is_open() {
             self.close_user_menu(cx);
+            return true;
+        }
+        if self.help_menu.is_open() {
+            self.close_help_menu(cx);
             return true;
         }
         if self.delete_space_confirm.is_some()

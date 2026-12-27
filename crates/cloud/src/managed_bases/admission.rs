@@ -63,6 +63,9 @@ impl crate::runtime::allocation::AllocationProvider for AllowanceProvider {
         }
         Ok(machine)
     }
+    async fn remove(&self, _: &str) -> Result<(), crate::providers::ProviderError> {
+        panic!("an admitted computer must not be removed")
+    }
     async fn launch(
         &self,
         machine: &str,
