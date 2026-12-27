@@ -181,6 +181,20 @@ fn validate_content(
     Ok(())
 }
 
+/// Put a launch choice into a workspace creation request, with the agent
+/// account it runs on. Without one the request is refused.
+pub(crate) fn set_launch_choice(
+    request: &mut Value,
+    choice: &zuse_protocol::cloud_launch::LaunchChoice,
+) {
+    request["agent"] = serde_json::json!(choice.agent);
+    request["model"] = serde_json::json!(choice.model);
+    request["reasoning"] = serde_json::json!(choice.reasoning);
+    if let Some(connection) = choice.connection_id() {
+        request["agentConnectionId"] = serde_json::json!(connection);
+    }
+}
+
 impl crate::store::Store {
     /// Legacy per-provider catalogs (one entry per harness). Kept for
     /// clients that predate [`zuse_protocol::cloud_launch::Offers`].
@@ -194,6 +208,24 @@ impl crate::store::Store {
         ApiError,
     > {
         Ok(self.launch_offers_for(owner, connections).await?.catalogs)
+    }
+
+    /// What a member can start a chat with on `provider`: the agents they
+    /// connected in this workspace or that it shares, and credit models.
+    pub(crate) async fn member_launch_offers(
+        &self,
+        access: &crate::access::Access,
+        provider: &str,
+    ) -> Result<zuse_protocol::cloud_launch::Offers, ApiError> {
+        let connections = self
+            .agent_connections(&access.owner_id, &access.actor.account_id)
+            .await?;
+        Ok(self
+            .launch_offers_for(&access.owner_id, &connections)
+            .await?
+            .offers
+            .remove(provider)
+            .unwrap_or_default())
     }
 
     /// Per-provider offers for one member, plus the legacy catalogs derived

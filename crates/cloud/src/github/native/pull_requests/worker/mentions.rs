@@ -20,6 +20,23 @@ const JOB_LEASE_MS: i64 = 10 * 60 * 1000;
 /// it before a cloud computer takes it.
 const DESKTOP_GRACE_MS: i64 = 10 * 60 * 1000;
 
+/// Where cloud chats started from GitHub run.
+const PROVIDER: &str = "boxd";
+
+/// Why a request did not start, for the person who asked.
+fn refusal_text(code: &str) -> String {
+    use zuse_protocol::cloud_launch::{Purpose, Refusal};
+    match Refusal::from_code(code) {
+        Some(refusal) => format!(
+            "I couldn't start on this. {} Then mention me again.",
+            refusal.message(Purpose::NewChat)
+        ),
+        None => format!(
+            "I couldn't start on this ({code}). Open Zuse to check your cloud setup, then mention me again."
+        ),
+    }
+}
+
 /// Who runs the request, and where.
 struct Target {
     access: Access,
@@ -180,10 +197,7 @@ impl PullRequestWorker {
             Resolved::Run(target) => match self.dispatch(job, mention, &target).await {
                 Err(error) if error.status.is_client_error() => {
                     tracing::warn!(code = error.code, "GitHub mention could not start");
-                    let text = format!(
-                        "I couldn't start on this ({}). Open Zuse to check your cloud setup, then mention me again.",
-                        error.code
-                    );
+                    let text = refusal_text(&error.code);
                     self.github
                         .queue_reply(&self.github.pool, job, mention, Reply::Comment(&text))
                         .await
@@ -283,19 +297,18 @@ impl PullRequestWorker {
                 Err(error) => return Err(error),
             }
         }
-        let (agent, model) = self.launch_choice(&target.access).await?;
-        let body = serde_json::from_value(json!({
+        let mut request = json!({
             "projectId": target.project_id,
-            "providerId": "boxd",
+            "providerId": PROVIDER,
             "baseRef": target.base_ref,
-            "agent": agent,
-            "model": model,
             "runtimeMode": CloudRuntimeMode::Auto,
             "idempotencyKey": format!("github-mention:{}", hash(&format!("{owner}\n{job}"))),
             "firstMessage": mention.prompt(),
             "initialMessageDelivery": wire::MODE,
-        }))
-        .map_err(|_| unavailable())?;
+        });
+        self.choose_launch(runtime, &target.access, &mut request)
+            .await?;
+        let body = serde_json::from_value(request).map_err(|_| unavailable())?;
         let (created, _) = runtime
             .create_workspace(&target.access, body, now())
             .await?;
@@ -322,8 +335,35 @@ impl PullRequestWorker {
             .await
     }
 
+    /// Put the agent, model and agent account into a creation request: the
+    /// member's Slack task choice or the cloud default when they can run it,
+    /// else whichever agent they have connected.
+    async fn choose_launch(
+        &self,
+        runtime: &crate::runtime::RuntimeControl,
+        access: &Access,
+        request: &mut Value,
+    ) -> Result<(), ApiError> {
+        let (agent, model) = self.preferred_launch(access).await?;
+        let (Some(store), Some(authority)) = (&self.store, runtime.credential_authority()) else {
+            request["agent"] = json!(agent);
+            request["model"] = json!(model);
+            return Ok(());
+        };
+        let choice = store
+            .as_ref()
+            .clone()
+            .with_shared_connections(authority)
+            .member_launch_offers(access, PROVIDER)
+            .await?
+            .choose_default(&crate::slack::preference(&agent, &model))
+            .map_err(|refusal| ApiError::conflict(refusal.code()))?;
+        crate::managed_bases::set_launch_choice(request, &choice);
+        Ok(())
+    }
+
     /// The member's Slack task choice when they have one, else the cloud default.
-    async fn launch_choice(&self, access: &Access) -> Result<(String, String), ApiError> {
+    async fn preferred_launch(&self, access: &Access) -> Result<(String, String), ApiError> {
         let slack: bool = crate::db::schema::present(
             &self.github.pool,
             "SELECT to_regclass('zuse_rust_slack_members') IS NOT NULL",
@@ -354,4 +394,34 @@ async fn delete_job(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zuse_protocol::cloud_launch::{LaunchChoice, Payer, Refusal};
+
+    #[test]
+    fn a_launch_names_the_agent_account_it_runs_on() {
+        let choice = LaunchChoice {
+            agent: zuse_protocol::HarnessId::ClaudeCode,
+            model: "opus".into(),
+            payer: Payer::Connection {
+                connection_id: "connection-1".into(),
+            },
+            reasoning: None,
+            model_options: Default::default(),
+        };
+        let mut request = json!({});
+        crate::managed_bases::set_launch_choice(&mut request, &choice);
+        assert_eq!(request["agentConnectionId"], "connection-1");
+        assert_eq!(request["agent"], "claude-code");
+    }
+
+    #[test]
+    fn a_missing_agent_is_explained_without_a_code() {
+        let text = refusal_text(Refusal::NothingConnected.code());
+        assert!(text.contains("Connect Claude or Codex"), "{text}");
+        assert!(!text.contains("launch_"), "{text}");
+    }
 }
