@@ -67,6 +67,26 @@ while True:time.sleep(.1)
             try:return json.loads((self.data/'child.json').read_text())
             except (OSError,ValueError):time.sleep(.01)
         self.fail('child not started')
+    def test_a_builder_that_agreed_to_stop_ends_by_itself_before_its_image_is_saved(self):
+        # ROLL-17: the unit's end is in the captured memory, and a computer
+        # first starts only from one that ended by itself.
+        spec=importlib.util.spec_from_file_location('base_supervisor_hygiene',SCRIPT.with_name('base-supervisor-hygiene.py'))
+        hygiene=importlib.util.module_from_spec(spec);spec.loader.exec_module(hygiene)
+        def unit():
+            code=self.server.poll()
+            if code is None:return dict(MainPID=str(self.server.pid))
+            return dict(MainPID='0',ActiveState='inactive',UnitFileState='enabled',Result='success',ExecMainCode='2' if code<0 else '1',ExecMainStatus=str(abs(code)))
+        hygiene.service=unit;(self.checkout/'dirty').unlink()
+        def ended():
+            ping=helper.rpc(self.data,{'version':1,'action':'ping'})
+            helper.rpc(self.data,dict(version=1,action='publication-stop',operationId='build',expectedBootNonce=ping['bootNonce']))
+            hygiene.wait_for_exit(ping['residentPid'])
+            if self.server.poll() is None:self.server.send_signal(signal.SIGTERM)
+            self.server.wait(timeout=8);self.server.stderr.close();return unit()
+        hygiene.verify_stopped_service(ended(),'enabled')
+        # What a stop sent while the resident ends leaves is refused.
+        killed=dict(unit(),ExecMainCode='2',ExecMainStatus='15')
+        with self.assertRaisesRegex(hygiene.Rejected,'publication_boot_owner_not_retained'):hygiene.verify_stopped_service(killed,'enabled')
     def test_separate_exec_delivery_survives_and_duplicate_does_not_spawn_or_replay(self):
         request=self.request();initial=helper.rpc(self.data,request);first=self.child()
         self.assertEqual(first['retained'],'false')
