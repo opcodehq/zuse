@@ -1,4 +1,21 @@
 {
+	"0.30.2": {
+		"summary": "Agents ride out a dropped connection",
+		"scene": "short-drop",
+		"tint": "sand",
+		"highlights": [
+			{
+				"icon": "bolt",
+				"title": "A short drop stops nothing",
+				"body": "In a team workspace, the app no longer stops the agents on your computer when the connection is gone for less than two minutes."
+			},
+			{
+				"icon": "cloud",
+				"title": "A quieter app",
+				"body": "In a team workspace, open views and running agents share one check a minute instead of asking every few seconds."
+			}
+		]
+	},
 	"0.30.1": {
 		"summary": "Localhost, wherever it runs",
 		"scene": "localhost-here",
