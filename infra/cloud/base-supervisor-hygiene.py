@@ -28,11 +28,16 @@ def service():
  require(value.returncode==0 and len(value.stdout)<4096,'publication_boot_owner_unavailable')
  return dict(line.split('=',1) for line in value.stdout.splitlines() if '=' in line)
 def verify_stopped_service(after,expected_unit):
- # systemd may complete an explicit stop by SIGTERM after the private idle
- # stop acknowledgement. Successful stop, original identity, released lock and
- # empty task data are still independently required before snapshot capture.
+ # A computer first starts from this image only on a unit that ended by itself
+ # (managed-base-fresh-boot.py: ExecMainStatus 0). Its state is in the memory
+ # that is captured, so one that a signal ended would fail every first start.
  outcome=(after.get('ExecMainCode'),after.get('ExecMainStatus'))
- require(after.get('MainPID')=='0' and after.get('ActiveState')=='inactive' and after.get('UnitFileState')==expected_unit and after.get('Result')=='success' and outcome in (('1','0'),('2','15')),'publication_boot_owner_not_retained')
+ require(after.get('MainPID')=='0' and after.get('ActiveState')=='inactive' and after.get('UnitFileState')==expected_unit and after.get('Result')=='success' and outcome==('1','0'),'publication_boot_owner_not_retained')
+def wait_for_exit(pid,seconds=5):
+ # A resident that has agreed to stop takes no more signals: Python drops its
+ # handlers as it ends, and a systemctl stop then kills it (ROLL-17).
+ deadline=time.monotonic()+seconds
+ while service().get('MainPID')==str(pid) and time.monotonic()<deadline:time.sleep(.05)
 
 def clean_stopped(data,uid,pid,start_ticks,checkout,status,recovery,*,expected_paths=None,held_lock=None):
  """Remove only verified-owned known ephemeral leaves after original exit."""
@@ -123,6 +128,7 @@ def stop_builder(args):
    current=process_fact(pid);require(current is None or current[0]=='Z' or current[1]!=start_ticks,'publication_stop_outcome_uncertain')
  current=service();require(current.get('MainPID') in ('0',str(pid)),'publication_resident_changed')
  current_fact=process_fact(pid);require(current.get('MainPID')=='0' or current_fact is not None and current_fact[1]==start_ticks,'publication_resident_changed')
+ if not args.legacy_builder:wait_for_exit(pid)
  subprocess.run(['systemctl','stop','zuse-runtime-supervisor.service'],check=True,timeout=12,env={'PATH':'/usr/bin:/bin'})
  deadline=time.monotonic()+5
  while time.monotonic()<deadline:
