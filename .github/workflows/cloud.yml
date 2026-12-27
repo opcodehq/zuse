@@ -123,6 +123,7 @@ jobs:
       - run: python3 infra/cloud/tests/runtime-gate-install.py
       - run: python3 infra/cloud/tests/update-rollout.py
       - run: python3 infra/cloud/tests/update-promotion.py
+      - run: python3 infra/cloud/tests/credit-models.py
       - run: python3 -W error::ResourceWarning infra/cloud/tests/runtime-release.py
       - run: python3 -W error::ResourceWarning infra/cloud/tests/auth-driver.py
       - run: python3 infra/cloud/tests/single-host.py

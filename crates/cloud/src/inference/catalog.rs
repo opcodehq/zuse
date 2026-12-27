@@ -118,6 +118,26 @@ fn drop_unbounded_maximums(schema: &mut Value) {
         _ => {}
     }
 }
+/// The most tokens held for one picture. The providers charge a picture by its
+/// size on screen, a few thousand tokens at most, never by its file size.
+const PICTURE_TOKENS: u64 = 6_000;
+/// The inline pictures in `value`, and how many bytes their data takes.
+fn pictures(value: &Value) -> (u64, u64) {
+    let sum = |values: &mut dyn Iterator<Item = &Value>| {
+        values
+            .map(pictures)
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    };
+    match value {
+        Value::Object(o) if o.get("type").is_some_and(|kind| kind == "input_image") => {
+            let url = o.get("image_url").and_then(Value::as_str);
+            (1, url.map_or(0, str::len) as u64)
+        }
+        Value::Object(o) => sum(&mut o.values()),
+        Value::Array(a) => sum(&mut a.iter()),
+        _ => (0, 0),
+    }
+}
 pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model, i64), ApiError> {
     let object = body
         .as_object()
@@ -207,6 +227,8 @@ pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model
     let input_bound = serde_json::to_vec(&body)
         .map_err(|_| ApiError::bad_request("invalid_inference_request"))?
         .len() as u64;
+    let (count, bytes) = pictures(&body["input"]);
+    let input_bound = input_bound.saturating_sub(bytes) + count * PICTURE_TOKENS;
     // The upstream enforces its configured context window; a byte bound should
     // not reduce the model's advertised usable context to a quarter of that.
     let input_bound = input_bound.min(model.context_window_tokens.saturating_sub(output));

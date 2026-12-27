@@ -177,8 +177,16 @@ async fn attachments(paths: &[String]) -> Result<Attachments, HarnessError> {
                 return Err(failure("File attachments exceed the size limit"));
             }
         }
+        let (kept, bytes) = match media_type {
+            Some(kind) => {
+                tokio::task::spawn_blocking(move || zuse_harness::picture::fit(kind, bytes))
+                    .await
+                    .map_err(|_| failure("An image attachment could not be read"))?
+            }
+            None => (FILE_TYPE.into(), bytes),
+        };
         let snapshot = Image {
-            media_type: media_type.unwrap_or(FILE_TYPE).into(),
+            media_type: kept,
             data: STANDARD.encode(bytes),
             path: None,
         };
