@@ -865,6 +865,49 @@ async fn an_outside_message_delivered_twice_is_one_message_and_one_turn() {
     rig.core.shutdown().await;
 }
 
+/// Slack and GitHub messages run with the chat's own access: only a Full
+/// access chat works without asking, and an Intern's turn never does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outside_message_runs_with_the_chats_own_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let runtime = &rig.core.chat_runtime;
+    let mut config = rig.core.workspace.chat_config(CHAT).unwrap();
+    for (sandbox, full) in [
+        (SandboxLevel::DangerFullAccess, true),
+        (SandboxLevel::Auto, false),
+        (SandboxLevel::WorkspaceWrite, false),
+    ] {
+        config.sandbox = sandbox;
+        rig.core.workspace.set_chat_config(CHAT, &config).unwrap();
+        for (name, source, asks_nobody) in [
+            ("github", Some(github()), full),
+            ("slack", Some(slack()), full),
+            ("intern", None, false),
+        ] {
+            let id = format!("{name}-{sandbox:?}");
+            let mut message = outside(&id, "look at this", github(), Wake::Always);
+            message.source = source;
+            assert_eq!(runtime.deliver(CHAT, message).unwrap(), Delivered::Woke);
+            let commands = runtime.reopen(CHAT).unwrap().doc().read_commands().unwrap();
+            let request = commands
+                .iter()
+                .find_map(|c| match &c.payload {
+                    SessionCommandPayload::Run {
+                        message_id,
+                        request,
+                    } if *message_id == id => Some(request.clone()),
+                    _ => None,
+                })
+                .expect("the turn is queued");
+            assert_eq!(request.sandbox, sandbox, "{id}");
+            assert_eq!(request.auto_approve, asks_nobody, "{id}");
+        }
+    }
+    rig.finish.send(()).unwrap();
+    rig.core.shutdown().await;
+}
+
 /// An archived chat never wakes for activity that asks politely (it is
 /// kept as context), refuses a message that must start a turn (the sender
 /// retries), and a source that keeps talking with nobody answering stops

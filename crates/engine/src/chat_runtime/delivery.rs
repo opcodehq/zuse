@@ -155,6 +155,9 @@ impl ChatRuntime {
                     )
             }
         };
+        // Slack and GitHub speak into the user's own chat, which keeps its
+        // access. Intern turns, which name no source, never gain it here.
+        let users_chat = source.is_some();
         let prompt = match instruction {
             Some(instruction) if woke => format!("{text}\n\n{instruction}"),
             _ => text,
@@ -190,9 +193,12 @@ impl ChatRuntime {
             }
             return Ok(Admission::Done(Delivered::Kept));
         }
-        let mut request = self
-            .docs
-            .request_from_chat_row(chat, &prompt)
+        let request = if users_chat {
+            self.docs.continuation_request_from_chat_row(chat, &prompt)
+        } else {
+            self.docs.request_from_chat_row(chat, &prompt)
+        };
+        let mut request = request
             .ok_or_else(|| EngineError::Other("This chat can't take messages right now.".into()))?;
         // Nobody is there to approve a plan.
         request.plan = false;
