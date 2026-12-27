@@ -4160,36 +4160,47 @@ const ZUSE_IN_BROWSER_STEPS: [(&str, bool); 4] = [
     ("Start a cloud chat", false),
 ];
 
-fn zuse_in_browser_scene(theme: &Theme, k: Scale) -> AnyElement {
-    let address_bar =
-        div()
-            .flex_none()
-            .h(k.px(ZUSE_IN_BROWSER_BAR_HEIGHT))
-            .px(k.px(10.0))
-            .flex()
-            .items_center()
-            .gap(k.px(6.0))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex().gap(k.px(4.0)).children(
+/// A browser window's bar, on `address`.
+fn browser_bar(theme: &Theme, k: Scale, height: f32, address: &'static str) -> gpui::Div {
+    div()
+        .flex_none()
+        .h(k.px(height))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div().flex().gap(k.px(4.0)).children(
                 (0..3).map(|_| div().size(k.px(6.0)).rounded_full().bg(theme.text_faint)),
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(k.px(8.0))
-                    .py(k.px(3.0))
-                    .rounded_full()
-                    .bg(theme.pill_bg())
-                    .flex()
-                    .items_center()
-                    .gap(k.px(5.0))
-                    .text_size(k.px(10.0))
-                    .text_color(theme.text_muted)
-                    .child(icon(icons::GLOBE).size(k.px(10.0)))
-                    .child("code.zuse.sh"),
-            );
+            ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(k.px(8.0))
+                .py(k.px(3.0))
+                .rounded_full()
+                .bg(theme.pill_bg())
+                .flex()
+                .items_center()
+                .gap(k.px(5.0))
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child(
+                    icon(icons::GLOBE)
+                        .flex_none()
+                        .size(k.px(10.0))
+                        .text_color(theme.text_muted),
+                )
+                .child(address),
+        )
+}
+
+fn zuse_in_browser_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let address_bar = browser_bar(theme, k, ZUSE_IN_BROWSER_BAR_HEIGHT, "code.zuse.sh");
     let steps = div()
         .flex_none()
         .px(k.px(10.0))
@@ -4233,6 +4244,100 @@ fn zuse_in_browser_scene(theme: &Theme, k: Scale) -> AnyElement {
         .child(steps);
     div()
         .w(k.px(ZUSE_IN_BROWSER_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
+/// Localhost from another computer: its page open here, over the servers it
+/// runs, each with the port it has on this computer.
+const LOCALHOST_HERE_WIDTH: f32 = 340.0;
+const LOCALHOST_HERE_HEIGHT: f32 = 160.0;
+const LOCALHOST_HERE_BAR_HEIGHT: f32 = 28.0;
+const LOCALHOST_HERE_PAGE_HEIGHT: f32 = 60.0;
+const LOCALHOST_HERE_ROW_HEIGHT: f32 = 26.0;
+const LOCALHOST_HERE_SERVERS: [(&str, &str, bool); 2] = [
+    ("web", "localhost:5173", true),
+    ("api", "localhost:8787", false),
+];
+
+fn localhost_here_scene(theme: &Theme, k: Scale) -> AnyElement {
+    // Placeholder lines for the page's own content.
+    let page = div()
+        .flex_none()
+        .h(k.px(LOCALHOST_HERE_PAGE_HEIGHT))
+        .px(k.px(14.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(k.px(7.0))
+        .children(
+            [(120.0, 8.0), (230.0, 4.0), (184.0, 4.0)].map(|(width, height)| {
+                div()
+                    .flex_none()
+                    .h(k.px(height))
+                    .w(k.px(width))
+                    .rounded(k.px(height / 2.0))
+                    .bg(theme.text_faint.opacity(0.35))
+            }),
+        );
+    let servers = div()
+        .flex_none()
+        .px(k.px(10.0))
+        .py(k.px(5.0))
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_color(theme.border)
+        .children(
+            LOCALHOST_HERE_SERVERS
+                .into_iter()
+                .map(|(name, address, open)| {
+                    div()
+                        .h(k.px(LOCALHOST_HERE_ROW_HEIGHT))
+                        .px(k.px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(k.px(8.0))
+                        .rounded(k.px(6.0))
+                        .text_size(k.px(11.0))
+                        .text_color(if open {
+                            theme.text_strong
+                        } else {
+                            theme.text_muted
+                        })
+                        .when(open, |row| row.bg(theme.accent_fill()))
+                        .child(
+                            icon(icons::LAPTOP)
+                                .flex_none()
+                                .size(k.px(11.0))
+                                .text_color(theme.text_muted),
+                        )
+                        .child("Studio Mac")
+                        .child(div().text_color(theme.text_muted).child(name))
+                        .child(div().flex_1())
+                        .child(div().flex_none().child(address))
+                }),
+        );
+    let panel = scene_panel(theme, k, LOCALHOST_HERE_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(LOCALHOST_HERE_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(browser_bar(
+            theme,
+            k,
+            LOCALHOST_HERE_BAR_HEIGHT,
+            LOCALHOST_HERE_SERVERS[0].1,
+        ))
+        .child(page)
+        .child(servers);
+    div()
+        .w(k.px(LOCALHOST_HERE_WIDTH))
         .h_full()
         .pb(k.px(APPROVAL_MARGIN))
         .flex()
@@ -4885,6 +4990,10 @@ fn stage(
         ),
         "zuse-in-browser" => (
             zuse_in_browser_scene(theme, fit_scale(k, height, ZUSE_IN_BROWSER_HEIGHT)),
+            None,
+        ),
+        "localhost-here" => (
+            localhost_here_scene(theme, fit_scale(k, height, LOCALHOST_HERE_HEIGHT)),
             None,
         ),
         "slack-interns" => (
@@ -5597,7 +5706,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 26] = [
+    const SCENES: [&str; 27] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -5620,6 +5729,7 @@ mod tests {
         "cloud-interns",
         "interns-and-credits",
         "zuse-in-browser",
+        "localhost-here",
         "slack-interns",
         "intern-ready",
         "automation-created",
@@ -5695,6 +5805,27 @@ mod tests {
         assert!(TEAM_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(TEAM_MEMBERS_WIDTH + TEAM_GAP + 2.0 * TEAM_PAD < TEAM_WIDTH);
         assert!(TEAM_SHARED_HEIGHT + 8.0 + 40.0 <= TEAM_CARD_HEIGHT);
+    }
+
+    #[test]
+    fn localhost_here_scene_fits_short_stages_and_its_width() {
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            LOCALHOST_HERE_HEIGHT,
+        );
+        assert!(
+            (LOCALHOST_HERE_HEIGHT + APPROVAL_MARGIN) * compact.0 <= CARD_THUMB_HEIGHT,
+            "localhost scene overflows the sidebar thumbnail"
+        );
+        assert!(LOCALHOST_HERE_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            LOCALHOST_HERE_BAR_HEIGHT
+                + LOCALHOST_HERE_PAGE_HEIGHT
+                + LOCALHOST_HERE_ROW_HEIGHT * LOCALHOST_HERE_SERVERS.len() as f32
+                + 10.0
+                <= LOCALHOST_HERE_HEIGHT
+        );
     }
 
     #[test]

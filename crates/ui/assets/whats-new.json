@@ -1,4 +1,31 @@
 {
+	"0.30.1": {
+		"summary": "Localhost, wherever it runs",
+		"scene": "localhost-here",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "globe",
+				"title": "Open another computer's localhost",
+				"body": "Click a localhost link in a chat on another computer and the page opens here, live reload included."
+			},
+			{
+				"icon": "pull-request",
+				"title": "Stack pull requests",
+				"body": "Start one on top of another, restack when a lower one changes, and merge the whole stack in order."
+			},
+			{
+				"icon": "chat",
+				"title": "Find what was said",
+				"body": "The palette searches your messages too, and opens the chat at that place."
+			},
+			{
+				"icon": "folder",
+				"title": "See what fills your disk",
+				"body": "Settings → Storage shows the space chats take and removes large files archived ones left behind."
+			}
+		]
+	},
 	"0.30.0": {
 		"summary": "Messages that stay put",
 		"scene": "running-turn",
