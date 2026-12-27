@@ -188,10 +188,10 @@ export function QueueRow(props: { entry: MergeQueueEntry; request: FlowRequest }
   );
 }
 
-function Remove(props: { entry: MergeQueueEntry; request: FlowRequest }) {
+function Remove(props: { entry: MergeQueueEntry; request: FlowRequest; filled?: boolean }) {
   return (
     <Show when={props.entry.state !== "merging"}>
-      <Button size="sm" variant="ghost" title={finished(props.entry) ? undefined : `Remove #${props.entry.number} from the merge queue`} disabled={props.request.busy()} onClick={() => void props.request.send(M.REMOVE_FROM_MERGE_QUEUE, { url: props.entry.url })}>
+      <Button size="sm" variant={props.filled ? "default" : "ghost"} title={finished(props.entry) ? undefined : `Remove #${props.entry.number} from the merge queue`} disabled={props.request.busy()} onClick={() => void props.request.send(M.REMOVE_FROM_MERGE_QUEUE, { url: props.entry.url })}>
         {finished(props.entry) ? "Clear" : "Remove"}
       </Button>
     </Show>
@@ -223,7 +223,7 @@ export function QueueList(props: { target: Target; rows: MergeQueueEntry[]; onOp
                       <Show when={entry().reason}>{(text) => <span class="pr-row-status" title={text()}>· {text()}</span>}</Show>
                     </span>
                   </button>
-                  <Remove entry={entry()} request={request} />
+                  <Remove entry={entry()} request={request} filled />
                 </div>
               )}
             </For>
