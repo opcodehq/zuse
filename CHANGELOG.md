@@ -5,7 +5,7 @@
 ### Added
 
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
-- Connecting Claude Code or Codex links to a guide with a picture of every step.
+- Connecting Claude Code or Codex links to a guide with every step and pictures.
 
 ### Changed
 

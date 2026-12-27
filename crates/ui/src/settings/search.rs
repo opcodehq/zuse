@@ -428,7 +428,7 @@ pub const ENTRIES: &[SettingEntry] = &[
     // ---- Cloud agents ----
     SettingEntry {
         section: SettingsSection::CloudAgents,
-        group: "Cloud computer",
+        group: "Workspace",
         title: "Agent accounts",
         description: "Manage the subscriptions and API keys that cloud chats run on.",
         keywords: &[
@@ -444,7 +444,7 @@ pub const ENTRIES: &[SettingEntry] = &[
     // ---- Cloud repositories ----
     SettingEntry {
         section: SettingsSection::CloudRepositories,
-        group: "Cloud computer",
+        group: "Workspace",
         title: "GitHub & repositories",
         description: "Connect GitHub and choose which repositories cloud computers can check out.",
         keywords: &["github", "git", "repos", "checkout", "connect"],

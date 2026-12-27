@@ -1,0 +1,169 @@
+---
+title: "Connect Claude Code"
+icon: logo:claude
+navTitle: "Connect Claude Code"
+description: "Connect your Claude subscription to Zuse Cloud with a setup token, step by step and with pictures."
+section: how-to
+order: 24
+platforms: [desktop, browser]
+providers: [claude]
+prerequisites: [/start/first-chat]
+related: [/how-to/connect-codex, /how-to/cloud-start-chat, /providers/claude-code]
+next: /how-to/cloud-start-chat
+lastVerified: "2026-12-27"
+---
+
+## Goal
+
+Let your cloud chats run Claude Code on your own Claude subscription. You make a token in a terminal, paste it into Zuse, and don't need to do it again for about a year.
+
+This guide is for **cloud chats**. Chats on your own computer use the Claude Code installed there; see [Use Claude Code on this computer](#use-claude-code-on-this-computer).
+
+## Prerequisites
+
+- A paid Claude plan: Pro, Max, Ultra, Team, or Enterprise. The free plan can't make a setup token. No plan? [Use an API key](#use-an-api-key-instead).
+- A Mac, Windows, or Linux computer with a terminal and a browser. You only need it for these steps.
+- Zuse, signed in, in the desktop app or at [code.zuse.sh](https://code.zuse.sh).
+
+## Steps
+
+<Workflow>
+<Step title="Open the Claude Code connection in Zuse">
+
+In the desktop app, open **Settings → Agent accounts**. At [code.zuse.sh](https://code.zuse.sh), open **Settings → AI subscriptions**. Choose **Connect** next to **Claude**.
+
+If you're still setting up Zuse Cloud, the same **Connect** button is on the step where you connect your coding agents.
+
+<Screenshot
+	src="/screenshots/connect-agent-accounts.webp"
+	alt="The Agent accounts page in Settings. Claude, Codex, Grok, and Antigravity each have a Connect button."
+	caption="Settings → Agent accounts in the desktop app."
+	art="observatory"
+	width={2340}
+	height={1160}
+/>
+
+Zuse shows the command to run and a field for the token. Leave this window open.
+
+<Screenshot
+	src="/screenshots/connect-claude-dialog.webp"
+	alt="The Connect Claude Code window: step 1 shows the command claude setup-token with a Copy button, step 2 a field for the token."
+	caption="Copy the command from step 1. The token goes in step 2."
+	art="observatory"
+	width={766}
+	height={675}
+/>
+
+</Step>
+<Step title="Install Claude Code, if you don't have it">
+
+Open a terminal: **Terminal** on a Mac or Linux, **PowerShell** on Windows. Run the installer.
+
+On macOS or Linux:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+On Windows:
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+Close the terminal and open a new one, so it finds the new command. If `claude --version` prints a version, you're ready.
+
+</Step>
+<Step title="Run the setup command">
+
+Copy the command from Zuse, paste it into the terminal, and press Enter:
+
+```bash
+claude setup-token
+```
+
+Your browser opens Claude's sign-in page. If it doesn't, press <kbd>c</kbd> to copy the address and open it yourself.
+
+<Screenshot
+	src="/screenshots/connect-claude-terminal.webp"
+	alt="A terminal after running claude setup-token. It shows a sign-in address and the line Paste code here if prompted."
+	caption="The terminal waits here while you approve in the browser."
+	art="pegasus"
+	width={1880}
+	height={1020}
+/>
+
+</Step>
+<Step title="Approve it in your browser">
+
+1. Sign in to Claude with the account that has your paid plan.
+2. Check the account shown on the page, then approve the request.
+3. If the page shows a code, copy it, paste it into the terminal after **Paste code here if prompted**, and press Enter. Otherwise go back to the terminal; it continues by itself.
+
+</Step>
+<Step title="Copy the token">
+
+The terminal prints a long token that starts with `sk-ant-oat01-`. Copy all of it. Claude shows it only once.
+
+<Screenshot
+	src="/screenshots/connect-claude-token.webp"
+	alt="A terminal showing the finished setup with an example token that starts with sk-ant-oat01."
+	caption="An example. Your own token is longer and appears in the same place."
+	art="pegasus"
+	width={1880}
+	height={350}
+/>
+
+On a narrow terminal the token wraps onto a second line. Copy both lines: Zuse ignores the line break.
+
+</Step>
+<Step title="Paste the token into Zuse">
+
+Go back to Zuse, paste the token into step 2, and choose **Connect**. Zuse checks the token with Claude before saving it, which can take a minute.
+
+<Screenshot
+	src="/screenshots/connect-claude-pasted.webp"
+	alt="The Connect Claude Code window with a token pasted into step 2 and the Connect button lit up."
+	caption="The token shows as dots, and Connect lights up."
+	art="observatory"
+	width={766}
+	height={675}
+/>
+
+</Step>
+</Workflow>
+
+<SecurityNote title="Treat the token like a password">
+Anyone who has the token can use your Claude plan. Paste it only into Zuse, never into a chat, an issue, or a file in your repository.
+</SecurityNote>
+
+## Verify
+
+- Zuse says **Claude Code is connected**, and the Claude row under **Agent accounts** shows **Connected**.
+- Start a [cloud chat](/how-to/cloud-start-chat/), pick a Claude model, and send a message. The reply comes from your Claude plan.
+
+## Use an API key instead
+
+An API key works without a Claude plan. Anthropic bills it by usage, separately from any subscription.
+
+1. Create a key at [platform.claude.com](https://platform.claude.com/settings/keys) and copy it.
+2. In the Claude Code connection window, choose **Use an API key instead**.
+3. Paste the key and choose **Connect**.
+
+## Connect again
+
+The token lasts one year. When it ends, or if you revoke it, the Claude row says **Signed out**. Choose **Reconnect**, make a new token with the same steps, and paste it. Your chats stay as they are.
+
+Connections belong to one workspace. If you use several workspaces, connect Claude Code in each one.
+
+## Use Claude Code on this computer
+
+Chats on your own computer don't use the token. Open **Settings → Local agents** and sign in from the Claude Code row, or run `claude /login` in a terminal. See [Claude Code](/providers/claude-code/).
+
+## Troubleshooting and recovery
+
+- **`claude: command not found`:** close the terminal and open a new one. If it still isn't found, run the installer again and follow what it says about your PATH.
+- **The browser says you need a subscription:** you're signed in to a Claude account without a paid plan. Sign out there, run `claude setup-token` again, and pick the other account.
+- **The token isn't accepted:** run `claude setup-token` again and copy the whole new token, from `sk-ant-oat01-` to its last character.
+- **You closed the terminal before copying:** the token can't be shown again. Run the command again for a new one.
+- **Connecting takes long and then fails:** paste the same token again. If it keeps failing, make a new one.
