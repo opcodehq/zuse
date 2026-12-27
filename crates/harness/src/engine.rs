@@ -20,8 +20,10 @@ const INSTRUCTIONS: &str = "You are Zuse, a coding assistant. Work in the user's
 /// the last. Every conversation's standing instructions end with this.
 const EVERY_MESSAGE: &str = "When several messages arrive in a row without a reply from you between them, deal with every one of them, in order. A later one replaces an earlier one only if it says so.";
 /// Goes in front of a message that a person sends while the agent works. Without
-/// it a small model now and then finishes its work and never answers.
-const WHILE_WORKING: &str = "[This note is not from the person. The next message was sent while you were working. Answer it or do what it asks, then go on with whatever is still wanted.]";
+/// it a small model now and then finishes its work and never answers. It does
+/// not say that it is a note: told so, a model whose instructions leave notes
+/// aside leaves the message aside with it (ZAP-87).
+const WHILE_WORKING: &str = "The next message was sent while you were working. Answer it or do what it asks, then go on with whatever is still wanted.";
 /// The result of a call that started and was never seen to finish. The saved
 /// state does not say whether a person or the computer stopped it.
 const CUT_OFF: &str = "This call was cut off before it returned, because the turn or the computer was stopped. It may or may not have taken effect. Check before you repeat it.";
