@@ -572,6 +572,7 @@ impl CommandPalette {
         let messages = self.messages.loading;
         match row.map(|row| &row.kind) {
             Some(RowKind::Message(_)) => messages,
+            Some(RowKind::File { .. }) => self.files.loading,
             // Under All they wait for the messages above them.
             Some(RowKind::Content(_)) => self.content.loading || (messages && self.tab == Tab::All),
             Some(_) => false,

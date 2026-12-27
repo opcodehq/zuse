@@ -529,6 +529,7 @@ export function Palette() {
   const outdated = (row: Row | undefined) => {
     if (!row) return messages.loading || files.loading || content.loading;
     if (row.kind === "message") return messages.loading;
+    if (row.kind === "file") return files.loading;
     // Under All they wait for the messages above them.
     return row.kind === "content" && (content.loading || (messages.loading && tab() === "all"));
   };
