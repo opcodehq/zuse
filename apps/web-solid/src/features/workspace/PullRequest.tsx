@@ -492,7 +492,7 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
                     </Show>
                   </dl>
                   <Description body={d().body} references={references()} chatId={props.target.chatId} />
-                  <Show when={flows() && stack() && stackShown(stack()!, flows()!, props.url) && stack()}>
+                  <Show when={flows() && stack() && stackShown(stack()!, flows()!, props.url, open()) && stack()}>
                     {(value) => <StackSection target={props.target} url={props.url} stack={value()} flows={flows()!} request={flow} />}
                   </Show>
                   <Show when={d().statusCheckRollup.length}>

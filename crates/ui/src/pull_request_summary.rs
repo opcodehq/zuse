@@ -2360,8 +2360,10 @@ impl PullRequestDetailPage {
             .position(|row| row.pull.number == detail.number)?;
         // Places count from the bottom, those already merged included.
         let count = rows.len();
-        // Left alone once those below it merged, it can still need a restack.
-        if count < 2 && !flows.restack_pending() {
+        // Left alone once those below it merged, it can still need a restack
+        // until it is merged or closed itself.
+        let open = detail.state.eq_ignore_ascii_case("open");
+        if count < 2 && !(open && flows.restack_pending()) {
             return None;
         }
         // An open one whose base just merged names that branch for a moment.

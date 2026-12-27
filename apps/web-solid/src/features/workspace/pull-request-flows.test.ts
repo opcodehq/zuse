@@ -35,12 +35,14 @@ test("a running restack shows each step and can't be started twice", () => {
 test("the last of a stack shows it until it is restacked", () => {
   const alone = stack([3], [3]);
   const doing = (state: Restack["state"]) => flows([], [{ ...restack(state, []), items: [{ number: 3, url: url(3), step: "waiting" }] }]);
-  assert.equal(stackShown(alone, flows(), url(3)), true);
+  assert.equal(stackShown(alone, flows(), url(3), true), true);
   assert.equal(stackActions(alone, flows(), url(3)).restack, "#2 below it changed");
-  assert.equal(stackShown(stack([], [3]), doing("running"), url(3)), true);
-  assert.equal(stackShown(stack([], [3]), doing("conflict"), url(3)), true);
-  assert.equal(stackShown(stack([], [3]), doing("done"), url(3)), false);
-  assert.equal(stackShown(stack([], [3]), flows(), url(3)), false);
+  assert.equal(stackShown(stack([], [3]), doing("running"), url(3), true), true);
+  assert.equal(stackShown(stack([], [3]), doing("conflict"), url(3), true), true);
+  assert.equal(stackShown(stack([], [3]), doing("done"), url(3), true), false);
+  // Merged or closed, there is nothing left to restack.
+  assert.equal(stackShown(stack([], [3]), doing("conflict"), url(3), false), false);
+  assert.equal(stackShown(stack([], [3]), flows(), url(3), true), false);
 });
 
 test("a conflict names the chat resolving it", () => {
