@@ -574,7 +574,8 @@ mod tests {
             stop.cancel();
             while let Some(Ok(_)) = socket.next().await {}
         };
-        tokio::time::timeout(Duration::from_secs(20), async {
+        // Only against a hang: a busy build machine takes over ten seconds.
+        tokio::time::timeout(Duration::from_secs(90), async {
             tokio::join!(serving, server)
         })
         .await
