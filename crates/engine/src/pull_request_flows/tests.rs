@@ -2299,3 +2299,70 @@ async fn one_taken_out_while_it_is_looked_at_is_not_rebased() {
     assert_eq!(world.head("change-2"), before);
     assert_eq!(world.base_of(2), "change-1");
 }
+
+#[tokio::test]
+async fn a_conflict_with_the_trunk_can_be_restacked_again() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "shared.txt", "from two\n");
+    let chat = world.second_chat();
+    let work = world.work();
+    // The first look at this stack is after the bottom one merged.
+    merge_bottom(&world, &work).await;
+    world.push_elsewhere("main", "shared.txt", "from main\n");
+    restacked(&work, 2).await;
+    assert_eq!(restack_state(&work).0, RestackState::Conflict);
+    assert_eq!(world.base_of(2), "main", "its base is right already");
+
+    // The chat stops without resolving it.
+    work.change(|state| state.restacks[0].view.updated_at -= 60_000)
+        .unwrap();
+    work.follow_chats().await;
+    assert_eq!(restack_state(&work).0, RestackState::Failed);
+    assert!(needs_restack(&work.stack(&url(2)).await.unwrap()));
+
+    // Asked again, it stops at the same place instead of finding nothing.
+    restacked(&work, 2).await;
+    assert_eq!(restack_state(&work).0, RestackState::Conflict);
+    let sent = world.host.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+
+    sh(&chat, &["fetch", "--quiet", "origin"]);
+    sh(&chat, &["reset", "--quiet", "--hard", "origin/main"]);
+    write(&chat, "shared.txt", "from both\n");
+    sh(&chat, &["commit", "--quiet", "-m", "Change 2"]);
+    sh(&chat, &["push", "--quiet", "--force", "origin", "change-2"]);
+    assert!(!needs_restack(&work.stack(&url(2)).await.unwrap()));
+    assert!(work.subscribe().borrow().restacks.is_empty());
+}
+
+#[tokio::test]
+async fn a_restack_under_way_outlasts_finished_ones() {
+    let world = World::new();
+    let work = world.work();
+    let restack = |ix: u64, state| store::Restacking {
+        view: zuse_protocol::pull_request_flows::Restack {
+            id: ix.to_string(),
+            repository: "acme/app".into(),
+            state,
+            ..Default::default()
+        },
+        url: url(ix),
+        chat_id: None,
+        onto: None,
+    };
+    work.change(|state| {
+        state.restacks.push(restack(0, RestackState::Running));
+        for ix in 1..=30 {
+            state.restacks.push(restack(ix, RestackState::Done));
+        }
+    })
+    .unwrap();
+    let kept = work.store().state.restacks.clone();
+    assert_eq!(kept.len(), 20);
+    assert_eq!(
+        (kept[0].view.id.as_str(), kept[1].view.id.as_str()),
+        ("0", "12")
+    );
+}

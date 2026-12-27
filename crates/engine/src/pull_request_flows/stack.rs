@@ -2,7 +2,6 @@
 use super::{
     PullRequestWork,
     git::{Blocked, Rebased, Refused, Repository},
-    github::names_a_base,
     host::ChatCheckout,
     other, parts,
     store::Restacking,
@@ -180,7 +179,8 @@ impl PullRequestWork {
             let last = stack.entries.last_mut().expect("a stack has an entry");
             last.needs_restack = Some(format!("#{parent} below it merged"));
         }
-        if let Ok(queue) = github.flow_queue(&url).await {
+        // Only the lowest one's base is where they all merge.
+        if let Ok(queue) = github.flow_queue(&bottom.url).await {
             stack.merge_method = queue.method;
             if queue.enabled {
                 stack.merge_service = MergeService::Github;
@@ -764,9 +764,8 @@ impl PullRequestWork {
         repository: &str,
         pr: &PullRequestStackEntry,
     ) -> Result<Option<String>, EngineError> {
-        let now = self
-            .inner
-            .github
+        let github = &self.inner.github;
+        let now = github
             .flow_pull(repository, pr.number)
             .await
             .map_err(other)?;
@@ -775,7 +774,12 @@ impl PullRequestWork {
             Some(format!("#{number} is no longer open."))
         } else if !now.own_branch || now.head != *branch {
             Some(format!("The branch of #{number} isn't in {repository}."))
-        } else if *branch == now.default_branch || (now.stack.is_none() && names_a_base(branch)) {
+        } else if *branch == now.default_branch
+            || github
+                .flow_long_lived(repository, branch, &now)
+                .await
+                .map_err(other)?
+        {
             Some(format!(
                 "Other work lands on {branch}, so #{number} can't be rebased."
             ))
@@ -903,6 +907,13 @@ impl PullRequestWork {
             match checkout.rebase(onto, &old_base, head).await? {
                 Rebased::Head(head) => new_head = head,
                 Rebased::Conflict(files) => {
+                    // Its new base no longer tells that it still sits on the
+                    // merged one, nor where its own commits start.
+                    if let Some(parent) = below.parent.filter(|_| below.trunk) {
+                        self.change(|state| {
+                            state.set_link(repository, pr.number, Some((parent, &old_base)))
+                        })?;
+                    }
                     // The base is right even though the commits aren't yet.
                     self.retarget(repository, pr, below).await?;
                     return Ok(Placed::Conflict {

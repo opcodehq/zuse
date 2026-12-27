@@ -53,7 +53,7 @@ fn encode(part: &str) -> String {
 }
 
 /// Names that only shared branches carry, for a new one nothing merged into yet.
-pub(super) fn names_a_base(branch: &str) -> bool {
+fn names_a_base(branch: &str) -> bool {
     let name = branch.to_ascii_lowercase();
     matches!(
         name.as_str(),

@@ -329,8 +329,13 @@ impl State {
             })
             .collect();
         self.queue.retain(|e| !old.contains(&e.id));
-        let excess = self.restacks.len().saturating_sub(KEEP_RESTACKS);
-        self.restacks.drain(..excess);
+        // One still under way has to be there to continue after a restart.
+        let mut excess = self.restacks.len().saturating_sub(KEEP_RESTACKS);
+        self.restacks.retain(|r| {
+            let old = excess > 0 && r.view.state != RestackState::Running && !r.handed_over();
+            excess -= usize::from(old);
+            !old
+        });
     }
 }
 
