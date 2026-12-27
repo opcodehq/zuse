@@ -5264,9 +5264,13 @@ mod etag_cache_tests {
             "/v1/cloud/workspaces",
             get(move |uri: axum::http::Uri| async move {
                 let query = uri.query().unwrap_or_default().to_owned();
-                let mut rows = vec![json!({"workspaceId":"open","state":"ready","revision":1})];
+                let row = |id: &str, state: &str| {
+                    json!({"workspaceId":id,"chatId":id,"initialSessionId":id,"branch":"b",
+                        "state":state,"desiredState":state,"statusCode":state,"revision":1})
+                };
+                let mut rows = vec![row("open", "ready")];
                 if query.contains("archived=true") {
-                    rows.push(json!({"workspaceId":"gone","state":"archived","revision":2}));
+                    rows.push(row("gone", "archived"));
                 }
                 seen.lock().unwrap().push(query);
                 axum::Json(json!({"workspaces": rows}))

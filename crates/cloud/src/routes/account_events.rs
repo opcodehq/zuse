@@ -121,10 +121,12 @@ pub(super) async fn upgrade(
         .max_frame_size(4096)
         .on_upgrade(move |socket| serve(state, hub, pending, socket, (lease, permit))))
 }
-/// How often an open connection asks whether an event passed it by. Its room
-/// tells it of every event this process dispatched, so this only finds one
-/// that another process did.
-const MISSED: Duration = Duration::from_secs(60);
+/// How often an open connection with nothing to send checks its viewer's access
+/// and asks whether an event passed it by. Every event and every request is
+/// checked by itself, so this only closes a connection that is no longer
+/// allowed. Its room tells it of every event this process dispatched; the
+/// question finds one that another process did.
+const RECHECK: Duration = Duration::from_secs(60);
 /// Whether an event came after these positions (EGRESS-15).
 async fn missed(
     hub: &EventHub,
@@ -242,8 +244,8 @@ async fn visible(
         })
         .collect())
 }
-/// Which of the `known` computers the viewer may still see, asked every few
-/// seconds by every open app, so it reads nothing that did not change
+/// Which of the `known` computers the viewer may still see, asked every
+/// minute by every open app, so it reads nothing that did not change
 /// (EGRESS-1). `None` when only an event can change the answer: a personal
 /// account's computers are its owner's until one is deleted, which is one.
 async fn still_visible(
@@ -361,9 +363,8 @@ async fn serve(
         )
         .await?;
         acknowledge(&mut socket, &cursor).await?;
-        let mut recheck = tokio::time::interval(Duration::from_secs(10));
+        let mut recheck = tokio::time::interval(RECHECK);
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut looked = tokio::time::Instant::now();
         // The log is read when something was added to it, not on each check of
         // the viewer's access.
         let mut look = true;
@@ -384,10 +385,7 @@ async fn serve(
                                 acknowledge(&mut socket,&cursor).await?;known=allowed;
                             }
                         }
-                        if looked.elapsed()>=MISSED{
-                            looked=tokio::time::Instant::now();
-                            missed(&hub,&p,position,personal).await?
-                        }else{false}
+                        missed(&hub,&p,position,personal).await?
                     },
                     incoming=socket.recv()=>match incoming{Some(Ok(Message::Ping(_)|Message::Pong(_)))=>false,_=>return Err(ApiError::unavailable("account_event_disconnected")),}
                 };

@@ -71,10 +71,20 @@ impl AppState {
         kind: AccessKind,
     ) -> Result<Access, ApiError> {
         let access = self.setup_access(headers, kind).await?;
+        let Some(member) = &access.membership else {
+            return Ok(access);
+        };
         if matches!(kind, AccessKind::Content) {
-            if let (access::Scope::Organization { organization_id }, Some(member)) =
-                (&access.scope, &access.membership)
+            // Native configured servers apply the same departure/enrollment gate
+            // to fresh history and settings as to execution, membership and seat
+            // included. Without that authority they are checked here.
+            if let Some(runtime) = self
+                .runtime
+                .as_ref()
+                .filter(|r| r.scope_authority_configured())
             {
+                runtime.scope_admission(&access).await?;
+            } else if let access::Scope::Organization { organization_id } = &access.scope {
                 workspace_members::require_content_membership(
                     &self.store.pool,
                     organization_id,
@@ -88,18 +98,6 @@ impl AppState {
                     chrono::Utc::now().timestamp_millis(),
                 )
                 .await?;
-            }
-        }
-        // Native configured servers apply the same departure/enrollment gate to
-        // fresh history and settings as to execution. Keep read-only bridge
-        // fixtures/deployments compatible until that authority is configured.
-        if access.membership.is_some() && matches!(kind, AccessKind::Content) {
-            if let Some(runtime) = self
-                .runtime
-                .as_ref()
-                .filter(|r| r.scope_authority_configured())
-            {
-                runtime.scope_admission(&access).await?;
             }
         }
         Ok(access)
@@ -2457,10 +2455,21 @@ async fn agent_usage(
     } else {
         let access = state.access(&headers, AccessKind::Content).await?;
         let store = &state.store;
-        let computers = store
-            .account_computers
-            .rows(&store.pool, &access.owner_id, Which::All)
-            .await?;
+        // What one chat cost is asked with every message: the archived chats
+        // are only read when it is one of them.
+        let rows = |which| {
+            store
+                .account_computers
+                .rows(&store.pool, &access.owner_id, which)
+        };
+        let mut computers = rows(Which::Open).await?;
+        if query.machine_id.as_ref().is_none_or(|id| {
+            !computers
+                .iter()
+                .any(|row| row["workspace_id"].as_str() == Some(id.as_str()))
+        }) {
+            computers = rows(Which::All).await?;
+        }
         runtime(&state)?
             .agent_usage(&access, &query, &computers)
             .await?
