@@ -96,11 +96,94 @@ struct ComputersSheet: View {
 enum ComputerReference: Hashable {
   case saved(String)
   case account(String)
+  /// The key its connection is kept under.
+  var key: String {
+    switch self {
+    case .saved(let id): id
+    case .account(let id): WorkspaceModel.Source.environment(id).key
+    }
+  }
+}
+
+/// Asks before a computer goes, with the choice between this device and the account when it is
+/// on both.
+private struct RemoveComputerDialog: ViewModifier {
+  let workspace: WorkspaceModel
+  @Binding var reference: ComputerReference?
+  var removed: () -> Void = {}
+  func body(content: Content) -> some View {
+    content.confirmationDialog(
+      "Remove \(reference.map(workspace.name) ?? "computer")?",
+      isPresented: Binding(get: { reference != nil }, set: { if !$0 { reference = nil } }),
+      titleVisibility: .visible, presenting: reference
+    ) { reference in
+      if case .account = reference {
+        Button("Remove from account", role: .destructive) { remove(reference, fromAccount: true) }
+      } else if linked(reference) {
+        Button("Remove everywhere", role: .destructive) { remove(reference, fromAccount: true) }
+        Button("Only forget the pairing", role: .destructive) {
+          remove(reference, fromAccount: false)
+        }
+      } else {
+        Button("Remove computer", role: .destructive) { remove(reference, fromAccount: false) }
+      }
+    } message: { reference in
+      if case .account = reference {
+        Text(
+          "All your devices lose access to it through your Zuse account. Projects and chats on the computer stay. Turn on remote access there to add it again."
+        )
+      } else if linked(reference) {
+        Text(
+          "It’s paired with this device and linked to your Zuse account. Removing it everywhere ends account access for all your devices. If you only forget the pairing, it stays listed through your account."
+        )
+      } else {
+        Text(
+          "You’ll need a new link or SSH sign-in to connect again. Projects and chats on the computer stay."
+        )
+      }
+    }
+  }
+  private func linked(_ reference: ComputerReference) -> Bool {
+    workspace.savedConnection(reference).flatMap(workspace.accountEnvironment) != nil
+  }
+  private func remove(_ reference: ComputerReference, fromAccount: Bool) {
+    Task {
+      if await workspace.removeComputer(reference, fromAccount: fromAccount) { removed() }
+    }
+  }
+}
+
+/// Asks before an older entry of a computer is joined into its current one.
+private struct MergeComputerDialog: ViewModifier {
+  let workspace: WorkspaceModel
+  @Binding var old: ComputerReference?
+  /// The computers to choose from.
+  let targets: (ComputerReference) -> [ComputerReference]
+  var merged: () -> Void = {}
+  func body(content: Content) -> some View {
+    content.confirmationDialog(
+      "Which computer is \(old.map(workspace.name) ?? "it") now?",
+      isPresented: Binding(get: { old != nil }, set: { if !$0 { old = nil } }),
+      titleVisibility: .visible, presenting: old
+    ) { old in
+      ForEach(targets(old), id: \.self) { target in
+        Button("Merge into \(workspace.name(of: target))") {
+          Task { if await workspace.mergeComputer(old, into: target) { merged() } }
+        }
+      }
+    } message: { _ in
+      Text(
+        "The computer you choose stays. The older entry is removed, from your Zuse account too. Only merge entries of the same computer."
+      )
+    }
+  }
 }
 
 struct ComputersView: View {
   @Bindable var workspace: WorkspaceModel
   @State private var method: ConnectionMethod?
+  @State private var removing: ComputerReference?
+  @State private var merging: ComputerReference?
   private var hasComputers: Bool {
     !workspace.savedConnections.isEmpty || !workspace.environments.isEmpty
       || !workspace.primaryConnectedComputers.isEmpty
@@ -134,12 +217,14 @@ struct ComputersView: View {
                   tag: connection.ssh == nil ? nil : "SSH",
                   symbol: "laptopcomputer")
               }
+              .swipeActions { removeButton(.saved(connection.id)) }
+              .contextMenu { removeButton(.saved(connection.id)) }
             }
           }
         }
-        if !workspace.environments.isEmpty {
+        if !workspace.accountComputers.isEmpty {
           Section("Zuse account") {
-            ForEach(workspace.environments) { environment in
+            ForEach(workspace.accountComputers) { environment in
               NavigationLink {
                 ComputerDetailView(workspace: workspace, reference: .account(environment.id))
               } label: {
@@ -150,7 +235,29 @@ struct ComputersView: View {
                     state, route: state == .connected ? "Zuse account" : nil),
                   state: state, symbol: "desktopcomputer")
               }
+              .swipeActions { removeButton(.account(environment.id)) }
+              .contextMenu { removeButton(.account(environment.id)) }
             }
+          }
+        }
+        let outdated = workspace.outdatedComputers
+        if !outdated.isEmpty {
+          Section {
+            ForEach(outdated, id: \.old) { pair in
+              Button {
+                merging = pair.old
+              } label: {
+                Label(
+                  "Merge \(workspace.name(of: pair.old))",
+                  systemImage: "arrow.triangle.merge")
+              }
+            }
+          } header: {
+            Text("Listed twice?")
+          } footer: {
+            Text(
+              "Not connected, with the name or address of a computer that is. If it’s an older entry of the same one, merge them."
+            )
           }
         }
         if !workspace.primaryConnectedComputers.isEmpty {
@@ -215,6 +322,15 @@ struct ComputersView: View {
     .settingsList()
     .navigationTitle("Computers").compactNavigationTitle()
     .connectionFlow($method, workspace: workspace)
+    .modifier(RemoveComputerDialog(workspace: workspace, reference: $removing))
+    .modifier(
+      MergeComputerDialog(
+        workspace: workspace, old: $merging,
+        targets: { old in workspace.outdatedComputers.filter { $0.old == old }.map(\.current) }))
+  }
+  private func removeButton(_ reference: ComputerReference) -> some View {
+    // Not the destructive role: the row would go before you confirm.
+    Button("Remove", systemImage: "trash") { removing = reference }.tint(.red)
   }
   private var addButton: some View {
     Button {
@@ -267,7 +383,8 @@ struct ComputerDetailView: View {
   @Environment(\.dismiss) private var dismiss
   @State private var renaming = false
   @State private var newName = ""
-  @State private var forgetting = false
+  @State private var removing: ComputerReference?
+  @State private var merging: ComputerReference?
 
   private var connection: RemoteConnection? {
     guard case .saved(let id) = reference else { return nil }
@@ -293,7 +410,7 @@ struct ComputerDetailView: View {
   /// Connected, or trying to be.
   private var isActive: Bool { state != .idle }
   private var routeText: String {
-    if environment != nil { return "Zuse account" }
+    if environment != nil || computer?.throughAccount == true { return "Zuse account" }
     guard let connection else { return "—" }
     if state == .connected, let label = computer?.routeLabel {
       return computer?.roundTrip.map { "\(label) · \($0) ms" } ?? label
@@ -408,7 +525,7 @@ struct ComputerDetailView: View {
           }
         }
       }
-      if connection != nil || isActive {
+      if connection != nil || environment != nil {
         Section {
           if isActive, let computer {
             Button {
@@ -417,12 +534,18 @@ struct ComputerDetailView: View {
               Label("Disconnect", systemImage: "xmark")
             }
           }
-          if connection != nil {
-            Button(role: .destructive) {
-              forgetting = true
+          // A computer that answers is the current one.
+          if state != .connected, !workspace.mergeTargets(for: reference).isEmpty {
+            Button {
+              merging = reference
             } label: {
-              Label("Forget computer", systemImage: "trash")
+              Label("Merge into another computer", systemImage: "arrow.triangle.merge")
             }
+          }
+          Button(role: .destructive) {
+            removing = reference
+          } label: {
+            Label("Remove computer", systemImage: "trash")
           }
         }
       }
@@ -437,16 +560,11 @@ struct ComputerDetailView: View {
         if let connection, !trimmed.isEmpty { workspace.renameComputer(connection, label: trimmed) }
       }
     }
-    .confirmationDialog("Forget \(name)?", isPresented: $forgetting, titleVisibility: .visible) {
-      Button("Forget computer", role: .destructive) {
-        if let connection {
-          workspace.forgetComputer(connection)
-          dismiss()
-        }
-      }
-    } message: {
-      Text("You’ll need a new link or SSH sign-in to connect again.")
-    }
+    .modifier(RemoveComputerDialog(workspace: workspace, reference: $removing) { dismiss() })
+    .modifier(
+      MergeComputerDialog(
+        workspace: workspace, old: $merging, targets: workspace.mergeTargets(for:)
+      ) { dismiss() })
   }
   private func reconnect() {
     if let connection {
