@@ -24,6 +24,16 @@ impl Slack {
         sqlx::query("UPDATE zuse_rust_slack_jobs SET payload=$3,phase=$4,next_at=$5 WHERE team_id=$1 AND event_id=$2").bind(&e.team).bind(&e.id).bind(self.seal(&job_context(&e.team,&e.id),e)?).bind(phase).bind(now()+delay).execute(&self.pool).await?;
         Ok(())
     }
+    /// When the next step is due, not before Slack takes requests again.
+    pub(super) async fn next_due(&self) -> Result<Option<i64>, ApiError> {
+        let due: Option<i64> = sqlx::query_scalar(
+            "SELECT min(next_at) FROM zuse_rust_slack_jobs WHERE phase NOT IN ('done','dead')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let retry_after = self.retry_after.load(std::sync::atomic::Ordering::Relaxed);
+        Ok(due.map(|at| at.max(retry_after)))
+    }
     pub async fn work_once(&self) -> Result<bool, ApiError> {
         if self.retry_after.load(std::sync::atomic::Ordering::Relaxed) > now() {
             return Ok(false);

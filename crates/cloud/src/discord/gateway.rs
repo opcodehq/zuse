@@ -58,23 +58,43 @@ impl Drop for Running {
 }
 
 impl Discord {
-    pub(super) async fn run_gateways(&self) {
+    pub(super) async fn run_gateways(&self, wakeups: Arc<crate::db::wake::Wakeups>) {
+        use crate::db::wake::{IDLE_WITH_LISTEN_MS, Reason, Work, sleep_or_notify};
+        let mut changes = wakeups.subscribe();
         let mut running = HashMap::new();
+        let mut next = 0;
         loop {
-            if let Err(error) = self.hold_gateways(&mut running).await {
-                tracing::warn!(code = error.code, "Discord gateway leases deferred");
-                let time = now();
-                running.retain(|_, run| run.lease_until > time && !run.task.is_finished());
+            if now() >= next || running.values().any(|run: &Running| run.task.is_finished()) {
+                let tick = now() + TICK.as_millis() as i64;
+                next = match self.hold_gateways(&mut running).await {
+                    Ok(due) if wakeups.enabled() && !wakeups.degraded() => {
+                        let idle = now() + IDLE_WITH_LISTEN_MS as i64;
+                        due.map_or(idle, |due| due.min(idle))
+                    }
+                    Ok(_) => tick,
+                    Err(error) => {
+                        tracing::warn!(code = error.code, "Discord gateway leases deferred");
+                        let time = now();
+                        running.retain(|_, run| run.lease_until > time && !run.task.is_finished());
+                        tick
+                    }
+                };
             }
-            tokio::time::sleep(TICK).await;
+            // Only this process's own connections are looked at every tick.
+            if let Reason::Notify(_) =
+                sleep_or_notify(&mut changes, &[Work::Discord], TICK, Reason::Idle).await
+            {
+                next = 0;
+            }
         }
     }
     /// Claim free bots, keep the leases held here and drop connections whose
-    /// bot was removed, refused or given a new token.
+    /// bot was removed, refused or given a new token. Returns when the next
+    /// lease is to be renewed, or runs out elsewhere.
     pub(super) async fn hold_gateways(
         &self,
         running: &mut HashMap<String, Running>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Option<i64>, ApiError> {
         let time = now();
         sqlx::query("UPDATE zuse_rust_discord_bots SET lease_owner=$1,lease_until=$2 WHERE status IN ('connecting','online') AND ((lease_owner=$1 AND lease_until<$3) OR lease_until<$4)")
             .bind(&self.holder).bind(time + LEASE_MS).bind(time + LEASE_MS / 2).bind(time).execute(&self.pool).await?;
@@ -133,7 +153,8 @@ impl Discord {
                 },
             );
         }
-        Ok(())
+        Ok(sqlx::query_scalar("SELECT min(CASE WHEN lease_owner=$1 THEN lease_until-$2 ELSE lease_until END)+1 FROM zuse_rust_discord_bots WHERE status IN ('connecting','online')")
+            .bind(&self.holder).bind(LEASE_MS / 2).fetch_one(&self.pool).await?)
     }
     async fn keep_connected(&self, mut bot: Bot) {
         let mut failures = 0u32;
