@@ -160,26 +160,61 @@ pub fn sort_spaces(spaces: &mut [Space]) {
     });
 }
 
-/// The project a space belongs to: spaces sharing a repository identity —
-/// clones and worktrees of one repository, on any device — are one project.
-/// A space without an identity is a project of its own. Pure.
+/// The repository a space is a checkout of: its remote as `host/owner/repo`,
+/// with the in-repository path for a folder below the top level. Every clone
+/// has the same remote, while `repository_id` changes form with the clone (a
+/// shallow one cannot read its root commit), so the id stands in only for a
+/// repository without a readable remote. `None` outside git. Pure.
+pub fn project_repository(space: &Space) -> Option<String> {
+    let id = space.repository_id.as_deref();
+    let remote = space
+        .remote_repository
+        .as_deref()
+        .and_then(crate::presentation::repository_key);
+    match (remote, id.and_then(repository_subfolder)) {
+        (Some(remote), Some(folder)) => Some(format!("{remote}:{folder}")),
+        (Some(remote), None) => Some(remote),
+        (None, _) => id.map(str::to_owned),
+    }
+}
+
+/// The in-repository path a `repository_id` carries for a folder below its
+/// repository's top level (`commit:<sha>:apps/web`, `host/owner/repo:apps/web`).
+pub(crate) fn repository_subfolder(repository_id: &str) -> Option<&str> {
+    repository_id
+        .strip_prefix("commit:")
+        .or_else(|| repository_id.strip_prefix("local:"))
+        .unwrap_or(repository_id)
+        .split_once(':')
+        .map(|(_, folder)| folder)
+}
+
+/// The project a space belongs to: clones and worktrees of one repository
+/// ([`project_repository`]), on any device, are one project. A space without
+/// a repository is a project of its own. Pure.
 pub fn project_key(space: &Space) -> String {
-    match space.repository_id.as_deref() {
-        Some(repository_id) => format!("repo:{repository_id}"),
+    match project_repository(space) {
+        Some(repository) => format!("repo:{repository}"),
         None => space.id.clone(),
     }
+}
+
+/// The key choices for `space`'s project were saved under before projects
+/// were keyed by remote. Read it when [`project_key`] has nothing saved.
+pub fn legacy_project_key(space: &Space) -> Option<String> {
+    space.repository_id.as_ref().map(|id| format!("repo:{id}"))
 }
 
 /// The space that speaks for `space`'s whole project: the oldest member, id
 /// tiebreak. Its name and color stand for every member, and the choice is
 /// the same on every device, so a repository looks alike everywhere. Pure.
 pub fn representative_space<'a>(spaces: &'a [Space], space: &'a Space) -> &'a Space {
-    let Some(repository_id) = space.repository_id.as_deref() else {
+    let Some(repository) = project_repository(space) else {
         return space;
     };
     spaces
         .iter()
-        .filter(|s| s.repository_id.as_deref() == Some(repository_id))
+        .filter(|s| project_repository(s).as_ref() == Some(&repository))
         .min_by_key(|s| (s.created_at, s.id.as_str()))
         .unwrap_or(space)
 }
@@ -665,5 +700,51 @@ pub fn checkout_label(kind: CheckoutKind, picked: Option<&crate::RepoRef>) -> &'
                 "Current checkout"
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+
+    fn space(id: &str, repository: Option<&str>, remote: Option<&str>) -> Space {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "deviceId": id, "path": format!("/{id}"),
+            "createdAt": "2026-12-01T00:00:00Z",
+            "repositoryId": repository, "remoteRepository": remote,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn clones_of_one_remote_are_one_project_whatever_their_history() {
+        let full = space("a", Some("commit:abc"), Some("github.com/Acme/app"));
+        let shallow = space(
+            "b",
+            Some("github.com/acme/app"),
+            Some("github.com/acme/app"),
+        );
+        assert_eq!(project_key(&full), "repo:github.com/acme/app");
+        assert_eq!(project_key(&full), project_key(&shallow));
+        let spaces = [full, shallow];
+        assert_eq!(representative_space(&spaces, &spaces[1]).id, "a");
+
+        // A fork shares the root commit, not the repository.
+        let fork = space("c", Some("commit:abc"), Some("github.com/other/app"));
+        assert_ne!(project_key(&fork), project_key(&spaces[0]));
+    }
+
+    #[test]
+    fn subfolders_and_unremoted_repositories_keep_their_own_projects() {
+        let remote = Some("github.com/acme/app");
+        let folder = space("a", Some("commit:abc:apps/web"), remote);
+        let shallow = space("b", Some("github.com/acme/app:apps/web"), remote);
+        assert_eq!(project_key(&folder), "repo:github.com/acme/app:apps/web");
+        assert_eq!(project_key(&folder), project_key(&shallow));
+        assert_eq!(
+            project_key(&space("c", Some("commit:abc"), None)),
+            "repo:commit:abc"
+        );
+        assert_eq!(project_key(&space("d", None, None)), "d");
     }
 }

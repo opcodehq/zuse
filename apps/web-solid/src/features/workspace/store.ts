@@ -87,6 +87,9 @@ export interface GitState {
   lastFetchAt: number | null;
 }
 
+/** What the right panel can show in a tab. */
+export type Surface = Exclude<RightPanel, "launcher" | null>;
+
 interface WorkspaceData {
   diffStats: Record<string, DiffStat>;
   changeRequests: Record<string, CheckoutChangeRequestStatus | null>;
@@ -100,10 +103,12 @@ interface WorkspaceData {
   /** The checkout's current branch per chat; chat rows keep the branch they started on. */
   branches: Record<string, string>;
   /** Open right-panel surfaces, in strip order. */
-  tabs: Exclude<RightPanel, null>[];
-  lastPanel: Exclude<RightPanel, null>;
+  tabs: Surface[];
+  lastPanel: Surface;
   sessionInfoOpen: boolean;
   bottomTerminalOpen: boolean;
+  /** Source control shown over the diff, as desktop's Diff tab does. */
+  gitControlsOpen: boolean;
   terminalHeight: number;
 }
 
@@ -120,6 +125,7 @@ export const [workspace, setWorkspace] = createStore<WorkspaceData>({
   lastPanel: "files",
   sessionInfoOpen: false,
   bottomTerminalOpen: false,
+  gitControlsOpen: false,
   terminalHeight: 280,
 });
 
@@ -219,7 +225,10 @@ export function openPullRequest(chatId: string, url: string) {
 }
 
 /** Open a surface in the right panel, adding its tab when needed. */
-export function openPanel(panel: Exclude<RightPanel, null>) {
+export function openPanel(surface: Surface) {
+  // Source control lives in the Diff tab.
+  const panel = surface === "git" ? "changes" : surface;
+  if (surface === "git") setWorkspace(draft => { draft.gitControlsOpen = true; });
   // A link can select another thread and open its surface in the same event.
   flush();
   if (panel === "terminal") {
@@ -233,7 +242,7 @@ export function openPanel(panel: Exclude<RightPanel, null>) {
   })();
 }
 
-export function closePanelTab(panel: Exclude<RightPanel, null>) {
+export function closePanelTab(panel: Surface) {
   const index = workspace.tabs.indexOf(panel);
   const tabs = workspace.tabs.filter((tab) => tab !== panel);
   (() => {
@@ -249,7 +258,8 @@ export function closePanelTab(panel: Exclude<RightPanel, null>) {
 
 export function toggleRightPanel() {
   if (view.rightPanel) setView(draft => { draft["rightPanel"] = null; });
-  else openPanel(workspace.tabs.includes(workspace.lastPanel) ? workspace.lastPanel : workspace.tabs[0] ?? "files");
+  else if (workspace.tabs.length) openPanel(workspace.tabs.includes(workspace.lastPanel) ? workspace.lastPanel : workspace.tabs[0]!);
+  else setView(draft => { draft["rightPanel"] = "launcher"; });
 }
 
 // Diff sizes from every device we can see, patches stripped. Desktop keeps the same watch.
@@ -304,6 +314,7 @@ createRoot(() => {
         draft.lastPanel = saved?.lastPanel ?? "files";
         draft.sessionInfoOpen = saved?.sessionInfoOpen ?? false;
         draft.bottomTerminalOpen = saved?.bottomTerminalOpen ?? false;
+        draft.gitControlsOpen = false;
       });
     }
     layoutKey = key;
@@ -311,12 +322,13 @@ createRoot(() => {
 
   // Shell links (sidebar, palette) may set view.rightPanel directly; keep the strip in step.
   createEffect(() => view.rightPanel, (panel) => {
-    if (!panel) return;
+    if (!panel || panel === "launcher") return;
     if (panel === "terminal") {
       setWorkspace(draft => { draft.bottomTerminalOpen = true; });
       setView(draft => { draft.rightPanel = untrack(() => workspace.lastPanel === "terminal" ? null : workspace.lastPanel); });
       return;
     }
+    if (panel === "git") return openPanel(panel);
     if (!untrack(() => workspace.tabs.includes(panel))) setWorkspace(draft => { draft["tabs"] = ((tabs) => [...tabs, panel])(draft["tabs"]); });
     setWorkspace(draft => { draft["lastPanel"] = panel; });
   });
@@ -406,11 +418,11 @@ createRoot(() => {
     },
   );
 
-  // Live Git status only while the Git panel shows: the watch also fetches remotes periodically.
+  // Live Git status only while source control shows: the watch also fetches remotes periodically.
   keyedWatch(
     () => {
       const t = selectedTarget();
-      const visible = view.rightPanel === "git" && (view.route.kind === "chat" || view.route.kind === "interns");
+      const visible = view.rightPanel === "changes" && workspace.gitControlsOpen && (view.route.kind === "chat" || view.route.kind === "interns");
       return [visible && t?.cwd && !t.archived ? t.chatId : null, t?.cwd, t?.deviceId, state.epoch, connected()] as const;
     },
     ([chatId, cwd, deviceId, , live]) =>

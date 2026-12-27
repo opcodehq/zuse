@@ -27,10 +27,8 @@
 #
 # Outcomes per flow: passed; skipped (staging has the feature off, a
 # warning); failed (the app did the wrong thing: blocks the release, exit 1);
-# infra (staging or the gate's access to it was down, so nothing was tested).
-# Infra blocks a release: with ZUSE_GATE_FOR_RELEASE=1 (release.yml, v* tags)
-# it fails the gate, exit 1, so a release never passes without testing
-# anything. Otherwise (manual runs) it is reported loudly but exits 0.
+# infra (staging or the gate's access to it was down, so nothing was tested:
+# exit 1 too, for a flow nobody tested is no pass, whoever started the run).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -44,21 +42,12 @@ trap 'rm -rf "$work"' EXIT
 staging=https://api-rust-stag.zuse.sh
 summary=()
 
-for_release=${ZUSE_GATE_FOR_RELEASE:-0}
-
-# Staging or the gate's access is down: nothing was tested. A release fails;
-# a manual run says so loudly and blocks nothing.
+# Staging or the gate's access is down: nothing was tested.
 infra_exit() {
-  if [ "$for_release" = 1 ]; then
-    echo "::error title=Desktop release gate: INFRA (blocks the release)::$1. No flow was tested, so this release is not verified; fix access and run the release again."
-    summary+=("| all | — | **infra** (blocks the release): $1 |")
-    report
-    exit 1
-  fi
-  echo "::error title=Desktop release gate: INFRA (not blocking)::$1. No flow was tested; run the gate again once staging is back."
-  summary+=("| all | — | **infra** (not blocking): $1 |")
+  echo "::error title=Desktop release gate: INFRA (nothing tested)::$1. No flow was tested, so nothing is verified; fix access and run the gate again."
+  summary+=("| all | — | **infra** (nothing tested): $1 |")
   report
-  exit 0
+  exit 1
 }
 report() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -182,11 +171,7 @@ for flow in "${flows[@]}"; do
 done
 
 report
-if [ "$failed" = 0 ] && [ "$infra" = 1 ]; then
-  if [ "$for_release" = 1 ]; then
-    echo "::error title=Desktop release gate: INFRA (blocks the release)::Some flows could not run because of staging, so this release is not verified"
-    exit 1
-  fi
-  echo "::error title=Desktop release gate: INFRA (not blocking)::Some flows could not run because of staging; no flow failed on the app itself"
+if [ "$infra" = 1 ]; then
+  echo "::error title=Desktop release gate: INFRA (not tested)::Some flows could not run because of staging, so this version is not verified"
 fi
-exit $failed
+exit $((failed || infra))

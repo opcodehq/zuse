@@ -7,9 +7,9 @@ import { Menu } from "@/ui/primitives";
 import { chatProvider, toWire } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 
-export function InternSelect(props: { label: string; value: string; options: { value: string; label: string; icon?: string; glyph?: () => JSX.Element }[]; onChange: (value: string) => void; disabled?: boolean }) {
+export function InternSelect(props: { label: string; value: string; options: { value: string; label: string; icon?: string; glyph?: () => JSX.Element }[]; onChange: (value: string) => void; disabled?: boolean; /** Reads as plain text until pointed at. */ quiet?: boolean }) {
   const selected = () => props.options.find(row => row.value === props.value);
-  return <Menu placement="bottom-start" trigger={attrs => <button {...attrs} type="button" class="zp-select" aria-label={props.label} disabled={props.disabled}>{selected()?.glyph?.() ?? <Icon name={selected()?.icon ?? "list"} size={13} />}<span>{selected()?.label ?? props.value}</span><Icon name="alt-arrow-down" size={12} /></button>} items={props.options.map(row => ({ label: row.label, icon: row.icon, glyph: row.glyph, onSelect: () => props.onChange(row.value) }))} />;
+  return <Menu placement="bottom-start" trigger={attrs => <button {...attrs} type="button" class="zp-select" data-quiet={props.quiet ? "true" : undefined} aria-label={props.label} disabled={props.disabled}>{selected()?.glyph?.() ?? <Icon name={selected()?.icon ?? "list"} size={13} />}<span>{selected()?.label ?? props.value}</span><Icon name="alt-arrow-down" size={12} /></button>} items={props.options.map(row => ({ label: row.label, icon: row.icon, glyph: row.glyph, onSelect: () => props.onChange(row.value) }))} />;
 }
 
 /** Catalogs come from the selected execution device, never the browser/controller. */
@@ -29,4 +29,16 @@ export function InternModelPicker(props: { deviceId: string; value: InternModel;
     return rows;
   });
   return <ModelSelect modal label={props.label} value={value()} options={options()} onChange={key => { const index = key.indexOf("|"); const harness = key.slice(0,index); props.onChange({...toWire(harness, harness === provider() ? props.value.modelOptions ?? {} : {}), model: key.slice(index+1) || null}); }} />;
+}
+
+/** A number with a button on each side (crates/ui/src/shell/intern_forms.rs). */
+export function Stepper(props: { label: string; value: number; min: number; max: number; onChange: (value: number) => void }) {
+  const to = (value: number) => props.onChange(Math.min(props.max, Math.max(props.min, value)));
+  return (
+    <div class="zp-stepper" role="group" aria-label={props.label}>
+      <button type="button" aria-label="Fewer" disabled={props.value <= props.min} onClick={() => to(props.value - 1)}>−</button>
+      <input type="number" aria-label={props.label} min={props.min} max={props.max} value={props.value} onChange={e => { if (Number.isNaN(e.currentTarget.valueAsNumber)) e.currentTarget.value = String(props.value); else to(Math.round(e.currentTarget.valueAsNumber)); }} />
+      <button type="button" aria-label="More" disabled={props.value >= props.max} onClick={() => to(props.value + 1)}>+</button>
+    </div>
+  );
 }

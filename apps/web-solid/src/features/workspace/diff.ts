@@ -261,23 +261,122 @@ export function fileNotices(file: FileDiff) {
   return [...notices, ...file.notices];
 }
 
+/** One row of a side-by-side diff. A context line has both halves; a change with no counterpart has one. */
+export interface LinePair {
+  left: DiffLine | null;
+  right: DiffLine | null;
+}
+
+/** Pair a hunk's lines for the split view: a run of removals sits beside the additions that replace it. */
+export function splitPairs(lines: DiffLine[]): (LinePair | DiffLine)[] {
+  const out: (LinePair | DiffLine)[] = [];
+  let dels: DiffLine[] = [];
+  let adds: DiffLine[] = [];
+  let notes: DiffLine[] = [];
+  const settle = () => {
+    for (let i = 0; i < Math.max(dels.length, adds.length); i++) out.push({ left: dels[i] ?? null, right: adds[i] ?? null });
+    out.push(...notes);
+    dels = [];
+    adds = [];
+    notes = [];
+  };
+  for (const line of lines) {
+    if (line.kind === "add") adds.push(line);
+    else if (line.kind === "meta") {
+      // "No newline at end of file" can sit between the two runs of one change.
+      if (dels.length || adds.length) notes.push(line);
+      else out.push(line);
+    } else {
+      if (line.kind === "context" || adds.length) settle();
+      if (line.kind === "del") dels.push(line);
+      else out.push({ left: line, right: line });
+    }
+  }
+  settle();
+  return out;
+}
+
+/** "@@ -1,9 +1,14 @@ impl Cache {" as its line range and the scope Git names after it. */
+export function hunkParts(header: string): [string, string] {
+  const end = header.indexOf("@@", 2);
+  return end < 0 ? [header, ""] : [header.slice(0, end + 2), header.slice(end + 2).trim()];
+}
+
+/** Identifies a file's changes, so a "Viewed" mark falls away when they change. */
+export function fileFingerprint(file: FileDiff): string {
+  let hash = 5381;
+  const add = (text: string) => {
+    for (let i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
+  };
+  for (const hunk of file.hunks) {
+    add(hunk.header);
+    for (const line of hunk.lines) add(`${line.kind[0]}${line.text}\n`);
+  }
+  for (const notice of fileNotices(file)) add(notice);
+  return `${file.path}\0${hash.toString(36)}`;
+}
+
+/** A coloured piece of a line: `[start, end, colour, font style]`. */
+export type Token = [number, number, string | undefined, number];
+
+export interface TextRun {
+  text: string;
+  changed: boolean;
+  color?: string;
+  style: number;
+}
+
+/** Cut a line wherever its colour or its changed words start or end. */
+export function textRuns(text: string, segs: Seg[] | null, tokens: Token[] | null): TextRun[] {
+  if (!text) return [];
+  const cuts = new Set([0, text.length]);
+  let at = 0;
+  const marks = (segs ?? []).map((seg) => {
+    const from = at;
+    at += seg.text.length;
+    cuts.add(from);
+    return { from, to: at, changed: seg.changed };
+  });
+  for (const [from, to] of tokens ?? []) {
+    cuts.add(Math.min(from, text.length));
+    cuts.add(Math.min(to, text.length));
+  }
+  const order = [...cuts].sort((a, b) => a - b);
+  const runs: TextRun[] = [];
+  for (let i = 0; i + 1 < order.length; i++) {
+    const from = order[i]!;
+    const token = tokens?.find((t) => t[0] <= from && from < t[1]);
+    runs.push({
+      text: text.slice(from, order[i + 1]!),
+      changed: marks.some((mark) => mark.changed && mark.from <= from && from < mark.to),
+      color: token?.[2],
+      style: token?.[3] ?? 0,
+    });
+  }
+  return runs;
+}
+
 export type DiffRow =
   | { kind: "file"; file: number }
   | { kind: "notice"; file: number; text: string }
   | { kind: "hunk"; file: number; text: string }
-  | { kind: "line"; file: number; line: DiffLine };
+  | { kind: "line"; file: number; line: DiffLine }
+  | { kind: "pair"; file: number; pair: LinePair }
+  | { kind: "end"; file: number };
 
 /** Flatten files into virtual rows, skipping the bodies of collapsed files. */
-export function diffRows(files: FileDiff[], collapsed: ReadonlySet<string>): DiffRow[] {
+export function diffRows(files: FileDiff[], collapsed: (path: string) => boolean, split = false): DiffRow[] {
   const rows: DiffRow[] = [];
   files.forEach((file, index) => {
     rows.push({ kind: "file", file: index });
-    if (collapsed.has(file.path)) return;
+    if (collapsed(file.path)) return;
     for (const text of fileNotices(file)) rows.push({ kind: "notice", file: index, text });
     for (const hunk of file.hunks) {
       rows.push({ kind: "hunk", file: index, text: hunk.header });
-      for (const line of hunk.lines) rows.push({ kind: "line", file: index, line });
+      if (!split) for (const line of hunk.lines) rows.push({ kind: "line", file: index, line });
+      else for (const row of splitPairs(hunk.lines)) rows.push("kind" in row ? { kind: "line", file: index, line: row } : { kind: "pair", file: index, pair: row });
     }
+    rows.push({ kind: "end", file: index });
   });
   return rows;
 }

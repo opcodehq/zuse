@@ -70,6 +70,7 @@ function Catalog() {
               setPage(0);
             }}
           />
+          <div class="pc-grow" />
           <Show when={signedIn()}>
             <Button variant="outline" disabled={!canManage() || plugins.busy || !tenant()} onClick={openServerSetup}>
               Add MCP server
@@ -81,6 +82,7 @@ function Catalog() {
       <div>
         <Segmented
           label="Plugin catalog"
+          class="pc-plain-tabs"
           value={connectedOnly() ? "connected" : "browse"}
           onChange={(value) => {
             setConnectedOnly(value === "connected");

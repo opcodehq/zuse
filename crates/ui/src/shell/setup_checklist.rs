@@ -297,6 +297,8 @@ impl Shell {
         let watch_key = key.clone();
         let watch = cx.spawn(async move |this, cx| {
             let mut linked = false;
+            let mut feed =
+                crate::state::change_feed::ChangeFeed::new(account.clone(), organization.clone());
             loop {
                 let params = serde_json::json!({
                     "expectedAccountId": account,
@@ -360,9 +362,15 @@ impl Shell {
                 if !keep_watching {
                     break;
                 }
-                cx.background_executor()
-                    .timer(Duration::from_secs(10))
-                    .await;
+                let executor = cx.background_executor().clone();
+                feed.changed(
+                    &engine,
+                    &executor,
+                    &["github", "machine-image"],
+                    Duration::from_secs(10),
+                    Duration::from_secs(300),
+                )
+                .await;
             }
         });
         self.setup_cloud = Some(CloudState {

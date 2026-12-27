@@ -35,28 +35,28 @@ interface Section {
   id: SectionId;
   icon: string;
   label: () => string;
-  /** Starts a titled group in the hosted app's navigation. */
+  /** Starts a titled group in the navigation. */
   group?: string;
 }
 
+// Desktop's order and headings (crates/ui shell.rs SettingsSection::ALL), without the pages only a computer can offer.
 const SECTIONS: Section[] = [
-  { id: "general", icon: "settings", label: () => t("settings-settings_page_general", "General") },
-  { id: "pull-requests", icon: "pull-request", label: () => "Git & pull requests" },
-  { id: "providers", icon: "terminal", label: () => t("settings-settings_page_providers", "Providers") },
-  { id: "defaults", icon: "tuning", label: () => t("settings-settings_page_default_models", "Default models") },
-  { id: "pull-requests", icon: "pull-request", label: () => "Git & pull requests" },
-  { id: "plugins", icon: "settings-plugins", label: () => t("plugins-plugins_title", "Plugins") },
-  { id: "devices", icon: "monitor", label: () => t("settings-settings_page_remote_access", "Remote access") },
-  { id: "cloud", icon: "cloud", label: () => t("native-cloud_workspaces", "Cloud workspaces") },
+  { id: "general", icon: "settings", label: () => t("settings-settings_page_general", "General"), group: "App" },
   { id: "appearance", icon: "pen", label: () => t("settings-settings_page_appearance", "Appearance") },
   { id: "notifications", icon: "bell", label: () => t("settings-settings_page_notifications", "Notifications") },
+  { id: "pull-requests", icon: "git-branch", label: () => "Pull requests" },
   { id: "shortcuts", icon: "keyboard", label: () => t("settings-settings_page_keyboard_shortcuts", "Keyboard shortcuts") },
   { id: "experimental", icon: "flag", label: () => t("settings-experimental", "Experimental") },
   { id: "archived", icon: "archive-minimalistic", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
+  { id: "plugins", icon: "settings-plugins", label: () => t("plugins-plugins_title", "Plugins"), group: "Workspace" },
+  { id: "cloud", icon: "cloud", label: () => t("native-cloud_workspaces", "Cloud workspaces") },
+  { id: "providers", icon: "terminal", label: () => "Local agents", group: "This computer" },
+  { id: "defaults", icon: "tuning", label: () => t("settings-settings_page_default_models", "Default models") },
+  { id: "devices", icon: "monitor", label: () => t("settings-settings_page_remote_access", "Remote access") },
 ];
 
 const HOSTED: Section[] = [
-  { id: "general", icon: "settings", label: () => t("settings-settings_page_general", "General") },
+  { id: "general", icon: "settings", label: () => t("settings-settings_page_general", "General"), group: "App" },
   { id: "appearance", icon: "pen", label: () => t("settings-settings_page_appearance", "Appearance") },
   { id: "notifications", icon: "bell", label: () => t("settings-settings_page_notifications", "Notifications") },
   { id: "shortcuts", icon: "keyboard", label: () => t("settings-settings_page_keyboard_shortcuts", "Keyboard shortcuts") },
@@ -69,7 +69,7 @@ const HOSTED: Section[] = [
   { id: "subscriptions", icon: "bot", label: () => "AI subscriptions" },
   { id: "environments", icon: "key-minimalistic", label: () => "Environments" },
   { id: "defaults", icon: "tuning", label: () => t("settings-settings_page_default_models", "Default models") },
-  { id: "pull-requests", icon: "pull-request", label: () => "Git & pull requests" },
+  { id: "pull-requests", icon: "pull-request", label: () => "Pull requests" },
   { id: "devices", icon: "laptop", label: () => "Your computers", group: "More" },
   { id: "archived", icon: "archive-minimalistic", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
   { id: "experimental", icon: "flag", label: () => t("settings-experimental", "Experimental") },

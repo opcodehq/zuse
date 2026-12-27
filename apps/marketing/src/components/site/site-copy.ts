@@ -38,6 +38,7 @@ export interface SiteCopy {
 		accessibility: string;
 		developers: string;
 		dither: string;
+		tools: string;
 		guidedReview: string;
 	};
 	copyright: string;
@@ -74,6 +75,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			accessibility: "Accessibility",
 			developers: "Developers",
 			dither: "Dither studio",
+			tools: "Tools",
 			guidedReview: "Guided review demo",
 		},
 		copyright: "© 2026 Zuse. Open source under AGPL-3.0.",
@@ -107,6 +109,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			accessibility: "Accessibilité",
 			developers: "Développeurs",
 			dither: "Studio de tramage",
+			tools: "Outils",
 			guidedReview: "Démo de revue guidée",
 		},
 		copyright: "© 2026 Zuse. Open source sous licence AGPL-3.0.",
@@ -140,6 +143,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			accessibility: "Zugänglichkeit",
 			developers: "Entwickler",
 			dither: "Dithering-Studio",
+			tools: "Tools",
 			guidedReview: "Demo: geführtes Review",
 		},
 		copyright: "© 2026 Zuse. Open Source unter AGPL-3.0.",
@@ -173,6 +177,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			accessibility: "无障碍",
 			developers: "开发者",
 			dither: "Dither 抖动工作室",
+			tools: "工具",
 			guidedReview: "引导式审查演示",
 		},
 		copyright: "© 2026 Zuse。基于 AGPL-3.0 开源。",
@@ -206,6 +211,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			accessibility: "無障礙",
 			developers: "開發者",
 			dither: "Dither 抖動工作室",
+			tools: "工具",
 			guidedReview: "引導式審查示範",
 		},
 		copyright: "© 2026 Zuse。以 AGPL-3.0 授權開源。",
@@ -239,6 +245,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			accessibility: "アクセシビリティ",
 			developers: "開発者",
 			dither: "ディザースタジオ",
+			tools: "ツール",
 			guidedReview: "ガイド付きレビューのデモ",
 		},
 		copyright: "© 2026 Zuse. AGPL-3.0 のオープンソースです。",
@@ -272,6 +279,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			accessibility: "접근성",
 			developers: "개발자",
 			dither: "디더링 스튜디오",
+			tools: "도구",
 			guidedReview: "가이드 리뷰 데모",
 		},
 		copyright: "© 2026 Zuse. AGPL-3.0 오픈 소스.",

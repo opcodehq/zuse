@@ -221,8 +221,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   const attentionBadge = () => twoLine() && !working() && !unseenDone() && !!label() && showAvatar();
   const age = () => {
     const at = time(props.chat.lastMessageAt) || time(props.chat.createdAt);
-    const text = timeAgo(at, now());
-    return nested() && text !== "now" ? `${text} ago` : text;
+    return timeAgo(at, now());
   };
   const statusMark = () => !!label() && !unseenDone();
   const leadsTitle = () => !nested() && statusMark() && !avatarBadge() && !attentionBadge();
@@ -419,13 +418,16 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
           </>
         }>
           <ActivityRowContent editing={renaming() === id()} title={<><Show when={renaming() === id()} fallback={name()}><RenameField chat={props.chat} menuOpen={menuOpen()} /></Show><Show when={renaming() !== id() && quiet()}><span class="sb-row-quiet">{compactQuiet()}</span></Show></>}
-            metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{locationLabel(props.chat)}</span><Show when={branch()}>{b => <span class="sb-activity-branch">{b()}</span>}</Show><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show><Show when={harness()}>{h => <Icon name={agentIcon(h(), props.chat.config?.model)} size={12} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "monitor"} size={12} /></span></>}
+            metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{nested() && !props.item.shelf ? branch() : locationLabel(props.chat)}</span><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show><Show when={diff()}>{d => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "monitor"} size={12} /><Show when={harness()}>{h => <Icon name={agentIcon(h(), props.chat.config?.model)} size={12} />}</Show></span></>}
             age={props.item.shelf === "snoozed" ? compactQuiet() ?? age() : age()}
             status={status() !== "idle" ? <StatusMark chatId={id()} status={status()} /> : undefined} pinned={props.item.shelf === "pinned"}
             button={{ "aria-label": `${title()}${label() ? `, ${label() === "Input" ? "needs input" : label()!.toLowerCase()}` : ""}`, "aria-keyshortcuts": "F2 Shift+F10", "aria-current": selected() ? "page" : undefined, onClick: () => selectChat(id()), onDblClick: () => setRenaming(id()), onKeyDown: (e: KeyboardEvent) => { if (e.key === "F2") { e.preventDefault(); setRenaming(id()); } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); openMenu(); } } }}
             actions={props.item.shelf && !archived() && attentionSupported() ? <ActivityRowActions quiet={props.item.shelf === "snoozed" || props.item.shelf === "settled"}
               onAttention={request => { const target = chatTarget(id()); if (target) void changeAttention(target, request); }} onCustomSnooze={() => { const target = chatTarget(id()); if (target) openSnoozeDialog(target); }}
-              more={<EntriesMenu label="More actions" entries={() => chatEntries(id())} trigger={attrs => <button {...attrs} type="button" aria-label="More actions"><Icon name="more-horizontal" size={13} /></button>} />} /> : <span class="sb-activity-actions"><button type="button" aria-label={archived() ? `Unarchive ${name()}` : `Archive ${name()}`} title={archived() ? "Unarchive" : "Archive"} onClick={() => setArchived(id(), !archived())}><Icon name={archived() ? "archive-up-minimalistic" : "archive-minimalistic"} size={13} /></button><EntriesMenu label="More actions" entries={() => chatEntries(id())} trigger={attrs => <button {...attrs} type="button" aria-label="More actions"><Icon name="more-horizontal" size={13} /></button>} /></span>}
+              more={<EntriesMenu label="More actions" entries={() => chatEntries(id())} trigger={attrs => <button {...attrs} type="button" aria-label="More actions"><Icon name="more-horizontal" size={13} /></button>} />} /> : <span class="sb-activity-actions">
+              <button type="button" class="sb-row-archive" aria-label={archived() ? `Unarchive ${name()}` : `Archive ${name()}`} title={archived() ? "Unarchive" : "Archive"} onClick={() => setArchived(id(), !archived())}><Icon name={archived() ? "archive-up-minimalistic" : "archive-minimalistic"} size={13} /></button>
+              <button type="button" class="sb-row-more" aria-label={`Actions for ${name()}`} title="More actions" onClick={event => openMenu(event.currentTarget)}><Icon name="more-horizontal" size={13} /></button>
+            </span>}
           />
         </Show>
       </ContextMenu.Trigger>
@@ -452,15 +454,36 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
 export function CloudRow(props: { item: Extract<Item, { kind: "cloudThread" }> }) {
   const diff = () => linkedPrCounts(workspace.ownedPullRequests.filter(pr => pr.workspaceId === props.item.workspaceId));
   const selected = () => view.route.kind === "cloudTask" && view.route.workspaceId === props.item.workspaceId;
+  const open = () => navigate(props.item.pending ? { kind: "chat" } : { kind: "cloudTask", workspaceId: props.item.workspaceId });
+  const label = () => `${props.item.title}${props.item.label ? `, ${props.item.label.toLowerCase()}` : ""}, cloud`;
+  const age = () => (props.item.at ? timeAgo(props.item.at, now()) : "");
+  const archive = () => <button type="button" class="sb-row-archive" aria-label={`Archive ${props.item.title}`} title="Archive session" onClick={() => archiveWorkspace(props.item.workspaceId)}><Icon name="archive-minimalistic" size={13} /></button>;
+  const card = () => (
+    <div class="sb-row sb-activity-row" style={{ height: `${props.item.size - props.item.top}px` }} data-two-line="true" data-selected={selected() ? "true" : undefined}>
+      <ActivityRowContent title={props.item.title} age={age()} button={{ "aria-label": label(), "aria-current": selected() ? "page" : undefined, onClick: open }}
+        status={props.item.label ? <span class="sb-row-time" style={{ color: props.item.indicator === "errored" ? statusColor("errored") : undefined }}>{props.item.label}</span> : props.item.indicator !== "idle" ? <StatusMark chatId={props.item.workspaceId} status={props.item.indicator} /> : undefined}
+        metadata={<>
+          <Show when={!props.item.nested && option("showProjectIcon")}><ProjectAvatar name={props.item.project} remotes={[props.item.repository]} /></Show>
+          <span class="sb-activity-project">{props.item.nested ? (option("showBranch") ? props.item.branch : "") : props.item.project}</span>
+          <span class="sb-activity-marks">
+            <Show when={diff()}>{d => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
+            <Icon name="cloud" size={12} />
+            <Show when={option("showHarness") && props.item.provider}><Icon name={agentIcon(props.item.provider)} size={12} /></Show>
+          </span>
+        </>}
+        actions={props.item.pending ? undefined : <span class="sb-activity-actions">{archive()}</span>} />
+    </div>
+  );
   return (
+    <Show when={!props.item.twoLine} fallback={card()}>
     <div class="sb-row" style={{ height: `${props.item.size - props.item.top}px` }} data-selected={selected() ? "true" : undefined}>
       <button
         type="button"
         class="sb-row-open sb-focus"
         aria-current={selected() ? "page" : undefined}
-        aria-label={`${props.item.title}${props.item.label ? `, ${props.item.label.toLowerCase()}` : ""}, cloud`}
+        aria-label={label()}
         // A chat still being created has no workspace yet; its notice and Retry sit above the composer.
-        onClick={() => navigate(props.item.pending ? { kind: "chat" } : { kind: "cloudTask", workspaceId: props.item.workspaceId })}
+        onClick={open}
       >
         <Show when={props.item.nested}>
           <span class="sb-row-lead">
@@ -481,11 +504,10 @@ export function CloudRow(props: { item: Extract<Item, { kind: "cloudThread" }> }
         <Show when={props.item.label}>{label => <span class="sb-row-time" style={{ color: props.item.indicator === "errored" ? statusColor("errored") : undefined }}>{label()}</span>}</Show>
         <Show when={!props.item.label && !diff() && props.item.at}>{at => <span class="sb-row-time">{timeAgo(at(), now())}</span>}</Show>
         <Show when={!props.item.pending}>
-          <button type="button" class="sb-row-archive" aria-label={`Archive ${props.item.title}`} title="Archive session" onClick={() => archiveWorkspace(props.item.workspaceId)}>
-            <Icon name="archive-minimalistic" size={13} />
-          </button>
+          {archive()}
         </Show>
       </span>
     </div>
+    </Show>
   );
 }

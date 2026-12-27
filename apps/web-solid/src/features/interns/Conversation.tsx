@@ -39,6 +39,7 @@ export function Conversation(props: Props) {
   const status = () => { const at = now(); return indicator(props.intern, props.issue, chat => runState(state.sessions[chat] as never, at), name); };
   return (
     <section class="zp-discussion" aria-label="Issue conversation">
+      <h3>Activity</h3>
       <For each={timeline(props.issue.activity)} keyed={itemKey}>
         {(item: () => Item) => (
           <Show when={item().kind === "card"} fallback={
@@ -176,17 +177,17 @@ function Composer(props: { intern: Intern; issue: InternIssue; replyTo?: string;
     <form class="zp-composer" data-reply={props.replyTo ? "true" : undefined} onSubmit={send}>
       <textarea
         aria-label={props.replyTo ? "Reply" : "Leave a comment"}
-        placeholder={props.replyTo ? "Reply…" : "Leave a comment"}
+        placeholder={props.replyTo ? "Reply…" : "Leave a comment…"}
         value={text()}
-        rows={props.replyTo ? 2 : 3}
+        rows={1}
         onInput={e => setText(e.currentTarget.value)}
         onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send(e); }}
       />
       <Show when={error()}><p class="zp-error" role="alert">{error()}</p></Show>
-      <div class="zp-composer-actions">
+      <Show when={props.onDone || text().trim()}><div class="zp-composer-actions">
         <Show when={props.onDone}><Button size="sm" onClick={() => props.onDone?.()}>Cancel</Button></Show>
         <Button size="sm" type="submit" variant="primary" disabled={commandState.busy || !text().trim()}>{commandState.busy ? "Sending…" : props.replyTo ? "Reply" : "Comment"}</Button>
-      </div>
+      </div></Show>
     </form>
   );
 }

@@ -1,8 +1,11 @@
-// The parts of an Intern's settings shared by the form for a computer and the one for Cloud.
-import type { InternConfig } from "@/core/intern-types";
-import { Button, Toggle } from "@/ui/primitives";
+// The parts of an Intern's settings shared by the New Intern dialog and the panel's editor.
+import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
+import type { InternConfig } from "@/core/intern-types";
+import { Icon } from "@/ui/Icon";
+import { Toggle } from "@/ui/primitives";
 import { Avatar, defaultAvatar } from "./Avatar";
+import { Stepper } from "./Controls";
 import { cssColor } from "./mascot-draw";
 import { colors, mascots } from "./mascots";
 
@@ -32,49 +35,62 @@ export function CharacterPicker(props: { id: string; config: InternConfig; onCha
       bitmap?.close();
     }
   };
+  // Picking a character always shows it, so it also puts an uploaded image away.
+  const pick = (next: Partial<ReturnType<typeof avatar>>) => props.onChange({ avatar: { ...avatar(), ...next }, avatarImage: undefined });
+  const other = <T,>(list: readonly T[], current: T | undefined) => { const rest = list.filter(item => item !== current); return rest[Math.floor(Math.random() * rest.length)]!; };
+  const shuffle = () => pick({ mascot: other(mascots, mascots.find(m => m.id === avatar().mascot)).id, color: other(colors, colors.find(c => c.id === avatar().color)).id });
   return (
-    <fieldset>
-      <legend>Picture</legend>
-      <div class="zp-avatar-upload">
-        <Avatar avatar={avatar()} image={props.config.avatarImage} size={48} />
-        <label class="zp-upload-button">Upload picture<input type="file" aria-label="Upload Intern picture" accept="image/png,image/jpeg" onChange={event => { void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
-        <Show when={props.config.avatarImage}><Button size="sm" onClick={() => props.onChange({ avatarImage: undefined })}>Use character</Button></Show>
-      </div>
-      <p class="zp-muted">PNG or JPEG. Cropped to a 128px square.</p>
-      <h3>Character</h3>
+    <div class="zp-character" role="group" aria-label="Character">
       <div class="zp-avatar-options">
         <For each={mascots}>
           {mascot => (
-            <button type="button" aria-label={mascot.name} aria-pressed={avatar().mascot === mascot.id ? "true" : "false"} onClick={() => props.onChange({ avatar: { ...avatar(), mascot: mascot.id } })}>
-              <Avatar avatar={{ ...avatar(), mascot: mascot.id }} size={32} />
+            <button type="button" aria-label={mascot.name} title={mascot.name} aria-pressed={!props.config.avatarImage && avatar().mascot === mascot.id ? "true" : "false"} onClick={() => pick({ mascot: mascot.id })}>
+              <Avatar avatar={{ ...avatar(), mascot: mascot.id }} size={30} />
             </button>
           )}
         </For>
       </div>
-      <div class="zp-color-options">
-        <For each={colors}>
-          {color => (
-            <button type="button" aria-label={`${color.id} character`} aria-pressed={avatar().color === color.id ? "true" : "false"} style={{ "background-color": cssColor(color.body) }} onClick={() => props.onChange({ avatar: { ...avatar(), color: color.id } })} />
-          )}
-        </For>
+      <div class="zp-character-row">
+        <div class="zp-color-options">
+          <For each={colors}>
+            {color => <button type="button" aria-label={`${color.id} character`} aria-pressed={avatar().color === color.id ? "true" : "false"} style={{ "background-color": cssColor(color.body) }} onClick={() => pick({ color: color.id })} />}
+          </For>
+        </div>
+        <button type="button" class="zp-quiet" onClick={shuffle}><Icon name="refresh" size={13} />Shuffle</button>
       </div>
-    </fieldset>
+      <div class="zp-character-row">
+        <label class="zp-quiet zp-upload-button"><Icon name="upload" size={13} />{props.config.avatarImage ? "Replace image" : "Upload image"}
+          <input type="file" aria-label="Upload Intern picture" accept="image/png,image/jpeg" onChange={event => { void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
+        </label>
+        <Show when={props.config.avatarImage}><button type="button" class="zp-quiet" onClick={() => props.onChange({ avatarImage: undefined })}>Use character</button></Show>
+      </div>
+    </div>
   );
+}
+
+export function OptionRow(props: { title: string; note: string; children: JSX.Element }) {
+  return <div class="zp-option"><span><strong>{props.title}</strong><small>{props.note}</small></span>{props.children}</div>;
 }
 
 /** Memory is on unless turned off; the weekly review is off unless turned on. */
 export function MemoryOptions(props: { config: InternConfig; onChange: (patch: Patch) => void }) {
   return (
-    <div class="zp-options">
+    <>
       <OptionRow title="Automatic memory" note="Saves lasting facts from your messages. Uses model credits.">
         <Toggle label="Automatic memory" checked={props.config.autoMemory !== false} onChange={on => props.onChange({ autoMemory: on ? undefined : false })} />
       </OptionRow>
       <OptionRow title="Weekly memory review" note="Review notes and learn reusable skills. Uses model credits.">
         <Toggle label="Weekly memory review" checked={!!props.config.weeklyReview} onChange={on => props.onChange({ weeklyReview: on || undefined })} />
       </OptionRow>
-    </div>
+    </>
   );
 }
-export function OptionRow(props: { title: string; note: string; children: import("@solidjs/web").JSX.Element }) {
-  return <div class="zp-option"><span><strong>{props.title}</strong><small>{props.note}</small></span>{props.children}</div>;
+
+export function LimitOptions(props: { config: InternConfig; onChange: (patch: Patch) => void }) {
+  return (
+    <>
+      <OptionRow title="Threads at once" note="How many threads it runs in parallel"><Stepper label="Threads at once" min={1} max={32} value={props.config.maxConcurrentWorkers} onChange={value => props.onChange({ maxConcurrentWorkers: value })} /></OptionRow>
+      <OptionRow title="Follow-ups per thread" note="Automatic nudges before a thread waits for you"><Stepper label="Follow-ups per thread" min={0} max={32} value={props.config.maxFollowups} onChange={value => props.onChange({ maxFollowups: value })} /></OptionRow>
+    </>
+  );
 }

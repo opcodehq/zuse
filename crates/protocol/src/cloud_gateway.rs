@@ -14,6 +14,11 @@ pub const COMPRESSION_HEADER: &str = "x-zuse-gateway-compression";
 pub const DEFLATE_STREAM_V1: &str = "deflate-stream-v1";
 pub const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 pub const MAX_FRAME: usize = MAX_PAYLOAD + 521;
+/// The largest model request a computer relays. Every hop between the agent
+/// and the server uses this value: with a smaller one of its own, a hop refuses
+/// a request the others allow, and the chat fails on every later message,
+/// because the history is sent again. Leaves room for the message around it.
+pub const INFERENCE_LIMIT: usize = MAX_PAYLOAD - 64 * 1024;
 /// Keepalive on every gateway socket, both directions. The gateway pings
 /// each peer this often and each peer pings the gateway after this long
 /// without hearing from it, so an idle socket (a chat with no running

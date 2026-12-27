@@ -79,6 +79,13 @@ extension CloudClient {
   public func environments() async throws -> [RemoteEnvironment] {
     try await request("/v1/environments")["environments"].decode([RemoteEnvironment].self)
   }
+  /// Removes a linked computer from the account, for every device. Removing one that is already
+  /// gone succeeds.
+  public func unlinkEnvironment(_ id: String) async throws {
+    _ = try await request(
+      "/v1/client/environment-unlink", method: "POST",
+      body: .object(["environmentId": .string(id)]))
+  }
   /// Reaches a linked computer through the account. The cloud only issues managed connections
   /// (`requireManaged`, wire protocol 1), so computers that don't advertise them can't be reached.
   public func connectEnvironment(_ id: String, proof: DeviceProof, canonicalAccount: Bool = false)

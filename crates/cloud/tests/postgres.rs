@@ -744,6 +744,52 @@ async fn personal_computer_discovery_is_account_scoped_and_excludes_host_secrets
             .0,
             StatusCode::SERVICE_UNAVAILABLE
         );
+        // Removing a computer: only its owner's, with its credential, and repeatable.
+        sqlx::raw_sql("ALTER TABLE api_environment_credentials ADD FOREIGN KEY (environment_id) REFERENCES api_environments(environment_id) ON DELETE CASCADE").execute(&pool).await.unwrap();
+        let unlink_path = "/v1/client/environment-unlink";
+        let unlink = async |auth: &str, id: &str| {
+            post(&routes, unlink_path, auth, "", json!({"environmentId":id})).await
+        };
+        let left = async || -> Vec<String> {
+            sqlx::query_scalar("SELECT environment_id FROM api_environments ORDER BY 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let before = left().await;
+        assert_eq!(
+            unlink("Bearer invalid", "alice-host").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            unlink("Bearer alice", "../bob-host").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        // Someone else's or an organization's looks like one that isn't there.
+        for other in ["bob-host", "org-host", "missing"] {
+            assert_eq!(unlink("Bearer alice", other).await.0, StatusCode::OK);
+        }
+        // A computer whose tunnel can't be released stays listed for another try.
+        assert_eq!(
+            unlink("Bearer alice", "linked-host").await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(left().await, before);
+        for _ in 0..2 {
+            assert_eq!(
+                unlink("Bearer alice", "alice-host").await,
+                (StatusCode::OK, json!({"ok":true}))
+            );
+        }
+        assert_eq!(left().await, ["bob-host", "linked-host", "org-host"]);
+        let credentials: Vec<String> =
+            sqlx::query_scalar("SELECT environment_id FROM api_environment_credentials")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(credentials, ["linked-host"]);
+        let (_, listed) = request(&app, "/v1/environments", "alice", None).await;
+        assert_eq!(listed["environments"].as_array().unwrap().len(), 1);
     }
     assert_eq!(bob["environments"][0]["environmentId"], "bob-host");
     assert_eq!(

@@ -242,6 +242,21 @@ export function decorateReferences(html: string, catalog: ReferenceCatalog, chat
       count++;
     }
   }
+  // A path written as inline code opens its file, shown under its name, once the workspace is known to hold it.
+  for (const code of template.content.querySelectorAll("code")) {
+    if (count >= MATCH_LIMIT) break;
+    if (code.closest("a, pre")) continue;
+    const text = code.textContent?.trim() ?? "";
+    const [, rawPath = "", line, hashLine] = LOCAL_LINE.exec(text) ?? [];
+    const path = rawPath.replace(/^\.\//, "");
+    if (!path || /\s/.test(path)) continue;
+    if (chatId) checkPaths(chatId, path, catalog);
+    const known = catalog.index.get(path);
+    if (known?.kind !== "file" || known.status === "directory") continue;
+    const lineNumber = Number(line ?? hashLine);
+    code.replaceWith(chip(lineNumber ? { ...known, line: lineNumber } : known, path.slice(path.lastIndexOf("/") + 1)));
+    count++;
+  }
   for (const node of plainTextNodes(template.content)) {
     if (count >= MATCH_LIMIT) break;
     if (chatId) checkPaths(chatId, node.data, catalog);
@@ -276,6 +291,11 @@ export function openReference(kind: string, target: string, chatId: string, line
   if (kind === "branch") {
     if (target === chatId) return openPanel("git");
     if (!state.chats[target] || hiddenInternChat(target)) return;
+    const worked = internForChat(target);
+    if (worked?.workers.some(w => w.chatId === target)) {
+      openChat(target);
+      return showPage(worked.id, { kind: "diff", chatId: target });
+    }
     openChat(target);
     return openPanel("git");
   }

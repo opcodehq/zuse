@@ -51,6 +51,10 @@
 //! 21. the app's connection drops mid-turn: the reply that finished meanwhile
 //!     shows once it is back.
 //!
+//! Flow 27 (`traffic`) holds what the database sends the server for one person
+//! with a large account to a budget: the app idle, opened again, and a message
+//! sent.
+//!
 //! Staging access comes from two commands (never printed):
 //! `ZUSE_GATE_TOKEN_COMMAND` prints a fresh access token for the staging
 //! owner, `ZUSE_GATE_RESTART_API_COMMAND` restarts the staging API, and
@@ -70,6 +74,7 @@ mod intern;
 mod owner_scenarios;
 mod settings_flows;
 mod team_intern;
+mod traffic;
 
 const STAGING_API: &str = "https://api-rust-stag.zuse.sh";
 /// The staging account the gate signs in as, and its Cloud project.
@@ -320,11 +325,18 @@ fn copy_data(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
                 .iter()
                 .any(|end| name.ends_with(end))
         {
-            if is_store(&from).map_err(|error| named(&from, error))? {
-                copy_store(&from, &to)
-                    .map_err(|error| named(&from, std::io::Error::other(error)))?;
-            } else {
-                std::fs::copy(&from, &to).map_err(|error| named(&from, error))?;
+            let copied = is_store(&from).and_then(|store| {
+                if store {
+                    copy_store(&from, &to).map_err(std::io::Error::other)
+                } else {
+                    std::fs::copy(&from, &to).map(drop)
+                }
+            });
+            // One that is gone since it was listed was a file being written,
+            // which has its real name by now.
+            match copied {
+                Err(_) if !from.exists() => {}
+                copied => copied.map_err(|error| named(&from, error))?,
             }
         }
     }
@@ -1183,6 +1195,11 @@ fn flow_26_stop_with_a_message_waiting(cx: &mut TestAppContext) {
         cx,
         faults::stop_with_a_message_waiting,
     );
+}
+
+#[gpui::test]
+fn flow_27_database_traffic(cx: &mut TestAppContext) {
+    run("27 Database traffic", cx, traffic::stays_small);
 }
 
 /// The stopped engine closes its stores a moment after it stopped: they fold

@@ -80,6 +80,8 @@ export function Spinner(props: Parameters<typeof GlyphSpinner>[0]) {
 
 export interface MenuItem {
   label: string;
+  /** Quiet text at the row's end. */
+  note?: string;
   icon?: string;
   glyph?: () => JSX.Element;
   danger?: boolean;
@@ -104,6 +106,7 @@ export function Menu(props: { trigger: (triggerProps: Record<string, unknown>) =
                 <DropdownMenu.Item class="menu-item" data-danger={item.danger ? "true" : undefined} disabled={item.disabled} onSelect={() => item.onSelect?.()}>
                   {item.glyph?.() ?? <Show when={item.icon}>{(name) => <Icon name={name()} size={14} />}</Show>}
                   {item.label}
+                  <Show when={item.note}><span class="menu-note">{item.note}</span></Show>
                 </DropdownMenu.Item>
               )
             }
@@ -114,12 +117,15 @@ export function Menu(props: { trigger: (triggerProps: Record<string, unknown>) =
   );
 }
 
-export function Dialog(props: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; children?: JSX.Element; footer?: JSX.Element }) {
+export function Dialog(props: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; children?: JSX.Element; footer?: JSX.Element; class?: string }) {
   return (
     <KDialog open={props.open} onOpenChange={props.onOpenChange}>
       <KDialog.Portal>
         <KDialog.Overlay class="dialog-overlay" />
-        <KDialog.Content class="dialog" onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && (event.target as Element).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); props.onOpenChange(false); } }}>
+        <KDialog.Content class={props.class ? `dialog ${props.class}` : "dialog"}
+          // A form that names its first field starts there, not on Close.
+          onOpenAutoFocus={event => { const field = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>("[autofocus]"); if (field) { event.preventDefault(); field.focus(); } }}
+          onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && (event.target as Element).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); props.onOpenChange(false); } }}>
           <div class="dialog-header"><KDialog.Title class="dialog-title">{props.title}</KDialog.Title><KDialog.CloseButton class="dialog-close" aria-label="Close dialog"><Icon name="close" size={14} /></KDialog.CloseButton></div>
           <Show when={props.description}>
             <KDialog.Description class="dialog-description">{props.description}</KDialog.Description>

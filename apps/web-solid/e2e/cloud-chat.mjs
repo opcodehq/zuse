@@ -486,7 +486,9 @@ try {
     await shot("21-report-opens");
     assert.equal(await page.eval("document.querySelector('button.t-report').innerText"), "Audit every page title finished · Open");
     await page.eval("document.querySelector('button.t-report').click()");
-    await page.waitFor("import('/src/core/view.ts').then(({ view }) => view.selectedChatId === 'w1')");
+    // Beside the conversation, which stays in front.
+    await page.waitFor("document.querySelector('.zp-inspector .zp-page-tab[data-active]')?.innerText.includes('Audit every page title')");
+    assert.equal(await page.eval("import('/src/core/view.ts').then(({ view }) => view.selectedChatId)"), "z1-chat");
     await listed(false);
     await page.eval("import('/src/core/view.ts').then(({ openChat }) => openChat('chat1'))");
     await page.waitFor("document.querySelector('.cmp-input')");

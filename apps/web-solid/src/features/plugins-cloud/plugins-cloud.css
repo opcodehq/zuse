@@ -27,7 +27,7 @@
 .pc-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; container-type: inline-size; }
 /* Plugins page: a 768px column including 32px padding; settings pages: 768px of content inside 24px padding. */
 .pc-content, .pc-page {
-  width: 100%; max-width: 768px; margin: 0 auto; padding: 32px;
+  width: 100%; max-width: 768px; margin: 0 auto; padding: 23px 32px 32px;
   display: flex; flex-direction: column; gap: 20px; font-size: var(--text-sm); line-height: 16px;
 }
 .pc-page { max-width: 816px; padding: 24px; gap: 16px; }
@@ -37,6 +37,7 @@
 .pc-head { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
 .pc-title { display: flex; align-items: flex-start; gap: 12px; }
 .pc-title-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pc-head, .pc-toolbar { width: 100%; }
 .pc-title h1 { margin: 0; font-size: var(--page-title); line-height: 28px; font-weight: 500; color: var(--text-strong); }
 .pc-title p { margin: 0; font-size: var(--text-sm); color: var(--text-muted); }
 .pc-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -58,7 +59,7 @@
 }
 .pc-search:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
 .pc-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: var(--text-sm); }
-.pc-search input::placeholder { color: var(--text-faint); }
+.pc-search input::placeholder { color: var(--text-muted); }
 .pc-segmented {
   display: flex; align-items: center; gap: 2px; height: 28px; padding: 2px; border-radius: 7px;
   background: color-mix(in srgb, var(--pc-frame) 55%, transparent); width: 224px; max-width: 100%;
@@ -71,6 +72,10 @@
 .pc-segment[aria-selected="true"] { background: var(--control-selected); color: var(--text); box-shadow: var(--control-shadow); }
 .pc-segment:focus-visible { outline: none; border-color: var(--accent); }
 .pc-segment-count { font-size: 10px; color: var(--text-muted); }
+/* Desktop's page tabs: no track, the selected one filled. */
+.pc-plain-tabs { width: auto; padding: 0; gap: 4px; background: none; }
+.pc-plain-tabs .pc-segment { flex: none; height: 28px; border-radius: 7px; }
+.pc-plain-tabs .pc-segment[aria-selected="true"] { background: var(--control-selected-flat, var(--selected)); box-shadow: none; }
 .pc-cloud-tabs { width: 264px; }
 
 /* Settings frame: a tinted frame holding a header and a bordered card */

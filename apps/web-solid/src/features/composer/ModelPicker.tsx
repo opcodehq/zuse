@@ -39,6 +39,7 @@ const rowKey = (row: Row) => choiceKey(row.harness.id, row.account);
 interface Row { account?: ChatAccount; harness: HarnessInfo; model: Model; selectedOnly?: boolean; favoriteSection?: boolean }
 
 const [open, setOpen] = createSignal(false);
+export const modelPickerOpen = open;
 let focusModelSearch = () => {};
 // A pick or Escape hands the caret back to the prompt; clicking elsewhere leaves focus there.
 let returnFocus = false;
@@ -132,6 +133,7 @@ export function ModelPill() {
         <Show when={r().reasoning && r().ladder.length}>
           <span class="cmp-model-suffix">{reasoningLabel(r().reasoning!)}</span>
         </Show>
+        <Icon name="alt-arrow-down" size={12} class="cmp-chevron" />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content

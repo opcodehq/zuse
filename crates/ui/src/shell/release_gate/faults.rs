@@ -127,7 +127,9 @@ impl Gate<'_> {
             to: tag,
             says: word,
         } = asked;
-        let how = self.send(&format!("{tag}: reply with the single word: {word}"))?;
+        let how = self.send(&format!(
+            "{tag}: reply with this whole code as a single word: {word}"
+        ))?;
         self.note(format!("asked for {word:?} ({tag}): {how}"));
         self.said(asked, expected)
     }

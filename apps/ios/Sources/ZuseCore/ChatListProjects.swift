@@ -42,6 +42,20 @@ public enum RepositorySpelling {
     return String(host) + "/" + parts.joined(separator: "/")
   }
 
+  /// The repository a folder is a checkout of: its remote, with the in-repository path for a
+  /// subfolder. Clones share the remote, while the engine's `repositoryId` changes form with a
+  /// shallow clone, so the id only stands in without one.
+  public static func project(id: String?, remote: String?) -> String? {
+    guard let remote = remote.flatMap(key) else { return id }
+    var base = Substring(id ?? "")
+    for prefix in ["commit:", "local:"] where base.hasPrefix(prefix) {
+      base = base.dropFirst(prefix.count)
+      break
+    }
+    guard let colon = base.firstIndex(of: ":") else { return remote }
+    return remote + base[colon...]
+  }
+
   /// `owner/repo` for a repository spelling, in its own case. Nil when it isn't a repository.
   public static func ownerAndName(_ spelling: String) -> String? {
     guard key(spelling) != nil else { return nil }
@@ -131,13 +145,15 @@ struct ChatListPlacement {
   private var cloudSections: [String: Section] = [:]
 
   init(projects: [ProjectRow], cloudChats: [CloudChat]) {
-    // Clones and worktrees of one repository fold into one project (`repositoryId`); the first
-    // listed names it. Folders without one stand alone.
+    // Clones and worktrees of one repository fold into one project; the first listed names it.
+    // Folders outside a repository stand alone.
     var order: [String] = []
     var groups: [String: LocalGroup] = [:]
     var groupOfProject: [String: String] = [:]
     for project in projects where project.id != CanonicalWorkspace.projectless {
-      let key = project.repositoryId.map { "repo:" + $0 } ?? "space:" + project.id
+      let key =
+        RepositorySpelling.project(id: project.repositoryId, remote: project.remoteRepository)
+        .map { "repo:" + $0 } ?? "space:" + project.id
       groupOfProject[project.id] = key
       let spellings = [project.remoteRepository, project.repositoryId].compactMap { $0 }
       if groups[key] == nil {
@@ -158,7 +174,11 @@ struct ChatListPlacement {
     var cloudGroupOf: [String: String] = [:]
     for chat in cloudChats {
       let wanted = chat.repositoryIdentity.flatMap(RepositorySpelling.key)
-      if let wanted, let match = order.first(where: { groups[$0]?.keys.contains(wanted) == true }) {
+      // A subfolder project carries the same remote; the repository's root comes first.
+      if let wanted,
+        let match = order.first(where: { $0 == "repo:" + wanted })
+          ?? order.first(where: { groups[$0]?.keys.contains(wanted) == true })
+      {
         cloudGroupOf[chat.id] = match
         continue
       }

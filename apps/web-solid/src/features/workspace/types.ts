@@ -293,8 +293,12 @@ export interface ChangeRequestListItem {
   author: { login: string };
   additions: number;
   deletions: number;
+  createdAt?: string;
   updatedAt: string;
   reviewDecision?: string;
+  mergeability?: string;
+  viewerDidAuthor?: boolean | null;
+  viewerReviewRequested?: boolean | null;
 }
 
 export interface ChangeRequestPage {

@@ -579,7 +579,7 @@ struct NewChatSetupView: View {
               Label(connection.displayName, systemImage: active ? "checkmark" : "laptopcomputer")
             }
           }
-          ForEach(workspace.environments) { environment in
+          ForEach(workspace.accountComputers) { environment in
             let active = !cloud && workspace.activeEnvironmentID == environment.id
             Button {
               chooseComputer(active: workspace.activeEnvironmentID == environment.id) {

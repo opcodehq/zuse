@@ -101,14 +101,14 @@ export const cloudMood = (row: Pick<CloudIntern, "intern" | "status" | "placehol
   row.status === "failed" ? "blocked" : row.intern.status !== "active" || row.status !== "running" || row.placeholder ? "resting" : needsCount(row.intern) ? "needsYou" : "awake";
 
 /** The line under an Intern's name: its status, its computer, then how much of its work is done. */
-export function overviewStatus(intern: Pick<Intern, "status" | "issues">, working: number, status: string, computer: ComputerStatus | null | undefined): { text: string; danger: boolean } {
+export function overviewStatus(intern: Pick<Intern, "status" | "issues">, working: number, status: string, computer: ComputerStatus | null | undefined): { text: string; dot: boolean; danger: boolean } {
   const tracked = intern.issues.filter(i => i.details.status !== "canceled");
   const done = tracked.filter(i => i.details.status === "done").length;
   const busy = intern.status === "active" && working > 0;
-  const own = busy ? `${working} ${working === 1 ? "thread" : "threads"} working` : status;
-  // An idle active Intern says nothing its computer doesn't.
-  const head = computer ? (busy || intern.status !== "active" ? `${own} · ${computerLabel(computer)}` : computerLabel(computer)) : own;
-  return { text: tracked.length ? `${head} · ${done} of ${tracked.length} done` : head, danger: computer === "failed" };
+  // An idle active Intern says nothing: that is how it usually is.
+  const own = busy ? `${working} ${working === 1 ? "thread" : "threads"} working` : intern.status === "active" ? null : status;
+  const head = [own, computer ? computerLabel(computer) : null].filter(Boolean);
+  return { text: [...head, tracked.length ? `${done} of ${tracked.length} done` : null].filter(Boolean).join(" · "), dot: head.length > 0, danger: computer === "failed" };
 }
 
 // ── Launch ───────────────────────────────────────────────────────────────

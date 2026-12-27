@@ -150,13 +150,13 @@ impl Discord {
     }
     /// Runs the bots' gateway connections and the delivery worker. Replicas
     /// share the bots through leases and the worker through an advisory lock.
-    pub fn start(&self) -> tokio::task::JoinHandle<()> {
+    pub fn start(&self, wakeups: Arc<crate::db::wake::Wakeups>) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
             tokio::join!(
                 service.run_shared(),
-                service.run_gateways(),
-                service.run_worker()
+                service.run_gateways(wakeups.clone()),
+                service.run_worker(wakeups)
             );
         })
     }

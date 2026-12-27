@@ -39,7 +39,6 @@ test("Interns require an explicit opt-in for each account and do not expose disa
       flush();
       assert.equal(view.selectedChatId, null);
     }
-    navigate({ kind: "newIntern" });
     navigate({ kind: "interns", internId: "one" });
     flush();
     assert.equal(view.route.kind, "chat");

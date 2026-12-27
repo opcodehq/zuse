@@ -1,5 +1,5 @@
 use super::*;
-use crate::interns::tests::{command, create};
+use crate::interns::tests::{command, config, create, worker};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use zuse_protocol::presentation::intern_files::{files_under, folder_confirmation, folders_under};
@@ -1326,4 +1326,37 @@ fn folder_confirmation_rejects_a_recreated_file_with_the_same_version() {
         drive.read("z", "reports/a.md", None).unwrap().content,
         "replacement"
     );
+}
+
+/// It runs every few seconds on every cloud Intern's computer, and each file
+/// is a request to the server (EGRESS-17).
+#[tokio::test]
+async fn checking_threads_on_this_computer_asks_the_server_for_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Interns::open(dir.path(), "local").unwrap();
+    let drive = Arc::new(MemoryDrive::default());
+    store.use_remote_files(drive.clone()).unwrap();
+    create(&store, "release");
+    store
+        .command(command(
+            "release",
+            "delegate",
+            InternAction::Delegate {
+                issue_id: None,
+                worker: worker(),
+                model: config().coordinator_model,
+                reasoning: None,
+                base: "main".into(),
+            },
+        ))
+        .unwrap();
+    drive
+        .write("release", "rules", files::WORKERS_FILE, "Test first.", 1)
+        .unwrap();
+    let asked = || drive.list_count.load(std::sync::atomic::Ordering::Relaxed);
+    let before = asked();
+    let ready = store.sync_worker_bindings().await.unwrap();
+    assert!(ready.contains(&("local".into(), "worker".into())));
+    assert_eq!(asked(), before);
+    assert_eq!(store.worker_rules("release").unwrap(), "Test first.");
 }

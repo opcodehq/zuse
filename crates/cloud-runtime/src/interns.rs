@@ -6,7 +6,11 @@
 use crate::authority::{Authority, DRIVE_REJECTIONS, Failure};
 use anyhow::{Context as _, Result};
 use serde_json::json;
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use zuse_engine::EngineCore;
@@ -422,14 +426,24 @@ impl ServerRequests {
 pub struct DriveFiles {
     requests: ServerRequests,
     credentials: watch::Receiver<CloudRuntimeBootstrap>,
+    /// Each Intern's last [`RemoteFiles::snapshot`], text by item and version.
+    /// A version's text never changes, so the next turn asks only for others.
+    texts: Mutex<HashMap<String, Texts>>,
 }
+type Texts = HashMap<(String, u32), String>;
 
 impl DriveFiles {
     pub fn new(authority: Authority, credentials: watch::Receiver<CloudRuntimeBootstrap>) -> Self {
         Self {
             requests: ServerRequests::start("intern-drive", authority),
             credentials,
+            texts: Mutex::default(),
         }
+    }
+    fn texts(&self) -> std::sync::MutexGuard<'_, HashMap<String, Texts>> {
+        self.texts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn request(&self, intern: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
         let boot = self.credentials.borrow().clone();
@@ -592,34 +606,39 @@ impl RemoteFiles for DriveFiles {
     }
     fn snapshot(&self, intern: &str) -> Result<(Vec<zuse_protocol::interns::InternFile>, usize)> {
         let snapshot = self.call(intern, json!({"op": "snapshot"}))?;
-        let files = snapshot["files"]
+        let known = self.texts().get(intern).cloned().unwrap_or_default();
+        let mut texts = Texts::new();
+        let mut files = vec![];
+        for file in snapshot["files"]
             .as_array()
             .context("intern_file_response_invalid")?
-            .iter()
-            .map(|file| {
-                let item = file["itemId"]
-                    .as_str()
-                    .context("intern_file_response_invalid")?;
-                let version = version(&file["version"])?;
-                let reply = self.call(
-                    intern,
-                    json!({"op":"readItem","itemId":item,"version":version}),
-                )?;
-                Ok(zuse_protocol::interns::InternFile {
-                    item_id: Some(item.into()),
-                    path: file["path"]
-                        .as_str()
-                        .context("intern_file_response_invalid")?
-                        .into(),
-                    version,
-                    content: reply["content"]
-                        .as_str()
-                        .context("intern_file_response_invalid")?
-                        .into(),
-                    deleted: false,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        {
+            let text = |value: &serde_json::Value| -> Result<String> {
+                let text = value.as_str().context("intern_file_response_invalid")?;
+                Ok(text.to_owned())
+            };
+            let item = text(&file["itemId"])?;
+            let version = version(&file["version"])?;
+            let key = (item.clone(), version);
+            let content = match known.get(&key) {
+                Some(content) => content.clone(),
+                None => text(
+                    &self.call(
+                        intern,
+                        json!({"op":"readItem","itemId":item,"version":version}),
+                    )?["content"],
+                )?,
+            };
+            texts.insert(key, content.clone());
+            files.push(zuse_protocol::interns::InternFile {
+                item_id: Some(item),
+                path: text(&file["path"])?,
+                version,
+                content,
+                deleted: false,
+            });
+        }
+        self.texts().insert(intern.to_owned(), texts);
         let others = snapshot["otherFileCount"]
             .as_u64()
             .and_then(|v| usize::try_from(v).ok())
@@ -1136,6 +1155,58 @@ mod tests {
         .unwrap()
         .unwrap_err();
         assert!(!error.is::<MigrationRejected>());
+    }
+
+    /// A turn reads all of the Intern's own files, each a request that reads
+    /// storage. Only those that changed since the last turn are asked for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_asks_only_for_files_that_changed() {
+        type Asked = Arc<Mutex<(u32, Vec<String>)>>;
+        async fn files(
+            axum::extract::State(asked): axum::extract::State<Asked>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Json<serde_json::Value> {
+            let mut asked = asked.lock().unwrap();
+            if body["op"] == "snapshot" {
+                asked.0 += 1;
+                let notes = asked.0.min(2);
+                return Json(json!({"otherFileCount": 0, "files": [
+                    {"path":"SOUL.md","itemId":"soul","version":1},
+                    {"path":"NOTES.md","itemId":"notes","version":notes},
+                ]}));
+            }
+            assert_eq!(body["op"], "readItem");
+            let text = format!("{} {}", body["itemId"].as_str().unwrap(), body["version"]);
+            asked.1.push(text.clone());
+            Json(json!({"itemId":body["itemId"],"version":body["version"],"content":text}))
+        }
+        let asked = Asked::default();
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces/task/runtime/zappers/{intern}/files",
+                post(files),
+            )
+            .with_state(asked.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority =
+            Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (_tx, credentials) = watch::channel(boot());
+        let drive = DriveFiles::new(authority, credentials);
+        let turns = tokio::task::spawn_blocking(move || {
+            let turn = || {
+                let (files, _) = drive.snapshot("release").unwrap();
+                files.into_iter().map(|f| f.content).collect::<Vec<_>>()
+            };
+            [turn(), turn(), turn()]
+        })
+        .await
+        .unwrap();
+        assert_eq!(turns[0], ["soul 1", "notes 1"]);
+        assert_eq!(turns[1], ["soul 1", "notes 2"]);
+        assert_eq!(turns[2], ["soul 1", "notes 2"]);
+        assert_eq!(asked.lock().unwrap().1, ["soul 1", "notes 1", "notes 2"]);
+        server.abort();
     }
 
     /// The Drive answers a synchronous caller even while every worker of the

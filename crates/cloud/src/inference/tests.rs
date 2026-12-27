@@ -405,6 +405,35 @@ fn inline_images_are_accepted_only_for_a_model_that_views_them() {
     );
     assert_eq!(serde_json::to_value(&models[1]).unwrap()["images"], true);
 }
+/// A photo's file size is not its price: held as text, 3 MB filled the whole
+/// context window and refused people whose credit covered it many times over.
+#[test]
+fn a_photo_is_held_at_the_price_of_a_picture_not_of_its_file() {
+    let vision = Model {
+        images: true,
+        context_window_tokens: 1_000_000,
+        ..model()
+    };
+    let with = |pictures: usize, bytes: usize, tool: bool| {
+        let url = format!("data:image/jpeg;base64,{}", "A".repeat(bytes));
+        let parts = vec![json!({"type":"input_image","image_url":url}); pictures];
+        let mut request = body();
+        request["input"] = if tool {
+            json!([{"type":"function_call_output","call_id":"c","output":parts}])
+        } else {
+            json!([{"role":"user","content":parts}])
+        };
+        catalog::prepare(request, std::slice::from_ref(&vision))
+            .unwrap()
+            .2
+    };
+    for tool in [false, true] {
+        assert_eq!(with(1, 3_000_000, tool), with(1, 30_000, tool));
+        let picture = with(2, 3_000_000, tool) - with(1, 3_000_000, tool);
+        let price = vision.cost(6_000, 0).unwrap();
+        assert!((price..=price + vision.cost(200, 0).unwrap() + 1).contains(&picture));
+    }
+}
 #[test]
 fn inference_catalog_accepts_up_to_512_models() {
     let catalog = |size| {
