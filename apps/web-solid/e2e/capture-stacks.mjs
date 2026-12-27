@@ -18,7 +18,7 @@ const fail = async (error) => {
   await page?.screenshot(join(tmpdir(), "zuse-stacks-failed.png")).catch(() => {});
   console.error(await page?.eval("document.querySelector('.ws-surface, .ws-pr, main')?.innerText").catch(() => ""));
   console.error("writes", github?.world.writes);
-  console.error("queue", JSON.stringify(await flows().catch(() => null)));
+  console.error("queue", JSON.stringify(await engine?.rpc("WatchPullRequestFlows").catch(() => null)));
   console.error("stack", await engine?.rpc("GetPullRequestStack", { url: github.url(42) }).then(JSON.stringify, (e) => e.message));
   console.error(engine?.log().split("\n").slice(-15).join("\n"));
   throw error;
@@ -30,7 +30,7 @@ const stackSays = (text, timeout = 30_000) => page.waitFor(`document.querySelect
 const press = async (selector) => { await page.waitFor(`!!document.querySelector(${JSON.stringify(selector)}) && !document.querySelector(${JSON.stringify(selector)}).disabled`); await page.press(selector); };
 /** Marks the element whose own text starts with `text`, then clicks it like a person. */
 const pressText = async (text, within = "body") => {
-  const mark = `(() => { document.querySelector('[data-e2e]')?.removeAttribute('data-e2e'); const e = [...document.querySelectorAll(${JSON.stringify(within)} + ' :is(button, [role="menuitem"])')].find(e => e.innerText.trim().startsWith(${JSON.stringify(text)}) && !e.disabled); if (!e) return false; e.dataset.e2e = ''; return true; })()`;
+  const mark = `(() => { document.querySelector('[data-e2e]')?.removeAttribute('data-e2e'); const e = [...document.querySelectorAll(${JSON.stringify(within)} + ' :is(button, [role="menuitem"])')].find(e => e.innerText.trim().startsWith(${JSON.stringify(text)}) && !e.disabled); if (!e) return false; e.dataset.e2e = ''; e.scrollIntoView({ block: 'nearest' }); return true; })()`;
   await page.waitFor(mark);
   await wait(150);
   await page.press("[data-e2e]");
@@ -49,6 +49,7 @@ const openPanel = async (chat, number) => {
   if (await page.eval(`!document.querySelector('.ws-pr-title')`)) await pressText(`#${number}`, ".ws-linked-pr-list");
   await page.waitFor(`document.querySelector('.ws-panel-header .ws-panel-title')?.innerText.includes('#${number}') && !!document.querySelector('.ws-pr-title')`);
 };
+const openBoard = () => page.eval(`[...document.querySelectorAll('button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
 const queue = (number, method = "squash") => engine.rpc("AddToMergeQueue", { url: github.url(number), method });
 const entry = async (number, state, timeout = 90_000) => {
   for (const end = Date.now() + timeout; Date.now() < end; await wait(250)) if ((await flows()).queue.some((row) => row.number === number && row.state === state)) return;
@@ -181,9 +182,8 @@ try {
   await entry(39, "waitingForReview");
   await entry(37, "waitingForChecks");
   await says("3rd in queue");
-  await page.eval(`[...document.querySelectorAll('.sb-nav button, nav button, button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
-  await pressText("All", '[aria-label="Filter pull requests"]');
-  await page.waitFor(`document.querySelectorAll('.ws-queue-item').length === 3`);
+  await openBoard();
+  await page.waitFor(`document.querySelectorAll('.pr-queue-row').length === 3`);
   await says("Check test failed");
   await shot("merge-queue");
   await theme("light");
@@ -191,9 +191,16 @@ try {
   await theme("dark");
 
   // Why it left, on the pull request itself.
-  await pressText("Upgrade the build tools", ".ws-pr-list");
+  await pressText("Upgrade the build tools", ".pr-board");
   await page.waitFor(`document.querySelector('.ws-pr-props')?.innerText.includes('Check test failed')`);
   await shot("removed-with-reason");
+
+  // A stacked one opened from the board shows its stack there too.
+  await openChat("chat-42");
+  await openBoard();
+  await pressText("Show rounded prices in the cart", ".pr-board");
+  await page.waitFor(`document.querySelector('.pr-detail [aria-label="Stack"]')?.innerText.includes("Round prices to the customer's currency")`);
+  await shot("board-stack");
 
   // A restack that conflicts goes to that pull request's chat.
   github.push("search-ranking", "main", "Rank exact matches first", { "src/search.ts": "export const search = (query: string) => rank(index.find(query), { exactFirst: true });\n" });
@@ -213,10 +220,24 @@ try {
   await page.waitFor(`/Waiting on checks/.test(document.querySelector('.ws-pr-props')?.innerText) && document.querySelector('.ws-pr-props').innerText.includes("GitHub's merge queue")`, 60_000);
   await shot("github-merge-queue");
   for (const number of [39, 37, 38]) await engine.rpc("RemoveFromMergeQueue", { url: github.url(number) });
-  await page.eval(`[...document.querySelectorAll('button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
-  await pressText("All", '[aria-label="Filter pull requests"]');
-  await page.waitFor(`document.querySelector('.ws-queue')?.innerText.includes("GitHub's merge queue")`);
+  await openBoard();
+  await page.waitFor(`document.querySelector('.pr-group')?.innerText.includes("GitHub's merge queue")`);
   await shot("github-merge-queue-list");
+
+  // Merged outside the queue, the one above it is alone and still needs its restack.
+  world.githubQueue = false;
+  await openPanel("chat-38", 38);
+  await press('[aria-label="Refresh pull request"]');
+  await page.waitFor(`document.querySelector('.ws-pr-props')?.innerText.includes('Ready to merge')`);
+  await press(".ws-pr-merge button");
+  await pressText("Squash and merge", ".menu");
+  await page.waitFor(`document.querySelector('.ws-pr-props')?.innerText.includes('Merged')`);
+  await openBoard();
+  await pressText("Show rounded prices in the cart", ".pr-board");
+  await stackSays("Needs restack");
+  await shot("last-of-its-stack");
+  await pressText("Restack", '[aria-label="Stack"]');
+  await page.waitFor(`!document.querySelector('[aria-label="Stack"]')`, 60_000);
 
   // GitHub refuses the new pull request: the dialog stays, with what became of the branch.
   await openPanel("chat-48", 48);
