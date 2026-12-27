@@ -39,7 +39,9 @@ row, and any part of the path finds it. Words inside a camel-case name
 (`verifySignature`) are indexed too, at a lower weight. Characters of scripts
 written without spaces are a word each.
 
-- Several words must all be in the message.
+- Several words must all be in the same text part of a message. What a person wrote
+  is one part. An agent's reply has one before and one after each tool call, and
+  words from two of them do not match together: the row shows one part and opens there.
 - The last word matches as a prefix, because it is still being typed.
 - One of a letter or two after other words does not have to be there. It would
   match nearly everything and read much of the index. Messages with it as a whole

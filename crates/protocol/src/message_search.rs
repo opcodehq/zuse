@@ -27,9 +27,10 @@ pub fn long_enough(query: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchMessagesRequest {
-    /// Every word must appear in the message; `"quoted words"` must appear
-    /// together and in order. The last word also matches as a prefix; while it
-    /// has only a letter or two, messages without it are found as well.
+    /// Every word must appear in the same text part of a message (an agent's
+    /// reply has one before and one after a tool call); `"quoted words"` must
+    /// appear together and in order. The last word also matches as a prefix;
+    /// while it has only a letter or two, messages without it are found as well.
     pub query: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u16>,
