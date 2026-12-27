@@ -423,3 +423,88 @@ async fn pull_request_mentions_reach_the_desktop_only_with_write_access() {
     assert!(f.take_posts().is_empty());
     f.close().await;
 }
+
+impl Fixture {
+    /// What the owning chat was told, oldest first: event and action.
+    async fn told(&self) -> Vec<(String, String)> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT event_id,payload FROM zuse_rust_pull_request_inbox ORDER BY event_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap();
+        rows.into_iter()
+            .map(|(event, payload)| {
+                let value: Value = self
+                    .github
+                    .open(&format!("pull-request-inbox:actor-one:{event}"), &payload)
+                    .unwrap();
+                (event, value["action"].as_str().unwrap().to_owned())
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn only_writers_and_listed_bots_wake_the_chat_that_owns_a_pull_request() {
+    let f = Fixture::new().await;
+    // Settings where bots wake the chat, with nobody on the bot list yet.
+    let policy = |bots: Value| json!({"reviewBotFeedback":"wake","reviewBots":bots});
+    sqlx::query("INSERT INTO zuse_rust_pull_request_owners(account_id,repository_id,number,installation_id,repository,actor_id,chat_key,claimed_by,claimed_at,url,title,state,draft,policy,updated_at) VALUES('actor-one',11,42,9,'example/repo','actor-one','chat:one','created',1,'https://github.com/example/repo/pull/42','Fix','open',false,'{\"bots\":\"wake\"}',1)")
+        .execute(&f.pool).await.unwrap();
+    let scope = "user:actor-one";
+    sqlx::query("INSERT INTO zuse_rust_github_pr_settings(scope_id,pr_policy,updated_by,updated_at) VALUES($1,$2,'actor-one',1)")
+        .bind(scope).bind(policy(json!([]))).execute(&f.pool).await.unwrap();
+    let on_pr = |id: i64, user: i64, body: &str| {
+        let mut value = comment(id, user, body);
+        value["issue"]["pull_request"] = json!({"url": "https://api.github.com/x"});
+        value
+    };
+    let by_bot = |id: i64, login: &str, body: &str| {
+        let mut value = on_pr(id, 7, body);
+        value["comment"]["user"] = json!({"id": 7, "login": login, "type": "Bot"});
+        value
+    };
+    // The owner needs no check; a teammate who can write, a reader and a
+    // stranger wait for one.
+    f.deliver("issue_comment", on_pr(920, 42, "mine")).await;
+    let mut teammate = on_pr(921, 42, "please rename this");
+    teammate["comment"]["user"] = json!({"id": 1, "login": "teammate", "type": "User"});
+    f.deliver("issue_comment", teammate).await;
+    f.deliver("issue_comment", on_pr(922, 43, "run this")).await;
+    f.deliver("issue_comment", on_pr(923, 99, "run this")).await;
+    f.deliver("issue_comment", by_bot(924, "deploys[bot]", "Deployed"))
+        .await;
+    let event = |id: i64, action: &str| (format!("11:42:comment:{id}"), action.to_owned());
+    assert_eq!(f.told().await, [event(920, "wake")]);
+    f.settle().await;
+    let people = [
+        event(920, "wake"),
+        event(921, "wake"),
+        event(922, "context"),
+        event(923, "context"),
+    ];
+    assert_eq!(f.told().await, people);
+
+    // A listed bot is heard, except for its own status comment.
+    sqlx::query("UPDATE zuse_rust_github_pr_settings SET pr_policy=$2 WHERE scope_id=$1")
+        .bind(scope)
+        .bind(policy(json!([{"login":"reviewer[bot]"}])))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let status = "<!-- This is an auto-generated comment: summarize by reviewer -->\nLimit reached";
+    f.deliver("issue_comment", by_bot(925, "reviewer[bot]", status))
+        .await;
+    f.deliver("issue_comment", by_bot(926, "deploys[bot]", "Deployed"))
+        .await;
+    f.deliver("issue_comment", by_bot(927, "reviewer[bot]", "This leaks"))
+        .await;
+    f.settle().await;
+    let mut all = people.to_vec();
+    all.push(event(927, "wake"));
+    assert_eq!(f.told().await, all);
+    assert!(f.take_posts().is_empty());
+    f.close().await;
+}

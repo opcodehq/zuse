@@ -60,6 +60,18 @@ pub(crate) struct Mention {
     /// access is confirmed.
     #[serde(default)]
     pub desktop: Option<PullRequestMention>,
+    /// Feedback on a pull request a chat owns, not a mention: held until it
+    /// is known whether its author may start a turn.
+    #[serde(default)]
+    pub feedback: Option<Feedback>,
+}
+
+/// A comment or review waiting for its author's access to be checked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Feedback {
+    pub event_id: String,
+    pub draft: pull_requests::events::Draft,
 }
 
 impl Mention {
@@ -176,6 +188,7 @@ pub(crate) fn parse_mention(event: &str, value: &Value) -> Option<Mention> {
         account_id: None,
         actor_id: None,
         desktop: None,
+        feedback: None,
     })
 }
 

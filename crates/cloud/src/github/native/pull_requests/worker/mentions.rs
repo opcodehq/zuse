@@ -100,6 +100,7 @@ impl PullRequestWorker {
                 account_id: Some(account.clone()),
                 actor_id: Some(row.try_get("actor_id")?),
                 desktop: None,
+                feedback: None,
             };
             self.github
                 .queue_mention(&mut tx, &format!("pr:{account}:{event_id}"), &mention)
@@ -167,6 +168,13 @@ impl PullRequestWorker {
 
     /// Check who asked, then start the work or say why not.
     async fn handle_mention(&self, job: &str, mention: &Mention) -> Result<(), ApiError> {
+        if let (Some(feedback), Some(account)) = (&mention.feedback, &mention.account_id) {
+            let can_write = self.github.author_can_write(mention).await?;
+            return self
+                .github
+                .record_feedback(mention, account, feedback, can_write)
+                .await;
+        }
         // Mentions without an author were checked before a desktop was offered them.
         if mention.author_id.is_some() && !self.github.author_can_write(mention).await? {
             tracing::info!("GitHub mention ignored: the author cannot write to the repository");

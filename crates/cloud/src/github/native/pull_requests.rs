@@ -518,6 +518,7 @@ impl NativeGithub {
             .iter()
             .filter_map(|row| row.try_get("account_id").ok())
             .collect();
+        let mut queued = false;
         for row in rows {
             let account: String = row.try_get("account_id")?;
             let number: i64 = row.try_get("number")?;
@@ -554,24 +555,47 @@ impl NativeGithub {
             let policy: EventPolicy =
                 serde_json::from_value(row.try_get("policy")?).unwrap_or_default();
             let action = decide(&policy, draft, Some(own_bot.as_str()));
-            if action == EventAction::Ignore {
+            if action == EventAction::Ignore || events::status_comment(draft) {
                 continue;
             }
+            let actor_id: String = row.try_get("actor_id")?;
             if draft.bot && draft.kind.is_feedback() {
-                let actor_id: String = row.try_get("actor_id")?;
                 let effective =
                     Self::effective_pr_settings_on(&mut **tx, &account, &actor_id).await?;
-                if let Some(bot_author) = draft.author.as_deref() {
-                    if !effective.policy.review_bots.is_empty()
-                        && !effective.policy.bot_allowed(bot_author)
-                    {
-                        continue;
-                    }
-                    self.touch_review_bot_seen(tx, &account, &actor_id, bot_author)
-                        .await?;
-                }
+                // Only listed bots are heard; an empty list means none.
+                let Some(bot_author) = draft
+                    .author
+                    .as_deref()
+                    .filter(|login| effective.policy.bot_allowed(login))
+                else {
+                    continue;
+                };
+                self.touch_review_bot_seen(tx, &account, &actor_id, bot_author)
+                    .await?;
             }
             let event_id = format!("{}:{number}:{}", repository_id, draft.event_id);
+            // Anyone can comment on a public repository, and a turn may run
+            // with full access: only people who can write start one.
+            if action == EventAction::Wake && draft.kind.is_feedback() && !draft.bot {
+                let own: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_github_users WHERE actor_id=$1 AND github_user_id=$2 AND state='connected')")
+                    .bind(&actor_id).bind(draft.author_id)
+                    .fetch_one(&mut **tx).await?;
+                if !own {
+                    queued |= self
+                        .hold_feedback(
+                            tx,
+                            &account,
+                            installation_id,
+                            repository_id,
+                            number,
+                            &event_id,
+                            draft,
+                            value,
+                        )
+                        .await?;
+                    continue;
+                }
+            }
             self.record(
                 tx,
                 &account,
@@ -599,7 +623,7 @@ impl NativeGithub {
             })
             && let [number] = numbers.as_slice()
         {
-            return self
+            queued |= self
                 .record_mention(
                     tx,
                     installation_id,
@@ -609,9 +633,102 @@ impl NativeGithub {
                     draft,
                     value,
                 )
-                .await;
+                .await?;
         }
-        Ok(false)
+        Ok(queued)
+    }
+
+    /// Queue feedback for the worker to check who wrote it. Without the job
+    /// table or a known author it is recorded as context. True when queued.
+    #[allow(clippy::too_many_arguments)]
+    async fn hold_feedback(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        account: &str,
+        installation_id: i64,
+        repository_id: i64,
+        number: i64,
+        event_id: &str,
+        draft: &Draft,
+        value: &Value,
+    ) -> Result<bool, ApiError> {
+        let repository = value["repository"]["full_name"]
+            .as_str()
+            .filter(|r| valid_repository(r));
+        let (Some(repository), Some(author_id), true) =
+            (repository, draft.author_id, self.mention_schema().await?)
+        else {
+            self.record(
+                tx,
+                account,
+                repository_id,
+                number,
+                event_id,
+                draft,
+                EventAction::Context,
+            )
+            .await?;
+            return Ok(false);
+        };
+        let request = super::mentions::Mention {
+            installation_id,
+            repository_id,
+            repository: repository.to_owned(),
+            number,
+            pull_request: true,
+            title: String::new(),
+            url: String::new(),
+            comment_url: draft.url.clone(),
+            comment_id: None,
+            author: draft.author.clone(),
+            author_id: Some(author_id),
+            body: String::new(),
+            context: String::new(),
+            head_ref: None,
+            account_id: Some(account.to_owned()),
+            actor_id: None,
+            desktop: None,
+            feedback: Some(super::mentions::Feedback {
+                event_id: event_id.to_owned(),
+                draft: draft.clone(),
+            }),
+        };
+        self.queue_mention(tx, &format!("feedback:{account}:{event_id}"), &request)
+            .await
+    }
+
+    /// Record checked feedback for the chat that owns the pull request, if one
+    /// still does: it starts a turn when its author can write.
+    pub(super) async fn record_feedback(
+        &self,
+        request: &super::mentions::Mention,
+        account: &str,
+        feedback: &super::mentions::Feedback,
+        can_write: bool,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND repository_id=$2 AND number=$3 AND installation_id=$4)")
+            .bind(account).bind(request.repository_id).bind(request.number).bind(request.installation_id)
+            .fetch_one(&mut *tx).await?;
+        if owned {
+            let action = if can_write {
+                EventAction::Wake
+            } else {
+                EventAction::Context
+            };
+            self.record(
+                &mut tx,
+                account,
+                request.repository_id,
+                request.number,
+                &feedback.event_id,
+                &feedback.draft,
+                action,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Seal one event into an owner's inbox.
@@ -811,6 +928,7 @@ impl NativeGithub {
                 account_id: Some(account.clone()),
                 actor_id: Some(account.clone()),
                 desktop: Some(mention),
+                feedback: None,
             };
             queued |= self
                 .queue_mention(tx, &format!("pr-check:{account}:{event_id}"), &request)
