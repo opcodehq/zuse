@@ -977,7 +977,11 @@ mod tests {
             chat_id: Some("session".into()),
             ..Default::default()
         };
-        let usage = control.agent_usage(&access, &usage_scope).await.unwrap();
+        let computers = std::slice::from_ref(&row);
+        let usage = control
+            .agent_usage(&access, &usage_scope, computers)
+            .await
+            .unwrap();
         assert_eq!(usage.summary.record_count, 1);
         assert_eq!(usage.summary.tokens.total(), 55);
         assert_eq!(usage.summary.cost_usd, Some(0.001));
@@ -985,12 +989,78 @@ mod tests {
         assert_eq!(usage.by_funding[0].label, "API key");
         assert_eq!(
             control
-                .agent_usage(&stranger, &usage_scope)
+                .agent_usage(&stranger, &usage_scope, computers)
                 .await
                 .unwrap_err()
                 .code,
             "cloud_workspace_not_found"
         );
+        // EGRESS-16: the database adds a chat's records up. Its totals are
+        // those of the records themselves, whatever they lack.
+        let records: Vec<zuse_protocol::usage::MeteredRecord> = (0..400_i64)
+            .map(|n| {
+                let started = 1_793_400_000_000 + n * 600_000;
+                let mut record = json!({
+                    "id":format!("record-{n}"),"model":if n % 3 == 0 {"model-a"} else {"model-b"},
+                    "startedAt":chrono::DateTime::from_timestamp_millis(started),
+                    "endedAt":chrono::DateTime::from_timestamp_millis(started + 90_000),
+                    "tokens":{"inputTokens":n,"outputTokens":2*n,"cacheReadTokens":3*n,"cacheCreationTokens":1,"reasoningTokens":n%7},
+                    "costUsd":(n % 5 != 0).then_some(0.25),"partial":n == 399
+                });
+                if n % 2 == 0 {
+                    record["funding"] = json!("subscription");
+                }
+                serde_json::from_value(record).unwrap()
+            })
+            .collect();
+        sqlx::query("DELETE FROM zuse_cloud_agent_usage_records")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO zuse_cloud_agent_usage_records(workspace_id,session_id,record_id,started_at,ended_at,record) SELECT 'computer','session',value->>'id',(value->>'started')::bigint,(value->>'ended')::bigint,value->'usage' FROM jsonb_array_elements($1)")
+            .bind(Value::from_iter(records.iter().map(|record| {
+                json!({"id":record.id,"started":record.started_at.timestamp_millis(),"ended":record.ended_at.timestamp_millis(),"usage":record})
+            })))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let attributed: Vec<_> = records
+            .into_iter()
+            .map(|record| zuse_usage::aggregate::AttributedRecord {
+                machine_id: "computer".into(),
+                machine_label: usage.by_machine[0].label.clone(),
+                chat_id: "session".into(),
+                chat_label: "Task".into(),
+                usage: record,
+            })
+            .collect();
+        let whole = zuse_protocol::usage::SummaryRequest {
+            machine_id: Some("computer".into()),
+            chat_id: Some("session".into()),
+            ..Default::default()
+        };
+        let part = zuse_protocol::usage::SummaryRequest {
+            since: chrono::DateTime::from_timestamp_millis(1_793_400_000_000 + 50 * 600_000),
+            until: chrono::DateTime::from_timestamp_millis(1_793_400_000_000 + 200 * 600_000),
+            ..whole.clone()
+        };
+        for (scope, count) in [(whole, 400), (part, 150)] {
+            let told = control
+                .agent_usage(&access, &scope, computers)
+                .await
+                .unwrap();
+            let expected = zuse_usage::aggregate::scoped_summary(
+                &attributed,
+                &scope,
+                false,
+                told.generated_at,
+            );
+            assert_eq!(told.summary.record_count, count);
+            assert_eq!(
+                serde_json::to_value(&told).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+        }
         let latest = control
             .task_history(&access, "computer", "session", None)
             .await

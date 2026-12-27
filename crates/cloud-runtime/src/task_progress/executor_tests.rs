@@ -29,6 +29,10 @@ use zuse_protocol::{
 };
 use zuse_providers::{Harness, HarnessError, RunControls};
 use zuse_rpc::RpcService;
+
+/// Only against a hang: a busy build machine takes over two seconds.
+const HANG: Duration = Duration::from_secs(60);
+
 struct ControlledCodex {
     requests: Mutex<Vec<RunRequest>>,
 }
@@ -297,12 +301,12 @@ async fn exercise_asset_turn(stop_inputs: bool) {
         let cancel = cancel.clone();
         async move { progress.run(authority, updates, cancel).await }
     });
-    tokio::time::timeout(Duration::from_secs(2), state.asset_entered.acquire())
+    tokio::time::timeout(HANG, state.asset_entered.acquire())
         .await
         .unwrap()
         .unwrap()
         .forget();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(HANG, async {
         loop {
             if state
                 .acks
@@ -321,7 +325,7 @@ async fn exercise_asset_turn(stop_inputs: bool) {
     assert!(harness.requests.lock().unwrap().is_empty());
     state.release.add_permits(1);
     if stop_inputs {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(HANG, async {
             loop {
                 if state
                     .acks
