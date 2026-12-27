@@ -157,6 +157,7 @@ impl PullRequestWork {
             trunk: detail.base_ref_name.clone(),
             landed: None,
             placed: false,
+            service_known: false,
             head: detail.head_ref_oid.clone(),
             head_since: now,
             had_checks: has_checks(detail),
@@ -604,7 +605,7 @@ impl PullRequestWork {
             if displaced || behind {
                 return self.move_onto_trunk(&entry, &own, parent, at).await;
             }
-            if !entry.placed {
+            if !entry.service_known {
                 entry.view.service = self.placed(&entry).await?;
             }
         }
@@ -772,9 +773,12 @@ impl PullRequestWork {
 
     /// It is on the trunk now, whose merge queue only shows from there.
     async fn placed(&self, entry: &Queued) -> Result<MergeService, EngineError> {
+        // Saved before GitHub is asked, which can fail: its own commits must
+        // not be measured from the merged one again.
+        self.update(entry, |saved| saved.placed = true);
         let service = self.service(&entry.view.url).await?;
         self.update(entry, |saved| {
-            saved.placed = true;
+            saved.service_known = true;
             saved.view.service = service;
         });
         Ok(service)

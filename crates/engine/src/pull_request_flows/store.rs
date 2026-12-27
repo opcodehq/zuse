@@ -29,6 +29,9 @@ pub(super) struct Queued {
     /// It is on `trunk` without the commits of the one that landed.
     #[serde(default)]
     pub placed: bool,
+    /// Which merge queue it uses there is known too.
+    #[serde(default)]
+    pub service_known: bool,
     /// The commit it was last seen at, and since when.
     pub head: String,
     pub head_since: i64,
@@ -213,6 +216,7 @@ impl State {
                 above.parent = None;
                 above.landed = Some((number, now));
                 above.placed = false;
+                above.service_known = false;
             }
         }
     }

@@ -60,6 +60,8 @@ struct Github {
     fresh: Option<&'static str>,
     writes: Vec<String>,
     lose_merge_receipt: bool,
+    /// How often GitHub fails to say which merge queue a branch has.
+    failing_queue_reads: usize,
     /// Merge requests that fail before anything happens.
     failing_merges: usize,
     /// A pull request's base can't be changed.
@@ -153,6 +155,10 @@ impl FakeGithub {
                 .find(|p| p.number == number)
                 .unwrap()
                 .clone();
+            if query.contains("isMergeQueueEnabled") && github.failing_queue_reads > 0 {
+                github.failing_queue_reads -= 1;
+                return Err("HTTP 502: Bad gateway".into());
+            }
             if query.contains("isMergeQueueEnabled") {
                 return Ok(json!({ "data": { "repository": { "pullRequest": {
                     "id": number.to_string(),
@@ -1540,6 +1546,41 @@ async fn a_checkout_stopped_halfway_through_its_move_is_finished() {
         format!("{pushed}\n{pushed}")
     );
     assert_eq!(staged(), "");
+}
+
+#[tokio::test]
+async fn one_on_the_trunk_stays_measured_from_there_when_its_queue_is_not_read() {
+    for moved in [false, true] {
+        let world = World::new();
+        world.open(1, "main", "a.txt", "a\n");
+        world.open(2, "change-1", "b.txt", "b\n");
+        let _chat = world.second_chat();
+        let work = world.work();
+        merge_stack(&work, 2).await.unwrap();
+        pass(&work).await;
+        assert_eq!(shown(&work, 1).0, State::Merged);
+        world.github().own_queue = true;
+        world.github().failing_queue_reads = 1;
+        pass(&work).await;
+        assert_eq!(world.github().failing_queue_reads, 0);
+        assert_eq!(world.base_of(2), "main");
+        let trunk = world.head("main");
+        assert_eq!(world.commits("main", "change-2"), ["Change 2"]);
+        if moved {
+            world.push_elsewhere("main", "b.txt", "from main\n");
+        }
+        settle(&work).await;
+        if moved {
+            let sent = world.host.sent.lock().unwrap().clone();
+            let command = format!("git rebase --onto {} {trunk}`", world.head("main"));
+            assert!(format!("{sent:?}").contains(&command), "{sent:?}");
+        } else {
+            // Asked again, GitHub says it has a queue of its own.
+            let entry = work.subscribe().borrow().queue[0].clone();
+            assert_eq!(entry.service, MergeService::Github);
+            assert_eq!(entry.state, State::WaitingForChecks);
+        }
+    }
 }
 
 #[tokio::test]
