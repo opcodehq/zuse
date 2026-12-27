@@ -18,6 +18,10 @@
 - In a team workspace, the app checks once a minute that you're still a member, instead of every few seconds. A connection that drops for less than a minute no longer stops running agents.
 - The team settings read the workspace's members again only while they are on screen.
 
+### Fixed
+
+- When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
+
 ## 0.30.1 - 2026-12-27
 
 ### Added
