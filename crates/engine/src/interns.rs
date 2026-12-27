@@ -356,12 +356,14 @@ impl Interns {
             ));
         }
         for intern in self.list()? {
-            let instructions = self
-                .files(&intern.id, false)?
-                .into_iter()
-                .find(|f| f.path == "WORKERS.md")
-                .map(|f| f.content)
-                .unwrap_or_default();
+            // Only another device is sent the rules. This runs every few
+            // seconds, and a cloud Intern's files are requests to the server.
+            let elsewhere = |w: &zuse_protocol::InternWorker| w.device_id != self.inner.device;
+            let instructions = if intern.workers.iter().any(elsewhere) {
+                self.worker_rules(&intern.id)?
+            } else {
+                String::new()
+            };
             for worker in intern.workers {
                 work.push((
                     worker.device_id,
@@ -973,12 +975,7 @@ impl Interns {
                     serde_json::to_string(&linked)?,
                     request.prompt
                 );
-                let instructions = self
-                    .files(&intern.id, false)?
-                    .into_iter()
-                    .find(|f| f.path == "WORKERS.md")
-                    .map(|f| f.content)
-                    .unwrap_or_default();
+                let instructions = self.worker_rules(&intern.id)?;
                 if !instructions.is_empty() {
                     request.prompt = format!(
                         "Rules from your Intern (WORKERS.md):\n{instructions}\n\n{}",
