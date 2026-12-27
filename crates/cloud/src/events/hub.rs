@@ -107,12 +107,7 @@ impl Hub {
                 // replay the authoritative log even if the commit reply was lost.
                 for _ in 0..16 {
                     match hub.events.dispatch().await {
-                        Ok(changes) if changes.is_empty() => {
-                            failures = 0;
-                            drained = true;
-                            break;
-                        }
-                        Ok(changes) => {
+                        Ok((changes, full)) => {
                             failures = 0;
                             let mut rooms = hub.rooms.lock().await;
                             rooms.retain(|_, room| room.strong_count() > 0);
@@ -120,6 +115,12 @@ impl Hub {
                                 if let Some(room) = rooms.get(&owner).and_then(Weak::upgrade) {
                                     room.changed.send_replace(sequence);
                                 }
+                            }
+                            // Asking once more to hear there is nothing was half
+                            // of all these statements.
+                            if !full {
+                                drained = true;
+                                break;
                             }
                         }
                         Err(error) => {

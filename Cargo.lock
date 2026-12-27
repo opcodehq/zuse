@@ -15754,6 +15754,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui-base",
+ "iana-time-zone",
  "image",
  "serde",
  "serde_json",

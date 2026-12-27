@@ -101,7 +101,7 @@ pub(super) const PROVIDERS: [(HarnessId, &str, &str, &str); 5] = [
     (HarnessId::Kiro, "kiro", "Kiro", "kiro-mark"),
 ];
 impl UsageDashboard {
-    fn button(
+    pub(super) fn button(
         &mut self,
         id: impl Into<String>,
         text: impl Into<SharedString>,
@@ -574,7 +574,7 @@ impl UsageDashboard {
             .bg(style::frame_bg().opacity(0.55))
             .child(self.text_button(
                 "usage-local-source",
-                "Local",
+                "Computers",
                 !self.cloud,
                 Action::Cloud(false),
                 cx,
@@ -618,6 +618,8 @@ impl UsageDashboard {
             .px_0()
             .when(refreshing, |v| v.opacity(0.55))
             .child(icon("refresh").size(px(14.)));
+        let computer =
+            (!self.cloud && self.several()).then(|| self.filter_menu(Menu::Computer, window, cx));
         let controls = row()
             .flex_none()
             .w_full()
@@ -647,18 +649,20 @@ impl UsageDashboard {
             )
             .child(
                 row()
-                    .flex_none()
+                    .flex_wrap()
                     .gap(px(8.))
                     .child(sources)
+                    .children(computer)
                     .when(!self.cloud, |row| row.child(scope))
                     .child(periods)
                     .child(refresh),
             );
+        let failure = self.failure();
         let mut root = column()
             .track_focus(&self.root_focus)
             .key_context("UsageDashboard")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && (!this.embedded || this.provider_open) {
+                if event.keystroke.key == "escape" && (!this.embedded || this.menu.is_some()) {
                     this.escape(window, cx);
                     cx.stop_propagation();
                 }
@@ -690,13 +694,14 @@ impl UsageDashboard {
             let body = self.cloud_usage_body(wide, window, cx);
             return root.child(self.scroll_view(body, cx)).into_any_element();
         }
-        if self.report_error.is_some() && report.is_some() {
+        if let Some(failure) = failure.as_ref().filter(|_| report.is_some()) {
             root = root.child(
                 label(
-                    format!(
-                        "Showing saved usage. Refresh failed: {}",
-                        self.report_error.as_deref().unwrap()
-                    ),
+                    if self.report_error.is_none() && self.several() {
+                        format!("Some usage could not be read. {failure}")
+                    } else {
+                        format!("Showing saved usage. Refresh failed: {failure}")
+                    },
                     12.,
                 )
                 .when(!self.embedded, |v| v.mx(px(16.)))
@@ -730,7 +735,10 @@ impl UsageDashboard {
                     .line_height(px(13.5))
                     .text_color(rgb(MUTED))
                     .child(format!(
-                        "{} sources detected",
+                        "{}{} sources detected",
+                        self.coverage()
+                            .map(|text| format!("{text} · "))
+                            .unwrap_or_default(),
                         report.sources.iter().filter(|s| s.detected).count()
                     ))
                     .child(if refreshing {
@@ -759,9 +767,7 @@ impl UsageDashboard {
                     .px(px(24.))
                     .child(
                         label(
-                            self.report_error
-                                .clone()
-                                .unwrap_or_else(|| "No usage has been recorded yet.".into()),
+                            failure.unwrap_or_else(|| "No usage has been recorded yet.".into()),
                             14.,
                         )
                         .text_color(rgb(MUTED)),
@@ -876,7 +882,7 @@ impl UsageDashboard {
                 .into()
         } else {
             format!(
-                "{} locally observed usage records in this period.",
+                "{} recorded usage records in this period.",
                 report.summary.record_count
             )
         };
@@ -1434,16 +1440,28 @@ impl UsageDashboard {
             .p(px(2.))
             .rounded(px(6.))
             .bg(style::frame_bg().opacity(0.6));
-        for (i, name) in ["Providers", "Models", "Projects"].iter().enumerate() {
+        let several = self.several();
+        let contributor = if several || self.contributor < 3 {
+            self.contributor
+        } else {
+            0
+        };
+        for (i, name) in ["Providers", "Models", "Projects", "Computers"]
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| several || *i < 3)
+        {
             tabs = tabs.child(self.text_button(
                 format!("usage-contributor-{i}"),
                 name,
-                self.contributor == i,
+                contributor == i,
                 Action::Contributors(i),
                 cx,
             ));
         }
-        let (mut rows, previous, title) = match self.contributor {
+        let (computers, previous_computers) = self.by_computer();
+        let (mut rows, previous, title) = match contributor {
+            3 => (computers, &previous_computers, "Computer"),
             1 => (report.by_model.clone(), &report.previous_by_model, "Model"),
             2 => (
                 report.by_project.clone(),
@@ -1590,7 +1608,7 @@ impl UsageDashboard {
             );
         let mut result = frame().child(heading);
         if self.sessions_open {
-            let provider = self.provider_filter(window, cx);
+            let provider = self.filter_menu(Menu::Provider, window, cx);
             let search = row()
                 .flex_1()
                 .min_w_0()

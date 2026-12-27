@@ -248,7 +248,6 @@ export async function loadBilling(more = false) {
     void loadSubscription();
     void loadCredits(false);
     void loadPhones();
-    void loadWorkspaces();
   }
   setCloud(draft => { Object.assign(draft["billing"], { loaded: true, loading: true, error: null }); });
   const [summary, page] = await Promise.all([
@@ -510,6 +509,15 @@ const STARTING = new Set(["starting", "provisioning", "creating"]);
 const needsPoll = (rows: Workspace[]) =>
   rows.some((row) => row.state === "archiving" || isDeleting(row) || cleanupPending(row) || recoveryPending(row) || ["starting", "pausing", "provisioning", "creating"].includes(row.state));
 
+/** Pages on screen that show archived chats. The list leaves them out for every other one. */
+let archivedShown = 0;
+/** Lists archived chats too until the returned function is called. */
+export function withArchived() {
+  archivedShown++;
+  void loadWorkspaces(true);
+  return () => { archivedShown--; };
+}
+
 /** A change told while the list was being read: that answer may predate it. */
 let changedMeanwhile = false;
 export async function loadWorkspaces(changed = false) {
@@ -522,7 +530,8 @@ export async function loadWorkspaces(changed = false) {
 }
 async function readWorkspaces(who: Owner) {
   setCloud(draft => { Object.assign(draft["workspaces"], { loaded: true, loading: true, error: null }); });
-  const result = await call<{ workspaces?: Workspace[] }>(M.CLOUD_WORKSPACES, {}, who, false);
+  const archived = archivedShown > 0;
+  const result = await call<{ workspaces?: Workspace[] }>(M.CLOUD_WORKSPACES, archived ? { archived } : {}, who, false);
   if (!result) return;
   setCloud(draft => { draft["workspaces"]["loading"] = false; });
   if ("error" in result) return setCloud(draft => { draft["workspaces"]["error"] = result.error; });
@@ -552,7 +561,7 @@ async function readWorkspaces(who: Owner) {
     }
   });
   if (hostedBrowser()) keepLists(who.accountId, who.organizationId, { chats: structuredClone(snapshot(rows)) });
-  if (cloud.history.workspaceId && !rows.some((row) => row.workspaceId === cloud.history.workspaceId)) closeHistory();
+  if (archived && cloud.history.workspaceId && !rows.some((row) => row.workspaceId === cloud.history.workspaceId)) closeHistory();
   if (needsPoll(rows)) {
     const mine = generation;
     // Each step is a change of its own; without the feed they are asked for.

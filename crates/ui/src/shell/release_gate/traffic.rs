@@ -9,8 +9,9 @@ use super::*;
 use crate::state::CloudTarget;
 
 const KB: u64 = 1024;
-/// The first read of the account after a server start.
-const FIRST_BUDGET: u64 = 2560 * KB;
+/// The first read of the account after a server start: its open chats, none of
+/// the archived ones.
+const FIRST_BUDGET: u64 = 1280 * KB;
 /// The app open, nothing happening, for [`IDLE`], its computer still awake.
 const IDLE_BUDGET: u64 = 60 * KB;
 const IDLE: Duration = Duration::from_secs(60);

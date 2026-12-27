@@ -192,6 +192,14 @@ impl Manager {
             .map(|r| r.status.clone())
             .unwrap_or_else(|| Status::empty(workspace))
     }
+    /// The chats that sync a folder here.
+    pub(super) fn workspaces(&self, account: &str) -> HashSet<String> {
+        lock(&self.records)
+            .keys()
+            .filter(|(owner, _)| owner == account)
+            .map(|(_, workspace)| workspace.clone())
+            .collect()
+    }
     pub(super) fn observe(&self, account: &str, row: &Workspace) {
         if !row.archived()
             && !row.deleting()

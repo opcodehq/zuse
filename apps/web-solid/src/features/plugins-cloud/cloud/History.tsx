@@ -3,13 +3,14 @@ import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { Markdown } from "@/features/transcript/Markdown";
 import { Icon } from "@/ui/Icon";
 import { createVirtualizer } from "@/ui/virtualizer";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import { createMemo, For, Match, onSettled, Show, Switch } from "solid-js";
 import { Action } from "../ui";
-import { closeHistory, cloud, isArchived, openHistory, pauseWorkspace, restoreWorkspace, workspaceLabel } from "./state";
+import { closeHistory, cloud, isArchived, openHistory, pauseWorkspace, restoreWorkspace, withArchived, workspaceLabel } from "./state";
 
 const visible = (part: MessagePart) => part.kind === "text" || part.kind === "tool" || part.kind === "error" || part.kind === "image" || part.kind === "reasoning" || part.kind === "visual";
 
 export function History() {
+  onSettled(() => withArchived());
   const head = () => cloud.history.head;
   const row = () => cloud.workspaces.rows.find((r) => r.workspaceId === cloud.history.workspaceId) ?? null;
   const entries = createMemo<SessionMessageEntry[]>(() => (head()?.transcript.reset ?? []).filter((entry) => entry.parts.some(visible)));

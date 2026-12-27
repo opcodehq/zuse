@@ -637,7 +637,7 @@ impl CloudBillingPage {
                 .client()
                 .call_scoped(
                     methods::CLOUD_WORKSPACES,
-                    request_params(&expected, json!({})),
+                    request_params(&expected, json!({"archived": true})),
                 )
                 .await;
             let _ = this.update(cx, |this, cx| {

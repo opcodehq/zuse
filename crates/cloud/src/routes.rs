@@ -37,7 +37,7 @@ use crate::{
     error::ApiError,
     gateway::Hub,
     runtime::{BootstrapAck, BootstrapRequest, RenewRequest, RuntimeControl},
-    store::Store,
+    store::{Store, computers::Which},
 };
 use axum::{
     Json, Router,
@@ -71,10 +71,20 @@ impl AppState {
         kind: AccessKind,
     ) -> Result<Access, ApiError> {
         let access = self.setup_access(headers, kind).await?;
+        let Some(member) = &access.membership else {
+            return Ok(access);
+        };
         if matches!(kind, AccessKind::Content) {
-            if let (access::Scope::Organization { organization_id }, Some(member)) =
-                (&access.scope, &access.membership)
+            // Native configured servers apply the same departure/enrollment gate
+            // to fresh history and settings as to execution, membership and seat
+            // included. Without that authority they are checked here.
+            if let Some(runtime) = self
+                .runtime
+                .as_ref()
+                .filter(|r| r.scope_authority_configured())
             {
+                runtime.scope_admission(&access).await?;
+            } else if let access::Scope::Organization { organization_id } = &access.scope {
                 workspace_members::require_content_membership(
                     &self.store.pool,
                     organization_id,
@@ -88,18 +98,6 @@ impl AppState {
                     chrono::Utc::now().timestamp_millis(),
                 )
                 .await?;
-            }
-        }
-        // Native configured servers apply the same departure/enrollment gate to
-        // fresh history and settings as to execution. Keep read-only bridge
-        // fixtures/deployments compatible until that authority is configured.
-        if access.membership.is_some() && matches!(kind, AccessKind::Content) {
-            if let Some(runtime) = self
-                .runtime
-                .as_ref()
-                .filter(|r| r.scope_authority_configured())
-            {
-                runtime.scope_admission(&access).await?;
             }
         }
         Ok(access)
@@ -1112,10 +1110,28 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         json!({"status":"ok","service":"zuse-cloud-api","version":env!("CARGO_PKG_VERSION"),"mode":mode(&state)}),
     )
 }
+/// How long a passed check of every table and tool stands. Tables don't go
+/// away under a running server, and the check is some twenty-five statements,
+/// asked for every 30 seconds.
+const CHECKED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
 async fn ready(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    state.store.ready().await?;
-    if let Some(runtime) = &state.runtime {
-        runtime.ready().await?;
+    let checked = || {
+        state
+            .store
+            .checked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    let known = checked().is_some_and(|at| at.elapsed() < CHECKED_FOR);
+    if known {
+        sqlx::query("SELECT 1").execute(&state.store.pool).await?;
+    } else {
+        state.store.ready().await?;
+        if let Some(runtime) = &state.runtime {
+            runtime.ready().await?;
+        }
+        *checked() = Some(std::time::Instant::now());
     }
     Ok(Json(json!({"status":"ready","mode":mode(&state)})))
 }
@@ -2132,6 +2148,8 @@ struct WorkspaceQuery {
     /// an Intern computer; an Intern thread computer is listed only to these.
     #[serde(default)]
     chats: bool,
+    /// [`zuse_protocol::interns::ARCHIVED_QUERY`].
+    archived: Option<bool>,
 }
 async fn native_link(
     State(state): State<AppState>,
@@ -2303,7 +2321,12 @@ async fn workspaces(
     Query(query): Query<WorkspaceQuery>,
 ) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    let payload = json!({"workspaces":state.store.workspaces(&access, query.project_id.as_deref(), query.chats).await?});
+    let which = if query.archived == Some(false) {
+        Which::Open
+    } else {
+        Which::All
+    };
+    let payload = json!({"workspaces":state.store.workspaces(&access, query.project_id.as_deref(), query.chats, which).await?});
     conditional_json_response(&headers, &payload)
 }
 async fn workspace_rename(
@@ -2432,10 +2455,21 @@ async fn agent_usage(
     } else {
         let access = state.access(&headers, AccessKind::Content).await?;
         let store = &state.store;
-        let computers = store
-            .account_computers
-            .rows(&store.pool, &access.owner_id)
-            .await?;
+        // What one chat cost is asked with every message: the archived chats
+        // are only read when it is one of them.
+        let rows = |which| {
+            store
+                .account_computers
+                .rows(&store.pool, &access.owner_id, which)
+        };
+        let mut computers = rows(Which::Open).await?;
+        if query.machine_id.as_ref().is_none_or(|id| {
+            !computers
+                .iter()
+                .any(|row| row["workspace_id"].as_str() == Some(id.as_str()))
+        }) {
+            computers = rows(Which::All).await?;
+        }
         runtime(&state)?
             .agent_usage(&access, &query, &computers)
             .await?
@@ -4786,6 +4820,8 @@ mod http_compression_and_etag_tests {
         let store = Store {
             machines: std::sync::Arc::new(crate::db::held::Held::new(1 << 20)),
             account_computers: Default::default(),
+            bases: Default::default(),
+            checked: Default::default(),
             account_deletions: None,
             staging_candidate: None,
             events: None,

@@ -94,7 +94,8 @@ impl WorkspaceView {
             && self.cloud_archive.read.is_none()
             && self.cloud_archive.state.head.is_none()
         {
-            self.cloud_archive.list = Some(self.call(LIST, self.cloud_archive_params(json!({}))));
+            self.cloud_archive.list =
+                Some(self.call(LIST, self.cloud_archive_params(json!({"archived": true}))));
         }
     }
     pub(super) fn receive_cloud_archive(&mut self, frame: &Value, cx: &mut Context<Self>) -> bool {
