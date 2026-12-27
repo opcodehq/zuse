@@ -4189,7 +4189,12 @@ fn browser_bar(theme: &Theme, k: Scale, height: f32, address: &'static str) -> g
                 .gap(k.px(5.0))
                 .text_size(k.px(10.0))
                 .text_color(theme.text_muted)
-                .child(icon(icons::GLOBE).size(k.px(10.0)))
+                .child(
+                    icon(icons::GLOBE)
+                        .flex_none()
+                        .size(k.px(10.0))
+                        .text_color(theme.text_muted),
+                )
                 .child(address),
         )
 }
@@ -4306,7 +4311,12 @@ fn localhost_here_scene(theme: &Theme, k: Scale) -> AnyElement {
                             theme.text_muted
                         })
                         .when(open, |row| row.bg(theme.accent_fill()))
-                        .child(icon(icons::LAPTOP).flex_none().size(k.px(11.0)))
+                        .child(
+                            icon(icons::LAPTOP)
+                                .flex_none()
+                                .size(k.px(11.0))
+                                .text_color(theme.text_muted),
+                        )
                         .child("Studio Mac")
                         .child(div().text_color(theme.text_muted).child(name))
                         .child(div().flex_1())
