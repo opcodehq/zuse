@@ -331,6 +331,10 @@ pub(crate) struct Normalizer {
     assistant_message_id: String,
     /// The tool row of a compaction the CLI has announced but not finished.
     compaction: Option<String>,
+    /// The turn already reported which usage limit blocked it.
+    limit_reported: bool,
+    /// The turn already reported why it failed.
+    error_reported: bool,
     /// Last session id seen (init or result) — used for synthetic Dones.
     pub session_id: Option<String>,
     pub proxied: bool,
@@ -351,6 +355,8 @@ impl Normalizer {
             file_diffs: std::collections::HashMap::new(),
             assistant_message_id: new_message_id(),
             compaction: None,
+            limit_reported: false,
+            error_reported: false,
             session_id: None,
             proxied: false,
         }
@@ -922,8 +928,12 @@ impl Normalizer {
                 }
                 // A failed turn (usage limit, billing, auth, overloaded, …)
                 // carries a terse `error` code here — often with empty content
-                // and no `result` error — so surface it visibly.
-                if let Some(code) = &f.error {
+                // and no `result` error — so surface it visibly, unless a
+                // `rate_limit_event` already named the limit.
+                if let Some(code) = &f.error
+                    && !(code == "rate_limit" && self.limit_reported)
+                {
+                    self.error_reported = true;
                     out.push(AgentEvent::Error {
                         message: assistant_error_text(code, self.proxied),
                     });
@@ -1033,6 +1043,8 @@ impl Normalizer {
                 if !f.rate_limit_info.blocks() {
                     return Vec::new();
                 }
+                self.limit_reported = true;
+                self.error_reported = true;
                 let window =
                     rate_window_label(f.rate_limit_info.rate_limit_type.as_deref().unwrap_or(""));
                 vec![
@@ -1043,18 +1055,20 @@ impl Normalizer {
                             .and_then(|seconds| seconds.checked_mul(1000)),
                     },
                     AgentEvent::Error {
+                        // No reset time here: this computer's time zone may
+                        // not be the reader's. The app shows it instead.
                         message: if self.proxied {
                             assistant_error_text("rate_limit", true)
                         } else {
-                            format!(
-                                "Claude {window} limit reached — the turn was blocked. Try again after it resets."
-                            )
+                            format!("Claude {window} limit reached.")
                         },
                     },
                 ]
             }
 
             Frame::Result(f) => {
+                self.limit_reported = false;
+                let error_reported = std::mem::take(&mut self.error_reported);
                 let model_usage = self
                     .last_model
                     .as_ref()
@@ -1082,7 +1096,7 @@ impl Normalizer {
                     input_tokens: f.usage.input_tokens,
                     output_tokens: f.usage.output_tokens,
                 };
-                let done = if f.subtype == "success" {
+                let done = if f.subtype == "success" && !f.is_error {
                     AgentEvent::Done {
                         status: if interrupted {
                             DoneStatus::Interrupted
@@ -1114,6 +1128,12 @@ impl Normalizer {
                     let error = if !errors.is_empty() {
                         // Real user-relevant errors — surface verbatim.
                         Some(errors.join("; "))
+                    } else if f.subtype == "success" {
+                        (!error_reported).then(|| {
+                            f.result
+                                .filter(|text| !text.trim().is_empty())
+                                .unwrap_or_else(|| result_error_text(&f.subtype).to_owned())
+                        })
                     } else {
                         match f.subtype.as_str() {
                             // Known run-failure subtypes stay visible with
@@ -1355,6 +1375,50 @@ mod tests {
             Some(AgentEvent::UsageLimit {
                 resets_at: Some(1_800_000_000_000)
             })
+        ));
+    }
+
+    #[test]
+    fn a_turn_blocked_by_a_limit_fails_and_says_so_once() {
+        let mut norm = Normalizer::new();
+        let mut events = Vec::new();
+        for raw in [
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1800000000,"rateLimitType":"five_hour"}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[]},"error":"rate_limit"}"#,
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit","usage":{"input_tokens":0,"output_tokens":0},"session_id":"s"}"#,
+        ] {
+            let frame = crate::claude::wire::parse_frame(raw).expect("frame parses");
+            events.extend(norm.normalize(frame, false));
+        }
+        let errors: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Error { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, ["Claude 5-hour limit reached."]);
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Errored,
+                error: None,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_failed_success_result_shows_its_text() {
+        assert!(matches!(
+            result_done(
+                r#"{"type":"result","subtype":"success","is_error":true,"result":"API rejected request","usage":{"input_tokens":0,"output_tokens":0},"session_id":"s"}"#,
+            ),
+            AgentEvent::Done {
+                status: DoneStatus::Errored,
+                error: Some(message),
+                ..
+            } if message == "API rejected request"
         ));
     }
 

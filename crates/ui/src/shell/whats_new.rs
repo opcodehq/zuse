@@ -4347,6 +4347,61 @@ fn localhost_here_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// A short connection drop: the agent's work goes on across it.
+const SHORT_DROP_WIDTH: f32 = 320.0;
+const SHORT_DROP_HEIGHT: f32 = 132.0;
+const SHORT_DROP_ROW_HEIGHT: f32 = 36.0;
+const SHORT_DROP_PAD: f32 = 12.0;
+
+fn short_drop_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let rows = [
+        (icons::AGENT, "Running the tests", "2:14", true),
+        (icons::WIFI_OFF, "No connection", "40 s", false),
+        (icons::AGENT, "Still running the tests", "2:54", true),
+    ];
+    let panel = scene_panel(theme, k, SHORT_DROP_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(SHORT_DROP_HEIGHT))
+        .px(k.px(14.0))
+        .py(k.px(SHORT_DROP_PAD))
+        .flex_col()
+        .overflow_hidden()
+        .children(rows.map(|(glyph, label, time, working)| {
+            let color = if working {
+                theme.text_strong
+            } else {
+                theme.text_muted
+            };
+            div()
+                .flex_none()
+                .h(k.px(SHORT_DROP_ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(k.px(9.0))
+                .text_size(k.px(12.0))
+                .text_color(color)
+                .child(icon(glyph).flex_none().size(k.px(13.0)).text_color(color))
+                .child(label)
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(k.px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(time),
+                )
+        }));
+    div()
+        .w(k.px(SHORT_DROP_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// Interns in a Slack thread: a teammate asks an Intern by name, it answers in
 /// the thread with Slack's own formatting, and its running threads sit in the
 /// strip above the Intern's composer.
@@ -4994,6 +5049,10 @@ fn stage(
         ),
         "localhost-here" => (
             localhost_here_scene(theme, fit_scale(k, height, LOCALHOST_HERE_HEIGHT)),
+            None,
+        ),
+        "short-drop" => (
+            short_drop_scene(theme, fit_scale(k, height, SHORT_DROP_HEIGHT)),
             None,
         ),
         "slack-interns" => (
@@ -5706,7 +5765,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 27] = [
+    const SCENES: [&str; 28] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -5730,6 +5789,7 @@ mod tests {
         "interns-and-credits",
         "zuse-in-browser",
         "localhost-here",
+        "short-drop",
         "slack-interns",
         "intern-ready",
         "automation-created",
@@ -5826,6 +5886,14 @@ mod tests {
                 + 10.0
                 <= LOCALHOST_HERE_HEIGHT
         );
+    }
+
+    #[test]
+    fn short_drop_scene_fits_short_stages_and_its_width() {
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, SHORT_DROP_HEIGHT);
+        assert!((SHORT_DROP_HEIGHT + APPROVAL_MARGIN) * compact.0 <= CARD_THUMB_HEIGHT);
+        assert!(SHORT_DROP_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(SHORT_DROP_ROW_HEIGHT * 3.0 + SHORT_DROP_PAD * 2.0 <= SHORT_DROP_HEIGHT);
     }
 
     #[test]

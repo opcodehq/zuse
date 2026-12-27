@@ -884,8 +884,8 @@ async fn usage_limit_auto_resume_waits_for_reset_and_dispatches_once() {
         assemble_usage_limited(tmp.path(), requests.clone(), Some(Duration::from_secs(2)));
     pre_title(&core);
     queue_run(&core, "finish the task", "/tmp", "limited-user");
+    // Nothing turned auto-resume on: it is the default.
     wait_usage_limit(&core).await;
-    core.sessions.set_usage_resume(Some(CHAT), true).unwrap();
     wait_for(
         || requests.lock().unwrap().len() == 2,
         "scheduled usage continuation",

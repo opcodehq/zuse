@@ -1026,6 +1026,7 @@ impl TeamCard {
 
 impl Render for TeamCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn = true;
         if self.reset_inputs {
             let (name, email, events) = Self::inputs(window, cx);
             self.name = name;
