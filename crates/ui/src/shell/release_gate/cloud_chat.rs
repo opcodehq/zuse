@@ -359,7 +359,10 @@ fn reconnects(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), S
     let word = format!("again{}", super::team_intern::nonce());
     composer.update(gate.cx, |composer, cx| {
         composer.input.update(cx, |input, cx| {
-            input.set_text(&format!("Reply with the single word: {word}"), cx)
+            input.set_text(
+                &format!("Reply with this whole code as a single word: {word}"),
+                cx,
+            )
         });
         composer.submit_for_test(cx);
     });

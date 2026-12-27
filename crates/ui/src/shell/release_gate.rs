@@ -320,11 +320,18 @@ fn copy_data(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
                 .iter()
                 .any(|end| name.ends_with(end))
         {
-            if is_store(&from).map_err(|error| named(&from, error))? {
-                copy_store(&from, &to)
-                    .map_err(|error| named(&from, std::io::Error::other(error)))?;
-            } else {
-                std::fs::copy(&from, &to).map_err(|error| named(&from, error))?;
+            let copied = is_store(&from).and_then(|store| {
+                if store {
+                    copy_store(&from, &to).map_err(std::io::Error::other)
+                } else {
+                    std::fs::copy(&from, &to).map(drop)
+                }
+            });
+            // One that is gone since it was listed was a file being written,
+            // which has its real name by now.
+            match copied {
+                Err(_) if !from.exists() => {}
+                copied => copied.map_err(|error| named(&from, error))?,
             }
         }
     }

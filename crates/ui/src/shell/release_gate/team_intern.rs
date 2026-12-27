@@ -242,6 +242,8 @@ impl Gate<'_> {
     pub(super) fn replied(&mut self, expected: &str, wanted: Reply) -> Result<String, String> {
         let mut last_note = Instant::now();
         self.wait_clean(expected, Duration::from_secs(420), |gate| {
+            // A slow start brings the card only after everything was sent.
+            allow_permission(gate);
             let reply = gate.reply_to(wanted);
             if let Err(seen) = &reply
                 && last_note.elapsed() > Duration::from_secs(60)
@@ -369,7 +371,7 @@ fn drive(gate: &mut Gate, id: &str) -> Result<(), String> {
         ("queue and Send next", |gate, _| {
             queue_and_send_next(gate).map(drop)
         }),
-        ("image message", |gate, _| image_message(gate)),
+        ("image message", |gate, _| image_seen(gate)),
         ("model change", |gate, _| change_model(gate).map(drop)),
         ("Interns icon", interns_icon),
     ];
@@ -452,7 +454,7 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
     let word = format!("queued{nonce}");
     // The queue chord: a plain send would join the Intern's turn.
     gate.queue_behind_turn(&format!(
-        "When you read this, reply with the single word: {word}"
+        "When you read this, reply with this whole code as a single word: {word}"
     ));
     gate.note("queued a message while it works: typed it and pressed the queue chord");
     let row = gate.wait_clean(
@@ -579,13 +581,26 @@ pub(super) fn acted_once(gate: &mut Gate, nonce: &str, pressed: &str) -> Result<
 }
 
 /// A message with an image attached (the paperclip) is sent, shows with its
-/// image, and gets a reply.
-pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
+/// image, and gets a reply: that reply.
+pub(super) fn image_message(gate: &mut Gate) -> Result<String, String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let path = directory.path().join("gate-image.png");
-    image::RgbImage::from_pixel(64, 64, image::Rgb([220, 30, 30]))
+    let path = directory.path().join("gate-image.jpg");
+    // As heavy as a phone's photo: it is sent again with every later message.
+    let mut grain = 7u32;
+    let photo = image::RgbImage::from_fn(4000, 3000, |_, _| {
+        grain = grain.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let shade = (grain >> 26) as u8;
+        image::Rgb([190 + shade, shade, shade])
+    });
+    photo
         .save(&path)
-        .map_err(|error| format!("writing the test image: {error}"))?;
+        .map_err(|error| format!("writing the test photo: {error}"))?;
+    let size = std::fs::metadata(&path).map_or(0, |file| file.len());
+    gate.expect(
+        "the test photo is as heavy as a real one",
+        size > 2 * 1024 * 1024,
+        format!("{size} bytes"),
+    )?;
     let nonce = nonce();
     let shell = gate.shell.clone();
     let composer = gate
@@ -644,7 +659,21 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
         reply.chars().take(120).collect::<String>()
     ));
     drop(directory);
-    Ok(())
+    Ok(reply)
+}
+
+/// [`image_message`] to a model that can view images: it saw this one.
+fn image_seen(gate: &mut Gate) -> Result<(), String> {
+    let reply = image_message(gate)?;
+    // The local stack's scripted model sees no color: it counts what it got.
+    let saw = if target().fault_command.is_some() {
+        reply.contains("I read 1 attached image")
+    } else {
+        reply
+            .split(|c: char| !c.is_alphabetic())
+            .any(|word| word.eq_ignore_ascii_case("red"))
+    };
+    gate.expect("the Intern saw the image", saw, format!("{reply:?}"))
 }
 
 /// The message [`change_model`] sends once the picker has the new model.

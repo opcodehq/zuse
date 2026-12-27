@@ -9,6 +9,7 @@
 //! and the transcript names a teammate's computer ("Bruno's MacBook").
 use super::*;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
+use crate::state::change_feed::read_frame;
 use crate::{icons, popover};
 use gpui::AnyElement;
 use serde::Deserialize;
@@ -21,6 +22,8 @@ const FAST_POLL: Duration = Duration::from_millis(2500);
 const IDLE_EVERY: u32 = 4;
 /// The account's computers and the chat's primary, about every 15 s.
 const SLOW_EVERY: u32 = 6;
+/// All of it while the account feed is up and names each change: every minute.
+const LIVE_EVERY: u32 = 24;
 /// Background reads that keep failing back off up to this long between tries.
 const BACKOFF_CAP: Duration = Duration::from_secs(30);
 /// A read failure is only worth a notice once it has lasted this long and
@@ -443,6 +446,7 @@ impl Composer {
             // stays as the fallback while the feed is down.
             let mut events: Option<zuse_rpc::RpcSubscription> = None;
             let mut changed = false;
+            let mut live = false;
             loop {
                 // While reads are failing, every (backed-off) tick reads
                 // everything: a retry is never skipped, and a success means
@@ -450,7 +454,7 @@ impl Composer {
                 let failing = this
                     .read_with(cx, |c, _| c.computers.reads.failures > 0)
                     .unwrap_or(false);
-                let slow = failing || tick.is_multiple_of(SLOW_EVERY);
+                let slow = failing || tick.is_multiple_of(if live { LIVE_EVERY } else { SLOW_EVERY });
                 if events.is_none() && slow {
                     events = scope
                         .controller
@@ -463,14 +467,15 @@ impl Composer {
                         .ok();
                 }
                 // While the agent works it may be waiting on a command here:
-                // its approval must replace the composer right away.
+                // its approval must replace the composer right away. The feed
+                // says so when it is up.
                 let busy = this
-                    .read_with(cx, |c, cx| c.computers.busy() || c.run_live(cx))
+                    .read_with(cx, |c, cx| c.computers.busy() || (!live && c.run_live(cx)))
                     .unwrap_or(false);
                 let requests = std::mem::take(&mut changed)
                     || busy
                     || failing
-                    || tick.is_multiple_of(IDLE_EVERY);
+                    || tick.is_multiple_of(if live { LIVE_EVERY } else { IDLE_EVERY });
                 if slow || requests {
                     let fetched = fetch(scope.clone(), slow, requests).await;
                     if this
@@ -494,13 +499,20 @@ impl Composer {
                     };
                     tokio::select! {
                         _ = timer.as_mut() => break,
-                        frame = feed.recv() => match frame {
-                            Some(frame) if requests_changed(&frame, &scope.subject, scope.organization.as_deref(), &scope.workspace) => {
-                                changed = true;
-                                break;
+                        frame = feed.recv() => {
+                            let up = match &frame {
+                                Some(frame) => read_frame(&frame["data"], &[]).0,
+                                None => Some(false),
+                            };
+                            live = up.unwrap_or(live);
+                            match frame {
+                                Some(frame) if requests_changed(&frame, &scope.subject, scope.organization.as_deref(), &scope.workspace) => {
+                                    changed = true;
+                                    break;
+                                }
+                                Some(_) => {}
+                                None => events = None,
                             }
-                            Some(_) => {}
-                            None => events = None,
                         },
                     }
                 }
