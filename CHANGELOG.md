@@ -10,6 +10,10 @@
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
 
+### Fixed
+
+- When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
+
 ## 0.30.1 - 2026-12-27
 
 ### Added

@@ -50,6 +50,9 @@ struct Fake {
     creates: AtomicUsize,
     finds: AtomicUsize,
     launches: AtomicUsize,
+    removes: AtomicUsize,
+    /// The provider cannot be asked to remove a computer right now.
+    remove_fails: std::sync::atomic::AtomicBool,
     machine: Mutex<Option<Machine>>,
 }
 impl Fake {
@@ -60,6 +63,8 @@ impl Fake {
             creates: AtomicUsize::new(0),
             finds: AtomicUsize::new(0),
             launches: AtomicUsize::new(0),
+            removes: AtomicUsize::new(0),
+            remove_fails: Default::default(),
             machine: Mutex::new(None),
         }
     }
@@ -98,7 +103,7 @@ impl AllocationProvider for Fake {
     ) -> Result<Machine, ProviderError> {
         self.creates.fetch_add(1, Ordering::SeqCst);
         let machine = Machine {
-            id: "machine-1".into(),
+            id: format!("machine-{}", self.removes.load(Ordering::SeqCst) + 1),
             name: name.into(),
             state: MachineState::Starting,
             vcpu: None,
@@ -117,6 +122,16 @@ impl AllocationProvider for Fake {
                 Ok(machine)
             }
         }
+    }
+    async fn remove(&self, id: &str) -> Result<(), ProviderError> {
+        if self.remove_fails.load(Ordering::SeqCst) {
+            return Err(ProviderError::Unavailable);
+        }
+        let mut machine = self.machine.lock().unwrap();
+        assert_eq!(machine.as_ref().map(|m| m.id.as_str()), Some(id));
+        *machine = None;
+        self.removes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
     async fn launch(&self, _: &str, _: &RuntimeLaunch) -> Result<(), ProviderError> {
         self.launches.fetch_add(1, Ordering::SeqCst);
@@ -314,6 +329,22 @@ impl Fixture {
             .execute(&self.pool)
             .await
             .unwrap();
+    }
+    /// How long the current computer has been there.
+    async fn age_machine(&self, age_ms: i64) {
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{startupTimings,allocatedAt}',to_jsonb($2::bigint)) WHERE workspace_id=$1")
+            .bind(&self.id)
+            .bind(clock_ms() - age_ms)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+    async fn machine_name(&self) -> String {
+        sqlx::query_scalar("SELECT machine_name FROM zuse_rust_allocations WHERE operation_id=$1")
+            .bind(&self.op)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
     async fn retry(&self) -> Result<Value, ApiError> {
         self.control
@@ -577,6 +608,117 @@ async fn first_start_never_hangs_in_any_stuck_state() {
         for case in matrix() {
             run(&case, batched).await;
         }
+    }
+}
+
+/// REGRESSION: a new computer that runs but stops answering was asked again for
+/// ten minutes, and the chat's first message never arrived (staging,
+/// workspace_d0231f1c, 2026-12-27). The start now goes on with another one.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_new_computer_that_never_connects_is_replaced_once() {
+    for batched in [false, true] {
+        let f = Fixture::new(batched).await;
+        let fake = Fake::new(Create::Ok, Find::Works);
+        let removes = || fake.removes.load(Ordering::SeqCst);
+        f.attempt(&fake).await.unwrap();
+        assert_eq!(f.machine().await.as_deref(), Some("machine-1"));
+        fake.machine.lock().unwrap().as_mut().unwrap().state = MachineState::Running;
+        // Still within its time: launched and waited for, never replaced.
+        f.age_machine(replacement::REPLACE_AFTER_MS - 10_000).await;
+        f.attempt(&fake).await.unwrap();
+        assert_eq!((fake.creates(), removes()), (1, 0));
+        assert_eq!(fake.launches.load(Ordering::SeqCst), 1);
+        let (name, grant) = (
+            f.machine_name().await,
+            f.row().await["runtime_boot_token_hash"].clone(),
+        );
+
+        f.age_machine(replacement::REPLACE_AFTER_MS).await;
+        f.attempt(&fake).await.unwrap();
+        let row = f.row().await;
+        assert_eq!(removes(), 1);
+        assert_eq!(f.machine().await, None);
+        assert!(row["provider_sandbox_id"].is_null());
+        assert_ne!(
+            row["runtime_boot_token_hash"], grant,
+            "the old computer can no longer connect"
+        );
+        assert_ne!(f.machine_name().await, name);
+        assert_eq!(f.journal().await, Some(("rejected".into(), None)));
+        assert_eq!(f.job_state().await, "pending");
+
+        f.attempt(&fake).await.unwrap();
+        assert_eq!(f.machine().await.as_deref(), Some("machine-2"));
+        fake.machine.lock().unwrap().as_mut().unwrap().state = MachineState::Running;
+        f.attempt(&fake).await.unwrap();
+        assert_eq!(
+            fake.launches.load(Ordering::SeqCst),
+            2,
+            "the new computer is launched at once"
+        );
+
+        // One start replaces once; then the deadline stops it visibly.
+        f.age_machine(5 * MIN).await;
+        f.attempt(&fake).await.unwrap();
+        assert_eq!((fake.creates(), removes()), (2, 1));
+        f.age_start(11 * MIN).await;
+        f.attempt(&fake).await.unwrap();
+        assert_eq!(f.job_state().await, "failed");
+
+        // A person's Retry is a new start, and does not ask the same one again.
+        f.retry().await.unwrap();
+        f.attempt(&fake).await.unwrap();
+        assert_eq!(removes(), 2);
+        f.attempt(&fake).await.unwrap();
+        assert_eq!(f.machine().await.as_deref(), Some("machine-3"));
+        f.close().await;
+    }
+}
+
+/// A removal the provider did not confirm never leaves two computers, and one
+/// that was begun is finished by a later attempt.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_replacement_waits_until_the_old_computer_is_gone() {
+    let f = Fixture::new(true).await;
+    let fake = Fake::new(Create::Ok, Find::Works);
+    f.attempt(&fake).await.unwrap();
+    f.age_machine(replacement::REPLACE_AFTER_MS).await;
+    fake.remove_fails.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert!(f.attempt(&fake).await.is_err());
+        assert_eq!(f.job_state().await, "pending");
+        assert_eq!(f.machine().await.as_deref(), Some("machine-1"));
+        assert_eq!(fake.creates(), 1);
+        assert_eq!(fake.launches.load(Ordering::SeqCst), 0);
+    }
+    fake.remove_fails.store(false, Ordering::SeqCst);
+    f.attempt(&fake).await.unwrap();
+    f.attempt(&fake).await.unwrap();
+    assert_eq!(f.machine().await.as_deref(), Some("machine-2"));
+    assert_eq!(fake.creates(), 2);
+    f.close().await;
+}
+
+/// A computer whose runtime connected is never replaced, however old it is.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_computer_that_connected_is_never_replaced() {
+    for sql in [
+        "UPDATE api_cloud_workspaces SET runtime_credential_hash='live' WHERE workspace_id=$1",
+        "UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt}','{\"generation\":1}') WHERE workspace_id=$1",
+        "UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment}','{\"phase\":\"pending\"}') WHERE workspace_id=$1",
+    ] {
+        let f = Fixture::new(false).await;
+        let fake = Fake::new(Create::Ok, Find::Works);
+        f.attempt(&fake).await.unwrap();
+        f.age_machine(5 * MIN).await;
+        f.exec(sql).await;
+        let _ = f.attempt(&fake).await;
+        assert_eq!(fake.removes.load(Ordering::SeqCst), 0, "{sql}");
+        assert_eq!(f.machine().await.as_deref(), Some("machine-1"), "{sql}");
+        f.close().await;
     }
 }
 
