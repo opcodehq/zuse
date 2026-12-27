@@ -22,6 +22,11 @@
     flows.py fault given <text>     the messages containing <text> that reached
         the scripted Claude agent, in the order it got them (a reading, not a
         fault)
+    flows.py fault heavy-account <workspace>   gives that chat's account what a
+        year of use leaves (heavy-account.sql)
+    flows.py fault database-sent    what the database sent the API since the
+        last time this was asked, and the statements most of it was for (a
+        reading, not a fault)
     flows.py fault failures-told    how often a model was told that a worker
         thread failed (a reading, not a fault)
 
@@ -37,6 +42,8 @@ import subprocess
 import sys
 import time
 
+import database_link
+from database import DATABASE, PG, SCHEMA
 from launch import DIRECTORY, STATE, json_http
 
 COMPUTER = Path(__file__).resolve().with_name("computer.py")
@@ -156,10 +163,29 @@ def failures_told():
     return {"times": prompts("(failed, event ")["requests"]}
 
 
+def heavy_account(workspace):
+    made = subprocess.run(
+        ["psql", *PG, "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", f"chat={workspace}", "-d", DATABASE,
+         "-f", str(COMPUTER.with_name("heavy-account.sql"))],
+        env={**os.environ, "PGOPTIONS": f"-c search_path={SCHEMA}"},
+        check=True, stdout=subprocess.PIPE, text=True).stdout
+    return json.loads(made)
+
+
+def database_sent():
+    time.sleep(0.6)   # the link writes its count every quarter of a second
+    now = database_link.sent(STATE)
+    last = STATE / database_link.READ
+    before = json.loads(last.read_text()) if last.exists() else {"bytes": 0, "statements": {}}
+    last.write_text(json.dumps(now))
+    return database_link.between(before, now)
+
+
 def main(arguments):
     switches = {"kill-runtime": kill_runtime, "pause-runtime": pause_runtime,
                 "resume-runtime": resume_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts,
-                "given": given, "failures-told": failures_told}
+                "given": given, "failures-told": failures_told,
+                "heavy-account": heavy_account, "database-sent": database_sent}
     if not arguments or arguments[0] not in switches:
         print(__doc__)
         return 2

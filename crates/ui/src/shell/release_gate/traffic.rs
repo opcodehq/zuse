@@ -1,0 +1,89 @@
+//! Flow 27: what one person's use makes the database send the server (EGRESS-3
+//! in internal-docs/reliability/database-egress.md). The hosted database bills
+//! those bytes. The account is a year old: 200 archived chats of 30 KB each and
+//! a chat of 5,000 model requests (`heavy-account.sql`), so anything read whole
+//! breaks a budget at once.
+use super::cloud_chat;
+use super::owner_scenarios::open_from_sidebar;
+use super::*;
+
+const KB: u64 = 1024;
+/// The app open, nothing happening, for [`IDLE`].
+const IDLE_BUDGET: u64 = 100 * KB;
+const IDLE: Duration = Duration::from_secs(60);
+/// The app opened and one chat in it.
+const OPEN_BUDGET: u64 = 300 * KB;
+/// One message and its reply.
+const MESSAGE_BUDGET: u64 = 300 * KB;
+/// What a step sets off has ended by then: the lists it refreshes, the chat's
+/// cost, the messages saved after the reply.
+const SETTLE: Duration = Duration::from_secs(15);
+
+pub(super) fn stays_small(gate: &mut Gate) -> Result<(), String> {
+    let chat = cloud_chat::start_cloud_chat(gate)?;
+    let checked = measured(gate, &chat);
+    let deleted = cloud_chat::delete_cloud_chat(gate, &chat);
+    checked.and(deleted)
+}
+
+fn measured(
+    gate: &mut Gate,
+    chat: &Entity<crate::shell::cloud_conversation::CloudConversation>,
+) -> Result<(), String> {
+    let target = gate.cx.update(|_, cx| chat.read(cx).target.clone());
+    gate.fault("heavy-account", &[&target.workspace])?;
+    // The server reads the new chats once. What it holds is not sent again.
+    gate.rest(SETTLE * 2);
+    gate.fault("database-sent", &[])?;
+
+    gate.rest(IDLE);
+    let idle = gate.within("an idle minute", IDLE_BUDGET);
+
+    gate.restart_app()?;
+    open_from_sidebar(gate, &target.workspace, &target.initial_session)?;
+    gate.rest(SETTLE);
+    let open = gate.within("opening the app and a chat", OPEN_BUDGET);
+
+    let word = format!("traffic{}", super::team_intern::nonce());
+    gate.send(&format!(
+        "Reply with this whole code as a single word: {word}"
+    ))?;
+    gate.wait(
+        "the message gets its reply",
+        Duration::from_secs(120),
+        |gate| {
+            gate.reply_to(Reply {
+                to: &word,
+                says: &word,
+            })
+        },
+    )?;
+    gate.rest(SETTLE);
+    let message = gate.within("one message and its reply", MESSAGE_BUDGET);
+    // Every reading is taken before the first one over its budget fails.
+    idle.and(open).and(message)
+}
+
+impl Gate<'_> {
+    fn rest(&mut self, time: Duration) {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            self.tick();
+        }
+    }
+
+    /// What the database sent the server since the last reading.
+    fn within(&mut self, step: &str, budget: u64) -> Result<(), String> {
+        let printed = self.fault("database-sent", &[])?;
+        let sent: Value = serde_json::from_str(&printed).unwrap_or_default();
+        let bytes = sent["bytes"].as_u64().unwrap_or(u64::MAX);
+        if bytes == 0 {
+            return Err(self.failure("the stack counts what the database sends", &printed));
+        }
+        self.expect(
+            &format!("{step} makes the database send at most {} KB", budget / KB),
+            bytes <= budget,
+            format!("{} KB; most of it for {}", bytes / KB, sent["most"]),
+        )
+    }
+}

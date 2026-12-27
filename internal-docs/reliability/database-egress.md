@@ -43,7 +43,7 @@ changed, never how long apps stay open or how many computers an account has.
 | EGRESS-14 | Every Slack or Discord step and thread report that appears or becomes due earlier wakes its loop, and one that is put off does not. | `infra/cloud/tests/database.py`, `test_message_work_wakes_its_loop_once_and_never_by_being_put_off` | ADDED |
 | EGRESS-15 | An open app's event connection reads the event log when something was added to it, and asks once a minute whether one passed it by; the check of its viewer's access every 10 s reads no log. | `routes::account_events_test` covers delivery and revocation (Postgres, ignored by default); the number of statements is not asserted | ADDED |
 | EGRESS-16 | What a chat or an account cost is added up by the database; no usage record is sent to be summed. | `runtime::task_history::tests::task_history_is_durable_scoped_paginated_and_bound_to_real_projection_cursors` compares the totals with those of 400 records (Postgres, ignored by default); the bytes are not asserted | ADDED |
-| EGRESS-3 | An idle open app costs the database almost nothing. Spec: hold two event connections open for a minute on an account with 200 computers and assert the bytes the server's connections received stay under 100 KB. | none | MISSING |
+| EGRESS-3 | One person with a year-old account (200 archived chats, a chat of 5,000 model requests) costs the database little: an idle minute, opening the app and a chat, and one message each stay in a budget. | Gate flow 27 (`release_gate/traffic.rs`): the real app on the local stack, whose API reads the database through a link that counts every byte and names the statements (`scripts/acceptance/team-live/database_link.py`). Workers are not counted. | ADDED |
 
 ## Before you write a query, read this
 

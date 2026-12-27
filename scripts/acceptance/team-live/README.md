@@ -17,6 +17,7 @@ All service URLs use 127.0.0.1. The API binary built with `local-acceptance` req
 | 55439 | PostgreSQL |
 | 18540 | Cloud API |
 | 18541 | Fixture services |
+| 18543 | The counting link to PostgreSQL, for the API |
 | 18550–18555 | Browser engines for Alice, Bruno, Chen, Dana, Eli and Fay |
 | 18560–18565 | CLI engine RPC for those profiles |
 
@@ -49,6 +50,7 @@ The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). 
 | 23 | none | The built-in agent asks a question, a person clicks an option, and the scripted model repeats the option it was given |
 | 24 | none | An Intern starts two threads at once, each on the model it named, one of them the scripted model |
 | 25 | `fault pause-runtime`, `resume-runtime <workspace>`, `drop-connection` | Stop, then a message in the same chat. One stopped while the app can't reach the server is back in the composer. The runtime stands still (SIGSTOP) while a message is sent and stopped, so it can't have taken it up: it stays with Retry, nothing shows as working, and the next message runs and is stopped by its own Stop, in a chat and with an Intern |
+| 27 | `fault heavy-account <workspace>`, `database-sent` | The database sends the API little for one person: the app idle for a minute, opened again with a chat, and one message, on an account as large as a year of use. `database_link.py`, between the API and PostgreSQL, counts the bytes per statement, and a budget that breaks names the statements |
 
 Splitting the flows up:
 
