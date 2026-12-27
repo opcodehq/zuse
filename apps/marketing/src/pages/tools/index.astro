@@ -1,0 +1,64 @@
+---
+import Base from "@/layouts/Base.astro";
+import { getSEO, siteConfig } from "@/lib/seo";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+const title = "Free Developer Tools";
+const description =
+	"Free browser tools from Zuse: a Git worktree command generator for parallel coding agents, and a dither studio for making dithered wallpapers.";
+
+const seo = getSEO({ title, description, path: "/tools" });
+const tools = [
+	{
+		name: "Git worktree command generator",
+		href: "/tools/git-worktree-generator",
+		text: "Create git worktree add commands for parallel agents or tasks, with setup steps and safe cleanup commands.",
+	},
+	{
+		name: "Dither studio",
+		href: "/tools/dither",
+		text: "Turn an image into a dithered wallpaper with palettes and PNG export. Processing happens in your browser.",
+	},
+];
+const base = createPageStructuredData({
+	type: "CollectionPage",
+	path: "/tools",
+	name: `${title} | Zuse`,
+	description,
+});
+const structuredData = [
+	{
+		...base,
+		"@graph": [
+			...base["@graph"],
+			{
+				"@type": "ItemList",
+				"@id": `${siteConfig.url}/tools#list`,
+				itemListElement: tools.map((tool, i) => ({
+					"@type": "ListItem",
+					position: i + 1,
+					name: tool.name,
+					url: new URL(tool.href, siteConfig.url).toString(),
+				})),
+			},
+		],
+	},
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<h1 class="text-5xl md:text-[72px]">Tools</h1>
+		<p class="text-ink-2 mt-4 max-w-[52ch] text-lg">Free tools that run in your browser. Nothing you add is uploaded.</p>
+		<ul class="mt-14 grid gap-6 sm:grid-cols-2">
+			{tools.map((tool) => (
+				<li>
+					<a href={tool.href} class="border-line hover:border-ink block h-full rounded-2xl border p-6 transition-colors">
+						<h2 class="text-2xl">{tool.name}</h2>
+						<p class="text-ink-2 mt-3">{tool.text}</p>
+					</a>
+				</li>
+			))}
+		</ul>
+	</main>
+</Base>

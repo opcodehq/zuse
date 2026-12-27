@@ -149,7 +149,7 @@ Isolation held: the edit showed up in `bugfix` only, while `refactor` and the ma
 2. **Codex's worktree is on no branch.** It sits in Codex's own folder in detached HEAD, so create a branch (**Create branch here** in the app) before you push.
 3. **A branch lives in one checkout at a time.** Git refused to check out `worktree-bugfix` in the main folder while the worktree had it. Review it inside the worktree, or remove the worktree first.
 
-For more on keeping parallel agents from colliding, see [parallel agents without collisions](/blog/parallel-agents-without-collisions).
+For more on keeping parallel agents from colliding, see [parallel agents without collisions](/blog/parallel-agents-without-collisions). To write the `git worktree add` commands for several branches at once, use the [Git worktree command generator](/tools/git-worktree-generator).
 
 ## Why a worktree instead of a second clone
 

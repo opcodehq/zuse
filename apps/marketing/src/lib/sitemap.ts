@@ -64,7 +64,7 @@ export function sitemapEntries(
 ): SitemapEntry[] {
 	return [
 		...localized("/"),
-		...["/tools/dither", "/demo/guided-review", "/teams", "/teams/faq"].map(
+		...["/tools", "/tools/git-worktree-generator", "/tools/dither", "/demo/guided-review", "/teams", "/teams/faq"].map(
 			(path) => ({ url: url(path) }),
 		),
 		...localized("/developers"),
