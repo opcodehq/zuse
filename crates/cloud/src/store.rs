@@ -7,6 +7,9 @@ pub(crate) mod computers;
 #[derive(Clone)]
 pub struct Store {
     pub(crate) account_computers: std::sync::Arc<computers::AccountComputers>,
+    pub(crate) bases: std::sync::Arc<crate::managed_bases::verified::VerifiedBases>,
+    /// When [`crate::routes`] last checked every part of the database.
+    pub(crate) checked: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     pub(crate) machines: std::sync::Arc<
         crate::db::held::Held<std::sync::Arc<crate::computers::machine::SharedMachine>>,
     >,
@@ -350,6 +353,8 @@ impl Store {
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
             account_computers: Default::default(),
+            bases: Default::default(),
+            checked: Default::default(),
             machines: std::sync::Arc::new(crate::db::held::Held::new(8 << 20)),
             account_deletions: None,
             workspace_writer: Some(pool.clone()),
@@ -427,13 +432,29 @@ impl Store {
         // has to attest it.
         let managed = self.connections.is_some();
         let mut managed_slack = false;
-        if managed && crate::db::schema::present(&self.pool, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest')").await? {
-            let records: Vec<Value> = sqlx::query_scalar("SELECT runtime_manifest FROM cloud_managed_bases WHERE provider='boxd' AND state='verified' AND runtime_manifest IS NOT NULL").fetch_all(&self.pool).await?;
-            for record in records {
-                let release: crate::managed_bases::ManagedBaseRelease = serde_json::from_value(record).map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
-                release.validate().map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
-                if release.manifest.rust_slack_version.unwrap_or(0) >= if owner.starts_with("organization:") { 2 } else { 1 }
-                    && (!owner.starts_with("organization:") || release.manifest.rust_organization_execution_version == Some(1)) {
+        if managed {
+            for base in self
+                .bases
+                .read(&self.pool)
+                .await?
+                .iter()
+                .filter(|base| base.provider == "boxd")
+            {
+                let release: crate::managed_bases::ManagedBaseRelease =
+                    serde_json::from_value(base.record.clone())
+                        .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
+                release
+                    .validate()
+                    .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
+                if release.manifest.rust_slack_version.unwrap_or(0)
+                    >= if owner.starts_with("organization:") {
+                        2
+                    } else {
+                        1
+                    }
+                    && (!owner.starts_with("organization:")
+                        || release.manifest.rust_organization_execution_version == Some(1))
+                {
                     managed_slack = true;
                 }
             }
@@ -486,10 +507,11 @@ impl Store {
         access: &Access,
         project: Option<&str>,
         knows_intern_rows: bool,
+        which: computers::Which,
     ) -> Result<Vec<Value>, ApiError> {
         let mut rows = self
             .account_computers
-            .rows(&self.pool, &access.owner_id)
+            .rows(&self.pool, &access.owner_id, which)
             .await?;
         let now = chrono::Utc::now().timestamp_millis();
         rows.retain(|row| {
@@ -578,7 +600,7 @@ impl Store {
     pub async fn intern_computers(&self, access: &Access) -> Result<Vec<Value>, ApiError> {
         let rows = self
             .account_computers
-            .rows(&self.pool, &access.owner_id)
+            .rows(&self.pool, &access.owner_id, computers::Which::Open)
             .await?;
         Ok(rows
             .into_iter()

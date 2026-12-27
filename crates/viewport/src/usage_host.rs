@@ -1,6 +1,6 @@
 //! Browser transport for the shared recorded-usage dashboard.
 use super::*;
-use crate::usage_dashboard::{Event, Project, Properties, UsageDashboard};
+use crate::usage_dashboard::{Computer, Event, Project, Properties, UsageDashboard};
 impl WorkspaceView {
     pub(super) fn request_usage(
         &mut self,
@@ -68,9 +68,16 @@ impl WorkspaceView {
                 self.cloud_account["orgId"]
             ])
             .to_string(),
-            target: project
-                .map(|s| s.device_id.clone())
-                .or_else(|| self.device_id.clone()),
+            // This view talks to one computer: the project's, else its own.
+            computers: vec![Computer {
+                id: project
+                    .map(|s| s.device_id.clone())
+                    .or_else(|| self.device_id.clone())
+                    .unwrap_or_default(),
+                label: "This computer".into(),
+                online: true,
+                project: project.map(|s| s.id.clone()),
+            }],
             interns: self.interns.items.iter().map(Into::into).collect(),
             project: project.map(|s| Project {
                 id: s.id.clone(),
@@ -85,7 +92,9 @@ impl WorkspaceView {
                 &dashboard,
                 window,
                 |this, dashboard, event, window, cx| match event {
-                    Event::Call { id, method, params } => {
+                    Event::Call {
+                        id, method, params, ..
+                    } => {
                         if !this.connected {
                             dashboard.update(cx, |dashboard, cx| {
                                 dashboard.receive(

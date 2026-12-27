@@ -169,7 +169,10 @@ async fn the_chat_list_says_which_chat_works_and_when_it_last_did() {
     let f = idle().await;
     let store = crate::store::Store::from_pool(f.application.clone());
     let row = async || {
-        let list = store.workspaces(&access(), None, true).await.unwrap();
+        let list = store
+            .workspaces(&access(), None, true, crate::store::computers::Which::Open)
+            .await
+            .unwrap();
         let row = list.into_iter().find(|row| row["workspaceId"] == WS);
         let row = row.expect("the computer is listed");
         (row["turn"].clone(), row["lastMessageAt"].clone())
@@ -224,7 +227,10 @@ async fn the_chat_list_says_how_the_last_turn_ended() {
     let f = idle().await;
     let store = crate::store::Store::from_pool(f.application.clone());
     let last = async || {
-        let list = store.workspaces(&access(), None, true).await.unwrap();
+        let list = store
+            .workspaces(&access(), None, true, crate::store::computers::Which::Open)
+            .await
+            .unwrap();
         let row = list.into_iter().find(|row| row["workspaceId"] == WS);
         row.expect("the computer is listed")["lastTurn"].clone()
     };

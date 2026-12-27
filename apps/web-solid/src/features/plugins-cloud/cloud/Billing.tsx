@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { openExternal } from "../account";
 import { currentWorkspaceName } from "@/features/team/state";
@@ -46,6 +46,7 @@ import {
   selectCredit,
   setCapInput,
   setPhonesEnabled,
+  withArchived,
 } from "./state";
 import { byChat, byDay, bySize, type Bucket } from "./usage";
 import type { BillingSummary, BillingUsageItem, PhoneSettings, PlanOffer, PlanUsage } from "./types";
@@ -292,6 +293,8 @@ function PlanCard(props: { offer: PlanOffer; current: boolean; action: JSX.Eleme
 }
 
 export function Usage() {
+  // What a chat used is shown by its name, archived or not.
+  onSettled(() => withArchived());
   const summary = () => cloud.billing.summary;
   return (
     <div class="pc-stack">

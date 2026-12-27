@@ -51,8 +51,10 @@ impl EventStore {
     /// consecutive owner cursors, appends events and deletes the claimed rows.
     /// Ordered owner locks avoid cross-owner dispatcher deadlocks. An aborted
     /// writer cannot consume an event cursor or cause a later commit to be skipped.
-    pub async fn dispatch(&self) -> Result<Vec<(String, i64)>, ApiError> {
-        let rows = sqlx::query_as::<_,(String,i64)>(r#"
+    /// Moves one batch of hints to the log. Also returns whether it was a full
+    /// one: only then can there be more.
+    pub async fn dispatch(&self) -> Result<(Vec<(String, i64)>, bool), ApiError> {
+        let rows = sqlx::query_as::<_,(String,i64,i64)>(r#"
 WITH picked AS MATERIALIZED (
  SELECT outbox_id,owner_id,kind,resource_id,workspace_id,payload,created_at
  FROM zuse_rust_account_event_outbox ORDER BY outbox_id
@@ -74,9 +76,15 @@ WITH picked AS MATERIALIZED (
  AND EXISTS(SELECT 1 FROM inserted WHERE inserted.owner_id=zuse_rust_account_event_outbox.owner_id)
  RETURNING outbox_id
 )
-SELECT owner_id,max(sequence)::bigint FROM inserted GROUP BY owner_id
+SELECT owner_id,max(sequence)::bigint,count(*)::bigint FROM inserted GROUP BY owner_id
 "#).bind(BATCH).fetch_all(&self.pool).await?;
-        Ok(rows)
+        let moved: i64 = rows.iter().map(|(_, _, moved)| moved).sum();
+        Ok((
+            rows.into_iter()
+                .map(|(owner, latest, _)| (owner, latest))
+                .collect(),
+            moved >= BATCH,
+        ))
     }
     /// Internal owner scope only. The transport must recheck current identity and
     /// sharing permissions before emitting a workspace-bound item to a device.

@@ -367,6 +367,11 @@ pub fn intern_owned_row(row: &serde_json::Value) -> bool {
 /// either as a plain chat.
 pub const CHATS_ONLY_QUERY: &str = "chats";
 
+/// `archived=false` on `GET /v1/cloud/workspaces` leaves archived chats out.
+/// Apps ask for them only where they show them; one that doesn't say is from
+/// before this and gets them all.
+pub const ARCHIVED_QUERY: &str = "archived";
+
 /// The launch key of an Intern's computer: one computer per Intern. The
 /// server stores it as the creation's idempotency key, so it keeps its name
 /// from before Zappers were renamed Interns: a retry from any app version

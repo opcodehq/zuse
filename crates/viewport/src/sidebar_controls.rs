@@ -231,9 +231,11 @@ impl SidebarControls {
             cx.notify();
         }
     }
-    /// Re-read the active account's Cloud plan on demand (e.g. when the window regains focus).
-    pub fn refresh_plan(&mut self, cx: &mut Context<Self>) {
+    /// Read the Cloud plan again if it is not known, when the window regains
+    /// focus. A known one is kept current by [`Self::sync_subscribed`].
+    pub fn retry_plan(&mut self, cx: &mut Context<Self>) {
         if crate::cloud_gate::enabled()
+            && (self.subscribed.is_none() || self.plan_error.is_some())
             && self.owner.is_some()
             && self.properties.available
             && !self.pending("plan")

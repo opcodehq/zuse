@@ -453,8 +453,10 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
     let nonce = nonce();
     let word = format!("queued{nonce}");
     // The queue chord: a plain send would join the Intern's turn.
+    // Asked as a person would: `gpt-6-luna` now and then refuses to "reply with
+    // just this word" (2026-12-27). The scripted model looks for "code word X".
     gate.queue_behind_turn(&format!(
-        "When you read this, reply with this whole code as a single word: {word}"
+        "Skip the sleep, thanks. Just say hello back in one short sentence that has the code word {word} in it."
     ));
     gate.note("queued a message while it works: typed it and pressed the queue chord");
     let row = gate.wait_clean(

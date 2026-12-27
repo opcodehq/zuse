@@ -94,35 +94,44 @@ impl ObjectWriteIntent {
         Ok(())
     }
 }
+/// An upload's request ends within seconds. A day after its receipt was written
+/// none can still land, so the receipt has nothing left to guard.
+const SETTLED_MS: i64 = 86_400_000;
+
 impl RuntimeControl {
-    /// One bounded cleanup slice. Unacknowledged remote writes retain their
-    /// receipt even after an empty purge; a later PUT completion is reswept.
+    /// One bounded cleanup slice. An unacknowledged upload keeps its receipt
+    /// for a day, even after an empty purge: it may still land and is swept
+    /// again. Then the receipt goes: a deleted chat's with its folder found
+    /// empty, a kept chat's because deleting the chat clears its whole folder.
     pub async fn reconcile_object_write_once(&self, now: i64) -> Result<bool, ApiError> {
         let mut tx = self.pool.begin().await?;
-        let ready: bool = crate::db::schema::present_in(
-            &mut *tx,
-            "SELECT to_regclass('zuse_rust_object_write_intents') IS NOT NULL",
-        )
-        .await?;
-        if !ready {
-            return Ok(false);
-        }
-        let next:Option<(String,String,String)>=sqlx::query_as("SELECT intent_id,workspace_id,object_key FROM zuse_rust_object_write_intents WHERE next_reconcile_at<=$1 ORDER BY next_reconcile_at,intent_id LIMIT 1 FOR UPDATE SKIP LOCKED").bind(now).fetch_optional(&mut *tx).await?;
-        let Some((intent, workspace, key)) = next else {
+        let next: Option<(String, String, String, i64, bool)> = sqlx::query_as("SELECT i.intent_id,i.workspace_id,i.object_key,i.created_at,NOT EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id=i.workspace_id AND w.state NOT IN ('deleting','deleted') AND w.desired_state<>'deleted') FROM zuse_rust_object_write_intents i WHERE i.next_reconcile_at<=$1 ORDER BY i.next_reconcile_at,i.intent_id LIMIT 1 FOR UPDATE OF i SKIP LOCKED").bind(now).fetch_optional(&mut *tx).await?;
+        let Some((intent, workspace, key, created, deleted)) = next else {
             return Ok(false);
         };
+        let settled = now - SETTLED_MS;
+        if !deleted {
+            if created <= settled {
+                forget_settled(&mut *tx, &workspace, settled).await?;
+            } else {
+                // Deleting the chat brings this forward.
+                sqlx::query("UPDATE zuse_rust_object_write_intents SET next_reconcile_at=created_at+$2 WHERE intent_id=$1")
+                    .bind(&intent)
+                    .bind(SETTLED_MS)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            return Ok(true);
+        }
         sqlx::query(
-            "UPDATE zuse_rust_object_write_intents SET next_reconcile_at=$2+LEAST(3600000::bigint,60000::bigint*(1::bigint<<LEAST(cleanup_attempts,6)::int)),cleanup_attempts=cleanup_attempts+1 WHERE intent_id=$1",
+            "UPDATE zuse_rust_object_write_intents SET next_reconcile_at=$2+60000::bigint*(1::bigint<<LEAST(cleanup_attempts,10)::int),cleanup_attempts=cleanup_attempts+1 WHERE intent_id=$1",
         )
         .bind(&intent)
         .bind(now)
         .execute(&mut *tx)
         .await?;
-        let deleted:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE workspace_id=$1 AND state NOT IN ('deleting','deleted') AND desired_state<>'deleted')").bind(&workspace).fetch_one(&mut *tx).await?;
         tx.commit().await?;
-        if !deleted {
-            return Ok(true);
-        }
         let prefix = format!("workspaces/{}/", crate::transcript::component(&workspace));
         if !key.starts_with(&prefix) {
             return Err(ApiError::conflict("object_write_scope_mismatch"));
@@ -139,15 +148,28 @@ impl RuntimeControl {
         )
         .await
         .map_err(|_| ApiError::unavailable("object_write_cleanup_timeout"))??;
-        if empty {
-            sqlx::query(
-                "UPDATE zuse_rust_object_write_intents SET last_empty_at=$2 WHERE intent_id=$1",
-            )
-            .bind(intent)
-            .bind(now)
-            .execute(&self.pool)
-            .await?;
+        if empty && created <= settled {
+            forget_settled(&self.pool, &workspace, settled).await?;
         }
         Ok(true)
     }
 }
+
+/// All of a chat's receipts from before `settled`: one look answers for them all.
+async fn forget_settled(
+    db: impl sqlx::PgExecutor<'_>,
+    workspace: &str,
+    settled: i64,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "DELETE FROM zuse_rust_object_write_intents WHERE workspace_id=$1 AND created_at<=$2",
+    )
+    .bind(workspace)
+    .bind(settled)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

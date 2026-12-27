@@ -75,6 +75,22 @@ pub async fn present(pool: &PgPool, sql: &'static str) -> Result<bool, sqlx::Err
     Ok(present)
 }
 
+/// Whether any workspace has a negotiated agreement. Servers without one skip
+/// the questions about it on every request; the first is seen within
+/// [`ABSENT_RECHECK`].
+pub async fn any_agreement(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    Ok(present(
+        pool,
+        "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL",
+    )
+    .await?
+        && present(
+            pool,
+            "SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_workspace_agreements)",
+        )
+        .await?)
+}
+
 /// Catalog probe for a borrowed connection or transaction. Its pool and schema
 /// are unknown, so a result cannot safely enter the shared cache. Integration
 /// tests also link this function without `cfg(test)` and use isolated schemas.

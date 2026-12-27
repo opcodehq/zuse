@@ -49,6 +49,15 @@ impl Manager {
             self.close(&id);
         }
     }
+    /// The chats with a terminal open here.
+    pub(super) fn workspaces(&self, account: &str) -> Vec<String> {
+        lock(&self.state)
+            .sessions
+            .values()
+            .filter(|session| session.owner.0 == account)
+            .map(|session| session.owner.1.clone())
+            .collect()
+    }
     pub(super) fn observe(&self, account: &str, row: &Workspace) {
         let blocked = row.archived()
             || row.deleting()

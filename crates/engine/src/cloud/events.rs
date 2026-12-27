@@ -268,9 +268,12 @@ async fn run(
             &feed,
             &cancel,
         );
+        // A renewed sign-in changes the account too: only another person or
+        // workspace ends the connection.
+        let left = async { while changes.changed().await.is_ok() && scope.matches(&auth) {} };
         let result = tokio::select! {biased;
             _=cancel.cancelled()=>break,
-            changed=changes.changed()=>{if changed.is_err(){break;} if !scope.matches(&auth){break;}continue;},
+            _=left=>break,
             result=attempt=>result,
         };
         if !scope.matches(&auth) {
@@ -482,9 +485,26 @@ async fn connect(
     {
         return Err(Failure::Transient);
     }
-    while let Some(frame) =
-        tokio::select! {_=cancel.cancelled()=>return Ok(()),frame=socket.next()=>frame}
-    {
+    let mut token = token;
+    let mut check = tokio::time::interval(RENEW_CHECK);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let frame = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            frame = socket.next() => match frame {
+                Some(frame) => frame,
+                None => break,
+            },
+            _ = check.tick() => {
+                // The server ends a connection with the sign-in it was opened
+                // with, and a new connection reads everything again.
+                if let Some(next) = renewal(auth, scope, &token).await {
+                    send(&mut socket, json!({"type":"renew","token":next.as_str()})).await?;
+                    token = next;
+                }
+                continue;
+            }
+        };
         if !scope.matches(auth) {
             return Err(Failure::Denied);
         }
@@ -514,15 +534,7 @@ async fn connect(
                         }
                         apply_cache_effect(api, scope, frame_cache_effect(&value)).await;
                         publish(feed, scope, value);
-                        tokio::time::timeout(
-                            Duration::from_secs(10),
-                            socket.send(Message::Text(
-                                json!({"type":"ack","cursor":next}).to_string().into(),
-                            )),
-                        )
-                        .await
-                        .map_err(|_| Failure::Transient)?
-                        .map_err(|_| Failure::Transient)?;
+                        send(&mut socket, json!({"type":"ack","cursor":next})).await?;
                         *cursor = Some(next);
                     }
                     Some("error") => {
@@ -556,6 +568,30 @@ async fn connect(
         }
     }
     Err(Failure::Transient)
+}
+/// How often an open connection looks whether its sign-in was renewed.
+/// [`Auth::access_token`] renews one that has less than 30 s left.
+const RENEW_CHECK: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 10_000 });
+/// The person's renewed sign-in, if `held` is an older one.
+async fn renewal(
+    auth: &Auth,
+    scope: &Scope,
+    held: &zeroize::Zeroizing<String>,
+) -> Option<zeroize::Zeroizing<String>> {
+    let current = zeroize::Zeroizing::new(auth.access_token().await.ok()?);
+    (scope.matches(auth) && current != *held).then_some(current)
+}
+async fn send<S>(socket: &mut S, value: Value) -> std::result::Result<(), Failure>
+where
+    S: futures::Sink<Message> + Unpin,
+{
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        socket.send(Message::Text(value.to_string().into())),
+    )
+    .await
+    .map_err(|_| Failure::Transient)?
+    .map_err(|_| Failure::Transient)
 }
 fn ticket_body(device: uuid::Uuid, cursor: Option<&str>, hints: bool) -> Value {
     let mut body = json!({"deviceId":device,"cursor":cursor});
@@ -703,6 +739,95 @@ mod tests {
         ));
         assert!(Arc::ptr_eq(&manager.get(api, team).unwrap(), &other));
         assert!(!other.cancel.is_cancelled());
+    }
+    /// Sign-ins last five minutes. Each renewal used to end the connection,
+    /// and every view then read everything again.
+    #[tokio::test]
+    async fn a_renewed_sign_in_goes_on_on_the_open_connection() {
+        use axum::{
+            Router,
+            extract::{
+                State,
+                ws::{Message as Frame, WebSocketUpgrade},
+            },
+            routing::{get, post},
+        };
+        #[derive(Default)]
+        struct Seen {
+            connections: usize,
+            said: Vec<Value>,
+        }
+        type Shared = Arc<Mutex<Seen>>;
+        let seen = Shared::default();
+        let app = Router::new()
+            .route(
+                "/v1/cloud/events/ticket",
+                post(|| async { axum::Json(json!({"protocol":PROTOCOL,"ticket":"a".repeat(64)})) }),
+            )
+            .route(
+                "/v1/cloud/events",
+                get(
+                    |State(seen): State<Shared>, ws: WebSocketUpgrade| async move {
+                        ws.protocols([PROTOCOL])
+                            .on_upgrade(|mut socket| async move {
+                                seen.lock().unwrap().connections += 1;
+                                let ready =
+                                    json!({"type":"ready","cursor":"first","revalidate":true});
+                                let _ = socket.send(Frame::Text(ready.to_string().into())).await;
+                                while let Some(Ok(frame)) = socket.recv().await {
+                                    if let Frame::Text(text) = frame {
+                                        let said = serde_json::from_str(&text).unwrap();
+                                        seen.lock().unwrap().said.push(said);
+                                    }
+                                }
+                            })
+                    },
+                ),
+            )
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "owner",
+        );
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account.clone()));
+        let api = Arc::new(CloudApi::hosted(&origin).unwrap());
+        let manager = Manager::default();
+        let _feed = manager.get(api, auth.clone()).unwrap();
+        let said = |count: usize| {
+            let seen = seen.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while seen.lock().unwrap().said.len() < count {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("the app says it");
+            }
+        };
+        said(1).await;
+        assert_eq!(
+            seen.lock().unwrap().said[0],
+            json!({"type":"ack","cursor":"first"})
+        );
+        // The fixture's tokens differ by the second they were made in.
+        let old = auth.access_token().await.unwrap();
+        while auth.access_token().await.unwrap() == old {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            account.fixture_install("owner");
+        }
+        said(2).await;
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.said[1]["type"], "renew");
+        assert_ne!(seen.said[1]["token"], json!(old));
+        assert_eq!(seen.connections, 1, "the renewal ended the connection");
+        server.abort();
     }
     #[tokio::test]
     async fn ticket_reports_confirmed_enrollment_refusals() {

@@ -502,7 +502,25 @@ impl NativeGithub {
     }
     /// Observation fencing prevents a stale webhook/refresh from undoing a newer
     /// refresh, disconnect, or explicit removal. Inspection never creates links.
+    ///
+    /// Reading is no change: the revision, and with it the hint that makes
+    /// every open app read its GitHub catalog again, moves only when GitHub
+    /// answered something new. It moved on every read once, so each read asked
+    /// for the next one, seven times a second (EGRESS-21).
     async fn observe(&self, owner: &str, id: i64) -> Result<Option<Value>, ApiError> {
+        self.observe_as(owner, id, false).await
+    }
+    /// GitHub said the installation changed. Its repositories may have, which
+    /// the metadata does not show, so apps are always told.
+    async fn observe_changed(&self, owner: &str, id: i64) -> Result<Option<Value>, ApiError> {
+        self.observe_as(owner, id, true).await
+    }
+    async fn observe_as(
+        &self,
+        owner: &str,
+        id: i64,
+        changed: bool,
+    ) -> Result<Option<Value>, ApiError> {
         // Coordinate local observers before they replace the durable nonce.
         // Each caller still performs a fresh provider read and the existing
         // conditional write; removal and external supersession remain fences.
@@ -532,8 +550,8 @@ impl NativeGithub {
             Some(v) if !v["suspended_at"].is_null() => "suspended",
             Some(_) => "active",
         };
-        let result=sqlx::query("UPDATE zuse_rust_github_installations SET metadata=COALESCE($4,metadata),state=$5,revision=revision+1,updated_at=$6 WHERE owner_id=$1 AND installation_id=$2 AND observation_id=$3 AND state<>'removed'")
-            .bind(owner).bind(id).bind(&nonce).bind(metadata.as_ref()).bind(state).bind(now()).execute(&self.pool).await?;
+        let result=sqlx::query("UPDATE zuse_rust_github_installations SET metadata=COALESCE($4,metadata),state=$5,revision=revision+CASE WHEN $7 OR state<>$5 OR metadata IS DISTINCT FROM COALESCE($4,metadata) THEN 1 ELSE 0 END,updated_at=$6 WHERE owner_id=$1 AND installation_id=$2 AND observation_id=$3 AND state<>'removed'")
+            .bind(owner).bind(id).bind(&nonce).bind(metadata.as_ref()).bind(state).bind(now()).bind(changed).execute(&self.pool).await?;
         if result.rows_affected() != 1 {
             return Err(ApiError::conflict("github_observation_superseded"));
         }
@@ -916,7 +934,7 @@ impl NativeGithub {
             let owners:Vec<String>=sqlx::query_scalar("SELECT owner_id FROM zuse_rust_github_installations WHERE installation_id=$1 AND state<>'removed'").bind(id).fetch_all(&self.pool).await?;
             for owner in owners {
                 if self.enabled(&owner) {
-                    self.observe(&owner, id).await?;
+                    self.observe_changed(&owner, id).await?;
                 }
             }
         }

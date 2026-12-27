@@ -117,14 +117,16 @@ pub(super) async fn upgrade(
     let lease = hub.devices.claim(&pending.actor, pending.device_id)?;
     Ok(ws
         .protocols([PROTOCOL])
-        .max_message_size(4096)
-        .max_frame_size(4096)
+        .max_message_size(8192)
+        .max_frame_size(8192)
         .on_upgrade(move |socket| serve(state, hub, pending, socket, (lease, permit))))
 }
-/// How often an open connection asks whether an event passed it by. Its room
-/// tells it of every event this process dispatched, so this only finds one
-/// that another process did.
-const MISSED: Duration = Duration::from_secs(60);
+/// How often an open connection with nothing to send checks its viewer's access
+/// and asks whether an event passed it by. Every event and every request is
+/// checked by itself, so this only closes a connection that is no longer
+/// allowed. Its room tells it of every event this process dispatched; the
+/// question finds one that another process did.
+const RECHECK: Duration = Duration::from_secs(60);
 /// Whether an event came after these positions (EGRESS-15).
 async fn missed(
     hub: &EventHub,
@@ -196,25 +198,44 @@ async fn send(socket: &mut WebSocket, value: Value) -> Result<(), ApiError> {
     .map_err(|_| ApiError::unavailable("account_event_backpressure"))?
     .map_err(|_| ApiError::unavailable("account_event_disconnected"))
 }
-async fn acknowledge(socket: &mut WebSocket, cursor: &str) -> Result<(), ApiError> {
+/// What an app says on its open connection.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum Said {
+    Ack {
+        cursor: String,
+    },
+    /// The same person's sign-in, renewed. Without it the connection ends when
+    /// the old one does, and the app reads everything again on the next.
+    Renew {
+        token: String,
+    },
+}
+/// Go on with the renewed sign-in, if it is the same person's. Workspace
+/// access is checked against it from the next check on.
+async fn renew(state: &AppState, p: &mut Pending, token: String) -> Result<(), ApiError> {
+    let token = zeroize::Zeroizing::new(token);
+    let actor = state.identity.verify(token.as_str()).await?;
+    if actor.account_id != p.actor {
+        return Err(ApiError::forbidden("account_event_scope_changed"));
+    }
+    p.bearer = token;
+    Ok(())
+}
+async fn acknowledge(
+    state: &AppState,
+    p: &mut Pending,
+    socket: &mut WebSocket,
+    cursor: &str,
+) -> Result<(), ApiError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match socket.recv().await {
-                Some(Ok(Message::Text(value))) => {
-                    #[derive(Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Ack {
-                        r#type: String,
-                        cursor: String,
-                    }
-                    let ack: Ack = serde_json::from_str(&value)
-                        .map_err(|_| ApiError::bad_request("invalid_account_event_ack"))?;
-                    return if ack.r#type == "ack" && ack.cursor == cursor {
-                        Ok(())
-                    } else {
-                        Err(ApiError::bad_request("invalid_account_event_ack"))
-                    };
-                }
+                Some(Ok(Message::Text(value))) => match serde_json::from_str(&value) {
+                    Ok(Said::Ack { cursor: seen }) if seen == cursor => return Ok(()),
+                    Ok(Said::Renew { token }) => renew(state, p, token).await?,
+                    _ => return Err(ApiError::bad_request("invalid_account_event_ack")),
+                },
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => return Err(ApiError::unavailable("account_event_disconnected")),
             }
@@ -242,8 +263,8 @@ async fn visible(
         })
         .collect())
 }
-/// Which of the `known` computers the viewer may still see, asked every few
-/// seconds by every open app, so it reads nothing that did not change
+/// Which of the `known` computers the viewer may still see, asked every
+/// minute by every open app, so it reads nothing that did not change
 /// (EGRESS-1). `None` when only an event can change the answer: a personal
 /// account's computers are its owner's until one is deleted, which is one.
 async fn still_visible(
@@ -257,7 +278,7 @@ async fn still_visible(
     let store = &state.store;
     let rows = store
         .account_computers
-        .rows(&store.pool, &access.owner_id)
+        .rows(&store.pool, &access.owner_id, Which::All)
         .await?;
     let mut permitted = permitted(access, &rows);
     permitted.retain(|id| known.contains(id));
@@ -296,8 +317,17 @@ async fn baseline(
         None
     };
     tx.commit().await?;
+    // Only a team needs them: which of its chats this viewer may see changes
+    // without an event. A personal account's are its own until an event says
+    // one is gone.
+    if access.scope == Scope::Personal {
+        return Ok((latest, personal, HashSet::new()));
+    }
     let store = &state.store;
-    let rows = store.account_computers.rows(&store.pool, &p.owner).await?;
+    let rows = store
+        .account_computers
+        .rows(&store.pool, &p.owner, Which::All)
+        .await?;
     if rows.len() > 4096 {
         return Err(ApiError::conflict("account_event_scope_resync_required"));
     }
@@ -316,7 +346,7 @@ fn checkpoint(
 async fn serve(
     state: AppState,
     hub: Arc<EventHub>,
-    p: Pending,
+    mut p: Pending,
     mut socket: WebSocket,
     (mut lease, _permit): (DeviceLease, OwnedSemaphorePermit),
 ) {
@@ -351,10 +381,9 @@ async fn serve(
             json!({"type":"ready","cursor":cursor,"revalidate":true}),
         )
         .await?;
-        acknowledge(&mut socket, &cursor).await?;
-        let mut recheck = tokio::time::interval(Duration::from_secs(10));
+        acknowledge(&state, &mut p, &mut socket, &cursor).await?;
+        let mut recheck = tokio::time::interval(RECHECK);
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut looked = tokio::time::Instant::now();
         // The log is read when something was added to it, not on each check of
         // the viewer's access.
         let mut look = true;
@@ -372,15 +401,19 @@ async fn serve(
                             if !revoked.is_empty(){
                                 let cursor=checkpoint(&hub,&p,position,personal)?;
                                 send(&mut socket,json!({"type":"events","events":[],"revokedWorkspaceIds":revoked,"cursor":cursor,"hasMore":false})).await?;
-                                acknowledge(&mut socket,&cursor).await?;known=allowed;
+                                acknowledge(&state,&mut p,&mut socket,&cursor).await?;known=allowed;
                             }
                         }
-                        if looked.elapsed()>=MISSED{
-                            looked=tokio::time::Instant::now();
-                            missed(&hub,&p,position,personal).await?
-                        }else{false}
+                        missed(&hub,&p,position,personal).await?
                     },
-                    incoming=socket.recv()=>match incoming{Some(Ok(Message::Ping(_)|Message::Pong(_)))=>false,_=>return Err(ApiError::unavailable("account_event_disconnected")),}
+                    incoming=socket.recv()=>match incoming{
+                        Some(Ok(Message::Ping(_)|Message::Pong(_)))=>false,
+                        Some(Ok(Message::Text(value)))=>match serde_json::from_str(&value){
+                            Ok(Said::Renew{token})=>{renew(&state,&mut p,token).await?;false},
+                            _=>return Err(ApiError::unavailable("account_event_disconnected")),
+                        },
+                        _=>return Err(ApiError::unavailable("account_event_disconnected")),
+                    }
                 };
                 continue;
             }
@@ -408,7 +441,7 @@ async fn serve(
                     json!({"type":"reset","cursor":cursor,"cacheRevoked":true}),
                 )
                 .await?;
-                acknowledge(&mut socket, &cursor).await?;
+                acknowledge(&state, &mut p, &mut socket, &cursor).await?;
                 position = latest;
                 personal = personal_latest;
                 known = baseline;
@@ -456,7 +489,7 @@ async fn serve(
                         }
                         if let Some(id) = &event.workspace_id {
                             if !allowed.contains(id) {
-                                if known.remove(id) {
+                                if known.remove(id) || access.scope == Scope::Personal {
                                     revoked.push(id.clone());
                                 }
                                 continue;
@@ -473,7 +506,7 @@ async fn serve(
                     || personal_next.is_some_and(|n| n < personal_replay.latest);
                 let cursor = checkpoint(&hub, &p, next, personal_next)?;
                 send(&mut socket,json!({"type":"events","events":events,"revokedWorkspaceIds":revoked,"cursor":cursor,"hasMore":has_more})).await?;
-                acknowledge(&mut socket, &cursor).await?;
+                acknowledge(&state, &mut p, &mut socket, &cursor).await?;
                 position = next;
                 personal = personal_next;
                 if known.len() > 4096 {

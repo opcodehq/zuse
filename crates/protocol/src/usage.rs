@@ -150,6 +150,143 @@ pub enum SessionSort {
     Cost,
     LastActive,
 }
+impl SessionSort {
+    /// The order sessions are listed in, within one computer and across several.
+    pub fn compare(self, a: &Group, b: &Group) -> std::cmp::Ordering {
+        match self {
+            Self::Tokens => b.summary.tokens.total().cmp(&a.summary.tokens.total()),
+            Self::Cost => b
+                .summary
+                .cost_usd
+                .unwrap_or(0.)
+                .total_cmp(&a.summary.cost_usd.unwrap_or(0.)),
+            Self::LastActive => b.ended_at.cmp(&a.ended_at),
+        }
+        .then_with(|| a.key.cmp(&b.key))
+    }
+}
+
+impl Group {
+    fn absorb(&mut self, other: &Self) {
+        self.summary.add(&other.summary);
+        // `None` sorts first, so a plain `min` would lose a known start.
+        self.started_at = [self.started_at, other.started_at]
+            .into_iter()
+            .flatten()
+            .min();
+        self.ended_at = self.ended_at.max(other.ended_at);
+        for id in &other.source_ids {
+            if !self.source_ids.contains(id) {
+                self.source_ids.push(id.clone());
+            }
+        }
+    }
+}
+
+/// Rows with the same key added together, in key order.
+fn merge_groups(groups: impl Iterator<Item = Group>) -> Vec<Group> {
+    let mut merged = std::collections::BTreeMap::<String, Group>::new();
+    for group in groups {
+        match merged.entry(group.key.clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(group);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().absorb(&group);
+            }
+        }
+    }
+    merged.into_values().collect()
+}
+
+impl Overview {
+    /// One report over several computers, each given with its device id. The
+    /// computers' records are taken as disjoint. `None` without a report.
+    pub fn merge(reports: &[(&str, &Overview)]) -> Option<Overview> {
+        let (_, first) = reports.first()?;
+        if reports.len() == 1 {
+            return Some((*first).clone());
+        }
+        let rows = |pick: fn(&Overview) -> &Vec<Group>| {
+            merge_groups(reports.iter().flat_map(|(_, report)| pick(report).clone()))
+        };
+        // Projects are keyed by their folder, which differs between computers.
+        // They are matched by name, unless a computer has several of that name.
+        let mut shared_names = std::collections::HashSet::new();
+        for (_, report) in reports {
+            for projects in [&report.by_project, &report.previous_by_project] {
+                let mut seen = std::collections::HashSet::new();
+                for project in projects {
+                    if !seen.insert(project.label.as_str()) {
+                        shared_names.insert(project.label.as_str());
+                    }
+                }
+            }
+        }
+        let projects = |pick: fn(&Overview) -> &Vec<Group>| {
+            merge_groups(reports.iter().flat_map(|(device, report)| {
+                let shared_names = &shared_names;
+                pick(report).iter().cloned().map(move |mut project| {
+                    project.key = if shared_names.contains(project.label.as_str()) {
+                        format!("{device}:{}", project.key)
+                    } else {
+                        project.label.clone()
+                    };
+                    project
+                })
+            }))
+        };
+        let mut summary = Summary::default();
+        let mut previous: Option<Summary> = None;
+        let mut sources = std::collections::BTreeMap::<String, SourceStatus>::new();
+        for (_, report) in reports {
+            summary.add(&report.summary);
+            if let Some(prior) = &report.previous_summary {
+                previous.get_or_insert_with(Summary::default).add(prior);
+            }
+            for source in &report.sources {
+                match sources.get_mut(&source.id) {
+                    None => {
+                        sources.insert(source.id.clone(), source.clone());
+                    }
+                    Some(known) => {
+                        known.detected |= source.detected;
+                        known.record_count += source.record_count;
+                        known.paths.extend(source.paths.iter().cloned());
+                        if known.warning.is_none() {
+                            known.warning.clone_from(&source.warning);
+                        }
+                    }
+                }
+            }
+        }
+        let previous_sessions: Vec<usize> = reports
+            .iter()
+            .filter_map(|(_, report)| report.previous_session_count)
+            .collect();
+        Some(Overview {
+            bucket: first.bucket.clone(),
+            generated_at: reports
+                .iter()
+                .map(|(_, report)| report.generated_at)
+                .min()
+                .unwrap_or(first.generated_at),
+            summary,
+            session_count: reports.iter().map(|(_, report)| report.session_count).sum(),
+            previous_summary: previous,
+            previous_session_count: (!previous_sessions.is_empty())
+                .then(|| previous_sessions.iter().sum()),
+            groups: rows(|report| &report.groups),
+            by_source: rows(|report| &report.by_source),
+            by_model: rows(|report| &report.by_model),
+            by_project: projects(|report| &report.by_project),
+            previous_by_source: rows(|report| &report.previous_by_source),
+            previous_by_model: rows(|report| &report.previous_by_model),
+            previous_by_project: projects(|report| &report.previous_by_project),
+            sources: sources.into_values().collect(),
+        })
+    }
+}
 
 pub use crate::methods::{INTERN_USAGE_SUMMARY as INTERN_SUMMARY, USAGE_SUMMARY as SUMMARY};
 
@@ -266,6 +403,109 @@ pub struct InternSummaryRequest {
     pub cloud_only: bool,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn group(key: &str, label: &str, tokens: u64, cost: Option<f64>) -> Group {
+        Group {
+            key: key.into(),
+            label: label.into(),
+            started_at: None,
+            ended_at: None,
+            source_ids: vec!["codex".into()],
+            summary: Summary {
+                tokens: TokenCounts {
+                    input_tokens: tokens,
+                    ..Default::default()
+                },
+                cost_usd: cost,
+                cost_status: CostStatus::of(usize::from(cost.is_some()), 1),
+                record_count: 1,
+                possible_duplicate_count: 0,
+            },
+        }
+    }
+    fn report(days: Vec<Group>, projects: Vec<Group>) -> Overview {
+        let mut summary = Summary::default();
+        for day in &days {
+            summary.add(&day.summary);
+        }
+        Overview {
+            bucket: "daily".into(),
+            generated_at: Utc::now(),
+            summary,
+            session_count: 2,
+            previous_summary: None,
+            previous_session_count: None,
+            groups: days,
+            by_source: vec![],
+            by_model: vec![],
+            by_project: projects,
+            previous_by_source: vec![],
+            previous_by_model: vec![],
+            previous_by_project: vec![],
+            sources: vec![],
+        }
+    }
+
+    #[test]
+    fn computers_add_up_by_day_and_project() {
+        let laptop = report(
+            vec![
+                group("2026-12-02", "2026-12-02", 5, Some(1.)),
+                group("2026-12-03", "2026-12-03", 7, Some(2.)),
+            ],
+            vec![
+                group("/home/a/zuse", "zuse", 6, Some(1.)),
+                group("/home/a/web", "web", 3, None),
+                group("/home/a/old/web", "web", 3, None),
+            ],
+        );
+        let studio = report(
+            vec![
+                group("2026-12-01", "2026-12-01", 1, None),
+                group("2026-12-03", "2026-12-03", 10, Some(4.)),
+            ],
+            vec![
+                group("/Users/a/zuse", "zuse", 8, Some(3.)),
+                group("/Users/a/web", "web", 3, None),
+            ],
+        );
+        let all = Overview::merge(&[("laptop", &laptop), ("studio", &studio)]).unwrap();
+        let days: Vec<_> = all
+            .groups
+            .iter()
+            .map(|day| (day.key.as_str(), day.summary.tokens.total()))
+            .collect();
+        assert_eq!(
+            days,
+            [("2026-12-01", 1), ("2026-12-02", 5), ("2026-12-03", 17)]
+        );
+        assert_eq!(all.summary.tokens.total(), 23);
+        assert_eq!(all.summary.cost_usd, Some(7.));
+        assert_eq!(all.summary.cost_status, CostStatus::Partial);
+        assert_eq!(all.session_count, 4);
+        assert_eq!(all.previous_summary, None);
+        assert_eq!(all.previous_session_count, None);
+        // One "zuse"; "web" names two folders on the laptop, so none are joined.
+        let zuse: Vec<_> = all
+            .by_project
+            .iter()
+            .filter(|p| p.label == "zuse")
+            .collect();
+        assert_eq!(zuse.len(), 1);
+        assert_eq!(zuse[0].summary.tokens.total(), 14);
+        assert_eq!(
+            all.by_project.iter().filter(|p| p.label == "web").count(),
+            3
+        );
+
+        assert_eq!(Overview::merge(&[("laptop", &laptop)]), Some(laptop));
+        assert_eq!(Overview::merge(&[]), None);
+    }
 }
 
 #[cfg(test)]

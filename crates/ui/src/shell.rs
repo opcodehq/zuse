@@ -17795,7 +17795,7 @@ impl Render for Shell {
                             card.update(cx, |card, cx| card.refresh_on_focus(cx));
                         }
                         this.sidebar_controls
-                            .update(cx, |controls, cx| controls.refresh_plan(cx));
+                            .update(cx, |controls, cx| controls.retry_plan(cx));
                     }
                     if window.is_window_active()
                         && let Some(update) = crate::app_update::AppUpdate::global(cx)

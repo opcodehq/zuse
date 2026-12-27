@@ -229,26 +229,25 @@ impl Store {
         owner: &str,
         now: i64,
     ) -> Result<CloudCapabilities, ApiError> {
-        let schema: bool = crate::db::schema::present(
-            &self.pool,
-            "SELECT to_regclass('cloud_managed_bases') IS NOT NULL",
-        )
-        .await?;
-        let rows: Vec<(String, Value, Option<Value>)> = if schema {
-            sqlx::query_as("SELECT DISTINCT ON(provider) provider,capabilities,to_jsonb(b)->'runtime_manifest' FROM cloud_managed_bases b WHERE state='verified' AND jsonb_typeof(to_jsonb(b)->'runtime_manifest')='object' AND (NOT $1 OR to_jsonb(b)->'runtime_manifest'->'manifest'->>'rustOrganizationExecutionVersion'='1') AND (provider<>'boxd' OR to_jsonb(b)->'runtime_manifest'->'manifest'->>'rustRuntimeSupervisorVersion'='1') ORDER BY provider,created_at DESC,release_id DESC").bind(owner.starts_with("organization:")).fetch_all(&self.pool).await?
-        } else {
-            vec![]
+        let team = owner.starts_with("organization:");
+        // The newest base of each provider that can run this owner's chats.
+        let bases = self.bases.read(&self.pool).await?;
+        let fits = |base: &crate::managed_bases::verified::VerifiedBase| {
+            let manifest = &base.record["manifest"];
+            (!team || manifest["rustOrganizationExecutionVersion"] == 1)
+                && (base.provider != "boxd" || manifest["rustRuntimeSupervisorVersion"] == 1)
         };
         let mut providers = Vec::new();
         for id in ProviderId::ALL {
-            let capability = rows
+            let capability = bases
                 .iter()
-                .find(|(provider, _, _)| provider == id.as_str())
-                .and_then(|(_, value, manifest)| {
+                .find(|base| base.provider == id.as_str() && fits(base))
+                .and_then(|base| {
                     let mut caps =
-                        serde_json::from_value::<ProviderCapabilities>(value.clone()).ok()?;
+                        serde_json::from_value::<ProviderCapabilities>(base.capabilities.clone())
+                            .ok()?;
                     let release: crate::managed_bases::ManagedBaseRelease =
-                        serde_json::from_value(manifest.as_ref()?.clone()).ok()?;
+                        serde_json::from_value(base.record.clone()).ok()?;
                     release.validate().ok()?;
                     caps.command_admission_version =
                         release.manifest.rust_command_admission_version.filter(|_| {
@@ -261,27 +260,18 @@ impl Store {
                     Some(caps)
                 })
                 .filter(|c| c.id == id);
-            providers.push(
-                capability.unwrap_or(ProviderCapabilities {
-                    id,
-                    configured: false,
-                    managed_base_ready: false,
-                    command_admission_version: None,
-                    preserves_disk: false,
-                    preserves_memory: false,
-                    supports_snapshots: false,
-                    supports_docker: false,
-                    sizes: vec![],
-                    unavailable_reason: Some(
-                        if schema {
-                            "managed_base_unavailable"
-                        } else {
-                            "cloud_computer_schema_not_ready"
-                        }
-                        .into(),
-                    ),
-                }),
-            );
+            providers.push(capability.unwrap_or(ProviderCapabilities {
+                id,
+                configured: false,
+                managed_base_ready: false,
+                command_admission_version: None,
+                preserves_disk: false,
+                preserves_memory: false,
+                supports_snapshots: false,
+                supports_docker: false,
+                sizes: vec![],
+                unavailable_reason: Some("managed_base_unavailable".into()),
+            }));
         }
         let (candidate, candidate_unavailable) =
             self.staging_base_candidate_availability(owner, now).await?;

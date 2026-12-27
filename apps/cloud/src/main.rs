@@ -2270,10 +2270,7 @@ async fn main() -> Result<()> {
             let membership_store = state.store.clone();
             let membership_runtime = state.runtime.clone();
             let membership_worker = tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
-                    interval.tick().await;
                     if let Err(error) = administration_state
                         .reconcile_workspace_administration()
                         .await
@@ -2289,6 +2286,11 @@ async fn main() -> Result<()> {
                     {
                         tracing::warn!(code = error.code, "Workspace membership recovery deferred");
                     }
+                    let pause = match membership_store.workspace_recovery_waits().await {
+                        Ok(false) => 60,
+                        _ => 10,
+                    };
+                    tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
                 }
             });
             let billing_shutdown = state.store.clone();

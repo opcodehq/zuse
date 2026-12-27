@@ -13,12 +13,15 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::{Message as ClientMessage, client::IntoClientRequest};
 struct Member {
     active: AtomicBool,
+    /// The actor's first sign-in has run out.
+    ended: AtomicBool,
 }
 #[async_trait::async_trait]
 impl Identity for Member {
     async fn verify(&self, token: &str) -> Result<Principal, ApiError> {
         let account = match token {
-            "test-actor-token" => "actor",
+            "test-actor-token" if !self.ended.load(Ordering::SeqCst) => "actor",
+            "test-renewed-token" => "actor",
             "test-observer-token" => "observer",
             _ => return Err(ApiError::unauthorized("test_token_rejected")),
         };
@@ -153,7 +156,7 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
         .connect(&url)
         .await
         .unwrap();
-    sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text NOT NULL,request_config jsonb NOT NULL,state text DEFAULT 'ready',desired_state text DEFAULT 'ready',runtime_state text DEFAULT 'ready',status_code text DEFAULT 'ready',revision bigint DEFAULT 1,created_at bigint NOT NULL DEFAULT 1); CREATE TABLE cloud_agent_connections(owner_id text,connection_id text,state text,version bigint,account_label text,last_error_code text); CREATE TABLE cloud_auth_operations(owner_id text,actor_id text,operation_id text,state text,operation_ciphertext text,last_error_code text);").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text NOT NULL,request_config jsonb NOT NULL,state text DEFAULT 'ready',desired_state text DEFAULT 'ready',runtime_state text DEFAULT 'ready',status_code text DEFAULT 'ready',revision bigint DEFAULT 1,created_at bigint NOT NULL DEFAULT 1,deletion_tombstone_expires_at bigint); CREATE TABLE cloud_agent_connections(owner_id text,connection_id text,state text,version bigint,account_label text,last_error_code text); CREATE TABLE cloud_auth_operations(owner_id text,actor_id text,operation_id text,state text,operation_ciphertext text,last_error_code text);").execute(&pool).await.unwrap();
     sqlx::raw_sql("CREATE TABLE cloud_environment_versions(owner_id text,project_id text,revision bigint); CREATE TABLE api_cloud_projects(project_id text,account_id text,state text,included boolean,configuration_digest text,last_error_code text); CREATE TABLE zuse_rust_github_operations(owner_id text,actor_id text,operation_id text,phase text); CREATE TABLE zuse_rust_github_users(actor_id text,state text,epoch bigint,version bigint); CREATE TABLE zuse_rust_github_installations(owner_id text,installation_id bigint,state text,revision bigint,allowed_repositories jsonb);").execute(&pool).await.unwrap();
     sqlx::raw_sql(crate::events::store::MIGRATION)
         .execute(&pool)
@@ -200,6 +203,7 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
     .unwrap();
     let identity = Arc::new(Member {
         active: AtomicBool::new(true),
+        ended: AtomicBool::new(false),
     });
     let mut store = Store::from_pool(pool.clone());
     store.events = Some(hub.clone());
@@ -394,6 +398,45 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
         ))
         .await
         .unwrap();
+    // The sign-in is renewed on the open connection, which goes on after the
+    // old one ended.
+    socket
+        .send(ClientMessage::Text(
+            json!({"type":"renew","token":"test-renewed-token"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    identity.ended.store(true, Ordering::SeqCst);
+    sqlx::query("INSERT INTO cloud_agent_connections(owner_id,connection_id,state,version) VALUES('actor','after-renewal','connected',1)").execute(&pool).await.unwrap();
+    hub.wake();
+    let renewed = frame(&mut socket).await;
+    assert_eq!(
+        renewed["events"][0]["resourceId"], "after-renewal",
+        "{renewed}"
+    );
+    let cursor = renewed["cursor"].as_str().unwrap().to_owned();
+    socket
+        .send(ClientMessage::Text(
+            json!({"type":"ack","cursor":cursor}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    identity.ended.store(false, Ordering::SeqCst);
+    // Another person's sign-in never takes a connection over.
+    socket
+        .send(ClientMessage::Text(
+            json!({"type":"renew","token":"test-observer-token"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let refused = frame(&mut socket).await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "account_event_scope_changed", "{refused}");
     let _ = socket.close(None).await;
     sqlx::query(
         "UPDATE api_cloud_workspaces SET state='sleeping',revision=2 WHERE workspace_id='visible'",

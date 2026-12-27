@@ -62,7 +62,7 @@ impl WorkspaceView {
                 .as_ref()
                 .is_some_and(|(_, org)| org.is_none())
         {
-            let id = self.call_billing(methods::CLOUD_WORKSPACES, json!({}));
+            let id = self.call_billing(methods::CLOUD_WORKSPACES, json!({"archived": true}));
             self.billing
                 .requests
                 .insert(id, ("workspaces", self.billing.owner.clone()));
