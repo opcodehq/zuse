@@ -6,6 +6,9 @@
 
 - Pull requests can be stacked from Zuse: start one on top, restack when a lower one changes or merges, and merge the whole stack in order. “Merge when ready” queues pull requests to merge one by one, or uses GitHub's merge queue where the repository has it.
 - The palette also finds chats by what was said in them. Choose a message to open its chat at that place. It covers chats on this computer and on connected ones, archived chats too.
+
+- Usage adds up all your connected computers, on desktop and the web. Pick one from the menu, or compare them under Breakdown → Computers. Computers that are offline are left out and named.
+
 - Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
 
 - On iPhone and Android, remove any computer, also one that's only linked to your account, and merge an old entry of a computer into its current one.

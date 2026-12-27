@@ -214,18 +214,7 @@ impl Data {
             .into_iter()
             .filter(|g| needle.is_empty() || g.label.to_lowercase().contains(&needle))
             .collect();
-        rows.sort_by(|a, b| {
-            match request.sort {
-                SessionSort::Tokens => b.summary.tokens.total().cmp(&a.summary.tokens.total()),
-                SessionSort::Cost => b
-                    .summary
-                    .cost_usd
-                    .unwrap_or(0.)
-                    .total_cmp(&a.summary.cost_usd.unwrap_or(0.)),
-                SessionSort::LastActive => b.ended_at.cmp(&a.ended_at),
-            }
-            .then_with(|| a.key.cmp(&b.key))
-        });
+        rows.sort_by(|a, b| request.sort.compare(a, b));
         let total = rows.len();
         let offset = request.offset.min(total);
         let end = offset

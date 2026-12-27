@@ -2,6 +2,7 @@ import { CloudUsage } from "./ScopedUsage";
 // Usage dashboard: locally recorded tokens and estimated cost, plan limits, breakdowns and sessions
 // (crates/viewport/src/usage_dashboard/view.rs).
 import { state } from "@/core/store";
+import { maskedEmail } from "@/core/util";
 import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
@@ -11,7 +12,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { t } from "../i18n";
 import { Chart, COST_SERIES, SERIES } from "./Chart";
 import { delta, money, share, tokens } from "./format";
-import { checkOwner, clearDay, currentProject, LIMITS, loadSessions, open, type Overview, type Period, PROVIDERS, refresh, type SessionSort, setOffset, setPeriod, setProvider, setQuery, setScope, setSort, setUsage, toggleSessions, total, usage, type UsageGroup, viewDay, } from "./state";
+import { checkOwner, clearDay, coverage, currentProject, LIMITS, loadSessions, open, type Overview, type Period, PROVIDERS, refresh, type SessionSort, setComputer, setOffset, setPeriod, setProvider, setQuery, setScope, setSort, setUsage, toggleSessions, total, usage, usageComputers, type UsageGroup, viewDay, } from "./state";
 
 const close = () => navigate({ kind: "chat" });
 
@@ -45,6 +46,16 @@ export function Usage() {
     if (!id) setScope(false);
     else void refresh(false);
   }, { defer: true });
+  // A computer that comes online (or whose project appears) is read then; one that leaves the list is no longer picked.
+  createEffect(() => {
+    const computers = usageComputers();
+    return { ready: JSON.stringify(computers.filter((computer) => computer.online).map(({ id, project }) => [id, usage.projectScope ? project : null])), gone: usage.computer !== null && !computers.some(({ id }) => id === usage.computer) };
+  }, ({ ready, gone }, previous) => {
+    if (gone) return setComputer(null);
+    if (!previous || ready === previous.ready) return;
+    const before = new Set((JSON.parse(previous.ready) as unknown[]).map((entry) => JSON.stringify(entry)));
+    if ((JSON.parse(ready) as unknown[]).some((entry) => !before.has(JSON.stringify(entry)))) void refresh(false);
+  }, { defer: true });
   const [cloudUsage, setCloudUsage] = createSignal(false);
   const [cloudRefresh, setCloudRefresh] = createSignal(0);
   const project = () => currentProject();
@@ -73,10 +84,11 @@ export function Usage() {
         <span class="us-controls-scope">{cloudUsage() ? "All cloud machines" : usage.projectScope ? (project()?.label ?? "This project") : t("usage-usage_dashboard_all_projects", "All projects")}</span>
         <div class="us-controls-right">
           <Seg label="Usage source">
-            <SegButton pressed={!cloudUsage()} onClick={() => setCloudUsage(false)}>Local</SegButton>
+            <SegButton pressed={!cloudUsage()} onClick={() => setCloudUsage(false)}>Computers</SegButton>
             <SegButton pressed={cloudUsage()} onClick={() => setCloudUsage(true)}>Cloud</SegButton>
           </Seg>
           <Show when={!cloudUsage()}>
+          <Show when={usageComputers().length > 1}><ComputerFilter /></Show>
           <Seg label="Scope">
             <SegButton pressed={!usage.projectScope} onClick={() => setScope(false)}>
               All projects
@@ -113,7 +125,7 @@ export function Usage() {
       <Show when={cloudUsage()} fallback={<>
       <Show when={usage.reportError && report()}>
         <div class="us-notice" role="status">
-          Showing saved usage. Refresh failed: {usage.reportError}
+          {usageComputers().length > 1 ? "Some usage could not be read." : "Showing saved usage. Refresh failed:"} {usage.reportError}
         </div>
       </Show>
       <Show
@@ -133,7 +145,7 @@ export function Usage() {
               <Breakdown report={r()} />
               <Sessions report={r()} />
               <div class="us-status-line">
-                <span>{r().sources.filter((s) => s.detected).length} sources detected</span>
+                <span>{coverage() ? `${coverage()} · ` : ""}{r().sources.filter((s) => s.detected).length} sources detected</span>
                 <span aria-live="polite">
                   {usage.reportLoading ? "Updating…" : `Updated ${new Date(r().generatedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`}
                 </span>
@@ -216,7 +228,7 @@ function Daily(props: { report: Overview }) {
               <div class="us-hint">
                 {usage.cost
                   ? "Estimated from local usage at published provider rates. Actual billing may vary."
-                  : `${props.report.summary.recordCount} locally observed usage records in this period.`}
+                  : `${props.report.summary.recordCount} recorded usage records in this period.`}
               </div>
             </div>
             <div class="us-sources">
@@ -333,6 +345,12 @@ function Metrics(props: { report: Overview }) {
 }
 
 function Limits() {
+  // One card per account in use on any computer shown, or an empty one for an agent with none.
+  const limitCards = createMemo(() => LIMITS.flatMap((provider) => {
+    const active = (usage.limits?.accounts ?? []).filter((a) => a.harness === provider.harness && a.active);
+    if (!active.length) return [{ provider, account: null, name: provider.name as string }];
+    return active.map((a) => ({ provider, account: a.id as string | null, name: active.length > 1 ? `${provider.name} · ${a.displayName?.trim() || (a.email ? maskedEmail(a.email) : a.id)}` : provider.name }));
+  }));
   return (
     <section class="us-frame" aria-labelledby="usage-limits">
       <div class="us-frame-head">
@@ -340,9 +358,10 @@ function Limits() {
         <span class="st-desc">{t("usage-usage_dashboard_live_provider_allowance", "Live provider allowance")}</span>
       </div>
       <div class="us-limits">
-        <For each={LIMITS}>
-          {(provider) => {
-            const account = () => usage.limits?.accounts.find((a) => a.harness === provider.harness && a.active);
+        <For each={limitCards()}>
+          {(card) => {
+            const provider = card.provider;
+            const account = () => (card.account === null ? undefined : usage.limits?.accounts.find((a) => a.harness === provider.harness && a.id === card.account));
             const primary = () => account()?.usageWindows?.[0];
             const fraction = () => Math.min(1, Math.max(0, primary()?.usedFraction ?? 0));
             const filled = () => Math.ceil(fraction() * 38);
@@ -354,7 +373,7 @@ function Limits() {
                 <div class="us-limit-info">
                   <div class="us-limit-head">
                     <div style={{ "min-width": 0 }}>
-                      <div class="us-limit-name">{provider.name}</div>
+                      <div class="us-limit-name">{card.name}</div>
                       <div class="us-limit-sub">{account()?.planLabel ?? primary()?.label ?? "Usage limits"}</div>
                     </div>
                     <div>
@@ -380,7 +399,7 @@ function Limits() {
                       class="us-segments"
                       data-high={fraction() >= 0.8 ? "true" : undefined}
                       role="meter"
-                      aria-label={`${provider.name} ${primary()!.label} usage`}
+                      aria-label={`${card.name} ${primary()!.label} usage`}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={Math.round(fraction() * 100)}
@@ -399,11 +418,18 @@ function Limits() {
 }
 
 function Breakdown(props: { report: Overview }) {
-  const tabs = ["Providers", "Models", "Projects"] as const;
+  const several = () => usageComputers().length > 1;
+  const tabs = () => ["Providers", "Models", "Projects", ...(several() ? ["Computers"] : [])];
+  const contributor = () => (usage.contributor === 3 && !several() ? 0 : usage.contributor);
+  const byComputer = (previous: boolean): UsageGroup[] =>
+    usage.reports.flatMap(({ computer, report }) => {
+      const summary = previous ? report.previousSummary : report.summary;
+      return summary ? [{ ...summary, key: computer.id, label: computer.label, startedAt: null, endedAt: null, sourceIds: [] }] : [];
+    });
   const view = createMemo(() => {
     const r = props.report;
     const [rows, previous, title] =
-      usage.contributor === 1 ? [r.byModel, r.previousByModel, "Model"] : usage.contributor === 2 ? [r.byProject, r.previousByProject, "Project"] : [r.bySource, r.previousBySource, "Provider"];
+      contributor() === 3 ? [byComputer(false), byComputer(true), "Computer"] : contributor() === 1 ? [r.byModel, r.previousByModel, "Model"] : contributor() === 2 ? [r.byProject, r.previousByProject, "Project"] : [r.bySource, r.previousBySource, "Provider"];
     const sorted = [...rows].sort((a, b) => total(b) - total(a));
     const sum = Math.max(1, sorted.reduce((acc, g) => acc + total(g), 0));
     return {
@@ -421,15 +447,15 @@ function Breakdown(props: { report: Overview }) {
       <div class="us-frame-head">
         <h2 id="usage-breakdown">{t("usage-usage_dashboard_breakdown", "Breakdown")}</h2>
         <div class="us-seg" role="tablist" aria-label="Breakdown by">
-          <For each={tabs}>
+          <For each={tabs()}>
             {(name, i) => (
               <button
                 type="button"
                 role="tab"
                 class="us-btn"
-                aria-selected={(usage.contributor === i()) ? "true" : "false"}
-                aria-pressed={(usage.contributor === i()) ? "true" : "false"}
-                onClick={() => setUsage(draft => { Object.assign(draft, { contributor: i() as 0 | 1 | 2, expanded: false }); })}
+                aria-selected={(contributor() === i()) ? "true" : "false"}
+                aria-pressed={(contributor() === i()) ? "true" : "false"}
+                onClick={() => setUsage(draft => { Object.assign(draft, { contributor: i() as 0 | 1 | 2 | 3, expanded: false }); })}
               >
                 {name}
               </button>
@@ -603,23 +629,31 @@ function Sessions(props: { report: Overview }) {
   );
 }
 
-interface ProviderChoice {
+interface Choice {
   id: string;
   name: string;
   mark?: string;
 }
 
 function ProviderFilter() {
-  // Kobalte treats an empty key as no selection, so "all" stands for the unfiltered choice.
-  const options: ProviderChoice[] = [{ id: "all", name: "All providers" }, ...PROVIDERS];
-  const selected = () => options.find((o) => o.id === (usage.provider ?? "all")) ?? options[0]!;
+  return <Filter label="Provider" options={[{ id: "all", name: "All providers" }, ...PROVIDERS]} value={usage.provider} onChange={setProvider} />;
+}
+
+function ComputerFilter() {
+  const options = () => [{ id: "all", name: "All computers" }, ...usageComputers().map(({ id, label, online }) => ({ id, name: online ? label : `${label} (offline)` }))];
+  return <Filter label="Computer" options={options()} value={usage.computer} onChange={setComputer} />;
+}
+
+/** A menu whose first choice, "all", stands for no filter: Kobalte treats an empty key as no selection. */
+function Filter(props: { label: string; options: Choice[]; value: string | null; onChange: (value: string | null) => void }) {
+  const selected = () => props.options.find((o) => o.id === (props.value ?? "all")) ?? props.options[0]!;
   return (
-    <KSelect<ProviderChoice>
-      options={options}
+    <KSelect<Choice>
+      options={props.options}
       optionValue="id"
       optionTextValue="name"
       value={selected()}
-      onChange={(option) => option && setProvider(option.id === "all" ? null : option.id)}
+      onChange={(option) => option && props.onChange(option.id === "all" ? null : option.id)}
       gutter={4}
       placement="bottom-end"
       itemComponent={(item) => (
@@ -634,8 +668,8 @@ function ProviderFilter() {
         </KSelect.Item>
       )}
     >
-      <KSelect.Trigger class="st-select" aria-label="Provider" style={{ height: "28px", "min-width": "140px" }}>
-        <KSelect.Value<ProviderChoice> class="st-select-value">{(s) => s.selectedOption()?.name ?? "All providers"}</KSelect.Value>
+      <KSelect.Trigger class="st-select" aria-label={props.label} style={{ height: "28px", "min-width": "140px" }}>
+        <KSelect.Value<Choice> class="st-select-value">{(s) => s.selectedOption()?.name ?? selected().name}</KSelect.Value>
         <KSelect.Icon class="st-select-icon">
           <Icon name="alt-arrow-down" size={14} />
         </KSelect.Icon>
