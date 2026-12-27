@@ -174,6 +174,9 @@ impl Archives {
             .iter()
             .any(|record| record.generation == current.generation)
         {
+            // One that no chat or branch is known for is not named either:
+            // the folder's record is taken as an answer.
+            kept.retain(|record| !record.chats.is_empty() || record.branch.is_some());
             kept.sort_by_key(|record| record.archived_at);
             let Some(newest) = kept.last() else {
                 return Ok(());
@@ -252,6 +255,37 @@ impl Archives {
             self.notify_change();
         }
         Ok(claimed)
+    }
+    /// Write down archives that have no record or no date, so they can be
+    /// listed, and cleared by age. This claims nothing for a chat.
+    pub(crate) async fn record_unclaimed(&self) -> Result<(), EngineError> {
+        let archives = self.clone();
+        let folders = tokio::task::spawn_blocking(move || archives.folder_records())
+            .await
+            .map_err(|err| error(err.to_string()))??;
+        for current in folders {
+            let known = self.archives_of(&current)?;
+            let dated = known
+                .iter()
+                .filter(|record| record.archived_at.is_some())
+                .map(|record| record.generation.clone())
+                .collect::<HashSet<_>>();
+            if !current.repo.is_dir() || dated.len() >= self.generations(&current.checkout)?.len() {
+                continue;
+            }
+            let Ok(timeline) = self.timeline(&current, &known).await else {
+                continue;
+            };
+            for record in timeline {
+                if record.archived_at.is_some() && !dated.contains(&record.generation) {
+                    let path = self.own_record_path(&record);
+                    tokio::task::spawn_blocking(move || durable_json(&path, &record))
+                        .await
+                        .map_err(|err| error(err.to_string()))??;
+                }
+            }
+        }
+        Ok(())
     }
     async fn reconnect_folder(
         &self,

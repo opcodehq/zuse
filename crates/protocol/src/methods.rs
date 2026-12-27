@@ -200,6 +200,11 @@ pub const LIST_FOLDERS: &str = "ListFolders";
 pub const INSPECT_FOLDER: &str = "InspectFolder";
 pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
 pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
+/// What Zuse keeps on the device's disk ([`crate::storage`]).
+pub const GET_STORAGE_USAGE: &str = "GetStorageUsage";
+pub const SET_STORAGE_SETTINGS: &str = "SetStorageSettings";
+/// Permanently remove large files from one archive.
+pub const CLEAR_ARCHIVE_FILES: &str = "ClearArchiveFiles";
 /// The device's browse roots: home plus mounted drives/volumes.
 pub const LIST_DRIVES: &str = "ListDrives";
 /// Make one empty folder inside an existing one (new-project picker).

@@ -1300,3 +1300,117 @@ native-background_work_open_agent = 開啟代理程式
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = 此訊息的上下文
+
+# Context: Settings, Storage: line under the page title.
+native-storage_description = 查看 Zuse 在這台電腦上保存的內容，並移除不需要的部分。
+
+# Context: Settings, Storage: heading over what Zuse keeps on disk. $size (string): total, e.g. 9.2 GB.
+native-storage_used = Zuse 已使用 { $size }
+
+# Context: Settings, Storage: under the heading. $size (string): free space on the disk.
+native-storage_free = 此磁碟可用 { $size }
+
+# Context: Settings, Storage: under the Worktrees row.
+native-storage_worktrees_detail = 未封存聊天的資料夾
+
+# Context: Settings, Storage: row for files saved from archived chats.
+native-storage_archives = 已封存檔案
+
+# Context: Settings, Storage: under that row.
+native-storage_archives_detail = 從已封存聊天中保存、不在 Git 中的檔案
+
+# Context: Settings, Storage: row for the saved starting point of each chat's latest turn.
+native-storage_turns = 最近變更
+
+# Context: Settings, Storage: under that row.
+native-storage_turns_detail = 每個聊天最近一輪開始時的狀態，用於檢視變更
+
+# Context: Settings, Storage: row for the conversations themselves.
+native-storage_chats = 聊天
+
+# Context: Settings, Storage: under that row.
+native-storage_chats_detail = 訊息和聊天記錄
+
+# Context: Settings, Storage: heading of the automatic cleanup card.
+native-storage_cleanup = 自動清理
+
+# Context: Settings, Storage: label of the age menu.
+native-storage_limit = 移除已封存聊天中的大型檔案
+
+# Context: Settings, Storage: under the age menu's label.
+native-storage_limit_detail = 聊天、程式碼和小型檔案會保留。存放庫副本和資料庫只能由你移除。
+
+# Context: Settings, Storage: age menu, off.
+native-storage_never = 永不
+
+# Context: Settings, Storage: age menu. $count (number): days after the chat was archived.
+native-storage_days_plural =
+    { $count ->
+       *[other] { $count } 天後
+    }
+
+# Context: Settings, Storage: heading over the list of archives with large files.
+native-storage_large = 已封存聊天中的大型檔案
+
+# Context: Settings, Storage: under that heading.
+native-storage_large_detail = 除非你將其移除，否則還原聊天時會一併還原。
+
+# Context: Settings, Storage: shown instead of the list.
+native-storage_empty = 已封存聊天中沒有大型檔案。
+
+# Context: Settings, Storage: title of an archive whose chat is not known.
+native-storage_unknown = 未知的聊天
+
+# Context: Settings, Storage: button removing every listed large file.
+native-storage_remove_all = 全部移除
+
+# Context: Settings, Storage: button removing one file, or an archive's files.
+native-storage_remove = 移除
+
+# Context: Settings, Storage: button showing more archives.
+native-storage_show_more = 顯示更多
+
+# Context: Settings, Storage: dialog title. $size (string): what will be freed.
+native-storage_confirm = 移除 { $size } 的檔案？
+
+# Context: Settings, Storage: dialog text.
+native-storage_confirm_body = 這些檔案無法復原。聊天、程式碼和小型檔案會保留。
+
+# Context: Settings, Storage: dialog warning for repository copies and databases.
+native-storage_confirm_work = 其中可能有未儲存在其他位置的工作。
+
+# Context: Settings, Storage: dialog title when choosing an age limit.
+native-storage_confirm_limit = 自動移除大型檔案？
+
+# Context: Settings, Storage: dialog text. $size (string): what is removed right away.
+native-storage_confirm_limit_now = 現在將移除 { $size }，之後封存達到此時間時會繼續移除。移除的檔案無法復原。聊天、程式碼和小型檔案會保留。
+
+# Context: Settings, Storage: kind of file, an application.
+native-storage_app = 應用程式
+
+# Context: Settings, Storage: kind of file.
+native-storage_installer = 安裝程式
+
+# Context: Settings, Storage: kind of file.
+native-storage_test_results = 測試結果
+
+# Context: Settings, Storage: kind of file, a code library bundle.
+native-storage_framework = 框架
+
+# Context: Settings, Storage: kind of file, such as a zip.
+native-storage_compressed = 壓縮檔
+
+# Context: Settings, Storage: kind of folder, a Git repository.
+native-storage_repository = 存放庫副本
+
+# Context: Settings, Storage: kind of file.
+native-storage_database = 資料庫
+
+# Context: Settings, Storage: kind of file, anything else.
+native-storage_file = 檔案
+
+# Context: Settings, Storage: while sizes are read.
+native-storage_measuring = 正在計算…
+
+# Context: Settings, Storage: the selected computer runs an older version.
+native-storage_outdated = 請更新這台電腦上的 Zuse 以檢視其儲存空間。

@@ -1300,3 +1300,117 @@ native-background_work_open_agent = 에이전트 열기
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = 이 메시지의 컨텍스트
+
+# Context: Settings, Storage: line under the page title.
+native-storage_description = Zuse가 이 컴퓨터에 보관하는 항목을 확인하고 필요 없는 것을 제거하세요.
+
+# Context: Settings, Storage: heading over what Zuse keeps on disk. $size (string): total, e.g. 9.2 GB.
+native-storage_used = Zuse 사용량: { $size }
+
+# Context: Settings, Storage: under the heading. $size (string): free space on the disk.
+native-storage_free = 이 디스크의 여유 공간: { $size }
+
+# Context: Settings, Storage: under the Worktrees row.
+native-storage_worktrees_detail = 보관하지 않은 채팅의 폴더
+
+# Context: Settings, Storage: row for files saved from archived chats.
+native-storage_archives = 보관된 파일
+
+# Context: Settings, Storage: under that row.
+native-storage_archives_detail = 보관된 채팅에서 저장한, Git에 없는 파일
+
+# Context: Settings, Storage: row for the saved starting point of each chat's latest turn.
+native-storage_turns = 최근 변경 사항
+
+# Context: Settings, Storage: under that row.
+native-storage_turns_detail = 변경 사항 보기에 쓰이는 각 채팅의 최근 턴 시작 상태
+
+# Context: Settings, Storage: row for the conversations themselves.
+native-storage_chats = 채팅
+
+# Context: Settings, Storage: under that row.
+native-storage_chats_detail = 메시지와 채팅 기록
+
+# Context: Settings, Storage: heading of the automatic cleanup card.
+native-storage_cleanup = 자동 정리
+
+# Context: Settings, Storage: label of the age menu.
+native-storage_limit = 보관된 채팅에서 큰 파일 제거
+
+# Context: Settings, Storage: under the age menu's label.
+native-storage_limit_detail = 채팅, 코드, 작은 파일은 유지됩니다. 저장소 복사본과 데이터베이스는 직접 제거할 때만 제거됩니다.
+
+# Context: Settings, Storage: age menu, off.
+native-storage_never = 안 함
+
+# Context: Settings, Storage: age menu. $count (number): days after the chat was archived.
+native-storage_days_plural =
+    { $count ->
+       *[other] { $count }일 후
+    }
+
+# Context: Settings, Storage: heading over the list of archives with large files.
+native-storage_large = 보관된 채팅의 큰 파일
+
+# Context: Settings, Storage: under that heading.
+native-storage_large_detail = 제거하지 않으면 채팅을 복원할 때 함께 돌아옵니다.
+
+# Context: Settings, Storage: shown instead of the list.
+native-storage_empty = 보관된 채팅에 큰 파일이 없습니다.
+
+# Context: Settings, Storage: title of an archive whose chat is not known.
+native-storage_unknown = 알 수 없는 채팅
+
+# Context: Settings, Storage: button removing every listed large file.
+native-storage_remove_all = 모두 제거
+
+# Context: Settings, Storage: button removing one file, or an archive's files.
+native-storage_remove = 제거
+
+# Context: Settings, Storage: button showing more archives.
+native-storage_show_more = 더 보기
+
+# Context: Settings, Storage: dialog title. $size (string): what will be freed.
+native-storage_confirm = { $size }의 파일을 제거할까요?
+
+# Context: Settings, Storage: dialog text.
+native-storage_confirm_body = 복구할 수 없습니다. 채팅, 코드, 작은 파일은 유지됩니다.
+
+# Context: Settings, Storage: dialog warning for repository copies and databases.
+native-storage_confirm_work = 다른 곳에 저장되지 않은 작업이 있을 수 있습니다.
+
+# Context: Settings, Storage: dialog title when choosing an age limit.
+native-storage_confirm_limit = 큰 파일을 자동으로 제거할까요?
+
+# Context: Settings, Storage: dialog text. $size (string): what is removed right away.
+native-storage_confirm_limit_now = 지금 { $size }를 제거하고, 이후 보관 항목이 이 기간에 도달하면 더 제거합니다. 제거한 파일은 복구할 수 없습니다. 채팅, 코드, 작은 파일은 유지됩니다.
+
+# Context: Settings, Storage: kind of file, an application.
+native-storage_app = 앱
+
+# Context: Settings, Storage: kind of file.
+native-storage_installer = 설치 프로그램
+
+# Context: Settings, Storage: kind of file.
+native-storage_test_results = 테스트 결과
+
+# Context: Settings, Storage: kind of file, a code library bundle.
+native-storage_framework = 프레임워크
+
+# Context: Settings, Storage: kind of file, such as a zip.
+native-storage_compressed = 압축 파일
+
+# Context: Settings, Storage: kind of folder, a Git repository.
+native-storage_repository = 저장소 복사본
+
+# Context: Settings, Storage: kind of file.
+native-storage_database = 데이터베이스
+
+# Context: Settings, Storage: kind of file, anything else.
+native-storage_file = 파일
+
+# Context: Settings, Storage: while sizes are read.
+native-storage_measuring = 측정 중…
+
+# Context: Settings, Storage: the selected computer runs an older version.
+native-storage_outdated = 저장 공간을 보려면 이 컴퓨터의 Zuse를 업데이트하세요.

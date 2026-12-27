@@ -69,6 +69,7 @@ mod list_watch;
 pub(crate) mod mcp_access;
 pub(crate) mod port_tunnels;
 mod simulators;
+mod storage;
 mod t3_import;
 #[cfg(unix)]
 pub mod to_cloud;
@@ -6862,6 +6863,13 @@ impl EngineRpc {
                     .await
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&status)
+            }
+            methods::GET_STORAGE_USAGE => RpcReply::value(&self.storage_usage().await?),
+            methods::SET_STORAGE_SETTINGS => {
+                RpcReply::value(&self.set_storage_settings(parse_params(params)?).await?)
+            }
+            methods::CLEAR_ARCHIVE_FILES => {
+                RpcReply::value(&self.clear_archive_files(parse_params(params)?).await?)
             }
             zuse_protocol::project_creation::GITHUB_STATUS => {
                 RpcReply::value(&self.github.project_auth_status().await)
