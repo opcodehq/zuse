@@ -354,8 +354,15 @@ impl Store {
             return Ok(None);
         }
         let cursor_str = format!("{generation}:{}:{}", cursor.epoch, cursor.version);
-        let records =
-            crate::db::chat_messages::page(&mut *tx, id, session, before, &cursor_str).await?;
+        let records = crate::db::chat_messages::page(
+            &mut *tx,
+            id,
+            session,
+            before,
+            &cursor_str,
+            crate::db::chat_messages::OLDER_PAGE,
+        )
+        .await?;
         let mut next = before;
         let mut entries = Vec::new();
         for (sequence, ciphertext) in records {

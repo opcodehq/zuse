@@ -1,10 +1,10 @@
 //! The newest saved messages of a conversation (EGRESS-5).
 //!
-//! A message is about 14 KB and opening a chat shows up to 64 of them, so a
-//! chat open read up to 1 MB, also when one message was new, and also right
-//! after this same process had written them. Messages this process wrote or
-//! read are held in memory, still encrypted, and the database sends only those
-//! it has another version of. Which messages a page has is always its answer.
+//! A message is about 14 KB. Opening a chat reads the few that fill a screen
+//! ([`NEWEST_PAGE`]); older ones are read when its reader scrolls up to them
+//! ([`OLDER_PAGE`]). Messages this process wrote or read are held in memory,
+//! still encrypted, and the database sends only those it has another version
+//! of. Which messages a page has is always its answer.
 use super::held::Held;
 use crate::transcript::digest;
 use std::{
@@ -14,9 +14,16 @@ use std::{
 
 /// Encrypted text held for all conversations together. The API runs in 384 MB.
 const LIMIT: usize = 32 * 1024 * 1024;
-/// A page: this many messages at most, and this many bytes unless one alone
-/// is larger.
-pub(crate) const PAGE: i64 = 64;
+/// Messages held of one conversation.
+const HOLD: usize = 64;
+/// Messages an opened chat is sent, and those sent each time its reader
+/// reaches the top. An app fills a taller screen by asking for older ones.
+pub(crate) const NEWEST_PAGE: i64 = 10;
+pub(crate) const OLDER_PAGE: i64 = 30;
+/// Messages sent to an app that never asks for older ones: the phone apps show
+/// one page of a chat whose computer sleeps.
+pub(crate) const ONLY_PAGE: i64 = 64;
+/// A page has at most this many bytes, unless one message alone is larger.
 const PAGE_BYTES: i64 = 1024 * 1024;
 
 #[derive(Clone)]
@@ -54,7 +61,7 @@ fn hold(key: &str, added: impl IntoIterator<Item = (i64, Message)>) {
         .map(|held| (*held).clone())
         .unwrap_or_default();
     messages.extend(added);
-    while messages.len() > PAGE as usize {
+    while messages.len() > HOLD {
         messages.pop_first();
     }
     let bytes = messages
@@ -82,16 +89,17 @@ pub(crate) fn wrote<'a>(
     hold(&key(workspace, session), written);
 }
 
-/// The messages up to `last` that `cursor` names, newest first, as many as fit
-/// a page.
+/// The messages up to `last` that `cursor` names, newest first, `limit` at
+/// most.
 pub(crate) async fn page<'c>(
     db: impl sqlx::PgExecutor<'c>,
     workspace: &str,
     session: &str,
     last: i64,
     cursor: &str,
+    limit: i64,
 ) -> Result<Vec<(i64, Arc<str>)>, sqlx::Error> {
-    Ok(read(db, workspace, session, last, cursor).await?.0)
+    Ok(read(db, workspace, session, last, cursor, limit).await?.0)
 }
 
 async fn read<'c>(
@@ -100,6 +108,7 @@ async fn read<'c>(
     session: &str,
     last: i64,
     cursor: &str,
+    limit: i64,
 ) -> Result<(Vec<(i64, Arc<str>)>, usize), sqlx::Error> {
     let key = key(workspace, session);
     let held = HELD.get(&key).unwrap_or_default();
@@ -112,7 +121,7 @@ async fn read<'c>(
         .bind(cursor)
         .bind(&sequences)
         .bind(&versions)
-        .bind(PAGE)
+        .bind(limit)
         .bind(PAGE_BYTES)
         .fetch_all(db)
         .await?;
@@ -162,7 +171,7 @@ mod tests {
                 .bind(&id).bind(sequence).bind(cursor).bind(text).execute(pool).await.unwrap();
         };
         let open =
-            async |last: i64, cursor: &str| read(pool, &id, "s", last, cursor).await.unwrap();
+            async |last: i64, cursor: &str| read(pool, &id, "s", last, cursor, 64).await.unwrap();
         for sequence in 1..=70 {
             write(sequence, "a", &format!("message {sequence}")).await;
         }
@@ -171,6 +180,8 @@ mod tests {
         assert_eq!((page[0].0, &*page[0].1), (70, "message 70"));
         assert_eq!(page[63].0, 7);
         assert_eq!(open(70, "a").await, (page.clone(), 0));
+        let few = read(pool, &id, "s", 70, "a", NEWEST_PAGE).await.unwrap().0;
+        assert_eq!(few[..], page[..NEWEST_PAGE as usize]);
 
         // The next turn: every message moves to the new cursor, one is new and
         // one was finished. This process wrote the new one.

@@ -1,6 +1,7 @@
 -- What a year of use leaves on the account of chat :'chat': 200 archived chats
--- as large as real ones (30 KB of settings each), and the usage records of
--- 5,000 model requests in this chat. Nothing runs or changes afterwards.
+-- made like real ones (30 KB of settings each: the digests of their backup's
+-- pieces, how their last start went, a list of models), and the usage records
+-- of 5,000 model requests in this chat. Nothing runs or changes afterwards.
 BEGIN;
 INSERT INTO api_cloud_workspaces
 SELECT (jsonb_populate_record(w, jsonb_build_object(
@@ -13,10 +14,20 @@ SELECT (jsonb_populate_record(w, jsonb_build_object(
     'lease_owner', NULL, 'lease_expires_at', NULL, 'running_since', NULL,
     'created_at', w.created_at - n * 3600000::bigint, 'updated_at', w.updated_at - n * 3600000::bigint,
     'last_activity_at', w.last_activity_at - n * 3600000::bigint,
-    -- Digests, as the manifests and receipts in real rows are: they don't compress.
-    'request_config', w.request_config || jsonb_build_object('heavy', (
-        SELECT string_agg(md5(n || '-' || i), '') FROM generate_series(1, 900) i))))).*
-FROM api_cloud_workspaces w, generate_series(1, 200) n
+    'request_config', w.request_config || jsonb_build_object(
+        'startupTimings', jsonb_build_object('note', left(digests.text, 2500)),
+        'managedInferenceCatalog', jsonb_build_object('models', '[]'::jsonb, 'note', left(digests.text, 9000)),
+        'recoveryArchive', jsonb_build_object(
+            'version', 1, 'id', 'heavy-' || n, 'sourceSandboxId', 'heavy', 'phase', 'retired',
+            'archivedAtMs', w.created_at, 'expiresAtMs', w.created_at + 31536000000::bigint,
+            'verifiedChunks', jsonb_array_length(digests.list),
+            'manifest', jsonb_build_object(
+                'version', 1, 'operationId', 'heavy-' || n, 'workspaceId', 'workspace_heavy_' || n,
+                'chatId', 'chat_heavy_' || n, 'sessionId', 'session_heavy_' || n,
+                'chunks', digests.list, 'archiveSha256', digests.list->0)))))).*
+FROM api_cloud_workspaces w, generate_series(1, 200) n,
+    LATERAL (SELECT string_agg(d, '') AS text, jsonb_agg(d) AS list
+             FROM (SELECT md5(n || '-' || i) || md5(i || '-' || n) AS d FROM generate_series(1, 260) i) one) digests
 WHERE w.workspace_id = :'chat'
 ON CONFLICT DO NOTHING;
 INSERT INTO zuse_cloud_agent_usage_sessions(workspace_id, session_id, partial, updated_at)
