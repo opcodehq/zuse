@@ -121,6 +121,13 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::General,
+        group: "Usage limits",
+        title: "Auto-resume after usage limits",
+        description: "Continue paused chats when Claude Code or Codex limits reset.",
+        keywords: &["rate limit", "retry", "claude", "codex", "reset"],
+    },
+    SettingEntry {
+        section: SettingsSection::General,
         group: "Privacy",
         title: "Share usage analytics",
         description: "Share pseudonymous product usage. Prompts, code, paths, and credentials are excluded.",
