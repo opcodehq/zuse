@@ -6,6 +6,10 @@
 
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
 
+### Changed
+
+- On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
+
 ## 0.30.1 - 2026-12-27
 
 ### Added
@@ -28,6 +32,10 @@
 
 ### Fixed
 
+- Comments on a chat's pull request start a turn only when their author can write to the repository. Other people's comments wait for the next turn.
+- Only bots on your bot list reach a chat. An empty list used to let every bot in, deploy notices included. A review bot's status comment no longer starts a turn.
+- Mentioning Zuse on GitHub works when your organization membership is private. You now need write access to the repository.
+- Naming a package like @zuse/ui in a GitHub comment no longer counts as asking Zuse for something.
 - Saved turns no longer fill the disk. Each chat kept a full copy of its project for the "Latest turn" changes; now it keeps only what Git doesn't already have. Existing copies shrink in the background after you update, and deleting a chat frees its copy.
 - Restoring an archived chat brings back its own files. Zuse reused worktree names, so the next chat archived under the same name could replace the first one's archive. Names of archived chats are no longer reused, and older archives are matched to their chats again after you update. Where that isn't certain, the chat stays archived instead of opening on another chat's files.
 - Archiving a chat leaves out rebuildable folders such as `DerivedData` and `node_modules` inside `.context`. Archives you already have are trimmed once.

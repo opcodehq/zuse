@@ -227,7 +227,7 @@ pub struct InboxEvent {
     pub created_at: i64,
 }
 
-/// Someone asked Zuse for help (`@zuse`) on a pull request no chat of theirs
+/// Someone asked Zuse for help (`@zusehq` or `/zuse`) on a pull request no chat of theirs
 /// owns. The engine starts a chat for it in a project with that repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

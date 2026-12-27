@@ -42,7 +42,7 @@ fix.
 
 - The owner changes to **the chat that last pushed** to the pull request's
   head branch, or to the chat that opened it. A person can also hand a pull
-  request to a chat ("Chat about this pull request", or an `@zuse` mention,
+  request to a chat ("Chat about this pull request", or an `@zusehq` mention,
   see below).
 - Other chats can still **reference** a pull request and show its status.
   They get no events, so one review comment never wakes three agents.
@@ -77,7 +77,7 @@ refreshed when a `pull-request` hint arrives. It is never polled.
 | A pull request is created from the Git panel or the cloud create endpoint | the endpoint claims directly |
 | The chat pushes to a branch that has an open pull request | cloud chats: the runtime's git credential helper already sees the push. Local chats: the engine reports `{repository, branch, sha}` after a push it observes. The webhook's `pull_request.synchronize` confirms the sha, and an unconfirmed claim never takes ownership. |
 | A person picks "Chat about this pull request" | client |
-| `@zuse` in a comment on a pull request with no owner | webhook: starts a chat in the project that has the repository, and that chat owns the pull request |
+| `@zusehq` or `/zuse` in a comment on a pull request with no owner | webhook: starts a chat in the project that has the repository, and that chat owns the pull request |
 | An Intern worker links a pull request to an issue | not built yet |
 
 A local chat can only claim pull requests in repositories the account's
@@ -217,11 +217,10 @@ to claim it automatically when the chat pushed that branch.
 
 ## Prerequisites
 
-- **Webhook cutover.** The staging App still sends webhooks to the legacy
-  `/v1/cloud/github/callback` with no secret
-  (`cloud-github-native-setup.md`). Move it to `/v1/cloud/github/webhook`
-  and turn on the secret before any of this runs. Production needs the
-  same.
+- **Webhook cutover.** Done: the staging and production Apps both deliver
+  to `/v1/cloud/github/webhook` with a secret
+  (`cloud-github-native-setup.md`). On 2026-12-27 neither App was
+  subscribed to the pull request, push, review or check events above yet.
 - **App permissions.** The App needs Checks: read, Issues: read (for issue
   comments) and Pull requests: read/write, and must subscribe to the events
   above plus `push` (for conflict checks). Existing installations must accept the new permissions. Until they
@@ -243,7 +242,7 @@ to claim it automatically when the chat pushed that branch.
 3. **Push claims and echo suppression.** Claims from the credential helper
    and from pushes the engine observes, confirmed by `synchronize`.
 4. **Retire PR watch polling.** Move auto-fix into the policy.
-5. **`@zuse` mentions** and "Chat about this pull request" on unowned pull
+5. **`@zusehq` mentions** and "Chat about this pull request" on unowned pull
    requests, plus Intern issue claims.
 
 ## Built
@@ -276,11 +275,18 @@ to claim it automatically when the chat pushed that branch.
       schedules a check 30 seconds later. The worker reads mergeability
       with a read-only installation token, retries while GitHub is still
       computing it, and reports each head and base pair once.
-  - **Mentions.** `@zuse` from a connected Zuse user (personal accounts) on
-    a pull request none of their chats owns is recorded for their engine.
+  - **Mentions.** `@zusehq` or `/zuse` from a connected Zuse user (personal
+    accounts) on a pull request none of their chats owns is recorded for
+    their engine, once the worker has checked with GitHub that they can
+    write to the repository.
+  - **Who starts a turn.** Feedback from the owner's own GitHub user is
+    recorded at once. Anyone else's waits for the worker to ask GitHub
+    whether they can write to the repository: if so it wakes the chat, if
+    not it is context. Bots are heard only when listed in the settings, and
+    a review bot's own status comment never is.
   - **Echo handling.** Comments written by the owner's own GitHub user are
     usually the agent posting with their token. They are delivered as
-    context unless they mention `@zuse`.
+    context unless they mention Zuse.
   - **Tests** (`pull_requests/database_tests.rs`, run with
     `ZUSE_CLOUD_TEST_DATABASE_URL` and `--include-ignored`):
     - the desktop flow;

@@ -284,18 +284,13 @@ impl Slack {
         else {
             return Ok(None);
         };
-        let store = self.app.store.clone().with_shared_connections(authority);
-        let connections = store
-            .agent_connections(&access.owner_id, &access.actor.account_id)
-            .await?;
-        Ok(Some(
-            store
-                .launch_offers_for(&access.owner_id, &connections)
-                .await?
-                .offers
-                .remove(SLACK_PROVIDER)
-                .unwrap_or_default(),
-        ))
+        self.app
+            .store
+            .clone()
+            .with_shared_connections(authority)
+            .member_launch_offers(access, SLACK_PROVIDER)
+            .await
+            .map(Some)
     }
     /// The agents and models Slack settings offer: the member's connected
     /// agents and, with credits, Zuse's credit models.
@@ -462,7 +457,7 @@ const SLACK_PROVIDER: &str = "boxd";
 /// A member's saved Slack agent and model as a Launch preference. Older
 /// links saved Claude Code as `claude`; an empty model is the agent's
 /// default.
-fn preference(agent: &str, model: &str) -> zuse_protocol::cloud_launch::Preference {
+pub(crate) fn preference(agent: &str, model: &str) -> zuse_protocol::cloud_launch::Preference {
     let agent = if agent == "claude" {
         "claude-code"
     } else {
