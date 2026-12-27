@@ -647,7 +647,11 @@ export function Palette() {
                           role="option"
                           aria-selected={(activeRow() === row) ? "true" : "false"}
                           onMouseDown={(e) => e.preventDefault()}
-                          onMouseMove={() => activeRow() !== row && setActive(flat().indexOf(row), false)}
+                          onMouseMove={() => {
+                            if (activeRow() === row) return;
+                            setEnterWaits(false);
+                            setActive(flat().indexOf(row), false);
+                          }}
                           onClick={() => activate(row)}
                         >
                           <PaletteRow row={row} query={trimmed()} shortcut={row.kind === "command" ? shortcutFor(row.command) : null} />
@@ -666,7 +670,7 @@ export function Palette() {
           <KeyHint keys={["Esc"]} label="Close" />
         </div>
         <div class="x-sr-only" role="status" aria-live="polite">
-          {flat().length ? `${flat().length} results` : "No results"}
+          {flat().length ? `${flat().length} results` : unknown() ? "" : "No results"}
         </div>
       </div>
     </div>

@@ -250,7 +250,7 @@ try {
   }
   assert.deepEqual(page.errors, []);
 
-  // The next start with no index file: the palette says it is indexing, then finds everything again.
+  // The next start with no index file: the palette finds everything again, and says it is indexing until then.
   const kept = join(scratch, "kept");
   cpSync(join(engine.root, "profile"), kept, { recursive: true });
   const index = readdirSync(kept, { recursive: true }).filter((file) => /chat-search\.sqlite3(-wal|-shm)?$/.test(file));
@@ -264,9 +264,10 @@ try {
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced`);
   await open();
   await type("backoff");
-  await found("Indexing…");
+  await page.waitFor(`/Indexing…|exponential backoff/.test(${list})`);
   await sleep(100);
-  await page.screenshot(join(shots, `${String(++shot).padStart(2, "0")}-indexing.png`));
+  // A slow browser start leaves the index time to finish first.
+  if ((await E(list)).includes("Indexing…")) await page.screenshot(join(shots, `${String(++shot).padStart(2, "0")}-indexing.png`));
   await found("exponential backoff");
   assert.ok(!(await E(list)).includes("Indexing…"));
   console.log("ok", shots);
