@@ -1,8 +1,8 @@
 //! Read-only images and paginated PDFs, loaded from the owning device.
-use super::client::{FilesRequestContext, WorkspaceFilesClient};
+use super::binary_preview::{READ_LIMIT, READ_TIMED_OUT, Source, within};
 use crate::{
     icons,
-    image_media::{MediaImage, decode_file_preview_image as decode_image, release_media},
+    image_media::{MediaImage, decode_file_preview_image, release_media},
     image_viewer::{ImageView, Zoom},
     theme::Theme,
 };
@@ -10,51 +10,12 @@ use gpui::{
     Bounds, Context, FocusHandle, MouseButton, Pixels, Render, SharedString, Task, Window, div,
     prelude::*, px,
 };
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SIDE: u32 = 2048;
 /// Space kept around a fitted image or page, so its corners stay visible.
 const FIT_MARGIN: f32 = 16.0;
-
-/// Where the file is read from.
-#[derive(Clone)]
-enum Source {
-    Workspace(FilesRequestContext, WorkspaceFilesClient),
-    /// Already in memory, like a file inside an archive.
-    Embedded(Arc<Vec<u8>>),
-}
-
-/// The formats whose type cannot be recognised from their bytes.
-fn embedded_mime(path: &str) -> &'static str {
-    match path
-        .rsplit('.')
-        .next()
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("svg") => "image/svg+xml",
-        Some("tga") => "image/x-tga",
-        _ => "",
-    }
-}
-
-fn preview_read_error(error: super::client::FilesClientError) -> String {
-    use super::client::FilesClientError;
-    tracing::warn!(%error, "media preview read failed");
-    match error {
-        FilesClientError::Transport(_) => "Lost contact with the computer. Reconnect and retry.",
-        FilesClientError::Unsupported(_) => {
-            "Update Zuse on the computer that owns this file to preview it."
-        }
-        FilesClientError::Decode(message) | FilesClientError::Request(message)
-            if message.contains("MiB preview limit") =>
-        {
-            return message;
-        }
-        _ => "Could not load the preview. Check that the file is still available and retry.",
-    }
-    .into()
-}
 
 pub(super) fn is_image(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
@@ -109,21 +70,7 @@ pub(super) struct ImagePreview {
 }
 
 impl ImagePreview {
-    pub fn new(
-        path: String,
-        context: FilesRequestContext,
-        client: WorkspaceFilesClient,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::open(path, Source::Workspace(context, client), cx)
-    }
-
-    /// A file whose bytes are already here; `path` only names its format.
-    pub fn embedded(path: String, bytes: Arc<Vec<u8>>, cx: &mut Context<Self>) -> Self {
-        Self::open(path, Source::Embedded(bytes), cx)
-    }
-
-    fn open(path: String, origin: Source, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: String, origin: Source, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| view.release(cx)).detach();
         let mut view = Self {
             focus: cx.focus_handle(),
@@ -170,12 +117,6 @@ impl ImagePreview {
     }
 
     fn controls(&self, theme: &Theme, shown: f32, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let button = |id, label, enabled: bool| {
-            super::toolbar_button(id, label)
-                .size(px(super::chrome::BUTTON))
-                .rounded_full()
-                .when(!enabled, |el| el.opacity(0.3).cursor_default())
-        };
         let icon = |glyph| icons::icon(glyph).size(px(14.)).text_color(theme.text);
         let divider = || div().mx(px(5.)).w(px(1.)).h(px(14.)).bg(theme.border);
         let ready = self.source.is_some();
@@ -186,7 +127,7 @@ impl ImagePreview {
                     .page
                     .checked_add_signed(delta)
                     .is_some_and(|page| page < self.pages);
-            button(id, label, enabled)
+            super::chrome::button(id, label, enabled)
                 .child(icon(glyph))
                 .when(enabled, |el| {
                     el.on_click(cx.listener(move |view, _, window, cx| {
@@ -196,7 +137,7 @@ impl ImagePreview {
                 })
         };
         let zoom_button = |id, label, action, enabled| {
-            button(id, label, enabled).when(enabled, |el| {
+            super::chrome::button(id, label, enabled).when(enabled, |el| {
                 el.on_click(cx.listener(move |view, _, window, cx| {
                     view.focus.focus(window, cx);
                     view.viewer.adjust(action, cx);
@@ -301,7 +242,12 @@ impl ImagePreview {
         self.error = Some("This file was removed from the workspace.".into());
     }
 
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_from(&mut self, origin: Source, cx: &mut Context<Self>) {
+        self.origin = origin;
+        self.reload(cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
         self.pdf = None;
         self.page = 0;
         self.pages = 0;
@@ -323,20 +269,9 @@ impl ImagePreview {
             let executor = cx.background_executor().clone();
             let load = async {
                 if is_pdf(&path) {
-                    let bytes = match (pdf, origin) {
-                        (Some(bytes), _) | (None, Source::Embedded(bytes)) => bytes,
-                        (None, Source::Workspace(context, client)) => {
-                            let checkout = context
-                                .checkout_id
-                                .filter(|id| !id.is_empty() && !super::path_is_outside(&path));
-                            Arc::new(
-                                client
-                                    .read_preview_file(path, checkout)
-                                    .await
-                                    .map_err(preview_read_error)?
-                                    .1,
-                            )
-                        }
+                    let bytes = match pdf {
+                        Some(bytes) => bytes,
+                        None => origin.read(path).await?,
                     };
                     executor
                         .spawn(async move {
@@ -345,38 +280,21 @@ impl ImagePreview {
                                     .ok_or_else(|| {
                                         "This PDF could not be previewed.".to_string()
                                     })?;
-                            Ok((decode_image("image/png", png)?, Some(bytes), pages))
+                            let image = decode_file_preview_image("image/png", png, MAX_SIDE)?;
+                            Ok((image, Some(bytes), pages))
                         })
                         .await
                 } else {
-                    let (mime, bytes) = match origin {
-                        Source::Embedded(bytes) => {
-                            (embedded_mime(&path).to_owned(), bytes.as_ref().clone())
-                        }
-                        Source::Workspace(_, client) => client
-                            .read_preview_image(path)
-                            .await
-                            .map_err(preview_read_error)?,
-                    };
+                    let (mime, bytes) = origin.read_image(path).await?;
                     executor
-                        .spawn(
-                            async move { decode_image(&mime, bytes).map(|media| (media, None, 0)) },
-                        )
+                        .spawn(async move {
+                            let image = decode_file_preview_image(&mime, bytes, MAX_SIDE)?;
+                            Ok((image, None, 0))
+                        })
                         .await
                 }
             };
-            let result = match futures::future::select(
-                Box::pin(load),
-                // A relay-safe transfer can require hundreds of round trips.
-                Box::pin(executor.timer(Duration::from_secs(120))),
-            )
-            .await
-            {
-                futures::future::Either::Left((result, _)) => result,
-                futures::future::Either::Right(_) => Err(
-                    "The preview timed out. Check the connection to the computer and retry.".into(),
-                ),
-            };
+            let result = within(READ_LIMIT, READ_TIMED_OUT, &executor, load).await;
             let _ = this.update(cx, |view, cx| view.complete(generation, result, cx));
         }));
     }
@@ -546,7 +464,8 @@ mod tests {
     fn a_failed_page_leaves_the_others_within_reach(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let (view, cx) = cx.add_window_view(|_, cx| {
-            ImagePreview::embedded("guide.pdf".into(), Arc::new(b"broken".to_vec()), cx)
+            let source = Source::Embedded(Arc::new(b"broken".to_vec()));
+            ImagePreview::new("guide.pdf".into(), source, cx)
         });
         cx.run_until_parked();
         view.update_in(cx, |view, window, cx| {

@@ -10,7 +10,7 @@ providers: []
 prerequisites: [/workspace]
 related: [/composer/context-attachments, /workspace/changes-pull-requests, /reference/keybindings]
 next: /workspace/terminal-browser
-lastVerified: "2026-11-27"
+lastVerified: "2026-12-28"
 ---
 
 
@@ -48,6 +48,18 @@ The editor toolbar changes with the file type:
 - **Reveal file in tree** selects the open file in the Files panel, and **Open in** lists the installed applications that can open it.
 
 Common image formats, including PNG, JPEG, GIF, WebP, SVG, BMP, and TIFF, open as image previews. Binary files, very large files, and files with unsupported encodings show a message instead of an editor. Symlink targets and files with mixed line endings open read-only.
+
+### Word documents, spreadsheets, and books
+
+Word documents (`.docx`), Excel spreadsheets (`.xlsx`), and EPUB books (`.epub`) up to 32 MB open as read-only previews. They work on this computer, a paired computer, and a cloud computer.
+
+- A Word document shows its headings, text, links, lists, tables, and pictures. Headers, footers, notes, and comments are left out. Tracked changes read as accepted.
+- A spreadsheet has a tab for each sheet and shows the first 10,000 rows and 256 columns. A note says when there is more. Formulas show the result saved in the file. Hidden sheets, rows, and columns stay hidden.
+- A book opens one chapter at a time. Move the pointer over the page for the previous and next buttons and the list of chapters, or press `←` and `→`.
+
+Click a link to open it. A picture that is stored on the web shows as a link, so opening a document never contacts another server.
+
+Password-protected files, `.doc`, `.xls`, and presentations have no preview. Use **Open in** to open them in another application.
 
 ## Save safely
 

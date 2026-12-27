@@ -291,9 +291,14 @@ pub(crate) fn decode_image(mime: &str, bytes: Vec<u8>) -> Result<MediaImage, Str
     decode_raster_image(bytes, zuse_protocol::MAX_WORKSPACE_IMAGE_BYTES)
 }
 
-/// A single file preview can decode larger sources, retaining a small static image.
-/// Chat thumbnails and document images keep their stricter concurrent budgets.
-pub(crate) fn decode_file_preview_image(mime: &str, bytes: Vec<u8>) -> Result<MediaImage, String> {
+/// File previews can decode larger sources, retaining a static image of at
+/// most `max_side` pixels. Chat thumbnails and Markdown images keep their
+/// stricter concurrent budgets.
+pub(crate) fn decode_file_preview_image(
+    mime: &str,
+    bytes: Vec<u8>,
+    max_side: u32,
+) -> Result<MediaImage, String> {
     if mime == "image/svg+xml" {
         return decode_image(mime, bytes);
     }
@@ -304,7 +309,7 @@ pub(crate) fn decode_file_preview_image(mime: &str, bytes: Vec<u8>) -> Result<Me
     decode_raster_image_with_format(
         bytes,
         zuse_protocol::MAX_WORKSPACE_IMAGE_BYTES,
-        Some(2048),
+        Some(max_side),
         (mime == "image/x-tga").then_some(image::ImageFormat::Tga),
         limits,
     )

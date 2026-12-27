@@ -5,6 +5,7 @@
 ### Added
 
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
+- Word documents, Excel spreadsheets and EPUB books open in the Files panel, read-only, from any connected computer. A spreadsheet has a tab for each sheet and shows its first 10,000 rows and 256 columns. A book has a list of its chapters.
 
 ### Changed
 

@@ -1,7 +1,7 @@
 //! Browse a ZIP in place: folders, images, PDFs and text open without ever
 //! extracting anything to disk.
 use super::{
-    chrome,
+    binary_preview, chrome,
     image_preview::{self, ImagePreview},
 };
 use crate::{
@@ -525,7 +525,8 @@ impl ArchivePreview {
                 let shown = match result {
                     Ok(Content::Media(bytes)) => {
                         let media = cx.new(|cx| {
-                            ImagePreview::embedded(entry.path.clone(), Arc::new(bytes), cx)
+                            let bytes = binary_preview::Source::Embedded(Arc::new(bytes));
+                            ImagePreview::new(entry.path.clone(), bytes, cx)
                         });
                         // Zoom and page keys belong to the file now on screen.
                         if view.focus.contains_focused(window, cx) {

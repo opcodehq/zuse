@@ -45,6 +45,18 @@ pub(super) fn capsule(theme: &Theme, shown: f32, content: impl IntoElement) -> A
         .into_any_element()
 }
 
+/// A round button in a capsule. One that isn't `enabled` stays in its place.
+pub(super) fn button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    super::toolbar_button(id, label)
+        .size(px(BUTTON))
+        .rounded_full()
+        .when(!enabled, |el| el.opacity(0.3).cursor_default())
+}
+
 /// Tracks the pointer over the whole preview for [`motion::hover_t`]. The
 /// capsules and their buttons occlude the preview beneath them, so an
 /// `on_hover` there would report a leave as soon as one is reached.

@@ -159,10 +159,7 @@ fn link_block(
             children,
             ordinal: *ordinal,
         }),
-        Block::List {
-            ordered_start,
-            items,
-        } => {
+        Block::List { marker, items } => {
             let mut changed = false;
             let items = items
                 .iter()
@@ -180,8 +177,8 @@ fn link_block(
                     linked
                 })
                 .collect();
-            changed.then_some(Block::List {
-                ordered_start: *ordered_start,
+            changed.then(|| Block::List {
+                marker: marker.clone(),
                 items,
             })
         }

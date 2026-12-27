@@ -15008,6 +15008,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zuse-document-reader"
+version = "0.30.1"
+dependencies = [
+ "chrono",
+ "quick-xml",
+ "thiserror 2.0.20",
+ "zip",
+ "zuse-markdown",
+]
+
+[[package]]
 name = "zuse-engine"
 version = "0.30.1"
 dependencies = [
@@ -15671,6 +15682,7 @@ dependencies = [
  "zuse-analytics",
  "zuse-automations",
  "zuse-doc",
+ "zuse-document-reader",
  "zuse-engine",
  "zuse-i18n",
  "zuse-icons",
