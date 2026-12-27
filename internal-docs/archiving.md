@@ -6,6 +6,8 @@ The checkpoint uses a temporary Git index and a private `refs/zuse/archive/...` 
 
 The host writes the saved context and an atomic archive record before removal. Cleanup uses `git worktree remove` and keeps the branch. There is no recursive filesystem-removal fallback. A failed or interrupted cleanup keeps its checkpoint and archive record. An admitted operation continues if its caller loses the response or disconnects.
 
+Each archive has its own `archive.json` naming the chats it belongs to; `record.json` stays the folder's newest archive for older versions of Zuse. Lookups go through the chat (`record_for`), never the folder alone, and return nothing rather than another chat's archive. New worktrees skip names an archive still holds. Archives from before this are matched once after startup: the chat's branch must be the archived one, or its tip the archived HEAD of the first archive made after the chat's last message. Unmatched ones stay on disk, unclaimed. Archiving a restored chat again removes its outdated copy.
+
 Unarchive recreates the checkout and materializes the saved working tree before changing the thread to active. Restored changes are unstaged. If the saved branch advanced, restoration uses a detached checkout at the saved commit and returns a notice; it does not rewind that branch. An occupied destination is rejected. Incomplete restores resume when the checkout still matches the saved base or checkpoint; newer conflicting work is retained and requires resolution before retrying.
 
 Original context/attachment paths continue to read from retained archive files or lazily materialized Git blobs while the checkout is absent. Both the original chat path and the archive cache are checked against their own path boundaries.

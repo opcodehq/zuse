@@ -701,7 +701,8 @@ impl EngineCore {
             repos.clone(),
         ));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
-        archives::Archives::new(repos.data_dir()).trim_old_caches();
+        archives::Archives::new(repos.data_dir())
+            .start_upkeep(workspace.clone(), device_id.to_string());
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
         let turn_diff = diff_sync.clone();
         sessions.set_turn_listener(Arc::new(move |chat_id, cwd| {
