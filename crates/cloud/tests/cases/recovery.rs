@@ -703,6 +703,8 @@ async fn a_stopped_backup_starts_over_and_its_computer_is_removed() {
     begin().await.unwrap().unwrap();
     f.tick().await.unwrap();
     assert_eq!(f.phase().await, "retiring");
+    // One step asks the provider to remove the computer, the next sees it gone.
+    f.tick().await.unwrap();
     f.tick().await.unwrap();
     assert_eq!(f.phase().await, "retired");
     assert_eq!(&*f.machine.retired.lock().unwrap(), &["machine-bob"]);
