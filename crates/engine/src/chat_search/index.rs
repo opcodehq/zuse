@@ -12,7 +12,7 @@ use zuse_protocol::message_attachments;
 use zuse_protocol::message_search::MessageAuthor;
 
 /// Raise when the tables, the tokenizer or what is indexed changes.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 const FILE: &str = "chat-search.sqlite3";
 /// Text kept per message part. A longer part is a pasted log or file, whose
 /// start is what people remember; the cap bounds memory and file size.
@@ -353,8 +353,14 @@ impl Reader {
     }
 
     /// The best text matches, and their texts as they were at that moment:
-    /// one read transaction, so indexing meanwhile takes nothing away.
-    pub fn search(&self, expression: &str) -> Result<(Vec<Candidate>, Texts<'_>)> {
+    /// one read transaction, so indexing meanwhile takes nothing away. Only
+    /// `chats` are considered: others would use up the limit.
+    pub fn search<'a>(
+        &self,
+        expression: &str,
+        chats: impl Iterator<Item = &'a String>,
+    ) -> Result<(Vec<Candidate>, Texts<'_>)> {
+        let chats = serde_json::Value::from_iter(chats.map(String::as_str)).to_string();
         let texts = Texts(self.conn.unchecked_transaction()?);
         // Prose counts most; a word inside an identifier or a code block is
         // a weaker sign that the message is about it. The share per chat
@@ -376,25 +382,29 @@ impl Reader {
                      SELECT p.id, p.chat_id, p.message_id, p.part_id, p.author, p.at, hit.score,
                             row_number() OVER (PARTITION BY p.chat_id ORDER BY hit.score) AS place
                      FROM hit CROSS JOIN passages p ON p.id = hit.id
+                     WHERE p.chat_id IN (SELECT value FROM json_each(?5))
                  )
                  SELECT id, chat_id, message_id, part_id, author, at, score
                  FROM placed WHERE place <= ?2 ORDER BY score LIMIT ?3",
             )?
-            .query_map(params![expression, PER_CHAT, CANDIDATES, RANKED], |row| {
-                Ok(Candidate {
-                    id: row.get(0)?,
-                    chat: row.get(1)?,
-                    message: row.get(2)?,
-                    part: row.get(3)?,
-                    author: if row.get(4)? {
-                        MessageAuthor::User
-                    } else {
-                        MessageAuthor::Agent
-                    },
-                    at: row.get(5)?,
-                    score: -row.get::<_, f64>(6)?,
-                })
-            })?
+            .query_map(
+                params![expression, PER_CHAT, CANDIDATES, RANKED, chats],
+                |row| {
+                    Ok(Candidate {
+                        id: row.get(0)?,
+                        chat: row.get(1)?,
+                        message: row.get(2)?,
+                        part: row.get(3)?,
+                        author: if row.get(4)? {
+                            MessageAuthor::User
+                        } else {
+                            MessageAuthor::Agent
+                        },
+                        at: row.get(5)?,
+                        score: -row.get::<_, f64>(6)?,
+                    })
+                },
+            )?
             .collect::<Result<_>>()?;
         Ok((found, texts))
     }

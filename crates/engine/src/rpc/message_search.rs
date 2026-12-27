@@ -13,17 +13,15 @@ impl EngineRpc {
         let interns = self.interns.clone();
         // The palette lists no conversation an Intern owns.
         let shown = move || {
-            let interns = interns
-                .and_then(|interns| interns.list().ok())
-                .unwrap_or_default();
-            move |chat: &zuse_protocol::Chat| {
+            let interns = interns.map_or(Ok(Vec::new()), |interns| interns.list())?;
+            Ok(move |chat: &zuse_protocol::Chat| {
                 !intern_keeps_chat(
                     &interns,
                     &chat.id,
                     chat.parent_chat_id.as_deref(),
                     chat.thread_id.as_deref(),
                 )
-            }
+            })
         };
         let result = search
             .answer(request, shown)

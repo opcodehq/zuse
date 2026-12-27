@@ -303,6 +303,21 @@ fn quotes_ask_for_the_words_together() {
 }
 
 #[test]
+fn a_phrase_does_not_span_what_stands_between() {
+    let fixture = one_each(vec![
+        agent("block", "alpha\n\n```rust\nintervening\n```\n\nbeta"),
+        agent("names", "fooBar plain bazQux"),
+        agent("path", "fooBar.bazQux"),
+    ]);
+    assert!(fixture.messages("\"alpha beta\"").is_empty());
+    assert_eq!(fixture.messages("alpha beta"), ["block"]);
+    assert_eq!(fixture.messages("\"bar baz\""), ["path"]);
+    // The first one is marked, not two names with a word between them.
+    let (_, marked) = line("fooBar plain bazQux, fooBar.bazQux", "\"bar baz\"");
+    assert_eq!(marked, ["Bar.baz"]);
+}
+
+#[test]
 fn paths_and_identifiers_are_found_by_any_of_their_parts() {
     let fixture = one_each(vec![
         agent("path", "Fixed in `crates/engine/src/chat_store.rs`."),
@@ -396,6 +411,30 @@ fn long_chats_do_not_hide_the_others() {
         ("other", vec![agent("wordy", &wordy)]),
     ]);
     assert!(fixture.messages("flaky").contains(&"wordy".to_owned()));
+}
+
+#[test]
+fn chats_the_caller_leaves_out_do_not_hide_the_others() {
+    let names: Vec<_> = (0..40).map(|ix| format!("kept{ix}")).collect();
+    let wordy = format!("{} flaky", "and some other words ".repeat(40));
+    let mut saved: Vec<_> = names
+        .iter()
+        .map(|id| {
+            let messages = (0..12).map(|ix| user(&format!("{id}-{ix}"), "flaky"));
+            (id.as_str(), messages.collect())
+        })
+        .collect();
+    saved.push(("shown", vec![agent("wordy", &wordy)]));
+    let fixture = fixture(&saved);
+    fixture.hits("flaky");
+    let request = SearchMessagesRequest {
+        query: "flaky".into(),
+        limit: None,
+    };
+    let shown = |chat: &Chat| chat.id == "shown";
+    let result = fixture.search.search(&request, shown, &Arc::default());
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].message_id, "wordy");
 }
 
 #[test]
@@ -575,6 +614,28 @@ fn a_chat_that_cannot_be_read_does_not_stop_the_others() {
 }
 
 #[test]
+fn a_chat_whose_read_failed_is_read_again() {
+    let pace = Pace {
+        settle: Duration::from_millis(500),
+        ..FAST
+    };
+    let fixture = fixture_at(pace, &[("chat", vec![user("a", "before")])]);
+    fixture.hits("before");
+    let read = fixture.chats_read();
+    save(&fixture.store, "chat", &[user("a", "afterwards")]);
+    let store = rusqlite::Connection::open(fixture.dir.path().join("docs.sqlite3")).unwrap();
+    store
+        .execute_batch("ALTER TABLE snapshots RENAME TO away")
+        .unwrap();
+    until("the failed read", || fixture.chats_read() > read);
+    std::thread::sleep(Duration::from_millis(50));
+    store
+        .execute_batch("ALTER TABLE away RENAME TO snapshots")
+        .unwrap();
+    until("the next try", || fixture.messages("afterwards") == ["a"]);
+}
+
+#[test]
 fn a_running_chat_is_read_now_and_then_not_on_every_save() {
     let pace = Pace {
         settle: Duration::from_millis(300),
@@ -653,7 +714,10 @@ async fn searches_wait_their_turn_and_stop_with_their_caller() {
             query: "still".into(),
             limit: None,
         };
-        search.answer(request, || |_: &Chat| true).await.unwrap()
+        search
+            .answer(request, || Ok(|_: &Chat| true))
+            .await
+            .unwrap()
     };
     // Someone else is searching. A caller who gives up leaves the queue.
     let turn = fixture.search.inner.turn.clone().acquire_owned().await;
@@ -764,6 +828,15 @@ fn snippets_are_one_line_around_the_match() {
 }
 
 #[test]
+fn a_match_longer_than_the_line_is_shown_from_its_start() {
+    let phrase = format!("{}omega", "alpha ".repeat(26));
+    let text = format!("{}{phrase}", "x ".repeat(150));
+    let found = snippet(&text, &Query::parse(&format!("\"{phrase}\"")).unwrap());
+    assert_eq!(marked(&found.text, &found.ranges), [phrase.as_str()]);
+    assert_eq!(found.find, phrase);
+}
+
+#[test]
 fn snippets_read_like_the_chat() {
     let table = "It waits.\n\n| Region | Deploy |\n| :--- | :---: |\n| `eu` | **fine** |\n\nDone.";
     assert_eq!(
@@ -822,7 +895,8 @@ fn snippets_read_like_the_chat() {
 #[test]
 fn text_is_split_into_prose_code_and_inner_words() {
     let found = columns("Use fooBar:\n```rust\nlet snake_case = 1;\n```\nDone");
-    assert_eq!(found.prose, "use foobar done");
+    // A mark stands where the code was: "foobar done" is no phrase.
+    assert_eq!(found.prose, "use foobar \u{E000} done");
     assert_eq!(found.code, "rust let snake case 1");
     assert_eq!(found.inner, "foo bar");
     // A decomposed accent folds like a composed one.

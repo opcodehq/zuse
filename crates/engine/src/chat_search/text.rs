@@ -10,6 +10,10 @@ const QUERY_MAX_CHARS: usize = 200;
 const CLAUSES_MAX: usize = 12;
 /// Matches looked at when picking the part of a long message to show.
 const MATCHES_MAX: usize = 400;
+/// Stands in the index between words that are not next to each other in the
+/// message, so that no phrase spans them. The index takes this private-use
+/// character for a word; a query never holds it.
+const GAP: &str = "\u{E000}";
 /// In characters, as is the length.
 const SNIPPET_BEFORE: usize = 40;
 const SNIPPET_LEN: usize = 200;
@@ -134,27 +138,39 @@ pub(super) struct Columns {
 pub(super) fn columns(text: &str) -> Columns {
     let code = code_blocks(text);
     let mut out = Columns::default();
-    let add = |column: &mut String, word: &str| {
+    // `run` tells apart the stretches of a column that belong together.
+    let add = |column: &mut String, last: &mut usize, run: usize, word: &str| {
         if !column.is_empty() {
             column.push(' ');
+            if *last != run {
+                column.push_str(GAP);
+                column.push(' ');
+            }
         }
+        *last = run;
         column.push_str(word);
     };
-    let mut block = code.iter().peekable();
+    let (mut in_prose, mut in_blocks, mut in_inner) = (0, 0, 0);
+    let mut inner_run = 0;
+    let mut block = 0;
     for word in words(text) {
-        while block.next_if(|block| block.end <= word.at.start).is_some() {}
-        let in_code = block.peek().is_some_and(|b| b.contains(&word.at.start));
-        for inner in inner_words(text, &word) {
-            add(&mut out.inner, &inner.text);
+        while code.get(block).is_some_and(|b| b.end <= word.at.start) {
+            block += 1;
+            inner_run += 1;
         }
-        add(
-            if in_code {
-                &mut out.code
-            } else {
-                &mut out.prose
-            },
-            &word.text,
-        );
+        let in_code = code.get(block).is_some_and(|b| b.contains(&word.at.start));
+        let inner = inner_words(text, &word);
+        if inner.is_empty() {
+            inner_run += 1;
+        }
+        for inner in inner {
+            add(&mut out.inner, &mut in_inner, inner_run, &inner.text);
+        }
+        if in_code {
+            add(&mut out.code, &mut in_blocks, block, &word.text);
+        } else {
+            add(&mut out.prose, &mut in_prose, block, &word.text);
+        }
     }
     out
 }
@@ -328,7 +344,11 @@ impl Clause {
                     .zip(&self.words)
                     .all(|(word, wanted)| &word.text == wanted);
                 let (word, wanted) = (&run[last], &self.words[last]);
-                if !whole || !word.text.starts_with(wanted.as_str()) {
+                // Words inside identifiers may have others between them.
+                let apart = |pair: &[Word]| {
+                    text[pair[0].at.end..pair[1].at.start].contains(char::is_alphanumeric)
+                };
+                if !whole || !word.text.starts_with(wanted.as_str()) || run.windows(2).any(apart) {
                     None
                 } else if word.text.len() == wanted.len() {
                     Some(run[0].at.start..word.at.end)
@@ -627,7 +647,8 @@ pub(super) fn snippet(text: &str, query: &Query) -> Snippet {
 
 /// Start of the match that opens the stretch with the most clauses in it.
 fn densest(matches: &[(usize, Range<usize>)]) -> usize {
-    let mut best = (0, 0);
+    // A match longer than the stretch holds nothing else, itself included.
+    let mut best = (0, matches.first().map_or(0, |(_, at)| at.start));
     for (ix, (_, first)) in matches.iter().enumerate() {
         let mut seen: Vec<usize> = Vec::new();
         for (clause, at) in &matches[ix..] {

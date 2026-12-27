@@ -188,8 +188,8 @@ impl ChatSearch {
     pub(crate) async fn answer<F: Fn(&Chat) -> bool>(
         &self,
         request: SearchMessagesRequest,
-        shown: impl FnOnce() -> F + Send + 'static,
-    ) -> Result<SearchMessagesResult, tokio::task::JoinError> {
+        shown: impl FnOnce() -> anyhow::Result<F> + Send + 'static,
+    ) -> anyhow::Result<SearchMessagesResult> {
         // Wait here and not on a blocking thread: those are few, and the whole
         // engine shares them.
         let turn = self.inner.turn.clone().acquire_owned().await;
@@ -201,9 +201,9 @@ impl ChatSearch {
         let search = self.clone();
         tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            search.search(&request, shown(), &gone)
+            Ok(search.search(&request, shown()?, &gone))
         })
-        .await
+        .await?
     }
 
     /// Blocking. One at a time: see [`Self::answer`].
@@ -290,7 +290,7 @@ fn find(
 ) -> index::Result<Vec<MessageHit>> {
     let now = chrono::Utc::now().timestamp_millis();
     for expression in query.expressions() {
-        let (found, texts) = reader.search(&expression)?;
+        let (found, texts) = reader.search(&expression, chats.keys())?;
         let found = rank(found, chats, now, limit);
         if found.is_empty() {
             continue;
@@ -454,9 +454,10 @@ impl Worker {
         inbox: &mpsc::Receiver<Job>,
         open: fn(&Path) -> index::Result<Index>,
     ) -> Option<Index> {
-        let index = loop {
-            match open(&self.root) {
-                Ok(index) => break index,
+        let (index, reader) = loop {
+            let opened = open(&self.root).and_then(|index| Ok((index, Reader::open(&self.root)?)));
+            match opened {
+                Ok(opened) => break opened,
                 Err(error) => {
                     tracing::warn!(%error, "chat search unavailable");
                     if !wait(inbox, self.pause()) {
@@ -465,10 +466,7 @@ impl Worker {
                 }
             }
         };
-        match Reader::open(&self.root) {
-            Ok(reader) => *lock(&self.shared.reader) = Some(reader),
-            Err(error) => tracing::warn!(%error, "chat search index not readable"),
-        }
+        *lock(&self.shared.reader) = Some(reader);
         // A deletion may have been interrupted.
         self.erasing = true;
         // Covers every change until now.
@@ -614,6 +612,8 @@ impl Worker {
             }
             Err(error) => {
                 tracing::warn!(%chat, %error, "chat search could not read a chat");
+                let again = Instant::now() + self.pace.retry;
+                self.due.insert(chat.to_owned(), again);
                 return Ok(());
             }
         };
