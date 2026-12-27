@@ -427,13 +427,13 @@ impl StoragePage {
     fn remove_button(
         &self,
         id: gpui::ElementId,
-        theme: &Theme,
         tone: ActionTone,
         label: String,
         name: String,
         pending: Pending,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = &Theme::of(cx).for_settings_surface();
         widgets::text_action(theme, tone, label)
             .id(id)
             .flex_none()
@@ -522,7 +522,6 @@ impl StoragePage {
                 .children(remove_all(std::iter::once(archive)).map(|pending| {
                     self.remove_button(
                         ("storage-archive-remove", index).into(),
-                        theme,
                         ActionTone::Filled,
                         remove.clone(),
                         format!("{remove}: {title}"),
@@ -571,7 +570,6 @@ impl StoragePage {
                         gpui::ElementId::Name(
                             format!("storage-item-remove-{index}-{item_index}").into(),
                         ),
-                        theme,
                         ActionTone::Quiet,
                         remove.clone(),
                         format!("{remove}: {name}"),
@@ -609,7 +607,6 @@ impl StoragePage {
         let action = remove_all(archives.iter().copied()).map(|pending| {
             self.remove_button(
                 "storage-remove-all".into(),
-                theme,
                 ActionTone::Filled,
                 all.clone(),
                 all,
