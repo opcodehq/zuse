@@ -9,6 +9,8 @@
 
 - Usage adds up all your connected computers, on desktop and the web. Pick one from the menu, or compare them under Breakdown → Computers. Computers that are offline are left out and named.
 
+- iPhone, iPad and Android have a Usage page. It adds up tokens and estimated cost from every connected computer for 7, 30 or 90 days, with the agents, models and projects behind them. Pick a computer to see it alone.
+
 - Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
 
 - On iPhone and Android, remove any computer, also one that's only linked to your account, and merge an old entry of a computer into its current one.

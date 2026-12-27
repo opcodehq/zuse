@@ -408,6 +408,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun loadPreview(large: Boolean) {
         if (!BuildConfig.DEBUG) return
         disconnect()
+        usageSamples = UsageSamples.computers
+        viewModelScope.launch { usage.showSamples() }
         val project = Project("preview-project", "zuse")
         val session =
             Session(
@@ -1006,6 +1008,35 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             devices.map { "device:${it.id}" to it.label } +
                 linkedComputers.map { "computer:${it.environmentId}" to (it.label ?: "Computer") } +
                 (if (signedIn) listOf(CLOUD_PLACE to "Zuse Cloud") else emptyList())
+
+    val usage = UsageStore(viewModelScope)
+
+    /** The saved computers whose usage counts, each once even when it is listed twice. */
+    val usageComputers: List<UsageComputer>
+        get() {
+            if (usageSamples.isNotEmpty()) return usageSamples
+            val all =
+                places.filter { it.first != CLOUD_PLACE }.map { (key, name) ->
+                    val connection = connections[key]
+                    val target = connection?.target
+                    val environment =
+                        when (target) {
+                            is Source.Device -> target.device.environmentId
+                            is Source.Computer -> target.device.environmentId
+                            else -> null
+                        }
+                    UsageComputer(
+                        environment ?: key,
+                        name,
+                        connection?.state ?: ComputerState.Idle,
+                        connection?.takeIf { it.connected }?.client,
+                    )
+                }
+            val best = all.sortedBy { it.client == null }.distinctBy { it.id }
+            return all.filter { entry -> best.any { it === entry } }
+        }
+
+    private var usageSamples by mutableStateOf(emptyList<UsageComputer>())
 
     val sourceLabel: String
         get() = source?.let(::placeLabel) ?: "your computer"

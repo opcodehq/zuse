@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "42979173201B755CBD808D270434478E"
+               BlueprintIdentifier = "A05918864EA7738A3818FB3D847161A4"
                BuildableName = "Zuse Native.app"
                BlueprintName = "ZuseMac"
                ReferencedContainer = "container:Zuse.xcodeproj">
@@ -30,7 +30,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "42979173201B755CBD808D270434478E"
+            BlueprintIdentifier = "A05918864EA7738A3818FB3D847161A4"
             BuildableName = "Zuse Native.app"
             BlueprintName = "ZuseMac"
             ReferencedContainer = "container:Zuse.xcodeproj">
@@ -51,7 +51,7 @@
             skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "0D081CD0F9506C92B9D5FCB990D826A2"
+               BlueprintIdentifier = "C99001F24CF0E7166A6A195148DB0488"
                BuildableName = "ZuseMacModelTests.xctest"
                BlueprintName = "ZuseMacModelTests"
                ReferencedContainer = "container:Zuse.xcodeproj">
@@ -73,7 +73,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "42979173201B755CBD808D270434478E"
+            BlueprintIdentifier = "A05918864EA7738A3818FB3D847161A4"
             BuildableName = "Zuse Native.app"
             BlueprintName = "ZuseMac"
             ReferencedContainer = "container:Zuse.xcodeproj">
@@ -90,7 +90,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "42979173201B755CBD808D270434478E"
+            BlueprintIdentifier = "A05918864EA7738A3818FB3D847161A4"
             BuildableName = "Zuse Native.app"
             BlueprintName = "ZuseMac"
             ReferencedContainer = "container:Zuse.xcodeproj">

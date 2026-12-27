@@ -129,6 +129,7 @@ fun RoundIconButton(
 /** Where a button sits in a joined set, which decides which of its corners are round. */
 enum class Joined {
     Start,
+    Middle,
     End,
     Alone;
 
@@ -137,8 +138,8 @@ enum class Joined {
         get() {
             val round = CornerSize(50)
             val inner = CornerSize(5.dp)
-            val start = if (this == End) inner else round
-            val end = if (this == Start) inner else round
+            val start = if (this == End || this == Middle) inner else round
+            val end = if (this == Start || this == Middle) inner else round
             return RoundedCornerShape(topStart = start, topEnd = end, bottomEnd = end, bottomStart = start)
         }
 }

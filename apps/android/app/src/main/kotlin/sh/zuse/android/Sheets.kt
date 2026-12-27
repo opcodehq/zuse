@@ -167,6 +167,7 @@ internal fun settingsTitle(page: String): String =
         "account" -> "Account"
         "workspace" -> "Workspace"
         "tailscale" -> "Built-in Tailscale"
+        "usage" -> "Usage"
         "privacy" -> "Privacy"
         "delete-account" -> "Delete account"
         else -> "Help"
@@ -186,6 +187,7 @@ internal fun SettingsPage(
         "account" -> AccountPage(workspace, openUri, onCloud) { deleteAccount("account") }
         "workspace" -> WorkspacePage(workspace)
         "tailscale" -> TailscaleSettingsPage(openUri)
+        "usage" -> UsagePage(workspace)
         "privacy" -> PrivacyPage(workspace, openUri) { deleteAccount("privacy") }
         "delete-account" -> DeleteAccountPage(workspace)
         else -> HelpPage(openUri, onComputers)
@@ -349,6 +351,7 @@ internal fun SettingsHome(
             else if (computers.size > 3) "${computers.size} computers" else null,
             onClick = onComputers,
         )
+        NavRow(ZuseIcons.Analytics, "Usage", "Tokens and estimated cost") { go("usage") }
         NavRow(
             ZuseIcons.KeyMinimalistic,
             "Tailscale",
