@@ -652,8 +652,9 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
 /// fails the whole backup with `recovery_io_permissiondenied`. The runtime
 /// seals the agent CLIs it downloads that way. Archived computers never get
 /// newer software, so this belongs to the server's launch, not to the helper.
-/// What cannot be changed is left for the helper to report.
-pub(super) const OPEN_READ_ONLY_DIRECTORIES: &str = "sudo -n -u zuse find /home/zuse -xdev -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true\n";
+/// `cd /` first: `find -exec` changes nothing when the task user cannot enter
+/// the directory the command starts in.
+pub(super) const OPEN_READ_ONLY_DIRECTORIES: &str = "(cd / && sudo -n -u zuse find /home/zuse -xdev -type d ! -perm -u+w -exec chmod u+w {} +) || { echo recovery_open_directories_failed >&2; exit 1; }\n";
 /// Stop a runtime that is still alive before capture.
 ///
 /// A computer slept with memory keeps its runtime process parked in memory,

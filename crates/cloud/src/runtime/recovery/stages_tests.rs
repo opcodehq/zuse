@@ -61,10 +61,14 @@ fn capture_opens_read_only_directories_before_launching_the_helper() {
     let script = OPEN_READ_ONLY_DIRECTORIES
         .replace("sudo -n -u zuse ", "")
         .replace("/home/zuse", home.path().to_str().unwrap());
+    // The provider starts commands in a directory the task user cannot enter.
+    let closed = tempfile::tempdir().unwrap();
     let ran = std::process::Command::new("sh")
-        .args(["-eu", "-c", &script])
+        .args(["-eu", "-c", &format!("chmod 000 .\n{script}")])
+        .current_dir(closed.path())
         .status()
         .unwrap();
+    std::fs::set_permissions(closed.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(ran.success());
     assert_eq!(mode(&bundle), 0o755);
     assert_eq!(mode(&bundle.join("bin")), 0o755);
