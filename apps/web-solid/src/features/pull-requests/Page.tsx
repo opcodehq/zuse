@@ -103,7 +103,7 @@ function Board(props: {
   const cwd = () => (props.target.archived ? props.target.space?.path ?? props.target.cwd : props.target.cwd);
   const flows = createFlows(() => props.target);
   /** What waits to merge leads the open requests, as on desktop. A search looks through every row instead. */
-  const waiting = createMemo(() => { const value = flows(), repo = repository(); return value && repo && filter() === "all" && !query().trim() ? repositoryQueue(value, repo) : []; });
+  const waiting = createMemo(() => { const value = flows(), repo = repository(); return value && repo && loaded() && filter() === "all" && !query().trim() ? repositoryQueue(value, repo) : []; });
   const rest = createMemo(() => { const urls = new Set(waiting().map(entry => entry.url)); return items().filter(item => !urls.has(item.url)); });
   const left = (item: ChangeRequestListItem) => { const value = flows(); return value ? removal(value, item.url, item.headRefOid) : null; };
   const groups = createMemo(() => board(rest(), query().trim(), sort()));

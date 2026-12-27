@@ -198,31 +198,39 @@ function Remove(props: { entry: MergeQueueEntry; request: FlowRequest }) {
   );
 }
 
-/** What is waiting to merge, as the first group of the repository's pull requests. */
+/** What is waiting to merge, as the first group of the board. */
 export function QueueList(props: { target: Target; rows: MergeQueueEntry[]; onOpen: (url: string) => void }) {
+  const [open, setOpen] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const request = createFlowRequest(() => props.target, setError);
+  const label = () => (props.rows[0]!.service === "github" ? "GitHub's merge queue" : "Merge queue");
   return (
     <Show when={props.rows.length}>
-      <div class="ws-queue" role="group" aria-label="Merge queue">
-        <div class="ws-section-label">{props.rows[0]!.service === "github" ? "GitHub's merge queue" : "Merge queue"} <span class="ws-faint ws-count">{props.rows.length}</span></div>
-        <For each={props.rows} keyed={(entry) => entry.url}>
-          {(entry) => (
-            <div class="ws-queue-item" role="listitem">
-              <button type="button" class="ws-pr-row" onClick={() => props.onOpen(entry().url)}>
-                <span class="ws-queue-place">{entry().position ?? ""}</span>
-                <div class="ws-pr-row-main">
-                  <div class="ws-pr-row-title"><span class="ws-truncate">{entry().title}</span></div>
-                  <div class="ws-faint ws-small ws-truncate" title={entry().reason}>#{entry().number}{entry().reason ? ` · ${entry().reason}` : ""}</div>
+      <section class="pr-group" aria-label={label()}>
+        <button type="button" class="pr-group-head" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
+          <Icon name="alt-arrow-right" size={14} /><span>{label()}</span><span class="pr-group-count">{props.rows.length}</span>
+        </button>
+        <Show when={open()}>
+          <div class="pr-card" role="list" aria-label={`${label()} pull requests`}>
+            <For each={props.rows} keyed={(entry) => entry.url}>
+              {(entry) => (
+                <div class="pr-queue-row" role="listitem">
+                  <button type="button" class="pr-row" onClick={() => props.onOpen(entry().url)}>
+                    <span class="pr-row-line"><span class="pr-queue-place">{entry().position ?? ""}</span><span class="pr-row-title">{entry().title}</span></span>
+                    <span class="pr-row-line pr-row-meta">
+                      <span>#{entry().number}</span>
+                      <Status status={queueStatus({ ...entry(), position: undefined })} />
+                      <Show when={entry().reason}>{(text) => <span class="pr-row-status" title={text()}>· {text()}</span>}</Show>
+                    </span>
+                  </button>
+                  <Remove entry={entry()} request={request} />
                 </div>
-                <Status status={queueStatus({ ...entry(), position: undefined })} />
-              </button>
-              <Remove entry={entry()} request={request} />
-            </div>
-          )}
-        </For>
+              )}
+            </For>
+          </div>
+        </Show>
         <Show when={error()}>{(text) => <div class="ws-flow-note" data-tone="danger" role="alert">{text()}</div>}</Show>
-      </div>
+      </section>
     </Show>
   );
 }

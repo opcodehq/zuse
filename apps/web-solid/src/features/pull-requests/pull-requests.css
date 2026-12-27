@@ -45,6 +45,10 @@
 }
 .pr-row:hover { background: var(--hover); }
 .pr-row:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: -2px; border-radius: 12px; }
+.pr-queue-row { display: flex; align-items: center; padding-right: 6px; }
+.pr-queue-row:hover { background: var(--hover); }
+.pr-queue-row > .pr-row { flex: 1; min-width: 0; background: none; }
+.pr-queue-place { width: 16px; flex: none; text-align: center; color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .pr-row-line { display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px; }
 .pr-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); font-weight: 500; color: var(--text-strong); }
 .pr-row-date { flex: none; font-size: var(--text-xs); color: var(--text-muted); }
