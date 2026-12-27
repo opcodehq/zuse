@@ -167,6 +167,22 @@ impl Fixture {
             )
             .ok()
     }
+
+    /// The word is in none of the index's files once erasing is done.
+    fn assert_erased(&self, word: &str) {
+        until("the words to be erased", || {
+            self.file()
+                .query_row("SELECT count(*) = 0 FROM erasing", [], |r| r.get(0))
+                .unwrap()
+        });
+        for suffix in ["", "-wal"] {
+            let mut file = index::path(self.dir.path()).into_os_string();
+            file.push(suffix);
+            let bytes = std::fs::read(file).unwrap();
+            let word = word.as_bytes();
+            assert!(!bytes.windows(word.len()).any(|at| at == word), "{suffix}");
+        }
+    }
 }
 
 /// What the row shows for a query, with its marked pieces.
@@ -508,24 +524,34 @@ fn deleting_a_chat_removes_its_entries() {
         )
         .unwrap();
     assert_eq!(left, 0);
-    until("the words to be erased", || {
-        fixture
-            .file()
-            .query_row("SELECT count(*) = 0 FROM erasing", [], |r| r.get(0))
-            .unwrap()
-    });
-    for suffix in ["", "-wal"] {
-        let mut file = index::path(fixture.dir.path()).into_os_string();
-        file.push(suffix);
-        let bytes = std::fs::read(file).unwrap();
-        assert!(!bytes.windows(6).any(|at| at == b"secret"), "{suffix}");
-    }
+    fixture.assert_erased("secret");
     assert_eq!(fixture.messages("public"), ["b"]);
     // A run that outlives its deleted chat may still save it once more.
     save(&fixture.store, "gone", &[user("a", "secret plan")]);
     save(&fixture.store, "kept", &[user("b", "public plan, revised")]);
     until("the later save", || fixture.messages("revised") == ["b"]);
     assert_eq!(fixture.indexed_version("gone"), None);
+}
+
+#[test]
+fn deleting_a_chat_that_lost_its_messages_erases_their_words() {
+    let fixture = fixture(&[
+        ("gone", vec![user("a", "secret plan")]),
+        ("kept", vec![user("b", "public plan")]),
+    ]);
+    assert_eq!(fixture.messages("secret"), ["a"]);
+    fixture.store.save_snapshot("gone", b"not a chat").unwrap();
+    until("the unreadable save", || {
+        fixture.messages("secret").is_empty()
+    });
+    fixture
+        .chats
+        .send_modify(|chats| chats.retain(|c| c.id != "gone"));
+    fixture.store.delete_snapshot("gone").unwrap();
+    until("the entries to go", || {
+        fixture.indexed_version("gone").is_none()
+    });
+    fixture.assert_erased("secret");
 }
 
 #[test]

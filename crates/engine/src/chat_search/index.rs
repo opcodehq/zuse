@@ -217,15 +217,16 @@ impl Index {
         tx.commit()
     }
 
-    /// `true` when the chat had entries: [`Self::erase`] finishes the job.
+    /// `true` when the chat was indexed: [`Self::erase`] finishes the job. It
+    /// may have no passages left, and still the words of earlier ones.
     pub fn remove(&mut self, chat: &str) -> Result<bool> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM passage_words WHERE rowid IN (SELECT id FROM passages WHERE chat_id = ?1)",
             [chat],
         )?;
-        let removed = tx.execute("DELETE FROM passages WHERE chat_id = ?1", [chat])? > 0;
-        tx.execute("DELETE FROM chats WHERE chat_id = ?1", [chat])?;
+        tx.execute("DELETE FROM passages WHERE chat_id = ?1", [chat])?;
+        let removed = tx.execute("DELETE FROM chats WHERE chat_id = ?1", [chat])? > 0;
         if removed {
             tx.execute("INSERT OR IGNORE INTO erasing VALUES (1)", [])?;
         }
