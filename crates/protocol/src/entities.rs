@@ -1416,6 +1416,9 @@ pub struct ChangeRequestHeadRepository {
 pub struct ChangeRequestActor {
     pub login: String,
     pub avatar_url: Option<String>,
+    /// A GitHub App rather than a person.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 /// Someone who can be @mentioned on a pull request.
@@ -1438,6 +1441,10 @@ pub struct ChangeRequestComment {
     /// Provided by GitHub for the authenticated viewer, independent of PR authorship.
     pub viewer_did_author: bool,
     pub author: ChangeRequestActor,
+    /// The author's role in the repository as GitHub names it: `OWNER`,
+    /// `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR` or `NONE`. Empty when unread.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author_association: String,
     pub body: String,
     pub state: String,
     pub created_at: String,
