@@ -1,6 +1,6 @@
 //! Recorded token usage for the main pane and Settings.
 use super::*;
-use zuse_viewport::usage_dashboard::{Event, Project, Properties, UsageDashboard};
+use zuse_viewport::usage_dashboard::{Computer, Event, Project, Properties, UsageDashboard};
 
 impl Shell {
     pub(super) fn open_usage(
@@ -49,9 +49,7 @@ impl Shell {
                 account.map(|a| &a["orgId"])
             ])
             .to_string(),
-            target: project
-                .map(|s| s.device_id.clone())
-                .or_else(|| state.effective_device_id()),
+            computers: self.usage_computers(project, cx),
             interns: if state.interns_enabled(cx) {
                 state.interns.iter().map(Into::into).collect()
             } else {
@@ -62,6 +60,67 @@ impl Shell {
                 label: s.display_name().to_owned(),
             }),
         }
+    }
+    /// The computers whose usage is shown: this one, the account's other
+    /// computers, and paired ones only this app is connected to. Cloud
+    /// computers have their own view.
+    fn usage_computers(&self, project: Option<&zuse_protocol::Space>, cx: &App) -> Vec<Computer> {
+        let state = self.state.read(cx);
+        let key = project.map(zuse_protocol::view::project_key);
+        let project_on = |spaces: &[zuse_protocol::Space], device: &str| {
+            spaces
+                .iter()
+                .find(|space| {
+                    space.device_id == device
+                        && Some(zuse_protocol::view::project_key(space)) == key
+                })
+                .map(|space| space.id.clone())
+        };
+        let own = state.local_device_id.clone().unwrap_or_default();
+        let mut computers = vec![Computer {
+            label: state
+                .device_name(&own)
+                .unwrap_or("This computer")
+                .to_owned(),
+            online: true,
+            project: project_on(&state.spaces, &own),
+            id: own,
+        }];
+        let now = chrono::Utc::now();
+        for connection in self.computers.iter().skip(1).filter(|c| !c.removed) {
+            // Until its engine has answered there is no telling which it is.
+            let Some(id) = connection.verified_device(cx) else {
+                continue;
+            };
+            if computers.iter().any(|known| known.id == id) {
+                continue;
+            }
+            computers.push(Computer {
+                id: id.to_owned(),
+                label: connection.label.clone(),
+                online: connection.health(cx) == crate::computers::Health::Connected
+                    || (state.devices.iter().any(|device| device.id == id)
+                        && state.device_online(id, now)),
+                project: project_on(&connection.client.read(cx).spaces, id),
+            });
+        }
+        for device in &state.devices {
+            // Phones record no usage.
+            if device.id.starts_with(crate::computers::CLOUD_PREFIX)
+                || matches!(device.platform.as_str(), "ios" | "ipados" | "android")
+                || computers.iter().any(|known| known.id == device.id)
+            {
+                continue;
+            }
+            computers.push(Computer {
+                id: device.id.clone(),
+                label: device.name.clone(),
+                online: state.device_online(&device.id, now),
+                project: project_on(&state.spaces, &device.id),
+            });
+        }
+        computers[1..].sort_by_key(|computer| computer.label.to_lowercase());
+        computers
     }
     pub(super) fn hide_usage_dashboard(&self, cx: &mut Context<Self>) {
         if let Some(dashboard) = &self.usage_dashboard
@@ -101,8 +160,21 @@ impl Shell {
                 Event::Cancel(id) => {
                     this.usage_tasks.remove(id);
                 }
-                Event::Call { id, method, params } => {
-                    let Some(engine) = crate::computers::local_engine(cx) else {
+                Event::Call {
+                    id,
+                    computer,
+                    method,
+                    params,
+                } => {
+                    // A computer this app is connected to answers itself; this
+                    // computer's engine reaches the account's others.
+                    let Some(engine) = computer
+                        .as_deref()
+                        .and_then(|id| this.computers.get(id, cx))
+                        .filter(|c| c.health(cx) == crate::computers::Health::Connected)
+                        .and_then(|c| c.client.read(cx).engine().cloned())
+                        .or_else(|| crate::computers::local_engine(cx))
+                    else {
                         dashboard.update(cx, |dashboard, cx| {
                             dashboard.receive(
                                 *id,

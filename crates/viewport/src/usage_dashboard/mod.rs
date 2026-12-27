@@ -1,13 +1,16 @@
 //! One recorded-usage controller and presentation for native and browser hosts.
 mod chart;
+mod computers;
 mod format;
-mod provider_menu;
+mod menu;
 mod scroll;
 mod table;
 mod view;
 use crate::input::TextInput;
 use chrono::{DateTime, Duration, Local, TimeZone, Utc};
+pub use computers::Computer;
 use gpui::{prelude::*, *};
+use menu::Menu;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use zuse_protocol::{
@@ -46,13 +49,17 @@ impl From<&zuse_protocol::interns::Intern> for InternUsage {
 pub struct Properties {
     pub available: bool,
     pub owner: String,
-    pub target: Option<String>,
+    /// This computer first.
+    pub computers: Vec<Computer>,
     pub project: Option<Project>,
     pub interns: Vec<InternUsage>,
 }
 pub enum Event {
     Call {
         id: u64,
+        /// The computer whose own usage is asked for; its device id is also
+        /// the params' `targetDeviceId`.
+        computer: Option<String>,
         method: &'static str,
         params: Value,
     },
@@ -80,7 +87,8 @@ enum Action {
     Contributors(usize),
     Expand,
     ToggleSessions,
-    ProviderMenu,
+    Menu(Menu),
+    Computer(Option<String>),
     Provider(Option<&'static str>),
     Sort(SessionSort),
     Page(usize),
@@ -104,23 +112,30 @@ pub struct UsageDashboard {
     period: i64,
     range: Option<(DateTime<Utc>, DateTime<Utc>, String)>,
     report: Option<Arc<Overview>>,
-    report_cache: BTreeMap<String, Arc<Overview>>,
+    /// By report key, then computer.
+    report_cache: BTreeMap<String, BTreeMap<String, Arc<Overview>>>,
     report_error: Option<String>,
+    /// By computer, for the current report key.
+    report_errors: BTreeMap<String, String>,
+    /// The one computer shown; `None` for all of them.
+    computer: Option<String>,
+    sessions: BTreeMap<String, computers::SessionRows>,
+    computer_accounts: BTreeMap<String, AgentAccountsSnapshot>,
     page: Option<SessionsPage>,
     page_error: Option<String>,
     accounts: AgentAccountsSnapshot,
     limits_error: Option<String>,
     next: u64,
-    requests: BTreeMap<u64, Kind>,
+    requests: BTreeMap<u64, (Kind, String)>,
     query: Entity<TextInput>,
     query_value: String,
     query_task: Option<Task<()>>,
     sessions_open: bool,
     provider: Option<&'static str>,
-    provider_open: bool,
-    provider_cursor: usize,
-    provider_focus: Option<usize>,
-    provider_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    menu: Option<Menu>,
+    menu_cursor: usize,
+    menu_focus: Option<usize>,
+    menu_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     sort: SessionSort,
     offset: usize,
     cost: bool,
@@ -160,7 +175,7 @@ impl UsageDashboard {
             properties: Properties {
                 available: false,
                 owner: String::new(),
-                target: None,
+                computers: Vec::new(),
                 project: None,
                 interns: Vec::new(),
             },
@@ -179,6 +194,10 @@ impl UsageDashboard {
             report: None,
             report_cache: Default::default(),
             report_error: None,
+            report_errors: Default::default(),
+            computer: None,
+            sessions: Default::default(),
+            computer_accounts: Default::default(),
             page: None,
             page_error: None,
             accounts: Default::default(),
@@ -190,10 +209,10 @@ impl UsageDashboard {
             query_task: None,
             sessions_open: false,
             provider: None,
-            provider_open: false,
-            provider_cursor: 0,
-            provider_focus: None,
-            provider_bounds: Default::default(),
+            menu: None,
+            menu_cursor: 0,
+            menu_focus: None,
+            menu_bounds: Default::default(),
             sort: SessionSort::Tokens,
             offset: 0,
             cost: true,
@@ -223,61 +242,70 @@ impl UsageDashboard {
         if self.properties == properties {
             return;
         }
-        let owner = self.properties.owner != properties.owner
-            || self.properties.target != properties.target;
+        // This computer itself changed, not which others are around.
+        let own = |p: &Properties| p.computers.first().map(|c| c.id.clone());
+        let owner =
+            self.properties.owner != properties.owner || own(&self.properties) != own(&properties);
         let changed = owner
             || self.project_scope
                 && self.properties.project.as_ref().map(|p| &p.id)
                     != properties.project.as_ref().map(|p| &p.id);
         let availability_changed = self.properties.available != properties.available;
-        self.properties = properties;
+        let before = std::mem::replace(&mut self.properties, properties).computers;
         if self.project_scope && self.properties.project.is_none() {
             self.project_scope = false;
             cx.emit(Event::ScopeChanged(false));
         }
+        let changed = self.drop_missing_computer() || changed;
         if !self.properties.available {
             self.cancel_all(cx);
         }
         if changed {
             self.cancel_all(cx);
             if owner {
-                self.report_cache.clear();
-                self.report = None;
-                self.cloud_report = None;
-                self.cloud_machine = None;
-                self.cloud_chat = None;
-                self.cloud_intern = None;
+                self.forget();
             }
             self.page = None;
             self.report_error = None;
             self.page_error = None;
             self.hovered = None;
             self.hover_cursor = None;
-            self.provider_open = false;
-            self.provider_focus = None;
-            if owner {
-                self.accounts = Default::default();
-                self.limits_error = None;
-            }
+            self.menu = None;
+            self.menu_focus = None;
         }
         if self.visible && (changed || availability_changed) {
             self.refresh(false, cx);
+        } else if self.visible && !self.cloud && self.properties.available {
+            self.read_arrivals(&before, cx);
         }
         cx.notify();
+    }
+    /// Another account or computer: nothing read so far belongs to it.
+    fn forget(&mut self) {
+        self.report_cache.clear();
+        self.report_errors.clear();
+        self.report = None;
+        self.sessions.clear();
+        self.computer_accounts.clear();
+        self.computer = None;
+        self.accounts = Default::default();
+        self.limits_error = None;
+        self.cloud_report = None;
+        self.cloud_machine = None;
+        self.cloud_chat = None;
+        self.cloud_intern = None;
     }
     pub fn open(&mut self, properties: Properties, project: bool, cx: &mut Context<Self>) {
         let previous_report_key = self.report_key();
         self.hide(cx);
-        if self.properties.owner != properties.owner || self.properties.target != properties.target
+        if self.properties.owner != properties.owner
+            || self.properties.computers.first().map(|c| &c.id)
+                != properties.computers.first().map(|c| &c.id)
         {
-            self.accounts = Default::default();
-            self.limits_error = None;
-            self.report_cache.clear();
+            self.forget();
+        }
+        if self.computer.take().is_some() {
             self.report = None;
-            self.cloud_report = None;
-            self.cloud_machine = None;
-            self.cloud_chat = None;
-            self.cloud_intern = None;
         }
         self.cost = true;
         self.contributor = 0;
@@ -298,7 +326,7 @@ impl UsageDashboard {
         self.page_error = None;
         self.hovered = None;
         self.hover_cursor = None;
-        self.provider_open = false;
+        self.menu = None;
         self.scroll.set_offset(Point::default());
         self.scroll_drag = None;
         self.visible = true;
@@ -310,8 +338,8 @@ impl UsageDashboard {
         self.visible = false;
         self.cancel_all(cx);
         self.query_task = None;
-        self.provider_open = false;
-        self.provider_focus = None;
+        self.menu = None;
+        self.menu_focus = None;
         self.hovered = None;
         self.hover_cursor = None;
         cx.notify();
@@ -320,9 +348,8 @@ impl UsageDashboard {
         self.visible
     }
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.provider_open {
-            self.provider_open = false;
-            if let Some(focus) = self.focus.get("usage-provider") {
+        if let Some(menu) = self.menu.take() {
+            if let Some(focus) = self.focus.get(menu.trigger()) {
                 window.focus(focus, cx);
             }
         } else {
@@ -333,13 +360,13 @@ impl UsageDashboard {
     fn pending(&self, kind: Kind) -> bool {
         self.requests
             .values()
-            .any(|k| std::mem::discriminant(k) == std::mem::discriminant(&kind))
+            .any(|(k, _)| std::mem::discriminant(k) == std::mem::discriminant(&kind))
     }
     fn cancel(&mut self, kind: Kind, cx: &mut Context<Self>) {
         let ids: Vec<_> = self
             .requests
             .iter()
-            .filter(|(_, k)| std::mem::discriminant(*k) == std::mem::discriminant(&kind))
+            .filter(|(_, (k, _))| std::mem::discriminant(k) == std::mem::discriminant(&kind))
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
@@ -355,11 +382,17 @@ impl UsageDashboard {
     fn request(
         &mut self,
         kind: Kind,
+        computer: Option<&str>,
         method: &'static str,
         mut params: Value,
         cx: &mut Context<Self>,
     ) {
-        if !self.visible || self.pending(kind) {
+        let asked = computer.unwrap_or_default();
+        if !self.visible
+            || self.requests.values().any(|(k, whose)| {
+                std::mem::discriminant(k) == std::mem::discriminant(&kind) && whose == asked
+            })
+        {
             return;
         }
         if !self.properties.available {
@@ -376,19 +409,21 @@ impl UsageDashboard {
             cx.notify();
             return;
         }
-        if !matches!(
-            method,
-            methods::CLOUD_AGENT_USAGE | zuse_protocol::usage::INTERN_SUMMARY
-        ) && let Some(target) = &self.properties.target
-        {
+        let computer = computer.filter(|id| !id.is_empty()).map(str::to_owned);
+        if let Some(target) = &computer {
             params["targetDeviceId"] = json!(target);
         }
         self.next += 1;
         let id = self.next;
-        self.requests.insert(id, kind);
-        cx.emit(Event::Call { id, method, params });
+        self.requests.insert(id, (kind, asked.to_owned()));
+        cx.emit(Event::Call {
+            id,
+            computer,
+            method,
+            params,
+        });
     }
-    fn query_request(&self, cx: &App) -> Request {
+    fn query_request(&self, computer: Option<&Computer>, cx: &App) -> Request {
         let since = Local::now()
             .date_naive()
             .checked_sub_signed(Duration::days(self.period - 1))
@@ -403,13 +438,20 @@ impl UsageDashboard {
             until: self.range.as_ref().map(|r| r.1),
             project_id: self
                 .project_scope
-                .then(|| self.properties.project.as_ref().map(|p| p.id.clone()))
+                .then(|| computer.and_then(|computer| computer.project.clone()))
                 .flatten(),
+            // Another computer's clock may be in another zone; days are ours.
+            timezone: computer
+                .filter(|computer| {
+                    self.properties
+                        .computers
+                        .first()
+                        .is_some_and(|own| own.id != computer.id)
+                })
+                .and_then(|_| iana_time_zone::get_timezone().ok()),
             query: self.query.read(cx).value(cx).trim().to_owned(),
             provider_id: self.provider.map(str::to_owned),
             sort: self.sort,
-            offset: self.offset,
-            limit: Some(10),
             ..Default::default()
         }
     }
@@ -419,7 +461,7 @@ impl UsageDashboard {
         }
         self.report_error = None;
         if self.cloud {
-            let request = self.query_request(cx);
+            let request = self.query_request(None, cx);
             self.cancel(Kind::Report, cx);
             let (method, params) = if let Some(intern) = self.cloud_intern.as_ref().and_then(|id| {
                 self.properties
@@ -442,44 +484,13 @@ impl UsageDashboard {
                     }),
                 )
             };
-            self.request(Kind::Report, method, params, cx);
+            self.request(Kind::Report, None, method, params, cx);
             return;
         }
-        if let Some(report) = self.report_cache.get(&self.report_key()).cloned() {
-            self.report = Some(report);
-        }
-        self.cancel(Kind::Report, cx);
-        let mut request = self.query_request(cx);
-        request.force_refresh = force;
-        self.request(
-            Kind::Report,
-            zuse_protocol::usage::OVERVIEW,
-            serde_json::to_value(request).unwrap(),
-            cx,
-        );
-        self.limits_error = None;
-        self.request(
-            Kind::Limits,
-            methods::LIST_AGENT_ACCOUNTS,
-            json!({"forceUsage":force}),
-            cx,
-        );
-        if self.sessions_open {
-            self.cancel(Kind::Sessions, cx);
-            self.load_sessions(cx);
-        }
-    }
-    fn load_sessions(&mut self, cx: &mut Context<Self>) {
-        if !self.visible || !self.sessions_open {
-            return;
-        }
-        self.page_error = None;
-        let params = serde_json::to_value(self.query_request(cx)).unwrap();
-        self.request(Kind::Sessions, zuse_protocol::usage::SESSIONS, params, cx);
-        cx.notify();
+        self.refresh_computers(force, cx);
     }
     pub fn receive(&mut self, id: u64, result: Result<Value, String>, cx: &mut Context<Self>) {
-        let Some(kind) = self.requests.remove(&id) else {
+        let Some((kind, computer)) = self.requests.remove(&id) else {
             return;
         };
         match kind {
@@ -502,38 +513,9 @@ impl UsageDashboard {
                     Err(error) => self.report_error = Some(error),
                 }
             }
-            Kind::Report => match result.and_then(|v| {
-                serde_json::from_value::<Overview>(v)
-                    .map_err(|_| "Usage report could not be read. Refresh to try again.".into())
-            }) {
-                Ok(report) => {
-                    let report = Arc::new(report);
-                    self.report_cache.insert(self.report_key(), report.clone());
-                    self.report = Some(report);
-                    self.report_error = None;
-                }
-                Err(e) => self.report_error = Some(e),
-            },
-            Kind::Sessions => match result.and_then(|v| {
-                serde_json::from_value::<SessionsPage>(v)
-                    .map_err(|_| "Saved sessions could not be read. Retry to load them.".into())
-            }) {
-                Ok(page) => {
-                    self.page = Some(page);
-                    self.page_error = None;
-                }
-                Err(e) => self.page_error = Some(e),
-            },
-            Kind::Limits => match result.and_then(|v| {
-                serde_json::from_value::<AgentAccountsSnapshot>(v)
-                    .map_err(|_| "Usage limits are unavailable.".into())
-            }) {
-                Ok(accounts) => {
-                    self.accounts = accounts;
-                    self.limits_error = None;
-                }
-                Err(e) => self.limits_error = Some(e),
-            },
+            Kind::Report => self.receive_report(computer, result),
+            Kind::Sessions => self.receive_sessions(computer, result, cx),
+            Kind::Limits => self.receive_limits(computer, result),
         }
         cx.notify();
     }
@@ -580,6 +562,7 @@ impl UsageDashboard {
                     return;
                 }
                 self.project_scope = project;
+                self.drop_missing_computer();
                 cx.emit(Event::ScopeChanged(project));
                 self.page = None;
                 self.offset = 0;
@@ -609,29 +592,45 @@ impl UsageDashboard {
             Action::Expand => self.expanded = !self.expanded,
             Action::ToggleSessions => {
                 self.sessions_open = !self.sessions_open;
-                self.provider_open = false;
+                self.menu = None;
                 if self.sessions_open {
                     self.load_sessions(cx);
                 } else {
                     self.cancel(Kind::Sessions, cx);
                 }
             }
-            Action::ProviderMenu => {
-                self.provider_open = !self.provider_open;
-                self.provider_cursor = self
-                    .provider
-                    .and_then(|id| view::PROVIDERS.iter().position(|p| p.1 == id))
-                    .map(|i| i + 1)
+            Action::Menu(menu) => {
+                self.menu = (self.menu != Some(menu)).then_some(menu);
+                self.menu_cursor = self
+                    .menu_options(menu)
+                    .iter()
+                    .position(|option| option.selected)
                     .unwrap_or(0);
-                self.provider_focus = self.provider_open.then_some(self.provider_cursor);
+                self.menu_focus = self.menu.map(|_| self.menu_cursor);
+            }
+            Action::Computer(computer) => {
+                if let Some(focus) = self.focus.get(Menu::Computer.trigger()) {
+                    window.focus(focus, cx);
+                }
+                self.menu = None;
+                self.menu_focus = None;
+                if self.computer != computer {
+                    self.computer = computer;
+                    self.report = None;
+                    self.page = None;
+                    self.offset = 0;
+                    self.hovered = None;
+                    self.hover_cursor = None;
+                    self.refresh(false, cx);
+                }
             }
             Action::Provider(provider) => {
-                if let Some(focus) = self.focus.get("usage-provider") {
+                if let Some(focus) = self.focus.get(Menu::Provider.trigger()) {
                     window.focus(focus, cx);
                 }
                 self.provider = provider;
-                self.provider_open = false;
-                self.provider_focus = None;
+                self.menu = None;
+                self.menu_focus = None;
                 self.query_task = None;
                 self.offset = 0;
                 self.cancel(Kind::Sessions, cx);
@@ -648,8 +647,7 @@ impl UsageDashboard {
                     return;
                 }
                 self.offset = offset;
-                self.cancel(Kind::Sessions, cx);
-                self.load_sessions(cx);
+                self.fill_sessions(cx);
             }
             Action::Day(index) if self.cloud => {
                 if let Some(group) = self
@@ -697,8 +695,8 @@ impl UsageDashboard {
                 self.refresh(false, cx);
             }
         }
-        if self.provider_open {
-            if let Some(focus) = self.focus.get("usage-provider") {
+        if let Some(menu) = self.menu {
+            if let Some(focus) = self.focus.get(menu.trigger()) {
                 window.focus(focus, cx);
             }
         }

@@ -1,12 +1,16 @@
-// Recorded usage: one controller for the dashboard (crates/viewport/src/usage_dashboard/mod.rs). The engine
-// scans local agent logs; this keeps the latest overview, a page of sessions and live plan allowances.
+// Recorded usage: one controller for the dashboard (crates/viewport/src/usage_dashboard/mod.rs). Each computer's
+// engine scans its own agent logs. This asks every computer that is online, adds the answers up as they arrive
+// (merge.ts), and keeps the merged overview, a page of sessions and live plan allowances.
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
+import { projectKey } from "@/core/repository";
+import { deviceOnline } from "@/core/util";
 import { view } from "@/core/view";
 import { createStore, reconcile } from "solid-js";
 import type { AccountsSnapshot } from "../data";
 import { message } from "../data";
+import { mergeAccounts, mergeOverviews, mergeSessions, SESSION_PAGE, type SessionRows, type UsageComputer } from "./merge";
 
 export const OVERVIEW = "UsageOverview";
 export const SESSIONS = "UsageSessions";
@@ -82,6 +86,10 @@ export const LIMITS = [
 ] as const;
 
 interface UsageState {
+  /** The one computer shown; null for all of them. */
+  computer: string | null;
+  /** Each shown computer's own report, as far as they have answered. */
+  reports: { computer: UsageComputer; report: Overview }[];
   projectScope: boolean;
   period: Period;
   range: { since: string; until: string; label: string } | null;
@@ -99,11 +107,13 @@ interface UsageState {
   sort: SessionSort;
   offset: number;
   cost: boolean;
-  contributor: 0 | 1 | 2;
+  contributor: 0 | 1 | 2 | 3;
   expanded: boolean;
 }
 
 export const [usage, setUsage] = createStore<UsageState>({
+  computer: null,
+  reports: [],
   projectScope: false,
   period: 7,
   range: null,
@@ -132,35 +142,81 @@ export function currentProject() {
     (chat?.spaceId ? state.spaces[chat.spaceId] : undefined) ??
     (view.draftProjectPath ? Object.values(state.spaces).find((s) => s.path === view.draftProjectPath) : undefined);
   if (!space) return null;
-  return { id: space.id, label: space.name?.trim() || space.path.split(/[/\\]/).filter(Boolean).pop() || space.path, deviceId: space.deviceId };
+  return { id: space.id, label: space.name?.trim() || space.path.split(/[/\\]/).filter(Boolean).pop() || space.path, deviceId: space.deviceId, key: projectKey(space) };
 }
 
-const target = () => {
-  const project = usage.projectScope ? currentProject() : null;
-  const device = project?.deviceId;
-  return device && device !== state.localDeviceId ? { targetDeviceId: device } : {};
-};
+/** The computers in scope, this one first: every one, or those with the project. Phones record no usage, and cloud
+ * computers have their own view. */
+export function usageComputers(): UsageComputer[] {
+  const project = currentProject();
+  const local = state.localDeviceId;
+  const spaces = project ? Object.values(state.spaces).filter((space) => projectKey(space) === project.key) : [];
+  const computer = (id: string, label: string, online: boolean): UsageComputer => ({ id, label, online, project: spaces.find((space) => space.deviceId === id)?.id ?? null });
+  const others = Object.values(state.devices)
+    .filter((device) => device.id !== local && !device.id.startsWith("cloud:") && !["ios", "ipados", "android"].includes(device.platform))
+    .map((device) => computer(device.id, device.name, deviceOnline(device.id)))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const all = [computer(local ?? "", (local && state.devices[local]?.name) || "This computer", true), ...others];
+  return usage.projectScope ? all.filter((entry) => entry.project) : all;
+}
+/** The computers shown: the picked one, or all in scope. */
+const shown = () => usageComputers().filter((computer) => usage.computer === null || computer.id === usage.computer);
+const online = () => shown().filter((computer) => computer.online);
 
-const cache = new Map<string, Overview>();
+/** Reports by period and scope, then computer. */
+const cache = new Map<string, Map<string, Overview>>();
+/** Sessions and accounts by computer. */
+const sessions = new Map<string, SessionRows>();
+const accounts = new Map<string, AccountsSnapshot>();
 let owner = "";
-const reportKey = () => JSON.stringify([usage.period, usage.projectScope ? currentProject()?.id : null, usage.range?.since, usage.range?.until]);
+const reportKey = () => JSON.stringify([usage.period, usage.projectScope ? currentProject()?.key : null, usage.range?.since, usage.range?.until]);
 
-function request(offsetOverride?: number) {
+/** Several session pages at a time, so paging the merged list rarely waits. */
+const SESSION_CHUNK = 50;
+
+function request(computer: UsageComputer) {
   const day = new Date();
   day.setHours(0, 0, 0, 0);
   day.setDate(day.getDate() - (usage.period - 1));
   return {
     since: usage.range?.since ?? day.toISOString(),
     until: usage.range?.until ?? null,
-    projectId: usage.projectScope ? (currentProject()?.id ?? null) : null,
+    projectId: usage.projectScope ? computer.project : null,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     query: usage.query.trim(),
     providerId: usage.provider,
     sort: usage.sort,
-    offset: offsetOverride ?? usage.offset,
-    limit: 10,
-    ...target(),
+    ...target(computer),
   };
+}
+const target = (computer: UsageComputer) => (computer.id && computer.id !== state.localDeviceId ? { targetDeviceId: computer.id } : {});
+
+/** Adds up what the shown computers have answered. Copies, so the store never writes into the cache. */
+function showReport() {
+  const saved = cache.get(reportKey());
+  const reports = shown().flatMap((computer) => {
+    const report = saved?.get(computer.id);
+    return report ? [{ computer, report }] : [];
+  });
+  const next = mergeOverviews(reports.map(({ computer, report }) => ({ id: computer.id, report })));
+  setUsage(draft => {
+    draft["reports"] = structuredClone(reports);
+    if (!next) return;
+    if (draft["report"] == null) draft["report"] = structuredClone(next); else reconcile(structuredClone(next))(draft["report"]);
+  });
+}
+function showSessions() {
+  const read = shown().flatMap((computer) => {
+    const rows = sessions.get(computer.id);
+    return rows ? [{ label: computer.label, sessions: rows }] : [];
+  });
+  if (!read.length) return;
+  const next = structuredClone(mergeSessions(read, usage.sort, usage.offset));
+  setUsage(draft => { if (draft["page"] == null) draft["page"] = next; else reconcile(next)(draft["page"]); });
+}
+function showAccounts() {
+  const next = structuredClone(mergeAccounts(shown().flatMap((computer) => accounts.get(computer.id) ?? [])));
+  setUsage(draft => { if (draft["limits"] == null) draft["limits"] = next; else reconcile(next, "id")(draft["limits"]); });
 }
 
 const unavailable = () => state.connection.kind !== "connected";
@@ -175,71 +231,121 @@ export function checkOwner() {
   if (next === owner) return;
   owner = next;
   cache.clear();
-  setUsage(draft => { Object.assign(draft, { report: null, page: null, limits: null, reportError: null, pageError: null, limitsError: null }); });
+  sessions.clear();
+  accounts.clear();
+  setUsage(draft => { Object.assign(draft, { computer: null, reports: [], report: null, page: null, limits: null, reportError: null, pageError: null, limitsError: null }); });
 }
+
+const offline = () => {
+  const picked = usage.computer === null ? undefined : usageComputers().find((computer) => computer.id === usage.computer);
+  return picked && !unavailable() ? `${picked.label} is offline.` : "Computer unavailable. Reconnect and refresh usage.";
+};
+/** Names the computer an error came from when there are several. */
+const failure = (computer: UsageComputer, error: unknown) => (usageComputers().length > 1 ? `${computer.label}: ${message(error)}` : message(error));
 
 export async function refresh(force = false) {
   checkOwner();
-  const key = reportKey();
-  const cached = cache.get(key);
-  if (cached) setUsage(draft => { { const next = cached; if (draft["report"] == null) draft["report"] = next; else reconcile(next)(draft["report"]); } });
   const seq = ++reportSeq;
   setUsage(draft => { Object.assign(draft, { reportError: null }); });
+  showReport();
   // The engine only probes allowances when forced; a first look must, or every card reads unavailable.
-  void loadLimits(force || !usage.limits);
+  void loadLimits(force);
   queueMicrotask(() => { if (usage.sessionsOpen) void loadSessions(); });
-  if (unavailable()) {
-    setUsage(draft => { Object.assign(draft, { reportError: "Computer unavailable. Reconnect and refresh usage." }); });
+  const computers = online();
+  if (unavailable() || !computers.length) {
+    setUsage(draft => { Object.assign(draft, { reportError: offline(), reportLoading: false }); });
     return;
   }
   setUsage(draft => { Object.assign(draft, { reportLoading: true }); });
-  try {
-    const report = await rpc.call<Overview>(OVERVIEW, { ...request(), forceRefresh: force });
-    if (seq !== reportSeq) return;
-    if (!report || !Array.isArray(report.groups)) throw new Error("Usage report could not be read. Refresh to try again.");
-    cache.set(key, report);
-    setUsage(draft => { { const next = report; if (draft["report"] == null) draft["report"] = next; else reconcile(next)(draft["report"]); } });
-  } catch (error) {
-    if (seq === reportSeq) setUsage(draft => { Object.assign(draft, { reportError: message(error) }); });
-  } finally {
-    if (seq === reportSeq) setUsage(draft => { Object.assign(draft, { reportLoading: false }); });
-  }
+  const key = reportKey();
+  const errors: string[] = [];
+  await Promise.all(computers.map(async (computer) => {
+    try {
+      const report = await rpc.call<Overview>(OVERVIEW, { ...request(computer), forceRefresh: force });
+      if (seq !== reportSeq) return;
+      if (!report || !Array.isArray(report.groups)) throw new Error("Usage report could not be read. Refresh to try again.");
+      const saved = cache.get(key) ?? new Map<string, Overview>();
+      cache.set(key, saved.set(computer.id, report));
+      showReport();
+    } catch (error) {
+      if (seq !== reportSeq) return;
+      errors.push(failure(computer, error));
+      setUsage(draft => { Object.assign(draft, { reportError: errors.join(" · ") }); });
+    }
+  }));
+  if (seq === reportSeq) setUsage(draft => { Object.assign(draft, { reportLoading: false }); });
 }
 
 export async function loadSessions() {
+  sessions.clear();
+  await readSessions();
+}
+
+/** Reads on from every computer whose rows do not reach the end of the page. */
+async function readSessions() {
   if (!usage.sessionsOpen) return;
   const seq = ++pageSeq;
   setUsage(draft => { Object.assign(draft, { pageError: null }); });
-  if (unavailable()) {
-    setUsage(draft => { Object.assign(draft, { pageError: "Computer unavailable. Reconnect and retry." }); });
+  const computers = online();
+  if (unavailable() || !computers.length) {
+    setUsage(draft => { Object.assign(draft, { pageError: offline(), pageLoading: false }); });
     return;
   }
+  const end = usage.offset + SESSION_PAGE;
   setUsage(draft => { Object.assign(draft, { pageLoading: true }); });
-  try {
-    const page = await rpc.call<SessionsPage>(SESSIONS, request());
-    if (seq !== pageSeq) return;
-    if (!page || !Array.isArray(page.rows)) throw new Error("Saved sessions could not be read. Retry to load them.");
-    setUsage(draft => { { const next = page; if (draft["page"] == null) draft["page"] = next; else reconcile(next)(draft["page"]); } });
-  } catch (error) {
-    if (seq === pageSeq) setUsage(draft => { Object.assign(draft, { pageError: message(error) }); });
-  } finally {
-    if (seq === pageSeq) setUsage(draft => { Object.assign(draft, { pageLoading: false }); });
-  }
+  showSessions();
+  await Promise.all(computers.map(async (computer) => {
+    try {
+      let read = sessions.get(computer.id);
+      while (!read || (read.next !== null && read.rows.length < end)) {
+        const page = await rpc.call<SessionsPage>(SESSIONS, { ...request(computer), offset: read?.next ?? 0, limit: SESSION_CHUNK });
+        if (seq !== pageSeq) return;
+        if (!page || !Array.isArray(page.rows)) throw new Error("Saved sessions could not be read. Retry to load them.");
+        read = { rows: [...(read?.rows ?? []), ...page.rows], total: page.total, next: page.rows.length ? page.nextOffset : null };
+        sessions.set(computer.id, read);
+      }
+      showSessions();
+    } catch (error) {
+      if (seq === pageSeq) setUsage(draft => { Object.assign(draft, { pageError: failure(computer, error) }); });
+    }
+  }));
+  if (seq === pageSeq) setUsage(draft => { Object.assign(draft, { pageLoading: false }); });
 }
 
 async function loadLimits(force: boolean) {
   const seq = ++limitsSeq;
   setUsage(draft => { Object.assign(draft, { limitsError: null }); });
-  if (unavailable()) {
+  if (accounts.size) showAccounts();
+  const computers = online();
+  if (unavailable() || !computers.length) {
     setUsage(draft => { Object.assign(draft, { limitsError: "Computer unavailable." }); });
     return;
   }
-  try {
-    const snapshot = await rpc.call<AccountsSnapshot>(M.LIST_AGENT_ACCOUNTS, { forceUsage: force, ...target() });
-    if (seq === limitsSeq) setUsage(draft => { { const next = snapshot; if (draft["limits"] == null) draft["limits"] = next; else reconcile(next, "id")(draft["limits"]); } });
-  } catch (error) {
-    if (seq === limitsSeq) setUsage(draft => { Object.assign(draft, { limitsError: message(error) || "Usage limits are unavailable." }); });
-  }
+  await Promise.all(computers.map(async (computer) => {
+    try {
+      const snapshot = await rpc.call<AccountsSnapshot>(M.LIST_AGENT_ACCOUNTS, { forceUsage: force || !accounts.has(computer.id), ...target(computer) });
+      if (seq !== limitsSeq) return;
+      accounts.set(computer.id, snapshot);
+      showAccounts();
+    } catch (error) {
+      if (seq === limitsSeq) setUsage(draft => { Object.assign(draft, { limitsError: message(error) || "Usage limits are unavailable." }); });
+    }
+  }));
+}
+
+/** Which computers the totals cover, when there are several. */
+export function coverage(): string | null {
+  if (usageComputers().length < 2) return null;
+  const read = usage.reports.map(({ computer }) => computer);
+  if (!read.length) return null;
+  const missing = shown().filter((computer) => !computer.online && !read.some(({ id }) => id === computer.id));
+  return [read.length === 1 ? read[0]!.label : `${read.length} computers`, ...(missing.length ? [`Offline, not counted: ${missing.map(({ label }) => label).join(", ")}`] : [])].join(" · ");
+}
+
+export function setComputer(computer: string | null) {
+  if (computer === usage.computer) return;
+  setUsage(draft => { Object.assign(draft, { computer, report: null, page: null, offset: 0 }); });
+  queueMicrotask(() => void refresh(false));
 }
 
 let queryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -252,7 +358,10 @@ export function setQuery(value: string) {
 /** Opening resets the view the way desktop does, keeping the period. */
 export function open() {
   setUsage(draft => {
+    // Another computer's numbers must not stand for all of them while those load.
+    if (draft.computer !== null) draft.report = null;
     Object.assign(draft, {
+      computer: null,
       projectScope: false,
       range: null,
       cost: true,
@@ -311,5 +420,5 @@ export function setSort(sort: SessionSort) {
 export function setOffset(offset: number) {
   if (offset === usage.offset || usage.pageLoading) return;
   setUsage(draft => { Object.assign(draft, { offset }); });
-  queueMicrotask(() => void loadSessions());
+  queueMicrotask(() => void readSessions());
 }
