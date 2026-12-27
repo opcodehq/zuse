@@ -659,13 +659,15 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
         reply.chars().take(120).collect::<String>()
     );
     gate.note(shown.clone());
-    gate.expect(
-        "the Intern saw the image: it names its color",
+    // The local stack's scripted model sees no color: it counts what it got.
+    let saw = if target().fault_command.is_some() {
+        reply.contains("I read 1 attached image")
+    } else {
         reply
             .split(|c: char| !c.is_alphabetic())
-            .any(|word| word.eq_ignore_ascii_case("red")),
-        shown,
-    )?;
+            .any(|word| word.eq_ignore_ascii_case("red"))
+    };
+    gate.expect("the Intern saw the image", saw, shown)?;
     drop(directory);
     Ok(())
 }
