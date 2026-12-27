@@ -756,6 +756,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         pollCloudWhileChanging()
     }
 
+    /** Computers removed from the account while its list was being loaded, which may still have them. */
+    private val unlinked = mutableSetOf<String>()
+
     private suspend fun loadCloud(epoch: String) {
         // What the account had last time shows at once, while the cloud is asked again.
         if (hydratedCatalog != epoch) {
@@ -780,6 +783,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             hydratedCatalog = epoch
         }
+        unlinked.clear()
         supervisorScope {
             // Archived ones too: the list's archive filter shows them, ready to restore.
             val chats = async { runCatching { cloud.chats(CloudChatScope.All) } }
@@ -803,7 +807,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             loadedEnvironments
                 .onSuccess {
                     computers.clear()
-                    computers.addAll(it)
+                    computers.addAll(it.filterNot { computer -> computer.environmentId in unlinked })
                     syncConnections()
                 }
                 .onFailure { error = it.message }
@@ -959,10 +963,28 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Linked computers already paired directly are listed once, as the paired computer. */
     private val linkedComputers: List<RemoteEnvironment>
-        get() {
-            val paired = devices.mapNotNull { it.environmentId }.toSet()
-            return computers.filter { it.environmentId !in paired }
-        }
+        get() = SavedComputers.unpaired(computers, devices)
+
+    /** The same computer on the account, for a paired one that is linked too. */
+    private fun accountComputer(device: SavedDevice): RemoteEnvironment? =
+        device.environmentId?.takeIf { signedIn }?.let { id -> computers.firstOrNull { it.environmentId == id } }
+
+    /** Whether a paired computer is on the account too, so removing it can mean either or both. */
+    fun onAccount(key: String): Boolean = deviceFor(key)?.let(::accountComputer) != null
+
+    /** Entries that look like an older pairing or link of a connected computer, with its key. */
+    val outdatedPlaces: Map<String, String>
+        get() =
+            SavedComputers.outdated(
+                places.filter { it.first != CLOUD_PLACE }.map { (key, name) ->
+                    ListedComputer(
+                        key,
+                        name,
+                        deviceFor(key)?.let(SavedComputers::endpoint),
+                        computerStatus(key).state == ComputerState.Connected,
+                    )
+                }
+            )
 
     private fun placeKey(target: Source): String =
         when (target) {
@@ -1571,16 +1593,59 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun dialComputer(target: Source, dialing: ComputerConnection.Dialing): RpcClient =
         when (target) {
-            is Source.Device -> deviceClient(target.device, dialing.onRoute)
-            is Source.Computer ->
-                cloud.connectEnvironment(
-                    target.device.environmentId,
-                    withContext(Dispatchers.IO) { DeviceProof() }::sign,
-                    target.device.canonicalAccount,
-                )
+            is Source.Device ->
+                accountComputer(target.device)
+                    ?.takeIf { it.canonicalAccount }
+                    ?.let { dialPaired(target.device, it, dialing) } ?: deviceClient(target.device, dialing.onRoute)
+            is Source.Computer -> accountClient(target.device)
             is Source.Cloud ->
                 cloud.connect(target.chat.workspaceId, wakeIfPaused = dialing.wake, progress = { dialing.onProgress() })
         }
+
+    private suspend fun accountClient(computer: RemoteEnvironment): RpcClient =
+        cloud.connectEnvironment(
+            computer.environmentId,
+            withContext(Dispatchers.IO) { DeviceProof() }::sign,
+            computer.canonicalAccount,
+        )
+
+    /**
+     * The pairing first, then the account route to the same computer. The pairing gets a head start
+     * rather than all the time there is: away from home its addresses only go unanswered.
+     */
+    private suspend fun dialPaired(
+        device: SavedDevice,
+        linked: RemoteEnvironment,
+        dialing: ComputerConnection.Dialing,
+    ): RpcClient {
+        var direct = true
+        val failure =
+            try {
+                return withTimeout(if (device.ssh == null) DIRECT_BEFORE_ACCOUNT_MS else SSH_BEFORE_ACCOUNT_MS) {
+                    deviceClient(device) { if (direct) dialing.onRoute(it) }
+                }
+            } catch (late: TimeoutCancellationException) {
+                late
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                failure
+            }
+        // What the given-up link still reports no longer matters.
+        direct = false
+        dialing.onProgress()
+        try {
+            // The connection checks that the computer it reaches is this one.
+            return accountClient(linked).also { dialing.onRoute(PairedRouteStatus.account) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // The pairing's own answer says more; one that was only slow gets the time it needs.
+            if (failure !is TimeoutCancellationException) throw failure
+        }
+        dialing.onProgress()
+        return deviceClient(device, dialing.onRoute)
+    }
 
     private val connectionEvents =
         object : ComputerConnection.Listener {
@@ -1696,7 +1761,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             selectedSession = open.copy(title = saved.title, providerId = saved.providerId, model = saved.model)
     }
 
-    fun connect(next: Source, initialSession: Session? = null, wake: Boolean = true) {
+    fun connect(target: Source, initialSession: Session? = null, wake: Boolean = true) {
+        // One computer, one connection: a paired one also goes through the account by itself.
+        val next =
+            (target as? Source.Computer)
+                ?.let { linked -> devices.firstOrNull { it.environmentId == linked.device.environmentId } }
+                ?.let { Source.Device(it) } ?: target
         error = null
         connectionIssue = null
         // Opening a particular chat leaves the new chat; switching computers for it does not.
@@ -3921,7 +3991,54 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun forgetDevice(device: SavedDevice) = action {
+    /**
+     * Takes a computer off the list. [fromAccount] also ends its link to the account, for every
+     * device; without it a paired computer that is linked too stays listed through the account.
+     */
+    fun removeComputer(key: String, fromAccount: Boolean, done: () -> Unit = {}) = action {
+        if (drop(key, fromAccount)) done()
+    }
+
+    /**
+     * Joins an older entry of a computer into its current one, which keeps its own pairing and
+     * chats. The older one goes everywhere it was listed, or it would come back from the account.
+     */
+    fun mergeComputer(old: String, current: String, done: () -> Unit = {}) = action {
+        val target = targetFor(current)
+        if (old == current || target == null) return@action
+        val wasOpen = currentPlace == old
+        val wasFiltered = placeFilter == old
+        if (!drop(old, fromAccount = true)) return@action
+        if (wasFiltered) placeFilter = current
+        if (wasOpen) connect(target)
+        done()
+    }
+
+    /** Nothing changes here unless the account let go of the computer. */
+    private suspend fun drop(key: String, fromAccount: Boolean): Boolean {
+        val device = deviceFor(key)
+        val linked =
+            if (device == null) computers.firstOrNull { "computer:${it.environmentId}" == key } ?: return false
+            else if (fromAccount) accountComputer(device)
+            else null
+        if (linked != null) {
+            val epoch = account.identity
+            cloud.unlinkEnvironment(linked.environmentId)
+            if (epoch != account.identity) return false
+            val linkedKey = "computer:${linked.environmentId}"
+            unlinked += linked.environmentId
+            if (currentPlace == linkedKey) disconnect()
+            computers.removeAll { it.environmentId == linked.environmentId }
+            lastSeen.remove(linkedKey)
+            syncConnections()
+            vault.write("catalog:$linkedKey", null)
+            refreshCloud()
+        }
+        if (device != null) forget(device)
+        return true
+    }
+
+    private suspend fun forget(device: SavedDevice) {
         if ((source as? Source.Device)?.device?.id == device.id) disconnect()
         tunnels.drop(device.id)
         val remaining = devices.filterNot { it.id == device.id }
@@ -3985,20 +4102,17 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     val detail = err.message?.takeIf { it.isNotBlank() && it.contains("tried ") }
                     throw ClientException(unreachableHint(Invitation.parse(link), detail = detail))
                 } finally { verifier.close() }
-                val origin = java.net.URI(address)
-                val replaced = devices.filter { saved ->
-                    saved.environmentId == identity || (saved.environmentId == null && saved.pairingLink != null &&
-                        runCatching { java.net.URI(saved.address).let { it.host == origin.host && it.port == origin.port } }.getOrDefault(false))
-                }
-                val device =
+                val paired =
                     SavedDevice(
-                        replaced.firstOrNull()?.id ?: uuid(),
+                        uuid(),
                         label.ifBlank { "Computer" },
                         address,
                         "",
                         environmentId = identity,
                         pairingLink = link.trim(),
                     )
+                val replaced = SavedComputers.replacedBy(paired, devices)
+                val device = paired.copy(id = replaced.firstOrNull()?.id ?: paired.id)
                 remember(device, replaced)
                 markSeen("device:${device.id}")
                 connect(Source.Device(device))
@@ -4042,7 +4156,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             val token = result.text("token") ?: throw ClientException("Missing pairing token.")
             require(token.startsWith("zt_"))
-            val device =
+            val paired =
                 SavedDevice(
                     uuid(),
                     label.ifBlank { "Computer" },
@@ -4051,9 +4165,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     result.text("environmentId"),
                     pin,
                 )
-            vault.write("devices", WireJson.encodeToString(devices.toList() + device))
-            devices.add(device)
-            syncConnections()
+            val replaced = SavedComputers.replacedBy(paired, devices)
+            val device = paired.copy(id = replaced.firstOrNull()?.id ?: paired.id)
+            remember(device, replaced)
             connect(Source.Device(device))
             pairingLink = null
             done()
@@ -4212,7 +4326,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             ComputerState.Connected ->
                 ComputerStatus(
                     ComputerState.Connected,
-                    if (connection.tunnelled) RouteClass.Ssh.label
+                    if (route == PairedRouteStatus.account) route.label
+                    else if (connection.tunnelled) RouteClass.Ssh.label
                     else route?.label ?: (connection.target as? Source.Computer)?.let { "Zuse account" },
                     route?.rttMs?.takeIf { !connection.tunnelled },
                     seen,
@@ -4604,6 +4719,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         /** How long computers stay connected after leaving the app, for a quick return. */
         private const val BACKGROUND_GRACE_MS = 120_000L
         private const val DIRECT_BEFORE_SSH_MS = 8_000L
+
+        /** The same for a paired computer that is on the account too. */
+        private const val DIRECT_BEFORE_ACCOUNT_MS = 4_000L
+        private const val SSH_BEFORE_ACCOUNT_MS = 20_000L
         const val LOOPBACK_LINK =
             "This link only works on that computer. On it, turn on Settings → Devices → Direct connections, or run zuse serve --lan, then create a new link. You can also connect with SSH."
     }

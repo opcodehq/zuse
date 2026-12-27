@@ -306,6 +306,24 @@ private fun ComputerList(
                 }
             }
         }
+        val outdated = workspace.outdatedPlaces
+        if (outdated.isNotEmpty()) {
+            var merging by remember { mutableStateOf<Pair<String, String>?>(null) }
+            Group {
+                computers.forEach { (key, name) ->
+                    val current = outdated[key] ?: return@forEach
+                    NavRow(
+                        ZuseIcons.GitStateMerged,
+                        "Merge $name",
+                        "Listed twice? It isn’t connected, and has the name or address of a computer that is",
+                        chevron = false,
+                    ) {
+                        merging = key to current
+                    }
+                }
+            }
+            merging?.let { (old, current) -> MergeConfirm(workspace, old, current, onDismiss = { merging = null }) }
+        }
     }
     Group {
         if (workspace.signedIn)
@@ -405,7 +423,9 @@ private fun ComputerDetail(
     val device = workspace.deviceFor(key)
     val status = workspace.computerStatus(key)
     var renaming by remember { mutableStateOf(false) }
-    var forgetting by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
+    var merging by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     Column(
         Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -507,12 +527,22 @@ private fun ComputerDetail(
             NavRow(ZuseIcons.Pen, "Rename", chevron = false) { renaming = true }
         }
     }
-    if (device != null)
-        Group {
-            NavRow(ZuseIcons.TrashBinMinimalistic, "Forget this computer", destructive = true, chevron = false) {
-                forgetting = true
+    val others = workspace.places.filter { it.first != key && it.first != WorkspaceViewModel.CLOUD_PLACE }
+    Group {
+        // A computer that answers is the current one.
+        if (status.state != ComputerState.Connected && others.isNotEmpty())
+            NavRow(
+                ZuseIcons.GitStateMerged,
+                "Merge into another computer",
+                "If this is an older entry of the same one",
+                chevron = false,
+            ) {
+                choosing = true
             }
+        NavRow(ZuseIcons.TrashBinMinimalistic, "Remove computer", destructive = true, chevron = false) {
+            removing = true
         }
+    }
     if (renaming && device != null) {
         var text by remember { mutableStateOf(device.label) }
         ZuseConfirm(
@@ -530,18 +560,99 @@ private fun ComputerDetail(
             GroupedField(text, { text = it }, "Name")
         }
     }
-    if (forgetting && device != null)
+    if (choosing)
         ZuseConfirm(
-            "Forget ${device.label}?",
-            "This phone stops connecting to it. To keep it from accepting this phone, revoke it on the computer under Settings → Devices.",
-            "Forget",
-            onConfirm = {
-                forgetting = false
-                workspace.forgetDevice(device)
-                onForgotten()
+            "Which computer is $name now?",
+            null,
+            "Continue",
+            onConfirm = { choosing = false },
+            onDismiss = {
+                choosing = false
+                merging = null
             },
-            onDismiss = { forgetting = false },
-        )
+            destructive = false,
+            confirmEnabled = merging != null,
+        ) {
+            others.forEach { (other, label) ->
+                GroupedRow(label, selected = merging == other, chevron = false) { merging = other }
+            }
+        }
+    else merging?.let { MergeConfirm(workspace, key, it, onDismiss = { merging = null }, onMerged = onForgotten) }
+    if (removing) RemoveConfirm(workspace, key, name, onDismiss = { removing = false }, onRemoved = onForgotten)
+}
+
+/** Asks before a computer goes, with the choice to leave the account out when it is on both. */
+@Composable
+private fun RemoveConfirm(
+    workspace: WorkspaceViewModel,
+    key: String,
+    name: String,
+    onDismiss: () -> Unit,
+    onRemoved: () -> Unit,
+) {
+    val paired = workspace.deviceFor(key) != null
+    val linked = workspace.onAccount(key)
+    var everywhere by remember { mutableStateOf(true) }
+    ZuseConfirm(
+        "Remove $name?",
+        when {
+            !paired ->
+                "All your devices lose access to it through your Zuse account. Projects and chats on the computer stay. Turn on remote access there to add it again."
+            linked -> "It’s paired with this phone and linked to your Zuse account."
+            else ->
+                "This phone stops connecting to it. To keep it from accepting this phone, revoke it on the computer under Settings → Devices."
+        },
+        "Remove",
+        onConfirm = {
+            onDismiss()
+            workspace.removeComputer(key, fromAccount = !paired || (linked && everywhere), done = onRemoved)
+        },
+        onDismiss = onDismiss,
+        content =
+            if (!linked) null
+            else {
+                {
+                    GroupedRow(
+                        "Remove everywhere",
+                        subtitle = "All your devices lose account access to it",
+                        selected = everywhere,
+                        chevron = false,
+                    ) {
+                        everywhere = true
+                    }
+                    GroupedRow(
+                        "Only forget the pairing",
+                        subtitle = "It stays listed through your account",
+                        selected = !everywhere,
+                        chevron = false,
+                    ) {
+                        everywhere = false
+                    }
+                }
+            },
+    )
+}
+
+/** Asks before an older entry of a computer is joined into its current one. */
+@Composable
+private fun MergeConfirm(
+    workspace: WorkspaceViewModel,
+    old: String,
+    current: String,
+    onDismiss: () -> Unit,
+    onMerged: () -> Unit = {},
+) {
+    fun name(key: String) = workspace.places.firstOrNull { it.first == key }?.second ?: "Computer"
+    ZuseConfirm(
+        "Merge ${name(old)} into ${name(current)}?",
+        "${name(current)} stays. The older entry is removed, from your Zuse account too. Only merge entries of the same computer.",
+        "Merge",
+        onConfirm = {
+            onDismiss()
+            workspace.mergeComputer(old, current, onMerged)
+        },
+        onDismiss = onDismiss,
+    )
 }
 
 @Composable

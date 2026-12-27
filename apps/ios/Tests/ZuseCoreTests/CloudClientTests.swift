@@ -280,6 +280,27 @@ private func body(_ request: URLRequest) throws -> JSONValue {
   #expect(probe.snapshot().isEmpty)
 }
 
+@Test func removingAComputerFromTheAccountNamesItAndSurfacesRefusals() async throws {
+  let probe = RequestProbe()
+  let (client, session, host) = fixture(organization: "org_team") { request in
+    probe.record(request)
+    return probe.snapshot().count == 1
+      ? (200, .object(["ok": .bool(true)]))
+      : (503, .object(["error": .string("managed_tunnel_disabled")]))
+  }
+  defer {
+    session.invalidateAndCancel()
+    MockHTTP.configure(host, handler: nil)
+  }
+  try await client.unlinkEnvironment("studio")
+  let request = try #require(probe.snapshot().first)
+  #expect(request.httpMethod == "POST")
+  #expect(request.url?.path == "/v1/client/environment-unlink")
+  // Personal computers refuse an organization scope.
+  #expect(request.value(forHTTPHeaderField: "x-zuse-workspace") == nil)
+  await #expect(throws: ClientError.self) { try await client.unlinkEnvironment("studio") }
+}
+
 @Test func organizationScopeIsSentOnlyToCloudRoutes() async throws {
   let probe = RequestProbe()
   let (client, session, host) = fixture(organization: "org_team") { request in
