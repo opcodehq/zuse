@@ -37,6 +37,7 @@ changed, never how long apps stay open or how many computers an account has.
 | 2026-12-27 | Each click back into the desktop window read the plan, and at most every 20 s the workspaces and invitations. | They were read again in case something changed, though the plan is pushed. | The plan is read only while it is not known; the others at most every five minutes, and when the switcher is opened. |
 | 2026-12-27 | One app in a team asked for its workspaces 27 times a minute, all day. | Every open private view looks every five seconds whether its person is still a member. An answer was kept for just as long and views looking at the same moment each asked, up to eight at once. | All views of an app share one check a minute (EGRESS-28). The server still refuses a removed member at once; the app closes its own views within a minute. |
 | 2026-12-27 | While an agent's process was open in a team, also an idle one, its app sent `POST /v1/workspace/admission` 24 times a minute. | A lease of 30 s was renewed every 5 s, with two requests. | A lease lasts two minutes and is renewed after one (EGRESS-29). A connection that is gone for less than that no longer stops running agents. |
+| 2026-12-27 | Every app in a team read the workspace's members every 30 seconds, all day. | The team settings card has a timer, and the card exists as long as the window does. | Only a card that is on screen reads them again. |
 
 ## Invariants
 
