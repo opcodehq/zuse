@@ -16,9 +16,10 @@ pub(in crate::routes) enum Action {
         task: uuid::Uuid,
     },
     /// Answer `true` once approved work is waiting for `task` (then claim
-    /// it), or `false` after `waitMs` (at most [`protocol::MAX_WAIT_MS`]).
-    /// Replaces the connector's sleep between claims; it never claims, so a
-    /// connector can drop it at any time.
+    /// it), `false` after `waitMs` (at most [`protocol::CONNECTOR_WAIT_MS`]),
+    /// or `null` when `task` has to be offered again. The offer stands while
+    /// its connector waits. It never claims, so a connector can drop it at any
+    /// time.
     Wait {
         task: uuid::Uuid,
         #[serde(rename = "waitMs")]
@@ -53,7 +54,7 @@ pub(in crate::routes) async fn host(
     // Without pushed changes, memory would not hear of them.
     let pushed = control.bridge_pushed();
     if let Action::Wait { wait_ms, .. } = &action
-        && *wait_ms > protocol::MAX_WAIT_MS
+        && *wait_ms > protocol::CONNECTOR_WAIT_MS
     {
         return Err(ApiError::bad_request("invalid_claim_wait"));
     }
@@ -62,8 +63,11 @@ pub(in crate::routes) async fn host(
     let mut heard = control.subscribe();
     if pushed {
         match (quiet.answer(&owner, &proof, &action)?, &action) {
-            (Some(_), Action::Wait { wait_ms, .. }) => {
+            (Some(_), Action::Wait { task, wait_ms }) => {
                 let wait = std::time::Duration::from_millis(u64::from(*wait_ms));
+                if !stands(&pool, quiet, &owner, &proof.thumbprint, *task, wait).await? {
+                    return Ok(Json(Value::Null));
+                }
                 if tokio::time::timeout(wait, heard.recv()).await.is_err() {
                     return Ok(Json(json!(false)));
                 }
@@ -120,8 +124,37 @@ pub(in crate::routes) async fn host(
         return Ok(Json(out));
     };
     let wait = std::time::Duration::from_millis(u64::from(wait_ms)).saturating_sub(asked.elapsed());
+    if !stands(&pool, quiet, &owner, &key, task, wait).await? {
+        return Ok(Json(Value::Null));
+    }
     let ready = wait_claimable(&pool, &owner, &device, task, wait, &*control).await?;
+    if !ready {
+        quiet.empty(&owner, &key, &device, task, count);
+    }
     Ok(Json(json!(ready)))
+}
+
+/// Whether `task` is offered for at least `wait` more, writing it again when
+/// its last write would get too old. `false`: the connector offers it again.
+async fn stands(
+    pool: &sqlx::PgPool,
+    quiet: &quiet::Quiet,
+    owner: &str,
+    thumbprint: &str,
+    task: uuid::Uuid,
+    wait: std::time::Duration,
+) -> Result<bool, ApiError> {
+    let Some((device, age)) = quiet.written(owner, thumbprint, task) else {
+        return Ok(false);
+    };
+    if age + wait < quiet::STANDS {
+        return Ok(true);
+    }
+    let renewed = renew(pool, owner, &device, task).await?;
+    if renewed {
+        quiet.renewed(owner, thumbprint, task);
+    }
+    Ok(renewed)
 }
 
 /// Keep an offer the database already has. `false` when it does not.

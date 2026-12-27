@@ -9,9 +9,12 @@ pub const MAX_TIMEOUT_SECS: u32 = 3600;
 pub const HEARTBEAT_SECS: u64 = 2;
 /// A claimed command silent for this long shows "Outcome unknown".
 pub const UNKNOWN_AFTER_SECS: u64 = 80;
-/// The longest a long-poll (a connector's claim, a runtime's [`Request::Wait`])
-/// is held open before it answers "nothing yet"; callers ask again.
+/// The longest a runtime's [`Request::Wait`] is held open before it answers
+/// "nothing yet"; callers ask again.
 pub const MAX_WAIT_MS: u32 = 8000;
+/// How long one wait of a connector is held open. All an idle computer sends:
+/// its offer stands for as long as it waits.
+pub const CONNECTOR_WAIT_MS: u32 = 25_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
