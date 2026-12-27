@@ -2216,6 +2216,23 @@ async fn a_checkout_moves_only_from_the_commit_it_was_seen_at() {
         .unwrap();
     assert_eq!(at(&chat), new);
     assert_eq!(sh(&chat, &["status", "--porcelain"]), "M b.txt");
+
+    // One saved again without a change isn't in the way.
+    let file = chat.join("c.txt");
+    let (seen, old) = (new, std::fs::read(&file).unwrap());
+    std::fs::write(&file, "next\n").unwrap();
+    sh(&chat, &["commit", "--quiet", "-m", "Next", "c.txt"]);
+    let new = at(&chat);
+    sh(&chat, &["reset", "--quiet", "--keep", &seen]);
+    std::fs::write(&file, old).unwrap();
+    let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+    let saved = std::fs::File::options().write(true).open(&file).unwrap();
+    saved.set_modified(earlier).unwrap();
+    git::move_checkout(&chat, "change-2", &seen, &new)
+        .await
+        .unwrap();
+    assert_eq!(at(&chat), new);
+    assert_eq!(sh(&chat, &["status", "--porcelain"]), "M b.txt");
 }
 
 #[tokio::test]

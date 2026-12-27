@@ -372,6 +372,9 @@ pub(super) async fn move_checkout(
     seen: &str,
     new: &str,
 ) -> Result<(), EngineError> {
+    // A file only saved again, unchanged, would count as an edit in the way.
+    // This fails when there are real edits, which are looked at below.
+    let _ = git(owner, &["update-index", "-q", "--refresh"], &[]).await;
     let mut hold = tokio::process::Command::new("git")
         .args(["update-ref", "-m", "restack", "--stdin"])
         .current_dir(owner)
