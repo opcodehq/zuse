@@ -56,7 +56,8 @@ export function createStack(target: () => Target, url: () => string, version: ()
       // The section is an addition to the pull request: without it the rest still reads.
       rpc.call<PullRequestStack>(M.GET_PULL_REQUEST_STACK, params(target(), { url: link })).then((value) => { if (id === seq) setStack(value); }, () => {});
     };
-    const again = () => { if (document.visibilityState === "visible" && (untrack(stack)?.entries.length ?? 0) > 1) read(); };
+    // One that isn't stacked stays as it was read; a read that failed is tried again.
+    const again = () => { if (document.visibilityState === "visible" && untrack(stack)?.entries.length !== 1) read(); };
     read();
     const timer = setInterval(again, STACK_REFRESH_MS);
     document.addEventListener("visibilitychange", again);
@@ -66,7 +67,7 @@ export function createStack(target: () => Target, url: () => string, version: ()
 }
 
 /** Sends one request at a time and keeps what went wrong for the pane's banner. */
-export function createFlowRequest(target: () => Target, onError: (message: string | null) => void) {
+export function createFlowRequest(target: () => Target, onError: (message: string | null, uncertain?: boolean) => void) {
   const [busy, setBusy] = createSignal(false);
   const send = async <T,>(method: string, extra: Record<string, unknown>): Promise<T | null> => {
     if (busy()) return null;
@@ -75,7 +76,8 @@ export function createFlowRequest(target: () => Target, onError: (message: strin
     try {
       return await rpc.call<T>(method, params(target(), extra));
     } catch (e) {
-      onError(e instanceof RpcError && e.outcomeUnknown ? "The connection dropped. This shows what happened once it returns." : errorText(e));
+      const uncertain = e instanceof RpcError && e.outcomeUnknown;
+      onError(uncertain ? "The connection dropped. This shows what happened once it returns." : errorText(e), uncertain);
       return null;
     } finally {
       setBusy(false);
@@ -236,10 +238,15 @@ export function StartOnTop(props: { target: Target; url: string; number: number;
   const [error, setError] = createSignal<string | null>(null);
   /** GitHub didn't open it, but its branch and chat are there: starting again would make a second of each. */
   const [refused, setRefused] = createSignal<{ chatId: string; refused?: string } | null>(null);
-  const request = createFlowRequest(() => props.target, setError);
+  /** The connection dropped, so it may have started: again would make a second. */
+  const [unsure, setUnsure] = createSignal(false);
+  const request = createFlowRequest(() => props.target, (message, uncertain) => {
+    setUnsure(!!uncertain);
+    setError(uncertain ? "The connection dropped, so this may have started. Look for its chat before starting it again." : message);
+  });
   const submit = (event: Event) => {
     event.preventDefault();
-    if (!title().trim()) return;
+    if (!title().trim() || unsure()) return;
     void request.send<{ chatId: string; url?: string; refused?: string }>(M.START_STACKED_PULL_REQUEST, { url: props.url, title: title().trim() }).then((started) => {
       if (!started) return;
       if (!started.url) { setRefused(started); return; }
@@ -258,8 +265,8 @@ export function StartOnTop(props: { target: Target; url: string; number: number;
       description={refused() ? undefined : `Creates a branch and worktree from ${props.branch}, opens a draft pull request into it, and starts a chat there.`}
       footer={
         <>
-          <Button variant="ghost" disabled={request.busy()} onClick={() => props.onClose()}>{refused() ? "Close" : "Cancel"}</Button>
-          <Show when={refused()} fallback={<Button variant="primary" type="submit" form="ws-stack-start" disabled={!title().trim() || request.busy()}>{request.busy() ? "Starting…" : "Start"}</Button>}>
+          <Button variant="ghost" disabled={request.busy()} onClick={() => props.onClose()}>{refused() || unsure() ? "Close" : "Cancel"}</Button>
+          <Show when={refused()} fallback={<Button variant="primary" type="submit" form="ws-stack-start" disabled={!title().trim() || request.busy() || unsure()}>{request.busy() ? "Starting…" : "Start"}</Button>}>
             {(value) => <Button variant="primary" onClick={() => { const chatId = value().chatId; props.onClose(); openChat(chatId); }}>Open chat</Button>}
           </Show>
         </>
