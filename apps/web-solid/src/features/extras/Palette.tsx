@@ -527,7 +527,8 @@ export function Palette() {
 
   /** Whether the highlighted row is left from the text before, or is missing because nothing has answered yet. */
   const outdated = (row: Row | undefined) => {
-    if (!row) return messages.loading || files.loading || content.loading;
+    // While chats are still being indexed, the next answer may bring the first message.
+    if (!row) return messages.loading || files.loading || content.loading || (messages.indexing && (tab() === "all" || tab() === "threads"));
     if (row.kind === "message") return messages.loading;
     if (row.kind === "file") return files.loading;
     // Under All they wait for the messages above them.

@@ -576,7 +576,12 @@ impl CommandPalette {
             // Under All they wait for the messages above them.
             Some(RowKind::Content(_)) => self.content.loading || (messages && self.tab == Tab::All),
             Some(_) => false,
-            None => messages || self.files.loading || self.content.loading,
+            None => {
+                // The next answer may bring the first message.
+                let indexing =
+                    self.messages.indexing && matches!(self.tab, Tab::All | Tab::Threads);
+                messages || indexing || self.files.loading || self.content.loading
+            }
         }
     }
 }
