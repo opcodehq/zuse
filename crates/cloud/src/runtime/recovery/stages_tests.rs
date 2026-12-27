@@ -27,6 +27,58 @@ fn capture_stops_a_parked_runtime_before_launching_the_helper() {
     assert!(checked.success(), "the capture command is valid shell");
 }
 
+/// The runtime seals the agent CLIs it downloads (0555 directories). Unpacking
+/// a backup that records that mode cannot create anything inside them.
+#[test]
+fn capture_leaves_agent_clis_out_and_opens_read_only_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let plan = CapturePlan {
+        operation_id: "archive-original".into(),
+        workspace_id: "ws-bob".into(),
+        source_machine_id: "machine-bob".into(),
+        config: Zeroizing::new("{}".into()),
+    };
+    let (_, command) = capture_command(&plan);
+    let prepare = command.find(PREPARE_DISK).expect("prepare step present");
+    assert!(command.find(STOP_PARKED_RUNTIME).unwrap() < prepare);
+    assert!(prepare < command.find("launch-rust-recovery").unwrap());
+
+    let home = tempfile::tempdir().unwrap();
+    let mode = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    let sealed = |relative: &str| {
+        let file = home.path().join(relative);
+        let dir = file.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&file, "text").unwrap();
+        mode(&file, 0o444);
+        mode(dir, 0o555);
+        mode(dir.parent().unwrap(), 0o555);
+        file
+    };
+    let cli = sealed(".zuse-data/harnesses/bundles/one/bin/agent");
+    let kept = sealed("workspace/repository/cache/module/file");
+    // The provider starts commands in a directory the task user cannot enter.
+    let closed = tempfile::tempdir().unwrap();
+    let script = PREPARE_DISK
+        .replace("sudo -n -u zuse ", "")
+        .replace("/home/zuse", home.path().to_str().unwrap());
+    let ran = std::process::Command::new("sh")
+        .args(["-eu", "-c", &format!("chmod 000 .\n{script}")])
+        .current_dir(closed.path())
+        .status()
+        .unwrap();
+    mode(closed.path(), 0o700);
+    assert!(ran.success());
+    assert!(!cli.exists() && home.path().join(".zuse-data").is_dir());
+    let now = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(now(&kept), 0o444, "files keep their mode");
+    for dir in kept.ancestors().skip(1).take(2) {
+        assert_eq!(now(dir), 0o755);
+    }
+}
+
 /// Run the stop step against a fake supervisor (`ping` is its Python
 /// source), without sudo. Returns (exit code, stderr).
 fn run_stop_step(dir: &std::path::Path, ping: &str) -> (i32, String) {

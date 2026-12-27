@@ -259,3 +259,38 @@ async fn only_a_new_message_restores_a_retired_computer_never_a_replay() {
         .unwrap_err();
     assert_eq!(error.code, "cloud_lifecycle_runtime_update_required");
 }
+
+/// A stopped backup excluded its computer from every later look, so 39
+/// archived computers were kept until the provider account was full.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_computer_whose_backup_stopped_is_due_again() {
+    let (pool, _, _) = fixture(ARCHIVE_DUE).await;
+    let due = chrono::Utc::now().timestamp_millis() - 1000;
+    archive(&pool, due - zuse_protocol::cloud::ARCHIVE_RETENTION_MS).await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_recovery_operations(operation_id,workspace_id,generation,source_machine_id,storage_incarnation_id,binding,phase,expires_at,created_at,updated_at) VALUES('backup','ws-alice',2,'machine-alice','storage','{}','uploading',1,1,1)")
+        .execute(&mut *tx).await.unwrap();
+    jobs::enqueue(
+        &mut tx,
+        "recovery:backup",
+        JOB_KIND,
+        "ws-alice",
+        2,
+        &json!({"operationId":"backup"}),
+        1,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let enabled = control(&pool, true);
+    for (state, expected) in [("pending", None), ("running", None), ("failed", Some(due))] {
+        sqlx::query("UPDATE zuse_rust_jobs SET state=$1,lease_token=CASE WHEN $1='running' THEN 'lease' END,lease_expires_at=CASE WHEN $1='running' THEN 9999999999999 END")
+            .bind(state).execute(&pool).await.unwrap();
+        assert_eq!(
+            enabled.worker_due().await.unwrap().archive_retention,
+            expected,
+            "{state}"
+        );
+    }
+}

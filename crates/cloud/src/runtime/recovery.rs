@@ -31,13 +31,16 @@ const LEASE: i64 = 120000;
 /// After an admission attempt the worker looks at that archived computer
 /// again no sooner than this. A started backup is excluded while it runs; an
 /// ineligible or failing computer is retried here instead of every round.
-pub(super) const ARCHIVE_ADMISSION_RETRY_MS: i64 = 60 * 60 * 1000;
+/// A day: every retry of a stopped backup wakes the computer.
+pub(super) const ARCHIVE_ADMISSION_RETRY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Archived computers that are retained and due for backup-then-delete
 /// (`w` is `api_cloud_workspaces`). Shared by admission and the worker's
 /// due-time query so the due time is never earlier than claimable work.
 /// `$2` is this worker's recovery workspace allow-list (NULL: every
 /// workspace), so a worker never selects or postpones one it cannot admit.
-pub(super) const ARCHIVE_RETENTION_DUE: &str = "w.machine_delete_due_at IS NOT NULL AND w.state='archived' AND w.desired_state='archived' AND w.provider_sandbox_id IS NOT NULL AND ($2::text[] IS NULL OR w.workspace_id = ANY($2::text[])) AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust') AND NOT EXISTS(SELECT 1 FROM zuse_rust_recovery_operations r WHERE r.workspace_id=w.workspace_id AND r.phase NOT IN ('cancelled','restored'))";
+/// Only a backup whose job still runs excludes its computer: one that stopped
+/// is due again, or its computer would be kept for good.
+pub(super) const ARCHIVE_RETENTION_DUE: &str = "w.machine_delete_due_at IS NOT NULL AND w.state='archived' AND w.desired_state='archived' AND w.provider_sandbox_id IS NOT NULL AND ($2::text[] IS NULL OR w.workspace_id = ANY($2::text[])) AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust') AND NOT EXISTS(SELECT 1 FROM zuse_rust_recovery_operations r JOIN zuse_rust_jobs j ON j.idempotency_key='recovery:'||r.operation_id WHERE r.workspace_id=w.workspace_id AND r.phase NOT IN ('cancelled','restored') AND j.state IN ('pending','running'))";
 const ARCHIVE_DUE_COLUMN: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='api_cloud_workspaces' AND column_name='machine_delete_due_at')";
 fn failed() -> ApiError {
     ApiError::unavailable("cloud_archive_operation_failed")
@@ -290,6 +293,13 @@ impl RuntimeControl {
                         a.expires_at_ms = now + TTL;
                         sqlx::query("UPDATE zuse_rust_recovery_operations SET expires_at=$2,updated_at=$3 WHERE operation_id=$1").bind(&a.id).bind(a.expires_at_ms).bind(now).execute(&mut *tx).await?;
                         save(&mut tx, &row, &a, "archive-uploading", now).await?;
+                    }
+                    // A backup that stopped starts its current stage over.
+                    let restarted = sqlx::query("UPDATE zuse_rust_jobs SET state='pending',attempts=0,due_at=$3,last_error_code=NULL,updated_at=$3 WHERE kind=$1 AND resource_id=$2 AND payload->>'operationId'=$4 AND state='failed'")
+                        .bind(JOB_KIND).bind(id).bind(now).bind(&a.id).execute(&mut *tx).await?;
+                    if restarted.rows_affected() == 1 {
+                        sqlx::query("UPDATE zuse_rust_recovery_operations SET provider_effects=provider_effects-'capture',updated_at=$2 WHERE operation_id=$1")
+                            .bind(&a.id).bind(now).execute(&mut *tx).await?;
                     }
                     let plan = self.capture_plan(&row, &a, op["binding"].clone())?;
                     tx.commit().await?;
@@ -623,17 +633,34 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
     let directory = format!("/var/lib/zuse/recovery/{}", plan.operation_id);
     let command = format!(
         // Each step names its own failure: the last stderr line is the logged reason.
-        "set -eu\nsudo -n install -d -o zuse -g zuse -m 700 {} || {{ echo recovery_status_directory_failed >&2; exit 1; }}\nsudo -n install -o zuse -g zuse -m 600 {} {}/config.json || {{ echo recovery_config_install_failed >&2; exit 1; }}\nsudo -n rm -- {} || {{ echo recovery_config_cleanup_failed >&2; exit 1; }}\nsudo -n rm -f -- {}/failed || {{ echo recovery_failed_marker_reset_failed >&2; exit 1; }}\n{}sudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {}",
+        "set -eu\nsudo -n install -d -o zuse -g zuse -m 700 {} || {{ echo recovery_status_directory_failed >&2; exit 1; }}\nsudo -n install -o zuse -g zuse -m 600 {} {}/config.json || {{ echo recovery_config_install_failed >&2; exit 1; }}\nsudo -n rm -- {} || {{ echo recovery_config_cleanup_failed >&2; exit 1; }}\nsudo -n rm -f -- {}/failed || {{ echo recovery_failed_marker_reset_failed >&2; exit 1; }}\n{}{}sudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {}",
         quote(&directory),
         quote(&staged),
         quote(&directory),
         quote(&staged),
         quote(&directory),
         STOP_PARKED_RUNTIME,
+        PREPARE_DISK,
         quote(&plan.operation_id)
     );
     (staged, command)
 }
+/// Leave out the agent CLIs the runtime downloaded, and make read-only
+/// directories writable, before capture.
+///
+/// The CLIs are about 700 MB, more than any chat, and too much for the disk
+/// that verifies a backup. Without them a computer starts from its image's and
+/// downloads the current ones again, as every restored computer does.
+///
+/// The helper unpacks its own archive to check it, and an unpacked directory
+/// takes its recorded mode before its files arrive, so one read-only directory
+/// fails the whole backup with `recovery_io_permissiondenied`. Archived
+/// computers never get newer software, so this belongs to the server's launch,
+/// not to the helper.
+///
+/// `cd /` first: `find -exec` changes nothing when the task user cannot enter
+/// the directory the command starts in.
+pub(super) const PREPARE_DISK: &str = "(cd / && sudo -n -u zuse find /home/zuse -xdev -type d ! -perm -u+w -exec chmod u+w {} + && sudo -n -u zuse rm -rf /home/zuse/.zuse-data/harnesses) || { echo recovery_prepare_disk_failed >&2; exit 1; }\n";
 /// Stop a runtime that is still alive before capture.
 ///
 /// A computer slept with memory keeps its runtime process parked in memory,

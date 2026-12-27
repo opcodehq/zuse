@@ -21,15 +21,14 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 use zuse_protocol::computer_tasks::{
-    DEFAULT_TIMEOUT_SECS, HEARTBEAT_SECS, MAX_TIMEOUT_SECS, MAX_WAIT_MS,
+    CONNECTOR_WAIT_MS, DEFAULT_TIMEOUT_SECS, HEARTBEAT_SECS, MAX_TIMEOUT_SECS,
 };
 
 /// Commands one computer runs at once; later approvals wait their turn.
 const MAX_CONCURRENT: usize = 4;
-/// While waits for work find none, the offer is repeated only this often.
-/// Apps show a computer as connected for a minute after the cloud last wrote
-/// its offer, which it does for the first one after 40 s.
-const OFFER_EVERY: Duration = Duration::from_secs(20);
+/// A request to the cloud is given up after this long, a wait for work after
+/// this long on top of its own time.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bytes kept from the start and the end of each output stream.
 const HEAD_BYTES: usize = 4096;
 const TAIL_BYTES: usize = 8192;
@@ -185,6 +184,7 @@ impl Transport for Http {
             .post(&self.url)
             .bearer_auth(credential.access_token)
             .header("dpop", proof)
+            .timeout(REQUEST_TIMEOUT + Duration::from_millis(body["waitMs"].as_u64().unwrap_or(0)))
             .json(&body)
             .send()
             .await
@@ -217,8 +217,6 @@ pub(crate) struct Timing {
     /// How long one wait for approved work is held open by the cloud. Zero
     /// polls every `heartbeat` instead.
     pub claim_wait: Duration,
-    /// How long an offer stands before waits that found nothing repeat it.
-    pub offer_every: Duration,
 }
 impl Default for Timing {
     fn default() -> Self {
@@ -228,8 +226,7 @@ impl Default for Timing {
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
             stable_after: Duration::from_secs(60),
-            claim_wait: Duration::from_millis(u64::from(MAX_WAIT_MS)),
-            offer_every: OFFER_EVERY,
+            claim_wait: Duration::from_millis(u64::from(CONNECTOR_WAIT_MS)),
         }
     }
 }
@@ -344,10 +341,9 @@ impl Host {
         // The last wait said work was ready; if the claim then finds none, the
         // next round sleeps instead of asking again at once.
         let mut woken = false;
-        // The last wait found nothing and the offer still stands: wait again,
-        // without another offer or claim.
+        // The last wait found nothing, and the offer stands while waiting:
+        // wait again, without another offer or claim.
         let mut still = false;
-        let mut offered = Instant::now();
         loop {
             while runs.try_join_next().is_some() {}
             self.set_running(runs.len());
@@ -361,7 +357,6 @@ impl Host {
             let standing = if quiet {
                 Ok(Value::Null)
             } else {
-                offered = Instant::now();
                 self.transport.send(offer.clone()).await
             };
             match standing {
@@ -400,10 +395,13 @@ impl Host {
                                             continue;
                                         }
                                         // Waited its full time: keep waiting.
-                                        Ok(_) if started.elapsed() >= self.timing.heartbeat => {
-                                            still = offered.elapsed() < self.timing.offer_every;
+                                        Ok(Value::Bool(false))
+                                            if started.elapsed() >= self.timing.heartbeat =>
+                                        {
+                                            still = true;
                                             continue;
                                         }
+                                        // The cloud no longer has the offer.
                                         Ok(_) => {}
                                         Err(SendError::Rejected(400 | 404 | 405 | 422)) => {
                                             waits = false;
@@ -841,7 +839,6 @@ fn local_host(
         url: format!("{}/v1/cloud/bridge/host-task", api_origin()?),
         client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
             .build()?,
     });
     let watched = account.clone();

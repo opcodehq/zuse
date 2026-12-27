@@ -677,6 +677,37 @@ async fn corrupt_backup_retains_source_and_unarchive_cancels_before_the_barrier(
     assert!(f.machine.retired.lock().unwrap().is_empty());
     f.finish().await;
 }
+/// A backup that stopped for attention used to keep its computer for good.
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL and packaged guest"]
+async fn a_stopped_backup_starts_over_and_its_computer_is_removed() {
+    let f = ArchiveFixture::start().await;
+    let begin = || {
+        f.control
+            .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
+    };
+    begin().await.unwrap().unwrap();
+    f.upload().await;
+    f.objects.corrupt.store(true, Ordering::SeqCst);
+    assert_eq!(
+        f.tick().await.unwrap_err().code,
+        "archive-verification-rejected"
+    );
+    let job = "SELECT state FROM zuse_rust_jobs WHERE kind='workspace-recovery'";
+    let state: String = sqlx::query_scalar(job)
+        .fetch_one(&f.api.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "failed");
+    f.objects.corrupt.store(false, Ordering::SeqCst);
+    begin().await.unwrap().unwrap();
+    f.tick().await.unwrap();
+    assert_eq!(f.phase().await, "retiring");
+    f.tick().await.unwrap();
+    assert_eq!(f.phase().await, "retired");
+    assert_eq!(&*f.machine.retired.lock().unwrap(), &["machine-bob"]);
+    f.finish().await;
+}
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and packaged guest"]
 async fn retired_archive_restores_into_fresh_generation_and_continues_original_conversation() {

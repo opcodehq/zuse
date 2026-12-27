@@ -702,7 +702,9 @@ impl RuntimeControl {
     /// polling cadence.
     pub(crate) fn bridge_recheck(&self) -> Duration {
         if self.bridge_pushed() {
-            Duration::from_millis(u64::from(zuse_protocol::computer_tasks::MAX_WAIT_MS) + 1000)
+            Duration::from_millis(
+                u64::from(zuse_protocol::computer_tasks::CONNECTOR_WAIT_MS) + 1000,
+            )
         } else {
             Duration::from_secs(zuse_protocol::computer_tasks::HEARTBEAT_SECS)
         }

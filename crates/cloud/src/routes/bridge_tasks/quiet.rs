@@ -15,9 +15,12 @@ use std::{
 
 /// How often an offer that is still there is written again. Apps show a
 /// computer as connected for [`OFFER_SECS`] after the last write, which leaves
-/// room for one wait ([`protocol::MAX_WAIT_MS`]) and a slow request.
+/// room for one wait and a slow request.
 pub(super) const REFRESH: Duration = Duration::from_secs(40);
-pub(super) const OFFER_SECS: i32 = 60;
+pub(super) const OFFER_SECS: i32 = 75;
+/// A wait that would leave the last write older than this writes it first, so
+/// two waits ([`protocol::CONNECTOR_WAIT_MS`]) share one write.
+pub(super) const STANDS: Duration = Duration::from_secs(60);
 /// Changes are pushed; still, nothing is answered from memory longer than this
 /// after it was read.
 const TRUST: Duration = Duration::from_secs(10 * 60);
@@ -46,6 +49,15 @@ struct Key {
     owner: String,
     thumbprint: String,
     task: uuid::Uuid,
+}
+impl Key {
+    fn of(owner: &str, thumbprint: &str, task: uuid::Uuid) -> Self {
+        Self {
+            owner: owner.to_owned(),
+            thumbprint: thumbprint.to_owned(),
+            task,
+        }
+    }
 }
 struct Task {
     device: String,
@@ -128,11 +140,7 @@ impl Quiet {
         let count = self.count();
         let mut known = self.known();
         known.unused(proof)?;
-        let key = Key {
-            owner: owner.to_owned(),
-            thumbprint: proof.thumbprint.clone(),
-            task: action.task(),
-        };
+        let key = Key::of(owner, &proof.thumbprint, action.task());
         let Some(task) = known.tasks.get(&key) else {
             return Ok(None);
         };
@@ -171,6 +179,26 @@ impl Quiet {
             task.offer = Offer::of(offer).map(|offer| (offer, Instant::now()));
         });
     }
+    /// The computer that offers `task`, and how long ago that was written.
+    pub(super) fn written(
+        &self,
+        owner: &str,
+        thumbprint: &str,
+        task: uuid::Uuid,
+    ) -> Option<(String, Duration)> {
+        let known = self.known();
+        let task = known.tasks.get(&Key::of(owner, thumbprint, task))?;
+        let (_, at) = task.offer.as_ref()?;
+        Some((task.device.clone(), at.elapsed()))
+    }
+    /// The offer of `task` was written again as it was.
+    pub(super) fn renewed(&self, owner: &str, thumbprint: &str, task: uuid::Uuid) {
+        let mut known = self.known();
+        let task = known.tasks.get_mut(&Key::of(owner, thumbprint, task));
+        if let Some((_, at)) = task.and_then(|task| task.offer.as_mut()) {
+            *at = Instant::now();
+        }
+    }
     /// Nothing was there for `task` to claim; `count` is from before the read.
     pub(super) fn empty(
         &self,
@@ -194,11 +222,7 @@ impl Quiet {
     ) {
         let mut known = self.known();
         known.sweep(Instant::now());
-        let key = Key {
-            owner: owner.to_owned(),
-            thumbprint: thumbprint.to_owned(),
-            task,
-        };
+        let key = Key::of(owner, thumbprint, task);
         if known.tasks.len() >= MAX_TASKS && !known.tasks.contains_key(&key) {
             return;
         }
@@ -325,8 +349,28 @@ mod tests {
         quiet.offered("ada", "key", "mac", &offer(task, "/"));
         let stands = quiet.answer("ada", &proof("2"), &offer(task, "/")).unwrap();
         assert_eq!(stands, Some(Idle::Offered));
-        let between = REFRESH + Duration::from_millis(u64::from(protocol::MAX_WAIT_MS));
-        assert!(between < Duration::from_secs(OFFER_SECS as u64));
+        let kept = Duration::from_secs(OFFER_SECS as u64);
+        assert!(REFRESH + Duration::from_millis(u64::from(protocol::MAX_WAIT_MS)) < kept);
+        // Two waits of an idle connector share one write.
+        let wait = Duration::from_millis(u64::from(protocol::CONNECTOR_WAIT_MS));
+        assert!(wait * 2 < STANDS && STANDS < kept);
+    }
+
+    #[test]
+    fn a_waiting_connector_keeps_its_offer_written() {
+        let quiet = Quiet::default();
+        let task = uuid::Uuid::new_v4();
+        // Never offered here, after a restart say: offer it again.
+        assert_eq!(quiet.written("ada", "key", task), None);
+        quiet.offered("ada", "key", "mac", &offer(task, "/"));
+        for known in quiet.known().tasks.values_mut() {
+            known.offer.as_mut().unwrap().1 -= STANDS;
+        }
+        let (device, age) = quiet.written("ada", "key", task).unwrap();
+        assert!(device == "mac" && age >= STANDS);
+        assert_eq!(quiet.written("bruno", "key", task), None);
+        quiet.renewed("ada", "key", task);
+        assert!(quiet.written("ada", "key", task).unwrap().1 < REFRESH);
     }
 
     #[test]
