@@ -409,6 +409,11 @@ impl CheckoutDiffSync {
     /// tasks observe the same token, so an in-flight `sync_entry` drops its
     /// sidecar POST instead of finishing it under a replaced runtime.
     /// Idempotent.
+    /// Ends when the engine shuts down.
+    pub(crate) fn stopped(&self) -> CancellationToken {
+        self.inner.cancel.clone()
+    }
+
     pub async fn shutdown(&self) {
         self.inner.cancel.cancel();
         let task = lock(&self.inner.supervisor).take();

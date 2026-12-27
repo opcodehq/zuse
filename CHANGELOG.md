@@ -12,6 +12,7 @@
 - Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
 
 - On iPhone and Android, remove any computer, also one that's only linked to your account, and merge an old entry of a computer into its current one.
+- Settings → Storage: see how much disk space worktrees, archived files and chats take, on this or a connected computer. Remove the large files archived chats left behind, such as apps, installers and test results, or have that done 7 to 90 days after a chat is archived. The automatic removal is off until you choose it. Chats, their code and small files always stay.
 
 ### Changed
 

@@ -1,7 +1,9 @@
 //! Durable checkout checkpoints. Conversation documents and branches are retained.
 use crate::EngineError;
+mod leftovers;
 mod owners;
 mod review;
+pub(crate) use leftovers::folder_size;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,6 +13,9 @@ use std::{
     process::Stdio,
     time::Duration,
 };
+
+/// How often the age limit looks for archives that became old enough.
+const AGE_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone)]
 pub struct Archives {
@@ -46,6 +51,9 @@ pub struct CheckoutArchive {
     chats: Vec<String>,
     #[serde(default)]
     archived_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Large files were removed to free space, so restoring says so.
+    #[serde(default)]
+    cleared: bool,
 }
 impl CheckoutArchive {
     fn valid_for(&self, checkout: &Path) -> bool {
@@ -525,12 +533,14 @@ impl Archives {
         self.notify_change();
         Ok(())
     }
-    /// Startup work on archives older versions made.
+    /// Startup work on archives older versions made, then the age limit, now
+    /// and every few hours until `cancel`.
     pub(crate) fn start_upkeep(
         &self,
         workspace: crate::workspace_host::WorkspaceHost,
         device: String,
         sessions: crate::sessions::SessionsEngine,
+        cancel: tokio_util::sync::CancellationToken,
     ) {
         let archives = self.clone();
         tokio::spawn(async move {
@@ -548,7 +558,28 @@ impl Archives {
                 Ok(claimed) => tracing::info!(claimed, "archives: chats matched to their files"),
                 Err(err) => tracing::debug!(error = %err, "archives: matching will retry"),
             }
+            if let Err(err) = archives
+                .record_unclaimed(&|| sessions.archive_exclusive())
+                .await
+            {
+                tracing::debug!(error = %err, "archives: listing will retry");
+            }
             archives.trim_old_caches();
+            drop(workspace);
+            loop {
+                match archives
+                    .clear_expired(chrono::Utc::now(), || sessions.archive_exclusive())
+                    .await
+                {
+                    Ok(0) => {}
+                    Ok(cleared) => tracing::info!(cleared, "archives: old large files cleared"),
+                    Err(err) => tracing::debug!(error = %err, "archives: clearing will retry"),
+                }
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(AGE_CHECK) => {}
+                }
+            }
         });
     }
     /// Free the caches that archives kept before new ones left them out. Runs
@@ -910,6 +941,7 @@ impl Archives {
             retained,
             chats,
             archived_at: Some(chrono::Utc::now()),
+            cleared: false,
         };
         let saved = self.retained_root(&record);
         let source = record.checkout.clone();
@@ -1090,7 +1122,14 @@ impl Archives {
         )
         .await
         .ok();
-        let notice=(actual_branch!=record.branch).then(||"The saved branch changed or is in use. Your files were restored in a detached checkout at the saved commit.".into());
+        let mut notices = Vec::new();
+        if actual_branch != record.branch {
+            notices.push("The saved branch changed or is in use. Your files were restored in a detached checkout at the saved commit.");
+        }
+        if record.cleared {
+            notices.push("Large files were cleared from this archive to free space, so they were not restored.");
+        }
+        let notice = (!notices.is_empty()).then(|| notices.join(" "));
         Ok(ArchiveOutcome::checkpoint(record, notice))
     }
 }
@@ -1502,6 +1541,176 @@ mod tests {
         assert_eq!(kept.generation, first.generation);
         f.archives.restore(&mut kept).await.unwrap();
         assert!(f.checkout.join(".context/first.md").exists());
+    }
+    /// Six megabytes, so it counts as large.
+    fn large(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![7; 6_000_000]).unwrap();
+    }
+    fn leave_large_files(f: &Fixture) {
+        f.edit();
+        let kept = f.checkout.join(".context");
+        large(&kept.join("Demo.app/Contents/MacOS/Demo"));
+        large(&kept.join("setup.dmg"));
+        large(&kept.join("clone/.git/objects/pack/one.pack"));
+        large(&kept.join("backup.git/objects/pack/one.pack"));
+        std::fs::create_dir(kept.join("backup.git/refs")).unwrap();
+        std::fs::write(kept.join("backup.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        large(&kept.join("Holder.app/work/.git/objects/pack/one.pack"));
+        large(&kept.join("notes.sqlite"));
+    }
+    #[tokio::test]
+    async fn clearing_large_files_keeps_the_rest_and_the_chat_still_restores() {
+        let f = Fixture::new().await;
+        leave_large_files(&f);
+        f.archive_as("one").await;
+        let chats = [chat("one", &f.branch, &f.checkout)];
+        let stored = f.archives.stored(&chats).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].chat_id.as_deref(), Some("one"));
+        let mut listed: Vec<_> = stored[0].items.iter().map(|i| i.path.as_str()).collect();
+        listed.sort();
+        assert_eq!(
+            listed,
+            [
+                ".context/Demo.app",
+                ".context/Holder.app",
+                ".context/backup.git",
+                ".context/clone",
+                ".context/notes.sqlite",
+                ".context/setup.dmg"
+            ]
+        );
+        assert!(stored[0].bytes >= 36_000_000);
+
+        let id = &stored[0].id;
+        for outside in ["../archive.json", "/etc/hosts", ""] {
+            assert!(f.archives.set_aside(id, &[outside.into()]).is_err());
+        }
+        assert!(f.archives.set_aside("other/one", &[]).is_err());
+        f.archives
+            .set_aside(
+                id,
+                &[".context/Demo.app".into(), ".context/setup.dmg".into()],
+            )
+            .unwrap();
+        f.archives.empty_trash();
+        assert_eq!(
+            std::fs::read_dir(f.data.join("archives/trash"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(f.archives.stored(&chats).unwrap()[0].items.len(), 4);
+
+        let mut record = f
+            .archives
+            .record_for(&f.checkout, &chats[0])
+            .unwrap()
+            .unwrap();
+        let outcome = f.archives.restore(&mut record).await.unwrap();
+        assert!(outcome.notice.unwrap().contains("Large files were cleared"));
+        let kept = f.checkout.join(".context");
+        assert!(!kept.join("Demo.app").exists() && !kept.join("setup.dmg").exists());
+        assert!(kept.join("notes.sqlite").exists() && kept.join("image.png").exists());
+        assert_eq!(
+            std::fs::read_to_string(f.checkout.join("tracked.txt")).unwrap(),
+            "changed\n"
+        );
+        assert!(f.checkout.join(".env").exists());
+        // Its files are in the worktree again: nothing here to clear.
+        assert!(f.archives.stored(&chats).unwrap().is_empty());
+        assert!(
+            f.archives
+                .set_aside(id, &[".context/clone".into()])
+                .is_err()
+        );
+    }
+    #[tokio::test]
+    async fn clearing_a_whole_kept_folder_still_restores() {
+        let f = Fixture::new().await;
+        // Listed by the record itself, not inside a folder it lists.
+        std::fs::write(f.checkout.join(".gitignore"), "*.dmg\n").unwrap();
+        large(&f.checkout.join("setup.dmg"));
+        let mut record = f.archive_as("one").await;
+        assert_eq!(record.retained, [PathBuf::from("setup.dmg")]);
+        let id = f.archives.stored(&[]).unwrap()[0].id.clone();
+        f.archives.set_aside(&id, &["setup.dmg".into()]).unwrap();
+        record = f.archives.record(&record.checkout).unwrap().unwrap();
+        assert!(record.retained.is_empty());
+        f.archives.restore(&mut record).await.unwrap();
+        assert!(f.checkout.is_dir() && !f.checkout.join("setup.dmg").exists());
+    }
+    #[tokio::test]
+    async fn the_age_limit_is_off_until_chosen_and_leaves_what_may_be_work() {
+        use zuse_protocol::storage::StorageSettings;
+        let f = Fixture::new().await;
+        leave_large_files(&f);
+        f.archive_as("one").await;
+        let later = chrono::Utc::now() + chrono::Duration::days(8);
+        let clear = async |at| f.archives.clear_expired(at, || async {}).await.unwrap();
+        assert_eq!(clear(later).await, 0);
+        let limit = |days| StorageSettings {
+            clear_archives_after_days: days,
+        };
+        assert!(f.archives.set_storage_settings(&limit(Some(0))).is_err());
+        f.archives.set_storage_settings(&limit(Some(7))).unwrap();
+        assert_eq!(f.archives.storage_settings(), limit(Some(7)));
+        assert_eq!(clear(chrono::Utc::now()).await, 0);
+        // A longer limit chosen while the cleanup waits for its turn counts.
+        let longer = || async {
+            f.archives.set_storage_settings(&limit(Some(90))).unwrap();
+        };
+        assert_eq!(f.archives.clear_expired(later, longer).await.unwrap(), 0);
+        f.archives.set_storage_settings(&limit(Some(7))).unwrap();
+        assert_eq!(clear(later).await, 1);
+        assert_eq!(clear(later).await, 0);
+        let left: Vec<_> = f.archives.stored(&[]).unwrap()[0]
+            .items
+            .iter()
+            .map(|item| item.path.clone())
+            .collect();
+        assert_eq!(left.len(), 4);
+        for kept in ["clone", "backup.git", "Holder.app", "notes.sqlite"] {
+            assert!(left.contains(&format!(".context/{kept}")), "{kept}");
+        }
+    }
+    #[tokio::test]
+    async fn archives_without_a_record_are_listed_but_claim_no_chat() {
+        let f = Fixture::new().await;
+        leave_large_files(&f);
+        let old = f.archive_as("old").await;
+        // As versions before this left it: the folder's record names a newer
+        // archive, and this one has none.
+        let folder = f.data.join("archives").join(key(&old.checkout));
+        let mut restored = f.archives.record(&old.checkout).unwrap().unwrap();
+        f.archives.restore(&mut restored).await.unwrap();
+        let new = f.archive_as("new").await;
+        let old = folder.join(&old.generation);
+        std::fs::create_dir_all(old.join("retained")).unwrap();
+        large(&old.join("retained/setup.dmg"));
+        text(
+            &f.repo,
+            &["update-ref", &restored.reference, &restored.checkpoint],
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_file(old.join("archive.json"));
+        assert_eq!(f.archives.stored(&[]).unwrap().len(), 1);
+
+        f.archives.record_unclaimed(&|| async {}).await.unwrap();
+        let stored = f.archives.stored(&[]).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(stored.iter().all(|archive| archive.archived_at.is_some()));
+        let lost = chat("old", "another-branch", &f.checkout);
+        assert!(f.archives.record_for(&f.checkout, &lost).unwrap().is_none());
+
+        // Deleting the chat of the newest archive never leaves the unclaimed
+        // one as the folder's answer.
+        let gone = ["new".to_owned()].into();
+        f.archives.discard_owned(&f.checkout, &gone).await.unwrap();
+        let current = f.archives.record(&f.checkout).unwrap().unwrap();
+        assert_eq!(current.generation, new.generation);
     }
     #[tokio::test]
     async fn an_archive_shared_by_two_chats_goes_with_the_last_one() {

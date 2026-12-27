@@ -1300,3 +1300,117 @@ native-background_work_open_agent = エージェントを開く
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = このメッセージのコンテキスト
+
+# Context: Settings, Storage: line under the page title.
+native-storage_description = このコンピュータに Zuse が保存しているものを確認し、不要なものを削除します。
+
+# Context: Settings, Storage: heading over what Zuse keeps on disk. $size (string): total, e.g. 9.2 GB.
+native-storage_used = Zuse の使用量: { $size }
+
+# Context: Settings, Storage: under the heading. $size (string): free space on the disk.
+native-storage_free = このディスクの空き容量: { $size }
+
+# Context: Settings, Storage: under the Worktrees row.
+native-storage_worktrees_detail = アーカイブしていないチャットのフォルダ
+
+# Context: Settings, Storage: row for files saved from archived chats.
+native-storage_archives = アーカイブしたファイル
+
+# Context: Settings, Storage: under that row.
+native-storage_archives_detail = アーカイブしたチャットから保存した、Git にないファイル
+
+# Context: Settings, Storage: row for the saved starting point of each chat's latest turn.
+native-storage_turns = 最新の変更
+
+# Context: Settings, Storage: under that row.
+native-storage_turns_detail = 変更を表示するための、各チャットの最新ターン開始時の状態
+
+# Context: Settings, Storage: row for the conversations themselves.
+native-storage_chats = チャット
+
+# Context: Settings, Storage: under that row.
+native-storage_chats_detail = メッセージとチャット履歴
+
+# Context: Settings, Storage: heading of the automatic cleanup card.
+native-storage_cleanup = 自動クリーンアップ
+
+# Context: Settings, Storage: label of the age menu.
+native-storage_limit = アーカイブしたチャットの大きなファイルを削除
+
+# Context: Settings, Storage: under the age menu's label.
+native-storage_limit_detail = チャット、コード、小さなファイルは残ります。リポジトリのコピーとデータベースは自動では削除されません。
+
+# Context: Settings, Storage: age menu, off.
+native-storage_never = しない
+
+# Context: Settings, Storage: age menu. $count (number): days after the chat was archived.
+native-storage_days_plural =
+    { $count ->
+       *[other] { $count } 日後
+    }
+
+# Context: Settings, Storage: heading over the list of archives with large files.
+native-storage_large = アーカイブしたチャットの大きなファイル
+
+# Context: Settings, Storage: under that heading.
+native-storage_large_detail = 削除しない限り、チャットを復元すると元に戻ります。
+
+# Context: Settings, Storage: shown instead of the list.
+native-storage_empty = アーカイブしたチャットに大きなファイルはありません。
+
+# Context: Settings, Storage: title of an archive whose chat is not known.
+native-storage_unknown = 不明なチャット
+
+# Context: Settings, Storage: button removing every listed large file.
+native-storage_remove_all = すべて削除
+
+# Context: Settings, Storage: button removing one file, or an archive's files.
+native-storage_remove = 削除
+
+# Context: Settings, Storage: button showing more archives.
+native-storage_show_more = さらに表示
+
+# Context: Settings, Storage: dialog title. $size (string): what will be freed.
+native-storage_confirm = { $size } のファイルを削除しますか？
+
+# Context: Settings, Storage: dialog text.
+native-storage_confirm_body = 元に戻すことはできません。チャット、コード、小さなファイルは残ります。
+
+# Context: Settings, Storage: dialog warning for repository copies and databases.
+native-storage_confirm_work = ほかに保存されていない作業が含まれている可能性があります。
+
+# Context: Settings, Storage: dialog title when choosing an age limit.
+native-storage_confirm_limit = 大きなファイルを自動で削除しますか？
+
+# Context: Settings, Storage: dialog text. $size (string): what is removed right away.
+native-storage_confirm_limit_now = 今すぐ { $size } を削除し、以降もアーカイブがこの日数に達すると削除します。削除したファイルは元に戻せません。チャット、コード、小さなファイルは残ります。
+
+# Context: Settings, Storage: kind of file, an application.
+native-storage_app = アプリ
+
+# Context: Settings, Storage: kind of file.
+native-storage_installer = インストーラ
+
+# Context: Settings, Storage: kind of file.
+native-storage_test_results = テスト結果
+
+# Context: Settings, Storage: kind of file, a code library bundle.
+native-storage_framework = フレームワーク
+
+# Context: Settings, Storage: kind of file, such as a zip.
+native-storage_compressed = 圧縮ファイル
+
+# Context: Settings, Storage: kind of folder, a Git repository.
+native-storage_repository = リポジトリのコピー
+
+# Context: Settings, Storage: kind of file.
+native-storage_database = データベース
+
+# Context: Settings, Storage: kind of file, anything else.
+native-storage_file = ファイル
+
+# Context: Settings, Storage: while sizes are read.
+native-storage_measuring = 計測中…
+
+# Context: Settings, Storage: the selected computer runs an older version.
+native-storage_outdated = ストレージを表示するには、このコンピュータの Zuse を更新してください。

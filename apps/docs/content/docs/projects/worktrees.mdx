@@ -102,6 +102,12 @@ Unarchiving recreates the checkout at its saved path and returns the saved files
 
 If the saved branch has moved on or is checked out elsewhere, Zuse restores your files in a detached checkout at the saved commit and tells you so; it does not rewind the branch. If another folder now occupies the saved path, the restore is refused.
 
+### Free up space
+
+**Settings → Storage** shows how much disk space worktrees, archived files and chats take on the selected computer. It lists the large files (5 MB and up) that archived chats left behind, such as apps, installers and test results, and lets you remove them. You can also have them removed automatically 7, 14, 30 or 90 days after a chat is archived; this is off until you turn it on.
+
+Removed files can't be recovered and don't come back when you unarchive. The chat, its code and small files always stay. Repository copies and databases are only removed when you pick them yourself.
+
 ## Keep storage predictable
 
 - Archive finished chats instead of keeping every checkout active indefinitely.

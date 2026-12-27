@@ -940,3 +940,118 @@ native-background_work_open_agent = Open agent
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = Context for this message
+
+# Context: Settings, Storage: line under the page title.
+native-storage_description = See what Zuse keeps on this computer and remove what you don't need.
+
+# Context: Settings, Storage: heading over what Zuse keeps on disk. $size (string): total, e.g. 9.2 GB.
+native-storage_used = Zuse uses { $size }
+
+# Context: Settings, Storage: under the heading. $size (string): free space on the disk.
+native-storage_free = { $size } free on this disk
+
+# Context: Settings, Storage: under the Worktrees row.
+native-storage_worktrees_detail = Folders of chats that aren't archived
+
+# Context: Settings, Storage: row for files saved from archived chats.
+native-storage_archives = Archived files
+
+# Context: Settings, Storage: under that row.
+native-storage_archives_detail = Files outside Git, saved from archived chats
+
+# Context: Settings, Storage: row for the saved starting point of each chat's latest turn.
+native-storage_turns = Latest changes
+
+# Context: Settings, Storage: under that row.
+native-storage_turns_detail = Where each chat's latest turn started, for the Changes view
+
+# Context: Settings, Storage: row for the conversations themselves.
+native-storage_chats = Chats
+
+# Context: Settings, Storage: under that row.
+native-storage_chats_detail = Messages and chat history
+
+# Context: Settings, Storage: heading of the automatic cleanup card.
+native-storage_cleanup = Automatic cleanup
+
+# Context: Settings, Storage: label of the age menu.
+native-storage_limit = Remove large files from archived chats
+
+# Context: Settings, Storage: under the age menu's label.
+native-storage_limit_detail = The chat, its code and small files stay. Repository copies and databases are only removed by you.
+
+# Context: Settings, Storage: age menu, off.
+native-storage_never = Never
+
+# Context: Settings, Storage: age menu. $count (number): days after the chat was archived.
+native-storage_days_plural =
+    { $count ->
+        [one] After 1 day
+       *[other] After { $count } days
+    }
+
+# Context: Settings, Storage: heading over the list of archives with large files.
+native-storage_large = Large files in archived chats
+
+# Context: Settings, Storage: under that heading.
+native-storage_large_detail = These come back when you restore the chat, unless you remove them.
+
+# Context: Settings, Storage: shown instead of the list.
+native-storage_empty = No large files in archived chats.
+
+# Context: Settings, Storage: title of an archive whose chat is not known.
+native-storage_unknown = Unknown chat
+
+# Context: Settings, Storage: button removing every listed large file.
+native-storage_remove_all = Remove all
+
+# Context: Settings, Storage: button removing one file, or an archive's files.
+native-storage_remove = Remove
+
+# Context: Settings, Storage: button showing more archives.
+native-storage_show_more = Show more
+
+# Context: Settings, Storage: dialog title. $size (string): what will be freed.
+native-storage_confirm = Remove { $size } of files?
+
+# Context: Settings, Storage: dialog text.
+native-storage_confirm_body = They can't be recovered. The chat, its code and small files stay.
+
+# Context: Settings, Storage: dialog warning for repository copies and databases.
+native-storage_confirm_work = This may hold work that isn't saved anywhere else.
+
+# Context: Settings, Storage: dialog title when choosing an age limit.
+native-storage_confirm_limit = Remove large files automatically?
+
+# Context: Settings, Storage: dialog text. $size (string): what is removed right away.
+native-storage_confirm_limit_now = { $size } will be removed now, and more as archives reach this age. Removed files can't be recovered. The chat, its code and small files stay.
+
+# Context: Settings, Storage: kind of file, an application.
+native-storage_app = App
+
+# Context: Settings, Storage: kind of file.
+native-storage_installer = Installer
+
+# Context: Settings, Storage: kind of file.
+native-storage_test_results = Test results
+
+# Context: Settings, Storage: kind of file, a code library bundle.
+native-storage_framework = Framework
+
+# Context: Settings, Storage: kind of file, such as a zip.
+native-storage_compressed = Compressed file
+
+# Context: Settings, Storage: kind of folder, a Git repository.
+native-storage_repository = Repository copy
+
+# Context: Settings, Storage: kind of file.
+native-storage_database = Database
+
+# Context: Settings, Storage: kind of file, anything else.
+native-storage_file = File
+
+# Context: Settings, Storage: while sizes are read.
+native-storage_measuring = Measuring…
+
+# Context: Settings, Storage: the selected computer runs an older version.
+native-storage_outdated = Update Zuse on this computer to see its storage.

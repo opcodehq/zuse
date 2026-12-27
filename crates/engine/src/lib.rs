@@ -719,7 +719,12 @@ impl EngineCore {
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Shared with the RPC service, so its watchers hear of upkeep's changes.
         let archives = archives::Archives::new(repos.data_dir());
-        archives.start_upkeep(workspace.clone(), device_id.to_string(), sessions.clone());
+        archives.start_upkeep(
+            workspace.clone(),
+            device_id.to_string(),
+            sessions.clone(),
+            diff_sync.stopped(),
+        );
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
         let turn_diff = diff_sync.clone();
         sessions.set_turn_listener(Arc::new(move |chat_id, cwd| {
