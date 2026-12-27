@@ -5,7 +5,8 @@ import { shelfFor, type Shelf } from "@/core/activity-model";
 import { stateOf } from "@/core/attention-model";
 import { owner, ownerKey, type Owner } from "@/features/plugins-cloud/account";
 import { followChanges } from "@/features/plugins-cloud/changes";
-import { cloud, loadContext, loadWorkspaces } from "@/features/plugins-cloud/cloud/state";
+import { cloud, loadContext, loadWorkspaces, withArchived } from "@/features/plugins-cloud/cloud/state";
+import { query } from "./overlay";
 import { pinnedIds } from "./pins";
 import { policyFor } from "./attention";
 import { option } from "./prefs";
@@ -75,5 +76,7 @@ createRoot(() => {
   createEffect(() => [ownerKey(owner()), state.epoch, state.connection.kind] as const, ([key, , connected]) => {
     if (key && connected === "connected") { void loadContext(); void loadWorkspaces(); }
   });
+  // Search finds archived chats too.
+  createEffect(() => !!query().trim() && !!ownerKey(owner()), searching => (searching ? withArchived() : undefined));
 });
 if (typeof window !== "undefined") followChanges(["workspace"], () => { if (owner() && state.connection.kind === "connected") void loadWorkspaces(true); }, 15_000);

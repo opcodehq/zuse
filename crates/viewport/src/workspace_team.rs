@@ -351,11 +351,12 @@ impl TeamCard {
     }
     /// Throttled refresh when the desktop window regains focus so external
     /// org/workspace membership changes appear without restarting the app.
+    /// Opening the switcher always reads them.
     pub fn refresh_on_focus(&mut self, cx: &mut Context<Self>) {
         if self.owner.is_none() || self.pending.is_some() {
             return;
         }
-        const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(20);
+        const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
         if self
             .last_focus_refresh
             .is_some_and(|at| at.elapsed() < COOLDOWN)

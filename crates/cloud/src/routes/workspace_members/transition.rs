@@ -657,6 +657,18 @@ pub(super) async fn apply_paid_role(
 }
 
 impl crate::store::Store {
+    /// Whether a member change or a workspace deletion waits to be finished.
+    /// Requests do their own work; what waits here is what one left behind.
+    pub async fn workspace_recovery_waits(&self) -> Result<bool, ApiError> {
+        let Some(pool) = &self.workspace_writer else {
+            return Ok(false);
+        };
+        if !crate::db::schema::present(pool, "SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL AND to_regclass('zuse_workspace_deletions') IS NOT NULL").await? {
+            return Ok(false);
+        }
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_workspace_member_changes WHERE state<>'complete') OR EXISTS(SELECT 1 FROM zuse_workspace_deletions WHERE state<>'closed')")
+            .fetch_one(pool).await?)
+    }
     pub async fn reconcile_workspace_memberships(
         &self,
         runtime: Option<&crate::runtime::RuntimeControl>,

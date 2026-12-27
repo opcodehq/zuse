@@ -26,6 +26,10 @@ use zuse_protocol::computer_tasks::{
 
 /// Commands one computer runs at once; later approvals wait their turn.
 const MAX_CONCURRENT: usize = 4;
+/// While waits for work find none, the offer is repeated only this often.
+/// Apps show a computer as connected for a minute after the cloud last wrote
+/// its offer, which it does for the first one after 40 s.
+const OFFER_EVERY: Duration = Duration::from_secs(20);
 /// Bytes kept from the start and the end of each output stream.
 const HEAD_BYTES: usize = 4096;
 const TAIL_BYTES: usize = 8192;
@@ -213,6 +217,8 @@ pub(crate) struct Timing {
     /// How long one wait for approved work is held open by the cloud. Zero
     /// polls every `heartbeat` instead.
     pub claim_wait: Duration,
+    /// How long an offer stands before waits that found nothing repeat it.
+    pub offer_every: Duration,
 }
 impl Default for Timing {
     fn default() -> Self {
@@ -223,6 +229,7 @@ impl Default for Timing {
             backoff_max: Duration::from_secs(30),
             stable_after: Duration::from_secs(60),
             claim_wait: Duration::from_millis(u64::from(MAX_WAIT_MS)),
+            offer_every: OFFER_EVERY,
         }
     }
 }
@@ -337,6 +344,10 @@ impl Host {
         // The last wait said work was ready; if the claim then finds none, the
         // next round sleeps instead of asking again at once.
         let mut woken = false;
+        // The last wait found nothing and the offer still stands: wait again,
+        // without another offer or claim.
+        let mut still = false;
+        let mut offered = Instant::now();
         loop {
             while runs.try_join_next().is_some() {}
             self.set_running(runs.len());
@@ -346,7 +357,14 @@ impl Host {
                 finish(&mut runs).await;
                 return Ok(Exit::AccountChanged);
             }
-            match self.transport.send(offer.clone()).await {
+            let quiet = std::mem::take(&mut still);
+            let standing = if quiet {
+                Ok(Value::Null)
+            } else {
+                offered = Instant::now();
+                self.transport.send(offer.clone()).await
+            };
+            match standing {
                 Ok(_) => {
                     if !online {
                         online = true;
@@ -357,11 +375,14 @@ impl Host {
                     }
                     if runs.len() < MAX_CONCURRENT && !stop.is_cancelled() {
                         let was_woken = std::mem::take(&mut woken);
-                        match self
-                            .transport
-                            .send(json!({"action":"claim","task":self.task}))
-                            .await
-                        {
+                        let claim = if quiet {
+                            Ok(Value::Null)
+                        } else {
+                            self.transport
+                                .send(json!({"action":"claim","task":self.task}))
+                                .await
+                        };
+                        match claim {
                             Ok(Value::Null) if waits && !was_woken => {
                                 let wait = json!({"action":"wait","task":self.task,
                                     "waitMs":self.timing.claim_wait.as_millis() as u64});
@@ -378,8 +399,11 @@ impl Host {
                                             woken = true;
                                             continue;
                                         }
-                                        // Waited its full time: offer again and keep waiting.
-                                        Ok(_) if started.elapsed() >= self.timing.heartbeat => continue,
+                                        // Waited its full time: keep waiting.
+                                        Ok(_) if started.elapsed() >= self.timing.heartbeat => {
+                                            still = offered.elapsed() < self.timing.offer_every;
+                                            continue;
+                                        }
                                         Ok(_) => {}
                                         Err(SendError::Rejected(400 | 404 | 405 | 422)) => {
                                             waits = false;
