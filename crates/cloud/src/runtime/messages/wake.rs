@@ -423,6 +423,38 @@ impl RuntimeControl {
             .await
             .map(Some)
     }
+
+    /// An automation of the computer `id` is due. It is an event the computer
+    /// fetches itself and not a message, so not the rule's; its worker retries.
+    ///
+    /// Nobody is asking, so there is no member to check here. A workspace's
+    /// computer acts as the member it was created for, and the lifecycle
+    /// worker checks that they still belong before a machine starts
+    /// (`worker_scope.rs`). The automation worker cannot look members up.
+    pub(in crate::runtime) async fn wake_for_automation(
+        &self,
+        id: &str,
+        owner: &str,
+        command: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        self.require_workspace_plan(owner, now).await?;
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace(&mut tx, id).await?;
+        if row["account_id"] != owner {
+            return Err(ApiError::not_found("cloud_workspace_not_found"));
+        }
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        let actor = match chat.scope() {
+            crate::access::Scope::Personal => owner,
+            crate::access::Scope::Organization { .. } => chat.runtime_actor()?,
+        };
+        self.task_command_wake_tx(&mut tx, &row, actor, command, now)
+            .await?;
+        tx.commit().await?;
+        crate::runtime::lifecycle::wakeup::send();
+        Ok(())
+    }
 }
 
 #[cfg(test)]

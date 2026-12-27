@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- A cloud Intern checks in on schedule while its chat is closed. In a workspace, its sleeping computer never woke for a check-in, so it only ran once you opened the chat.
 - Pull request activity and Slack replies run with the chat's own access. A Full access chat no longer stops to ask for approval.
 - Comments on a chat's pull request start a turn only when their author can write to the repository. Other people's comments wait for the next turn.
 - Only bots on your bot list reach a chat. An empty list used to let every bot in, deploy notices included. A review bot's status comment no longer starts a turn.

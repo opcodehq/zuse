@@ -1,9 +1,5 @@
 use super::*;
 use crate::db::wake::AUTOMATION_CHANNEL;
-use crate::{
-    access::{Access, Scope},
-    auth::Principal,
-};
 use sqlx::postgres::PgListener;
 
 /// The workspace whose command long-polls an automation notification wakes:
@@ -188,22 +184,20 @@ impl RuntimeControl {
                     sqlx::query("UPDATE zuse_rust_automation_events SET state='rejected',error_code='definition_or_source_changed' WHERE id=$1 AND state='pending'").bind(id).execute(&self.pool).await?;
                     return Ok::<(), ApiError>(());
                 }
-                let access = Access {
-                    actor: Principal {
-                        account_id: owner.into(),
-                    },
-                    scope: Scope::Personal,
-                    owner_id: owner.into(),
-                    membership: None,
-                };
                 let command = format!(
                     "automation-wake:{id}:{}",
                     event["attempts"].as_i64().unwrap_or(0) + 1
                 );
-                self.lifecycle_action(workspace,&access,zuse_protocol::cloud_lifecycle::Action::Resume,Some(&command),time).await?;
-                Ok::<(), ApiError>(())
+                self.wake_for_automation(workspace, owner, &command, time)
+                    .await
             }.await;
             if let Err(error) = outcome {
+                tracing::warn!(
+                    workspace,
+                    event = id,
+                    code = error.code,
+                    "Automation could not wake its computer; it will retry"
+                );
                 sqlx::query("UPDATE zuse_rust_automation_events SET error_code=$2 WHERE id=$1")
                     .bind(id)
                     .bind(error.code)

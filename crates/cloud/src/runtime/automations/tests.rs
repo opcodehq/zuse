@@ -530,17 +530,15 @@ async fn github_admission_and_pending_delivery_follow_current_repository_grants(
     f.close().await;
 }
 
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn sleeping_schedule_queues_normal_lifecycle_resume_without_losing_event() {
-    let f = Fixture::new().await;
-    let t = now();
+/// `ws-bob`, owned by `owner`, sleeps with an every-minute schedule. Returns
+/// when the schedule is next due.
+async fn asleep_with_a_schedule(f: &Fixture, owner: &str, t: i64) -> i64 {
     sqlx::raw_sql(crate::runtime::lifecycle::MIGRATION)
         .execute(&f.control.pool)
         .await
         .unwrap();
     sqlx::raw_sql("CREATE TABLE api_cloud_billing_periods(period_id text PRIMARY KEY,account_id text,period_start bigint,period_end bigint,currency text,status text,included_provider_cost_micros bigint,markup_basis_points bigint,overage_cap_micros bigint); CREATE TABLE api_cloud_billing_ledger(period_id text,kind text,amount_micros bigint); CREATE TABLE api_cloud_billing_reservations(period_id text,expires_at bigint,provider_cost_micros bigint)").execute(&f.control.pool).await.unwrap();
-    sqlx::query("INSERT INTO api_cloud_billing_periods VALUES('period-fixture','user-bob',$1,$2,'USD','active',1000000000,0,1000000000)").bind(t-1000).bind(t+RETENTION).execute(&f.control.pool).await.unwrap();
+    sqlx::query("INSERT INTO api_cloud_billing_periods VALUES('period-fixture',$3,$1,$2,'USD','active',1000000000,0,1000000000)").bind(t-1000).bind(t+RETENTION).bind(owner).execute(&f.control.pool).await.unwrap();
     f.register(
         1,
         vec![AutomationTrigger::Schedule {
@@ -570,6 +568,103 @@ async fn sleeping_schedule_queues_normal_lifecycle_resume_without_losing_event()
         json!({"id":"fixture-paused","action":"pause","phase":"paused"});
     sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',runtime_state='offline',request_config=$1 WHERE workspace_id='ws-bob'").bind(config).execute(&f.control.pool).await.unwrap();
     sqlx::query("INSERT INTO zuse_rust_lifecycle_operations VALUES('fixture-paused','ws-bob','fixture-pause',1,'machine-bob','fixture-storage','pause','paused',$1,$1)").bind(t).execute(&f.control.pool).await.unwrap();
+    due
+}
+
+/// Make `ws-bob` a workspace's computer, created for its member `bob`.
+async fn give_to_team(f: &Fixture) {
+    let team = json!({"rustActorId":"bob","sharingPolicy":{"audience":"private","permission":"view","creatorSubject":"bob","creatorMembershipId":"member-bob","grants":[],"revision":1}});
+    sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:team',request_config=request_config || $1 WHERE workspace_id='ws-bob'").bind(team).execute(&f.control.pool).await.unwrap();
+}
+
+/// `ws-bob`'s state, its resumes, and the waiting event's state and code.
+async fn wake_of(f: &Fixture) -> (String, i64, String, Option<String>) {
+    sqlx::query_as("SELECT w.state,(SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE action='resume'),e.state,e.error_code FROM api_cloud_workspaces w JOIN zuse_rust_automation_events e USING(workspace_id) WHERE w.workspace_id='ws-bob'")
+        .fetch_one(&f.control.pool)
+        .await
+        .unwrap()
+}
+
+/// Found 2026-12-27: Interns in a workspace only checked in once somebody
+/// opened them. The worker woke computers as a person whose id was the
+/// workspace's, who is no member of it. As on the hosts, this worker has no
+/// way to look members up.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_workspaces_sleeping_computer_wakes_for_its_schedule() {
+    let f = Fixture::new().await;
+    let t = now();
+    give_to_team(&f).await;
+    sqlx::raw_sql("UPDATE api_entitlements SET account_id='organization:team' WHERE account_id='user-bob'; CREATE TABLE zuse_personal_workspace_migrations(organization_id text,state text); INSERT INTO zuse_personal_workspace_migrations VALUES('team','migrated')").execute(&f.control.pool).await.unwrap();
+    let due = asleep_with_a_schedule(&f, "organization:team", t).await;
+    assert!(!f.control.scope_authority_configured());
+    f.control.automation_once(due).await.unwrap();
+    assert_eq!(
+        wake_of(&f).await,
+        ("provisioning".into(), 1, "pending".into(), None)
+    );
+    // The computer that comes up finds the event waiting for it.
+    let events = f
+        .control
+        .automation_events("ws-bob", "fixture-credential", due)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_workspace_without_a_plan_keeps_its_scheduled_event_and_its_computer_asleep() {
+    let f = Fixture::new().await;
+    let t = now();
+    give_to_team(&f).await;
+    // Without billing tables there is no paid plan to find.
+    let due = asleep_with_a_schedule(&f, "organization:team", t).await;
+    sqlx::raw_sql("DROP TABLE api_cloud_billing_periods CASCADE")
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    f.control.automation_once(due).await.unwrap();
+    assert_eq!(
+        wake_of(&f).await,
+        (
+            "paused".into(),
+            0,
+            "pending".into(),
+            Some(zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED.into())
+        )
+    );
+    f.close().await;
+}
+
+/// A schedule that comes due while the computer falls asleep is not lost to
+/// a lifecycle conflict: the computer comes back once the sleep completed.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_schedule_due_while_the_computer_falls_asleep_wakes_it_afterwards() {
+    let f = Fixture::new().await;
+    let t = now();
+    let due = asleep_with_a_schedule(&f, "user-bob", t).await;
+    sqlx::query("UPDATE api_cloud_workspaces SET state='pausing',request_config=jsonb_set(request_config,'{rustLifecycleOperation,phase}','\"quiescing\"') WHERE workspace_id='ws-bob'").execute(&f.control.pool).await.unwrap();
+    f.control.automation_once(due).await.unwrap();
+    assert_eq!(
+        wake_of(&f).await,
+        ("pausing".into(), 0, "pending".into(), None)
+    );
+    let after: Value = sqlx::query_scalar("SELECT request_config->'rustWakeAfterPause' FROM api_cloud_workspaces WHERE workspace_id='ws-bob'")
+        .fetch_one(&f.control.pool)
+        .await
+        .unwrap();
+    assert_eq!(after["pauseOperationId"], "fixture-paused");
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn sleeping_schedule_queues_normal_lifecycle_resume_without_losing_event() {
+    let f = Fixture::new().await;
+    let due = asleep_with_a_schedule(&f, "user-bob", now()).await;
     assert_eq!(
         f.control.automation_once(due).await.unwrap()["scheduled"],
         1
