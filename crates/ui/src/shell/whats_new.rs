@@ -5765,7 +5765,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 27] = [
+    const SCENES: [&str; 28] = [
         "update-channel",
         "model-picker",
         "computer-approval",
