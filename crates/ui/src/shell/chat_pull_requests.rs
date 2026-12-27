@@ -22,6 +22,30 @@ impl ChatSurface {
 }
 
 impl Shell {
+    /// The engine has only just made the chat, so its pull request waits
+    /// until the chat is listed and in front.
+    pub(super) fn show_pull_request_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((chat, _)) = &self.pull_request_beside else {
+            return;
+        };
+        let shown = self.chat_pull_requests_available(cx)
+            && self.chat(cx).active_chat == *chat
+            && self
+                .conversation_state(cx)
+                .read(cx)
+                .selected_chat_row()
+                .is_some_and(|row| row.id == *chat);
+        if !shown {
+            return;
+        }
+        if let Some((_, url)) = self.pull_request_beside.take() {
+            cx.defer_in(window, move |this, window, cx| {
+                let device = this.chat_pull_request_device(None, cx);
+                this.open_chat_pull_request(url, device, window, cx);
+            });
+        }
+    }
+
     /// Open `url` as a tab in the focused session's pane, or activate the
     /// tab that already shows it there. `device` reads it from another
     /// device's engine; `None` reads it here.

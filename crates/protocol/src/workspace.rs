@@ -48,6 +48,7 @@ pub mod capabilities {
         HARNESS_UPDATES_V1,
         PR_WATCH_V1,
         PR_WATCH_DEFAULTS_V1,
+        crate::pull_request_flows::CAPABILITY,
         CHECKOUT_ARCHIVES_V1,
         CUSTOM_ACP_AGENTS_V1,
         PROJECTLESS_SCRATCH_V1,

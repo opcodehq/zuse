@@ -766,7 +766,7 @@ impl ChatSurface {
                         item(
                             "pr-merge-auto",
                             icons::GIT_MERGE,
-                            "Merge when ready",
+                            "Enable auto-merge",
                             true,
                             Some("Squash".into()),
                         )
