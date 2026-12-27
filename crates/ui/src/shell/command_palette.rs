@@ -1204,6 +1204,11 @@ impl Shell {
         if let Some(palette) = self.command_palette.as_mut()
             && palette.active.as_ref() != Some(&key)
         {
+            // The top row is highlighted before any is chosen. Moving over it
+            // chooses no other, so a waiting Enter still opens the top one.
+            if palette.enter_waits && palette.active.is_none() && ix == palette.active_index {
+                return;
+            }
             palette.active = Some(key);
             palette.active_index = ix;
             palette.enter_waits = false;
