@@ -312,6 +312,8 @@ impl Transcript {
             }
             find.needle = needle;
             find.counts.clear();
+            // The reader looks for something else now.
+            self.landing = None;
         }
         let previous_index = find.active;
         let previous = previous_index.and_then(|ix| find.matches.get(ix)).cloned();
@@ -742,6 +744,18 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(at(&view, cx).as_deref(), Some("old#t.0"));
+
+        // Another query typed while a message is still loading takes its place.
+        state.update(cx, |state, _| state.test_history(true));
+        open_at(&view, ("older", "t", "limiter"), cx);
+        assert!(view.read_with(cx, |view, _| view.landing.is_some()));
+        let input = view.read_with(cx, |view, _| view.find.as_ref().unwrap().input.clone());
+        input.update(cx, |input, cx| input.set_value("yes".into(), cx));
+        cx.run_until_parked();
+        input.update(cx, |_, cx| cx.emit(Changed));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.landing.is_none()));
+        assert_eq!(at(&view, cx).as_deref(), Some("last#t.0"));
     }
 
     #[gpui::test]

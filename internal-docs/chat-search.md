@@ -96,6 +96,7 @@ One background thread does all the writing.
 - Only passages whose text changed are written.
 - One chat is in memory at a time. The two connections cache 4 MiB each.
 - After a failed write nothing is read for a minute, then two, up to sixteen.
+- A chat whose saved messages could not be read is read again after a minute.
 - One search runs at a time. The others wait outside the blocking threads the
   engine shares, and a search whose caller is gone stops.
 
@@ -135,7 +136,8 @@ the sidebar, each over its own connection (`Shell::search_palette_messages`).
 Scores of two indexes do not compare, so the lists take turns: the best of each
 computer, the newest first, then the second of each. The palette waits 600 ms
 for the others. One that is offline, slower, or from before message search is
-left out without a message.
+left out without a message. When this computer's own search fails, the others'
+messages are listed and the group says that it failed.
 
 The web app talks to one engine and searches that one. `SearchMessages` takes a
 `targetDeviceId` like other device requests, but no running engine has the

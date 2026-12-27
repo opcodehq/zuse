@@ -199,7 +199,11 @@ async fn ask_for_messages(
     engine: &crate::state::EngineHandle,
     params: serde_json::Value,
 ) -> Result<SearchMessagesResult, FilesClientError> {
-    match engine.client().call(methods::SEARCH_MESSAGES, params).await {
+    // Scoped: a search nobody waits for any more stops on the engine too.
+    let answer = engine
+        .client()
+        .call_scoped(methods::SEARCH_MESSAGES, params);
+    match answer.await {
         Ok(value) => serde_json::from_value(value)
             .map_err(|error| FilesClientError::Decode(error.to_string())),
         // An engine from before message search has none.
@@ -846,14 +850,22 @@ impl Shell {
                 }));
                 let (here, elsewhere) =
                     futures::join!(ask_for_messages(&engine, params.clone()), elsewhere);
-                let result = here.map(|here| {
-                    let answers: Vec<_> = std::iter::once((crate::computers::LOCAL.into(), here))
-                        .chain(elsewhere.into_iter().flatten())
-                        .collect();
-                    let indexing = answers.iter().any(|(_, answer)| answer.indexing);
-                    let hits = answers.into_iter().map(|(key, answer)| (key, answer.hits));
-                    (merge_messages(hits.collect()), indexing)
-                });
+                let (here, failed) = match here {
+                    Ok(here) => (Some((crate::computers::LOCAL.into(), here)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let answers: Vec<_> = here
+                    .into_iter()
+                    .chain(elsewhere.into_iter().flatten())
+                    .collect();
+                let indexing = answers.iter().any(|(_, answer)| answer.indexing);
+                let hits = answers.into_iter().map(|(key, answer)| (key, answer.hits));
+                let hits = merge_messages(hits.collect());
+                // This computer's failure takes nothing from the others' answers.
+                let (result, error) = match failed {
+                    Some(error) if hits.is_empty() && !indexing => (Err(error), None),
+                    failed => (Ok((hits, indexing)), failed),
+                };
                 let retry = this
                     .update(cx, |shell, cx| {
                         let Some(palette) = shell.command_palette.as_mut() else {
@@ -861,6 +873,9 @@ impl Shell {
                         };
                         if !palette.messages.finish(generation, result, "message") {
                             return false;
+                        }
+                        if let Some(error) = &error {
+                            palette.messages.error = Some(search_error_message(error, "message"));
                         }
                         let messages = &palette.messages;
                         if messages.results.is_empty()
@@ -1191,6 +1206,7 @@ impl Shell {
         {
             palette.active = Some(key);
             palette.active_index = ix;
+            palette.enter_waits = false;
             cx.notify();
         }
     }

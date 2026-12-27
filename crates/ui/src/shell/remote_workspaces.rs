@@ -5622,6 +5622,23 @@ mod tests {
             ]
         );
 
+        // This computer's engine fails: the server's answer stays.
+        cx.simulate_keystrokes("backspace");
+        cx.executor().advance_clock(Duration::from_millis(80));
+        settle(cx);
+        let [here]: [_; 1] = asked(&mut on_local).try_into().unwrap();
+        let [there]: [_; 1] = asked(&mut on_server).try_into().unwrap();
+        local_replies
+            .try_send(serde_json::json!({"id": here, "err": "disk error"}).to_string())
+            .unwrap();
+        server_replies
+            .try_send(hits(&there, "server-chat"))
+            .unwrap();
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        settle(cx);
+        assert_eq!(found(cx), [ChatRef::new("server", "server-chat")]);
+
         // Choosing the server's opens it there.
         if found(cx)[0].computer == "local" {
             cx.simulate_keystrokes("down");
