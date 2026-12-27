@@ -264,6 +264,9 @@ pub(crate) struct ResultFrame {
     pub model_usage: std::collections::BTreeMap<String, Value>,
     #[serde(default)]
     pub subtype: String,
+    /// Set on a turn that failed, even when `subtype` is "success".
+    #[serde(default)]
+    pub is_error: bool,
     #[serde(default)]
     pub result: Option<String>,
     #[serde(default)]
