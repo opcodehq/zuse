@@ -68,7 +68,7 @@ Didn't work:
 - [ ] Drive the real app against staging from the branch: open it, click, type a real message, wait for the reply, answer the question, open the panels. Save screenshots to `.context/screens/`.
 - [ ] Run all five everyday flows from `AGENTS.md` for anything touching cloud, Interns, Slack, the runtime or the server. If one fails, nothing ships.
 - [ ] Sign in without workspace sync (not through `run-staging-desktop.sh`'s sync-on setup) when cloud or account code changed.
-- [ ] Run `scripts/desktop-release-gate.sh` (or dispatch `desktop-release-gate.yml`). Read the summary table: "infra (not blocking)" means **nothing was tested**, not a pass.
+- [ ] Run `scripts/desktop-release-gate.sh` (or dispatch `desktop-release-gate.yml`). Read the summary table: "infra" means a flow was **not tested**, and the run fails.
 - [ ] Before merging a branch, run `scripts/real-usage-check.sh <branch>` (see below). "NOT VERIFIED" and "NOT RUN" rows are not passes, and the check takes no screenshots, so it adds to the real-app walk-through and never replaces it.
 - [ ] Check that the staging account has the connections and credits the flow needs. A flow skipped for lack of setup is not verified.
 - [ ] Check the version mix: the previously released app against the new server and runtime.
