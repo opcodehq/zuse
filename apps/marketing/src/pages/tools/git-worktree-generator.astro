@@ -1,0 +1,148 @@
+---
+import { WorktreeGenerator } from "@/components/tools/WorktreeGenerator";
+import Base from "@/layouts/Base.astro";
+import { getSEO, siteConfig } from "@/lib/seo";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+const title = "Git Worktree Command Generator";
+const description =
+	"Generate git worktree add commands for parallel coding agents, with branch names, folders and setup steps, plus safe cleanup commands. Free and in-browser.";
+
+const seo = getSEO({ title, description, path: "/tools/git-worktree-generator" });
+const url = `${siteConfig.url}/tools/git-worktree-generator`;
+const base = createPageStructuredData({
+	type: "WebPage",
+	path: "/tools/git-worktree-generator",
+	name: `${title} | Zuse`,
+	description,
+});
+const structuredData = [
+	{
+		...base,
+		"@graph": [
+			...base["@graph"],
+			{
+				"@type": "WebApplication",
+				"@id": `${url}#app`,
+				name: title,
+				url,
+				description,
+				applicationCategory: "DeveloperApplication",
+				operatingSystem: "Any",
+				browserRequirements: "Requires JavaScript",
+				isAccessibleForFree: true,
+				offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+			},
+		],
+	},
+];
+
+const faqs = [
+	{
+		q: "Why does a new worktree not have my .env file or node_modules?",
+		a: "A new worktree contains tracked files only. Ignored files such as .env, and dependency folders such as node_modules, are not copied, so turn on the copy and install options if your project needs them.",
+	},
+	{
+		q: "Why does git worktree remove fail?",
+		a: "Git refuses to remove a worktree that has modified or untracked files, or that is locked. Check what is left with git status in that worktree before deciding what to do with it.",
+	},
+	{
+		q: "Why does git branch -d say the branch is not fully merged?",
+		a: "Squash and rebase merges create new commits, so Git does not see the branch's own commits as merged. Confirm the pull request is merged before deleting the branch another way.",
+	},
+	{
+		q: "Can two worktrees use the same branch?",
+		a: "No. Git refuses to check out a branch that is already checked out in another worktree, including your main checkout.",
+	},
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<nav aria-label="Breadcrumb" class="text-muted text-sm">
+			<a href="/tools" class="hover:text-ink">Tools</a>
+			<span aria-hidden="true"> / </span>
+			<span>Git worktree generator</span>
+		</nav>
+		<h1 class="mt-4 text-4xl md:text-6xl">Git worktree command generator</h1>
+		<p class="text-ink-2 mt-4 max-w-[60ch] text-lg">
+			Set up one Git worktree per coding agent or task, then copy the commands that create them and the commands that clean them up afterwards.
+		</p>
+
+		<div class="mt-10">
+			<WorktreeGenerator client:load />
+		</div>
+
+		<div class="mt-20 grid max-w-[72ch] gap-12 text-[17px] leading-relaxed">
+			<section>
+				<h2 class="text-2xl md:text-3xl">How to use it</h2>
+				<ol class="text-ink-2 mt-4 list-decimal space-y-2 pl-6">
+					<li>Enter the branch your work should start from, usually <code>main</code>. Use <code>origin/main</code> after a <code>git fetch</code> if you want the latest remote version.</li>
+					<li>Choose how many worktrees you need, or type a branch name for each task. To check out branches that already exist, switch to <strong>Use existing branches</strong>.</li>
+					<li>Pick where the worktree folders go. The default, <code>..</code>, puts them beside your repository, so they stay out of <code>git status</code>.</li>
+					<li>Optionally copy an ignored file such as <code>.env</code> and install dependencies in each new worktree.</li>
+					<li>Copy the create commands and paste them into a terminal at the root of your repository. Start one agent in each worktree folder.</li>
+				</ol>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">What the commands do</h2>
+				<p class="text-ink-2 mt-4">
+					Each worktree is a separate checkout of the same repository, on its own branch. For a new branch, the generator writes:
+				</p>
+				<pre class="border-line bg-surface mt-4 overflow-x-auto rounded-xl border px-4 py-3 font-mono text-sm"><code>git worktree add -b agent-1 ../agent-1 main</code></pre>
+				<p class="text-ink-2 mt-4">
+					This creates the branch <code>agent-1</code> from <code>main</code> and checks it out in <code>../agent-1</code>. For a branch that already exists, it leaves out <code>-b</code> and checks that branch out instead. Worktrees share the repository's history, so adding one is quick and does not duplicate the Git objects (<a href="https://git-scm.com/docs/git-worktree" class="underline underline-offset-4">git worktree documentation</a>).
+				</p>
+				<p class="text-ink-2 mt-4">
+					If you copy a file, the command copies it only when it exists in the repository root:
+				</p>
+				<pre class="border-line bg-surface mt-4 overflow-x-auto rounded-xl border px-4 py-3 font-mono text-sm"><code>[ -f .env ] && cp .env ../agent-1/.env</code></pre>
+				<p class="text-ink-2 mt-4">
+					Copy only files with local development or test values, and remember that ignored files are deleted without warning when a worktree is removed.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Cleanup that stops before losing work</h2>
+				<p class="text-ink-2 mt-4">The cleanup commands list your worktrees and show what is left in each one before removing anything:</p>
+				<pre class="border-line bg-surface mt-4 overflow-x-auto rounded-xl border px-4 py-3 font-mono text-sm"><code>git worktree list
+git -C ../agent-1 status --short
+git worktree remove ../agent-1
+git branch -d agent-1
+git worktree prune</code></pre>
+				<ul class="text-ink-2 mt-4 list-disc space-y-2 pl-6">
+					<li><code>git worktree remove</code> refuses to delete a worktree with modified or untracked files. The commands never add <code>--force</code>.</li>
+					<li><code>git branch -d</code> deletes a branch only if it is merged, and never uses <code>-D</code>. If it refuses, the branch and its commits stay.</li>
+					<li>When you check out existing branches, cleanup removes the worktrees and keeps the branches.</li>
+					<li><code>git worktree prune</code> clears Git's records of worktree folders that were deleted by hand.</li>
+				</ul>
+				<p class="text-ink-2 mt-4">
+					Run cleanup from your main checkout, after the work is merged. For the full routine, including squash merges and locked worktrees, read <a href="/blog/clean-up-agent-worktrees" class="underline underline-offset-4">how to clean up coding agent worktrees</a>.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Worktrees for parallel coding agents</h2>
+				<p class="text-ink-2 mt-4">
+					When several agents work in one checkout, they overwrite each other's edits and switch branches under each other. Giving each agent its own worktree and branch keeps their changes apart until you merge. See <a href="/blog/git-worktrees-for-every-chat" class="underline underline-offset-4">Git worktrees for parallel coding agents</a> and <a href="/blog/run-multiple-claude-code-agents-in-parallel" class="underline underline-offset-4">how to run multiple Claude Code agents in parallel</a>.
+				</p>
+				<p class="text-ink-2 mt-4">
+					If you would rather not manage worktrees by hand, <a href="/" class="underline underline-offset-4">Zuse</a> can give each chat its own worktree and branch, whichever agent you pick. Archiving a merged chat removes the worktree Zuse created for it, after saving a checkpoint, and keeps the conversation and the branch. Zuse is open source and free locally during the beta. <a href="/download" class="underline underline-offset-4">Download Zuse</a>.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Questions</h2>
+				<dl class="mt-4 space-y-6">
+					{faqs.map((faq) => (
+						<div>
+							<dt class="text-ink font-medium">{faq.q}</dt>
+							<dd class="text-ink-2 mt-1">{faq.a}</dd>
+						</div>
+					))}
+				</dl>
+			</section>
+		</div>
+	</main>
+</Base>
