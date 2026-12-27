@@ -65,6 +65,7 @@ FLOWS = {
     24: "flow_24_intern_threads_on_two_models",
     25: "flow_25_message_after_stop",
     26: "flow_26_stop_with_a_message_waiting",
+    27: "flow_27_database_traffic",
 }
 # A flow number followed by this runs it on computers that sleep without their
 # memory: asleep, they are off, and wake from their disk.
@@ -73,7 +74,7 @@ DISK_SLEEP = "-disk"
 DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
 # Seconds a flow takes, to share the flows out over parallel stacks; a flow not
 # listed takes about 20. Only the balance depends on these.
-SECONDS = {"8": 130, "9": 130, "15-disk": 80, "7": 85, "15": 80, "18": 75, "19": 36, "17": 30}
+SECONDS = {"8": 130, "9": 130, "15-disk": 80, "7": 85, "15": 80, "18": 75, "19": 36, "17": 30, "27": 170}
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.

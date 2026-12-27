@@ -90,6 +90,13 @@ pub(super) fn live(db: &Connection, intern: &str) -> Result<BTreeMap<String, u32
 }
 
 impl Interns {
+    /// The Intern's standing rules for its threads, empty when it has none.
+    pub(super) fn worker_rules(&self, id: &str) -> Result<String> {
+        let (files, _) = self.turn_files(id)?;
+        let rules = files.into_iter().find(|file| file.path == WORKERS_FILE);
+        Ok(rules.map(|file| file.content).unwrap_or_default())
+    }
+
     /// What a coordinator turn reads, in one statement so it is one
     /// snapshot: the reserved files with their text, and how many other live
     /// files there are. Other files' text is never read here.

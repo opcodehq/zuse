@@ -32,6 +32,12 @@ pub fn fixture_url(path: &str) -> Result<String> {
     Ok(directory_origin()?.join(path)?.into())
 }
 
+/// The stack's own link to that database, which counts what it sends
+/// (`database_link.py`): two ports after the stack's directory.
+fn counting_link() -> Option<u16> {
+    directory_origin().ok()?.port()?.checked_add(2)
+}
+
 fn validate_database(name: &str, raw: &str) -> Result<()> {
     let database = Url::parse(raw)?;
     let isolated_name = database.path() == "/zuse_team_live"
@@ -49,7 +55,7 @@ fn validate_database(name: &str, raw: &str) -> Result<()> {
     ensure!(
         database.scheme() == "postgresql"
             && database.host_str() == Some("127.0.0.1")
-            && database.port() == Some(55439)
+            && (database.port() == Some(55439) || database.port() == counting_link())
             && isolated_name
             && database.query() == Some("sslmode=disable&options=-csearch_path%3Dzuse_team_live"),
         "{name} must use the isolated team acceptance database"

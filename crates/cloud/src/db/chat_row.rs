@@ -6,26 +6,20 @@
 //! read is held in memory, and the database sends it again only when it is
 //! another version. The read still happens each time, with the lock the caller
 //! asks for, so the answer is always what the database has now.
-use super::held::Held;
+use super::versions::{Versions, columns};
 use serde_json::Value;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
+
+pub(crate) use super::versions::Known;
 
 /// JSON text held for all chats together. The API runs in 384 MB.
 const LIMIT: usize = 16 * 1024 * 1024;
 
-#[derive(Clone)]
-pub(crate) struct Known {
-    version: Arc<str>,
-    row: Arc<str>,
-}
-
-static ROWS: LazyLock<Held<Known>> = LazyLock::new(|| Held::new(LIMIT));
+static ROWS: LazyLock<Versions> = LazyLock::new(|| Versions::new(LIMIT));
 
 /// The two columns of `api_cloud_workspaces w` that [`received`] takes, given
-/// the version held as `$2`. `xmin` and `ctid` name a row's version: every
-/// update of any column moves them, whatever code made it, also inside its own
-/// transaction.
-pub(crate) const COLUMNS: &str = "w.tableoid::text||'.'||w.xmin::text||w.ctid::text AS version,CASE WHEN w.tableoid::text||'.'||w.xmin::text||w.ctid::text IS DISTINCT FROM $2::text THEN to_jsonb(w)::text END AS row";
+/// the version held as `$2`.
+pub(crate) const COLUMNS: &str = columns!("w", "$2", "to_jsonb(w)::text");
 
 #[derive(Clone, Copy)]
 pub(crate) enum Lock {
@@ -37,17 +31,10 @@ pub(crate) enum Lock {
 /// What is held of the chat `id`, to compare with in a statement that selects
 /// [`COLUMNS`].
 pub(crate) fn known(id: &str) -> Option<Known> {
-    ROWS.get(id)
+    ROWS.known(id)
 }
 
-impl Known {
-    pub(crate) fn version(known: &Option<Self>) -> Option<&str> {
-        known.as_ref().map(|known| &*known.version)
-    }
-}
-
-/// The row a statement selecting [`COLUMNS`] answered with: what it sent, or
-/// `known` when the database said that is still the version it has.
+/// The row a statement selecting [`COLUMNS`] answered with.
 pub(crate) fn received(
     id: &str,
     known: Option<Known>,
@@ -57,21 +44,7 @@ pub(crate) fn received(
     let Some(version) = version else {
         return Ok(None);
     };
-    let row: Arc<str> = match (row, known) {
-        (Some(row), _) => {
-            let row: Arc<str> = row.into();
-            let version: Arc<str> = version.into();
-            let bytes = id.len() + version.len() + row.len();
-            let known = Known {
-                version,
-                row: row.clone(),
-            };
-            ROWS.put(id, known, bytes);
-            row
-        }
-        (None, Some(known)) if *known.version == *version => known.row,
-        (None, _) => return Err(sqlx::Error::RowNotFound),
-    };
+    let row = ROWS.received(id, known, version, row)?;
     serde_json::from_str(&row)
         .map(Some)
         .map_err(|error| sqlx::Error::Decode(Box::new(error)))

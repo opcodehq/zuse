@@ -6,7 +6,11 @@
 use crate::{db::held::Held, error::ApiError};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, RandomState},
+    sync::Arc,
+};
 
 /// JSON text held for all accounts together. The API runs in 384 MB.
 const LIMIT: usize = 32 * 1024 * 1024;
@@ -50,8 +54,16 @@ pub(crate) struct Told<T> {
 }
 type Turns = Arc<HashMap<String, Told<crate::runtime::messages::read::Said>>>;
 
+/// Accounts share these locks by hash.
+const READERS: usize = 64;
+
 pub(crate) struct AccountComputers {
     rows: Held<Arc<Vec<Computer>>>,
+    /// Held while the database is asked about an account. An app opens with
+    /// several lists at once: without it each was sent the whole account after
+    /// a restart of the server.
+    reading: [tokio::sync::Mutex<()>; READERS],
+    hasher: RandomState,
     pub(crate) turns: Held<Turns>,
 }
 
@@ -59,6 +71,8 @@ impl Default for AccountComputers {
     fn default() -> Self {
         Self {
             rows: Held::new(LIMIT),
+            reading: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
+            hasher: RandomState::new(),
             turns: Held::new(TURNS_LIMIT),
         }
     }
@@ -79,14 +93,15 @@ impl AccountComputers {
             .collect()
     }
 
-    /// The rows, and how many the database had to send. Reads at the same
-    /// time each merge into the rows they compared with, so either result is
-    /// one the database gave; the next read corrects whichever is held.
+    /// The rows, and how many the database had to send. A read that waited for
+    /// another asks the database itself, and is sent what changed since.
     async fn read(
         &self,
         pool: &PgPool,
         owner: &str,
     ) -> Result<(Arc<Vec<Computer>>, usize), ApiError> {
+        let lock = self.hasher.hash_one(owner) as usize % READERS;
+        let _reading = self.reading[lock].lock().await;
         let held = self.rows.get(owner).unwrap_or_default();
         let ids: Vec<&str> = held.iter().map(|computer| &*computer.id).collect();
         let versions: Vec<&str> = held.iter().map(|computer| &*computer.version).collect();
@@ -155,7 +170,9 @@ mod tests {
             .execute(pool).await.unwrap();
         let computers = AccountComputers::default();
         let sent = async || computers.read(pool, "alice").await.unwrap().1;
-        assert_eq!(sent().await, 200);
+        // Lists read at the same time are sent the account once between them.
+        let (a, b, c) = tokio::join!(sent(), sent(), sent());
+        assert_eq!(a + b + c, 200);
         for _ in 0..3 {
             assert_eq!(sent().await, 0, "nothing changed, nothing is sent");
         }

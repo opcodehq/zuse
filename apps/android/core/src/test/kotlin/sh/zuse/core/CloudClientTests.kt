@@ -56,6 +56,27 @@ class CloudClientTests {
         } finally { server.shutdown() }
     }
     @Test
+    fun `removing a computer from the account names it and surfaces refusals`(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("{\"ok\":true}"))
+        server.enqueue(MockResponse().setResponseCode(503).setBody("{\"error\":\"managed_tunnel_disabled\"}"))
+        server.start()
+        try {
+            val cloud =
+                CloudClient(
+                    "http://127.0.0.1:${server.port}", { "account" }, allowLoopbackHttp = true, organizationId = "org_team",
+                )
+            cloud.unlinkEnvironment("studio")
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/v1/client/environment-unlink", request.path)
+            assertEquals("{\"environmentId\":\"studio\"}", request.body.readUtf8())
+            // Personal computers refuse an organization scope.
+            assertNull(request.getHeader("x-zuse-workspace"))
+            assertFailsWith<HttpRequestFailure> { cloud.unlinkEnvironment("studio") }
+        } finally { server.shutdown() }
+    }
+    @Test
     fun `deleting the account sends an empty DELETE and surfaces refusals`(): Unit = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(202).setBody("{\"cleanupPending\":true}"))

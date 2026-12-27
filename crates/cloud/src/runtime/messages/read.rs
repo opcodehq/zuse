@@ -1,6 +1,7 @@
 //! A conversation's messages as every app shows them: the records read of
 //! the message routes, and the receipt a request answers.
 use super::*;
+use crate::db::message_rows::{List, columns};
 use crate::store::computers::Told;
 use state::{Attempt, Facts, state_of};
 use std::{collections::HashMap, sync::Arc};
@@ -10,13 +11,23 @@ use zuse_protocol::messages::{
     Intent, MAX_READ, Paused, RECENT_FINISHED, ReadQuery, Receipt, Records, SettingsView,
 };
 
+/// A message and its latest attempt, each as [`List::row`] takes it.
+type Columns = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 /// A message with its latest attempt, whether an earlier message of its
 /// conversation still waits, and whether the conversation has a turn going.
-const WITH_ATTEMPT: &str = "SELECT to_jsonb(q),to_jsonb(e),
+fn with_attempt(columns: &str, chosen: &str) -> String {
+    format!("SELECT {columns},
       EXISTS(SELECT 1 FROM zuse_rust_task_command_queue b WHERE b.workspace_id=q.workspace_id AND b.session_id=q.session_id AND b.state='queued' AND (b.position,b.queue_id)<(q.position,q.queue_id)),
       EXISTS(SELECT 1 FROM zuse_rust_task_command_execution r WHERE r.workspace_id=q.workspace_id AND r.session_id=q.session_id AND r.message_id IS NOT NULL AND r.state IN ('queued','starting','running','waiting-input'))
      FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id
-     WHERE q.workspace_id=$1 AND q.session_id=$2";
+     WHERE q.workspace_id=$1 AND q.session_id=$2 AND {chosen}")
+}
 
 /// The rows of [`tell_turns`] for the computers `$1`. The states sort as they
 /// count: running before waiting for a person. However long a conversation is,
@@ -279,13 +290,22 @@ impl RuntimeControl {
             return Ok(vec![]);
         }
         let id = required(row, "workspace_id")?;
-        let stored: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as("WITH newest AS (SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (state<>'deleted' OR (cancelled_at IS NOT NULL AND ciphertext<>'')) ORDER BY state IN ('queued','carried') DESC,created_at DESC,queue_id DESC LIMIT $3+(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state IN ('queued','carried'))),
+        let mut list = List::of(id, session);
+        let answered: Vec<Columns> = sqlx::query_as(concat!("WITH newest AS (SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (state<>'deleted' OR (cancelled_at IS NOT NULL AND ciphertext<>'')) ORDER BY state IN ('queued','carried') DESC,created_at DESC,queue_id DESC LIMIT $3+(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state IN ('queued','carried'))),
              unrun AS (SELECT q.queue_id FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state<>'deleted' AND e.state IN ('failed','outcome-unknown') AND (e.notice_open OR e.started_at IS NULL) AND (q.origin IS NULL OR q.origin<>ALL($5)) ORDER BY q.created_at DESC,q.queue_id DESC LIMIT $4),
-             kept AS (SELECT * FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND queue_id IN (SELECT queue_id FROM newest UNION SELECT queue_id FROM unrun)),
-             earlier AS (SELECT * FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND (q.message_id=e.message_id OR q.claimed_command_id=e.command_id)) ORDER BY created_at DESC,command_id DESC LIMIT $3)
-             SELECT to_jsonb(k),to_jsonb(e) FROM kept k LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=k.workspace_id AND e.command_id=k.claimed_command_id
-             UNION ALL SELECT NULL,to_jsonb(earlier) FROM earlier")
-            .bind(id).bind(session).bind(RECENT_FINISHED as i64).bind(MAX_READ as i64).bind(&zuse_protocol::messages::origin::INTERNAL[..]).fetch_all(&mut **tx).await?;
+             earlier AS (SELECT command_id FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND (q.message_id=e.message_id OR q.claimed_command_id=e.command_id)) ORDER BY created_at DESC,command_id DESC LIMIT $3)
+             SELECT ", columns!("q", "$6"), ",", columns!("e", "$6"), " FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id
+             WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.queue_id IN (SELECT queue_id FROM newest UNION SELECT queue_id FROM unrun)
+             UNION ALL SELECT NULL::text,NULL::text,", columns!("e", "$6"), " FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.command_id IN (SELECT command_id FROM earlier)"))
+            .bind(id).bind(session).bind(RECENT_FINISHED as i64).bind(MAX_READ as i64).bind(&zuse_protocol::messages::origin::INTERNAL[..]).bind(list.versions()).fetch_all(&mut **tx).await?;
+        let mut stored = Vec::with_capacity(answered.len());
+        for (of_message, message, of_attempt, attempt) in answered {
+            stored.push((
+                list.row(of_message, message)?,
+                list.row(of_attempt, attempt)?,
+            ));
+        }
+        list.keep();
         let first = stored
             .iter()
             .filter_map(|(message, _)| message.as_ref())
@@ -403,9 +423,27 @@ impl RuntimeControl {
         } else {
             // By change when asked what changed, else as they were sent. An
             // id cancelled before its message arrived is here only by name.
-            let stored: Vec<(Value, Option<Value>, bool, bool)> = sqlx::query_as(&format!("{WITH_ATTEMPT} AND q.record_revision>$3 AND ($4::text[] IS NULL OR q.message_id=ANY($4)) AND ($4::text[] IS NOT NULL OR NOT (q.state='deleted' AND q.ciphertext='')) ORDER BY CASE WHEN $5 THEN q.record_revision END,q.created_at,q.queue_id LIMIT $6"))
-                .bind(id).bind(session).bind(query.since.unwrap_or(-1)).bind(&ids).bind(query.since.is_some()).bind(limit as i64 + 1)
+            type Changed = (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                bool,
+                bool,
+            );
+            let mut list = List::of(id, session);
+            let answered: Vec<Changed> = sqlx::query_as(&with_attempt(concat!(columns!("q", "$7"), ",", columns!("e", "$7")), "q.record_revision>$3 AND ($4::text[] IS NULL OR q.message_id=ANY($4)) AND ($4::text[] IS NOT NULL OR NOT (q.state='deleted' AND q.ciphertext='')) ORDER BY CASE WHEN $5 THEN q.record_revision END,q.created_at,q.queue_id LIMIT $6"))
+                .bind(id).bind(session).bind(query.since.unwrap_or(-1)).bind(&ids).bind(query.since.is_some()).bind(limit as i64 + 1).bind(list.versions())
                 .fetch_all(&mut **tx).await?;
+            let mut stored = Vec::with_capacity(answered.len());
+            for (of_message, message, of_attempt, attempt, behind, turn_running) in answered {
+                let Some(message) = list.row(of_message, message)? else {
+                    continue;
+                };
+                let attempt = list.row(of_attempt, attempt)?;
+                stored.push((message, attempt, behind, turn_running));
+            }
+            list.keep();
             more = stored.len() > limit;
             let mut records = Vec::with_capacity(limit);
             for (message, attempt, behind, turn_running) in stored.iter().take(limit) {
@@ -455,8 +493,9 @@ impl RuntimeControl {
         session: &str,
         key: &str,
     ) -> Result<Option<Receipt>, ApiError> {
-        let found: Option<(Value, Option<Value>, bool, bool)> = sqlx::query_as(&format!(
-            "{WITH_ATTEMPT} AND (q.message_id=$3 OR q.queue_id=$3) ORDER BY q.message_id=$3 DESC LIMIT 1"
+        let found: Option<(Value, Option<Value>, bool, bool)> = sqlx::query_as(&with_attempt(
+            "to_jsonb(q)-'ciphertext',to_jsonb(e)-'presentation_ciphertext'",
+            "(q.message_id=$3 OR q.queue_id=$3) ORDER BY q.message_id=$3 DESC LIMIT 1",
         ))
         .bind(workspace)
         .bind(session)

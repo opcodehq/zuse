@@ -172,8 +172,13 @@ import ZuseCore
     }
   }
   var tunneled: Bool { remote?.ssh?.tunnel == true }
+  /// A paired computer whose own addresses didn't answer, reached through the account it is
+  /// also linked to.
+  private(set) var throughAccount = false
   /// "SSH tunnel" for forwarded connections, otherwise the route the link reports.
-  var routeLabel: String? { tunneled ? "SSH tunnel" : route?.label }
+  var routeLabel: String? {
+    throughAccount ? "Zuse account" : tunneled ? "SSH tunnel" : route?.label
+  }
   var roundTrip: Int? { tunneled ? nil : route?.rttMs }
   /// The open connection lost its route and is still looking for another. Set only after a
   /// moment, so a quick move between Wi‑Fi and Tailscale stays invisible.
@@ -259,6 +264,7 @@ import ZuseCore
     if let rpc { Task { await rpc.close() } }
     rpc = nil
     route = nil
+    throughAccount = false
     releaseTunnel()
   }
   private func releaseTunnel() {
@@ -371,36 +377,88 @@ import ZuseCore
       name = workspace.computerName(id, label: environment?.label)
       return client
     case .remote(let connection):
-      let client = try await makeClient(for: connection, attempt: attempt)
-      do {
-        try await client.connect()
-        let native = await client.canonical
-        let descriptor =
-          native ? await client.engineInfo : try await client.call("connect.describe")
-        let identity = descriptor[native ? "deviceId" : "environmentId"].string
-        if let id = connection.environmentID, identity != id {
-          throw ClientError(
-            "The paired computer identity no longer matches.", code: "identity-changed")
-        }
-        guard attempt == self.attempt, !Task.isCancelled else { throw CancellationError() }
-        var verified = connection
-        verified.environmentID = identity ?? connection.environmentID
-        let reported = ComputerName.known(descriptor["deviceName"].string)
-        if let id = verified.environmentID { workspace.learnName(reported, of: id) }
-        // A name given here stays; otherwise the computer's own, then its account's.
-        verified.label =
-          ComputerName.known(connection.label) ?? reported
-          ?? ComputerName.known(descriptor["label"].string)
-          ?? ComputerName.known(
-            workspace.environments.first(where: { $0.id == verified.environmentID })?.label)
-        source = .remote(verified)
-        name = verified.displayName
-        try workspace.rememberComputer(verified, via: self)
-        return client
-      } catch {
-        await client.close()
-        throw error
+      guard let environment = workspace.accountEnvironment(for: connection),
+        environment.canonicalAccount
+      else { return try await connectPaired(connection, attempt: attempt) }
+      return try await connectPaired(connection, orThrough: environment, attempt: attempt)
+    }
+  }
+  /// The pairing first, then the account route to the same computer. The pairing gets a head
+  /// start rather than all the time there is: away from home its addresses only go unanswered.
+  private func connectPaired(
+    _ connection: RemoteConnection, orThrough environment: RemoteEnvironment, attempt: UUID
+  ) async throws -> RPCClient {
+    guard let workspace else { throw CancellationError() }
+    let paired = Task { try await connectPaired(connection, attempt: attempt) }
+    var late = false
+    let deadline = Task {
+      try await Task.sleep(for: .seconds(connection.ssh == nil ? 4 : 10))
+      late = true
+      paired.cancel()
+    }
+    let failure: Error
+    do {
+      defer { deadline.cancel() }
+      return try await withTaskCancellationHandler {
+        try await paired.value
+      } onCancel: {
+        paired.cancel()
       }
+    } catch { failure = error }
+    guard attempt == self.attempt, !Task.isCancelled else { throw CancellationError() }
+    ZuseTrace.log("connect", "\(traceName): pairing didn't answer, trying the account")
+    releaseTunnel()
+    route = nil
+    throughAccount = true
+    note { $0.progressed() }
+    do {
+      // The connection checks that the computer it reaches is this one.
+      let client = try await workspace.cloud.connectEnvironment(
+        environment.id, proof: workspace.deviceProof(), canonicalAccount: true)
+      workspace.learnName(await client.engineInfo["deviceName"].string, of: environment.id)
+      return client
+    } catch {
+      guard attempt == self.attempt, !Task.isCancelled else { throw CancellationError() }
+      throughAccount = false
+      // The pairing's own answer says more; one that was only slow gets the time it needs.
+      guard late else { throw failure }
+      note { $0.progressed() }
+      return try await connectPaired(connection, attempt: attempt)
+    }
+  }
+  private func connectPaired(_ connection: RemoteConnection, attempt: UUID) async throws
+    -> RPCClient
+  {
+    guard let workspace else { throw CancellationError() }
+    let client = try await makeClient(for: connection, attempt: attempt)
+    do {
+      try await client.connect()
+      let native = await client.canonical
+      let descriptor =
+        native ? await client.engineInfo : try await client.call("connect.describe")
+      let identity = descriptor[native ? "deviceId" : "environmentId"].string
+      if let id = connection.environmentID, identity != id {
+        throw ClientError(
+          "The paired computer identity no longer matches.", code: "identity-changed")
+      }
+      guard attempt == self.attempt, !Task.isCancelled else { throw CancellationError() }
+      var verified = connection
+      verified.environmentID = identity ?? connection.environmentID
+      let reported = ComputerName.known(descriptor["deviceName"].string)
+      if let id = verified.environmentID { workspace.learnName(reported, of: id) }
+      // A name given here stays; otherwise the computer's own, then its account's.
+      verified.label =
+        ComputerName.known(connection.label) ?? reported
+        ?? ComputerName.known(descriptor["label"].string)
+        ?? ComputerName.known(
+          workspace.environments.first(where: { $0.id == verified.environmentID })?.label)
+      source = .remote(verified)
+      name = verified.displayName
+      try workspace.rememberComputer(verified, via: self)
+      return client
+    } catch {
+      await client.close()
+      throw error
     }
   }
   private func makeClient(for connection: RemoteConnection, attempt: UUID) async throws -> RPCClient
@@ -449,7 +507,7 @@ import ZuseCore
       onRoute: { [weak self] status in
         Task { @MainActor in
           // What an earlier attempt's link reports no longer matters.
-          if let self, self.attempt == attempt { self.route = status }
+          if let self, self.attempt == attempt, !self.throughAccount { self.route = status }
         }
       })
   }

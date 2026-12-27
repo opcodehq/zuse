@@ -8,6 +8,8 @@
 
 - Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
 
+- On iPhone and Android, remove any computer, also one that's only linked to your account, and merge an old entry of a computer into its current one.
+
 ### Changed
 
 - A message you send while an agent waits on a question reaches it at once and closes the question.
@@ -17,6 +19,8 @@
 
 ### Fixed
 
+- On iPhone and Android, a computer that's both paired and linked to your account shows once, and goes through your account when its own address doesn't answer.
+- Removing a computer from your account, or turning off remote access on it, takes it off the list on all your devices.
 - A repository checked out on several computers shows once in the sidebar, matched by its remote URL, even when one of the clones is shallow.
 - Steering a queued message in a long chat no longer throws the view to the top and back down.
 

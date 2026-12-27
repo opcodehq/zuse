@@ -2272,7 +2272,8 @@ async fn a_dismiss_of_another_card_leaves_a_kept_question_alone() {
 /// INVARIANT ZAP-52: a pending request whose answer only the live process can
 /// take is never kept, whichever request came last: an approval would resume
 /// as prompt text, and a private secret's card lost its broker. The turn ends
-/// with the shutdown, as it did before questions were kept.
+/// with the shutdown. Nobody stopped it, so it is lost with its computer
+/// (SILENT-19) and the person can retry it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shutdown_ends_a_turn_waiting_on_more_than_questions() {
     let mut approval = question("approve", "Run it?");
@@ -2283,6 +2284,7 @@ async fn a_shutdown_ends_a_turn_waiting_on_more_than_questions() {
         "there",
     ));
     let secret = question("private-secret:token", "Paste the token");
+    let lost = State::OutcomeUnknown(zuse_engine::execution_progress::FailureClass::RuntimeLost);
     let mut kept = Vec::new();
     for cards in [
         vec![approval, question("q1", "Where?")],
@@ -2293,7 +2295,7 @@ async fn a_shutdown_ends_a_turn_waiting_on_more_than_questions() {
         let ids: Vec<_> = cards.iter().map(|card| card.id.clone()).collect();
         let asked = restarted_with(dir.path(), cards).await;
         let runtime = &asked.rig.core.chat_runtime;
-        if asked.ended != [State::Cancelled]
+        if asked.ended != [lost]
             || !input_cards(&asked.rig.entries(), true).is_empty()
             || runtime.carried_question_message(CHAT).is_some()
         {
