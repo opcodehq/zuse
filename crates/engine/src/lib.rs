@@ -265,6 +265,7 @@ pub struct EngineCore {
     /// The chat lifecycle (admission, drain, runs, queue holds, preparation,
     /// turn facts, park and retire) over `doc_host` and `sessions`.
     pub chat_runtime: ChatRuntime,
+    archives: archives::Archives,
     /// Absent on cloud computers.
     chat_search: Option<chat_search::ChatSearch>,
     pub pr_watches: pr_watch::PrWatches,
@@ -716,6 +717,9 @@ impl EngineCore {
             repos.clone(),
         ));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
+        // Shared with the RPC service, so its watchers hear of upkeep's changes.
+        let archives = archives::Archives::new(repos.data_dir());
+        archives.start_upkeep(workspace.clone(), device_id.to_string(), sessions.clone());
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
         let turn_diff = diff_sync.clone();
         sessions.set_turn_listener(Arc::new(move |chat_id, cwd| {
@@ -911,6 +915,7 @@ impl EngineCore {
             plugins,
             sessions,
             chat_runtime,
+            archives,
             chat_search,
             doc_host,
             workspace,
@@ -1124,6 +1129,7 @@ impl EngineCore {
             self.agent_accounts.clone(),
             self.workspace_scope,
         )
+        .with_archives(self.archives.clone())
         .with_analytics(self.analytics.clone())
         .with_pr_watches(self.pr_watches.clone())
         .with_pull_request_work(self.pull_request_work.clone())

@@ -15,7 +15,7 @@ impl Archives {
         let Some(chat_cwd) = chat.cwd.as_deref() else {
             return Ok(None);
         };
-        let Some(record) = self.record(Path::new(chat_cwd))? else {
+        let Some(record) = self.record_for(Path::new(chat_cwd), chat)? else {
             return Ok(None);
         };
         if cwd != Path::new(chat_cwd) && cwd != record.checkout {

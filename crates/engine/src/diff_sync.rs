@@ -401,6 +401,7 @@ impl CheckoutDiffSync {
             sync.inner.cancel.clone(),
         ));
         *lock(&sync.inner.supervisor) = Some(task);
+        sync.start_upkeep();
         sync
     }
 
@@ -584,6 +585,11 @@ impl CheckoutDiffSync {
                 tokio::spawn(async move {
                     let _persist = persist_gate.lock().await;
                     if lock(&inner_bg.turn_gens).get(&chat_bg).copied() != Some(my_gen) {
+                        return;
+                    }
+                    // A turn admitted before its chat was deleted can start after.
+                    if inner_bg.workspace.chat_deleted(&chat_bg) {
+                        lock(&inner_bg.turn_trees).remove(&chat_bg);
                         return;
                     }
                     match tree

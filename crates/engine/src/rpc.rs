@@ -1002,6 +1002,10 @@ impl EngineRpc {
         self
     }
 
+    pub(crate) fn with_archives(mut self, archives: crate::archives::Archives) -> Self {
+        self.archives = archives;
+        self
+    }
     pub(crate) fn with_chat_search(mut self, search: crate::chat_search::ChatSearch) -> Self {
         self.chat_search = Some(search);
         self
@@ -1852,6 +1856,7 @@ impl EngineRpc {
                 // write into an orphaned session doc).
                 let sessions = self.sessions.clone();
                 let doc_host = self.doc_host.clone();
+                let diff_sync = self.diff_sync.clone();
                 let chat_ids = deleted.chat_ids;
                 tokio::spawn(async move {
                     for chat_id in chat_ids {
@@ -1859,6 +1864,7 @@ impl EngineRpc {
                             tracing::debug!(chat = %chat_id, error = %err, "deleteSpace teardown skipped");
                         }
                         doc_host.purge_chat(&chat_id);
+                        diff_sync.forget_chat(&chat_id);
                     }
                 });
                 Ok(())
@@ -1992,6 +1998,7 @@ impl EngineRpc {
                 self.workspace.delete_chat(&chat_id).map_err(failed)?;
                 self.simulators.forget_chat(&chat_id);
                 self.doc_host.purge_chat(&chat_id);
+                self.diff_sync.forget_chat(&chat_id);
                 Ok(())
             }
             MutateParams::RenameDevice { device_id, name } => self
@@ -4743,7 +4750,7 @@ impl EngineRpc {
                 let record = chat
                     .cwd
                     .as_deref()
-                    .map(|cwd| self.archives.record(std::path::Path::new(cwd)))
+                    .map(|cwd| self.archives.record_for(std::path::Path::new(cwd), &chat))
                     .transpose()
                     .map_err(failed)?
                     .flatten();
@@ -8498,7 +8505,7 @@ impl EngineRpc {
         let cwd = chat.cwd.as_deref().map(PathBuf::from);
         if !archived {
             let outcome = if let Some(cwd) = &cwd {
-                if let Some(mut record) = self.archives.record(cwd).map_err(failed)? {
+                if let Some(mut record) = self.archives.record_for(cwd, &chat).map_err(failed)? {
                     if self.terminals.has_live_checkout(cwd) {
                         return Err(RpcError::Failed(
                             "Close this checkout’s terminals before restoring it.".into(),
@@ -8508,6 +8515,13 @@ impl EngineRpc {
                 } else {
                     if cwd.is_absolute() && !cwd.exists() {
                         return Err(RpcError::Failed("This checkout is missing and has no saved archive. The conversation remains archived.".into()));
+                    }
+                    // The folder's archives are other chats'. So is the folder,
+                    // unless it still has this chat's branch.
+                    if self.archives.holds(cwd)
+                        && self.repos.current_branch(cwd).await.ok() != chat.branch
+                    {
+                        return Err(RpcError::Failed("Another chat now uses this folder, and this chat's own files could not be identified. The conversation remains archived.".into()));
                     }
                     ArchiveOutcome::retained(
                         "The existing checkout was retained while this thread was archived.",
@@ -8603,7 +8617,8 @@ impl EngineRpc {
                 "Conversation retained; this thread has no managed worktree to remove.",
             ));
         };
-        if let Some(record) = self.archives.record(&cwd).map_err(failed)? {
+        let own = self.archives.record_for(&cwd, &chat).map_err(failed)?;
+        if let Some(record) = own.or(self.archives.record(&cwd).map_err(failed)?) {
             if record.phase == Phase::Removed && !cwd.exists() {
                 mark_archived()?;
                 return Ok(ArchiveOutcome {
@@ -8680,9 +8695,18 @@ impl EngineRpc {
                     .map_err(failed)?;
             }
         }
+        let mut owners: Vec<String> = sharing.iter().map(|row| row.id.clone()).collect();
+        let elsewhere = self
+            .archives
+            .elsewhere(&checkout, &owners)
+            .map_err(failed)?;
+        owners.retain(|id| !elsewhere.contains(id));
+        owners.extend(family.iter().cloned());
+        owners.sort();
+        owners.dedup();
         let mut record = self
             .archives
-            .prepare(repo, &checkout)
+            .prepare(repo, &checkout, owners)
             .await
             .map_err(failed)?;
         let latest = self

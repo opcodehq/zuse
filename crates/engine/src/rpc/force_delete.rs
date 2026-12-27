@@ -140,7 +140,12 @@ impl EngineRpc {
                             .is_some_and(|other| other.checkout == record.checkout);
                 }
             }
-            if !shared {
+            if shared {
+                self.archives
+                    .discard_owned(&record.checkout, &family)
+                    .await
+                    .map_err(failed)?;
+            } else {
                 self.archives
                     .discard(&record.repo, &record.checkout)
                     .await
@@ -153,6 +158,7 @@ impl EngineRpc {
             self.workspace.delete_chat(id).map_err(failed)?;
             self.simulators.forget_chat(id);
             self.doc_host.purge_chat(id);
+            self.diff_sync.forget_chat(id);
         }
         self.archives.notify_change();
         Ok(())
