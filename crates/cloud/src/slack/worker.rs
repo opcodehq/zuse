@@ -644,12 +644,7 @@ impl Slack {
                     let choice = offers
                         .choose(&preference)
                         .map_err(|refusal| ApiError::conflict(refusal.code()))?;
-                    request["agent"] = json!(choice.agent);
-                    request["model"] = json!(choice.model);
-                    request["reasoning"] = json!(choice.reasoning);
-                    if let Some(connection) = choice.connection_id() {
-                        request["agentConnectionId"] = json!(connection);
-                    }
+                    crate::managed_bases::set_launch_choice(&mut request, &choice);
                 } else {
                     request["agent"] = json!(member.settings.agent);
                     request["model"] = json!(member.settings.model);

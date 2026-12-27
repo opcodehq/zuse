@@ -1,16 +1,14 @@
-//! `@zuse` on GitHub issues, and the replies Zuse posts back.
+//! `@zusehq` or `/zuse` on GitHub issues, and the replies Zuse posts back.
 //!
 //! The webhook only records a sealed job: who asked, where, and what. The
-//! pull request worker later resolves the commenter to a Zuse member, runs the
-//! request in a cloud chat, and queues reactions and comments that
+//! pull request worker later checks with GitHub that the commenter can write
+//! to the repository, resolves them to a Zuse member, runs the request in a
+//! cloud chat, and queues reactions and comments that
 //! [`NativeGithub::deliver_replies`] posts with the App installation.
 use super::*;
 use pull_requests::events::{bot, clip, login, mentions_zuse, positive, url};
-use zuse_protocol::pull_request_links::valid_repository;
+use zuse_protocol::pull_request_links::{PullRequestMention, valid_repository};
 
-/// GitHub's own view of the commenter: only people with a role in the
-/// repository can ask Zuse to act.
-const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 const REQUEST_LIMIT: usize = 16_000;
 const CONTEXT_LIMIT: usize = 16_000;
 /// Replies not posted within this long are dropped.
@@ -58,6 +56,10 @@ pub(crate) struct Mention {
     pub account_id: Option<String>,
     #[serde(default)]
     pub actor_id: Option<String>,
+    /// A pull request mention to offer the member's desktop once their
+    /// access is confirmed.
+    #[serde(default)]
+    pub desktop: Option<PullRequestMention>,
 }
 
 impl Mention {
@@ -130,8 +132,10 @@ impl Mention {
     }
 }
 
-/// `@zuse` from someone with a role in the repository, on a new issue or a
-/// new comment on an issue. Pull request comments take the pull request path.
+/// Zuse mentioned on a new issue or in a new comment on an issue. Pull request
+/// comments take the pull request path. The payload's `author_association` is
+/// not used: it can hide private organization members. The worker asks GitHub
+/// for the author's permission instead ([`NativeGithub::author_can_write`]).
 pub(crate) fn parse_mention(event: &str, value: &Value) -> Option<Mention> {
     let installation_id = positive(&value["installation"]["id"])?;
     let repository_id = positive(&value["repository"]["id"])?;
@@ -151,7 +155,7 @@ pub(crate) fn parse_mention(event: &str, value: &Value) -> Option<Mention> {
     };
     let user = &source["user"];
     let body = source["body"].as_str().unwrap_or("");
-    if bot(user) || !mentions_zuse(body) || !trusted(source) {
+    if bot(user) || !mentions_zuse(body) {
         return None;
     }
     Some(Mention {
@@ -171,14 +175,8 @@ pub(crate) fn parse_mention(event: &str, value: &Value) -> Option<Mention> {
         head_ref: None,
         account_id: None,
         actor_id: None,
+        desktop: None,
     })
-}
-
-/// Whether the author of a comment, review or issue has a role in the repository.
-pub(crate) fn trusted(source: &Value) -> bool {
-    source["author_association"]
-        .as_str()
-        .is_some_and(|a| TRUSTED_ASSOCIATIONS.contains(&a))
 }
 
 fn job_context(job: &str) -> String {
@@ -213,7 +211,51 @@ impl NativeGithub {
         if !self.mention_schema().await? {
             return Ok(false);
         }
+        // Anyone can comment on a public repository: only connected Zuse
+        // users are worth a job.
+        let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_github_users WHERE github_user_id=$1 AND state='connected')")
+            .bind(mention.author_id)
+            .fetch_one(&mut **tx).await?;
+        if !connected {
+            return Ok(false);
+        }
         self.queue_mention(tx, &mention.job_id(), &mention).await
+    }
+
+    /// Ask GitHub whether the mention's author can write to the repository.
+    /// Unlike `author_association`, this counts private organization members
+    /// and leaves out members who can only read.
+    pub(crate) async fn author_can_write(&self, mention: &Mention) -> Result<bool, ApiError> {
+        let (Some(login), Some(id)) = (
+            mention.author.as_deref().filter(|l| valid_component(l)),
+            mention.author_id,
+        ) else {
+            return Ok(false);
+        };
+        let repository = &mention.repository;
+        let token = self
+            .scoped_installation_token(
+                mention.installation_id,
+                repository,
+                json!({"metadata":"read"}),
+            )
+            .await?;
+        let (status, value) = self
+            .response(
+                self.http
+                    .get(self.api(&format!(
+                        "/repos/{repository}/collaborators/{login}/permission"
+                    )))
+                    .bearer_auth(token.as_str()),
+            )
+            .await?;
+        match status {
+            // The login may have moved to another account since the comment.
+            200 => Ok(value["user"]["id"].as_i64() == Some(id)
+                && matches!(value["permission"].as_str(), Some("admin" | "write"))),
+            404 => Ok(false),
+            _ => Err(unavailable()),
+        }
     }
 
     pub(crate) async fn queue_mention(
@@ -361,7 +403,7 @@ impl NativeGithub {
 mod tests {
     use super::*;
 
-    fn comment(body: &str, association: &str) -> Value {
+    fn comment(body: &str) -> Value {
         json!({
             "action": "created",
             "installation": {"id": 7},
@@ -375,7 +417,6 @@ mod tests {
             "comment": {
                 "id": 900,
                 "body": body,
-                "author_association": association,
                 "html_url": "https://github.com/acme/app/issues/42#issuecomment-900",
                 "user": {"id": 5, "login": "ada", "type": "User"}
             }
@@ -383,16 +424,16 @@ mod tests {
     }
 
     #[test]
-    fn comment_mention_from_a_collaborator_becomes_a_job() {
-        let mention = parse_mention("issue_comment", &comment("@zuse fix this", "COLLABORATOR"))
-            .expect("mention");
+    fn a_comment_mention_becomes_a_job() {
+        let mention =
+            parse_mention("issue_comment", &comment("@zusehq fix this")).expect("mention");
         assert_eq!(mention.installation_id, 7);
         assert_eq!(mention.repository, "acme/app");
         assert_eq!(mention.number, 42);
         assert_eq!(mention.comment_id, Some(900));
         assert_eq!(mention.author_id, Some(5));
         assert_eq!(mention.author.as_deref(), Some("ada"));
-        assert_eq!(mention.body, "@zuse fix this");
+        assert_eq!(mention.body, "@zusehq fix this");
         assert_eq!(mention.context, "Steps: click save.");
         assert_eq!(mention.job_id(), "11:42:comment:900");
         let prompt = mention.prompt();
@@ -403,23 +444,19 @@ mod tests {
     }
 
     #[test]
-    fn outsiders_bots_and_plain_comments_are_ignored() {
-        for association in ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", ""] {
-            assert!(parse_mention("issue_comment", &comment("@zuse fix", association)).is_none());
-        }
-        assert!(parse_mention("issue_comment", &comment("thanks zuse", "OWNER")).is_none());
-        assert!(parse_mention("issue_comment", &comment("cc @zuse-bot", "OWNER")).is_none());
-        let mut from_bot = comment("@zuse fix", "OWNER");
-        from_bot["comment"]["user"] = json!({"id": 6, "login": "zuse[bot]", "type": "Bot"});
+    fn bots_edits_and_plain_comments_are_ignored() {
+        assert!(parse_mention("issue_comment", &comment("thanks zuse")).is_none());
+        let mut from_bot = comment("@zusehq fix");
+        from_bot["comment"]["user"] = json!({"id": 6, "login": "zusehq[bot]", "type": "Bot"});
         assert!(parse_mention("issue_comment", &from_bot).is_none());
-        let mut edited = comment("@zuse fix", "OWNER");
+        let mut edited = comment("@zusehq fix");
         edited["action"] = json!("edited");
         assert!(parse_mention("issue_comment", &edited).is_none());
     }
 
     #[test]
     fn pull_request_comments_take_the_pull_request_path() {
-        let mut value = comment("@zuse fix", "OWNER");
+        let mut value = comment("@zusehq fix");
         value["issue"]["pull_request"] = json!({"url": "https://api.github.com/x"});
         assert!(parse_mention("issue_comment", &value).is_none());
     }
@@ -434,7 +471,6 @@ mod tests {
                 "number": 43,
                 "title": "Add dark mode",
                 "body": "@zuse please add a dark theme",
-                "author_association": "MEMBER",
                 "html_url": "https://github.com/acme/app/issues/43",
                 "user": {"id": 5, "login": "ada", "type": "User"}
             }
@@ -451,11 +487,10 @@ mod tests {
 
     #[test]
     fn follow_up_names_the_requester_and_the_comment() {
-        let mention =
-            parse_mention("issue_comment", &comment("@zuse also cover undo", "OWNER")).unwrap();
+        let mention = parse_mention("issue_comment", &comment("/zuse also cover undo")).unwrap();
         let text = mention.follow_up();
         assert!(text.starts_with("New request from @ada on acme/app#42"));
         assert!(text.contains("issuecomment-900"));
-        assert!(text.ends_with("@zuse also cover undo"));
+        assert!(text.ends_with("/zuse also cover undo"));
     }
 }

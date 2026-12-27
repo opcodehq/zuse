@@ -1,12 +1,12 @@
-//! `@zuse` on GitHub issues end to end against PostgreSQL and a fake GitHub:
-//! signed webhook, job, member resolution, and the replies posted back.
+//! Zuse mentioned on GitHub, end to end against PostgreSQL and a fake GitHub:
+//! signed webhook, job, permission check, member resolution, and the replies posted back.
 use super::*;
 use crate::{crypto::MasterKey, tickets::TicketSigner};
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::post,
+    routing::{get, post},
 };
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use std::sync::Mutex;
@@ -105,8 +105,27 @@ impl Fixture {
                 post(
                     |State(fake): State<Fake>, Path(id): Path<String>, Json(body): Json<Value>| async move {
                         fake.probe().await;
-                        fake.posts.lock().unwrap().push((format!("token:{id}"), body));
+                        // Permission checks are covered by what they allow.
+                        if body["permissions"] != json!({"metadata":"read"}) {
+                            fake.posts.lock().unwrap().push((format!("token:{id}"), body));
+                        }
                         (StatusCode::CREATED, Json(json!({"token":"installation-token"})))
+                    },
+                ),
+            )
+            // user42 can write, user43 can only read, user44's login now
+            // belongs to someone else.
+            .route(
+                "/repos/{owner}/{repo}/collaborators/{login}/permission",
+                get(
+                    |State(fake): State<Fake>, Path((_, _, login)): Path<(String, String, String)>| async move {
+                        fake.probe().await;
+                        let (permission, id) = match login.as_str() {
+                            "user42" => ("write", 42),
+                            "user43" => ("read", 43),
+                            _ => ("admin", 1),
+                        };
+                        Json(json!({"permission":permission,"user":{"id":id}}))
                     },
                 ),
             )
@@ -133,7 +152,9 @@ impl Fixture {
             fast_start_accounts: Default::default(),
             pool: pool.clone(),
             master: MasterKey::parse(&URL_SAFE_NO_PAD.encode([73; 32])).unwrap(),
-            accounts: crate::access_policy::Accounts::listed(["actor-one".to_owned()]),
+            accounts: crate::access_policy::Accounts::listed(
+                ["actor-one", "actor-read", "actor-moved"].map(str::to_owned),
+            ),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(3))
@@ -164,12 +185,17 @@ impl Fixture {
             Arc::new(runtime),
             Arc::new(admission_fixture::PersonalIdentity),
         );
-        sqlx::query("INSERT INTO zuse_rust_github_users(actor_id,github_user_id,profile,state,epoch,version,updated_at) VALUES('actor-one',42,'{}','connected',1,1,1)").execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO zuse_rust_github_scopes(owner_id,epoch) VALUES('actor-one',1)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO zuse_rust_github_installations(owner_id,installation_id,metadata,state,updated_at) VALUES('actor-one',9,'{}','active',1)").execute(&pool).await.unwrap();
+        for (actor, user) in [("actor-one", 42), ("actor-read", 43), ("actor-moved", 44)] {
+            sqlx::query("INSERT INTO zuse_rust_github_users(actor_id,github_user_id,profile,state,epoch,version,updated_at) VALUES($1,$2,'{}','connected',1,1,1)")
+                .bind(actor).bind(user).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO zuse_rust_github_scopes(owner_id,epoch) VALUES($1,1)")
+                .bind(actor)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO zuse_rust_github_installations(owner_id,installation_id,metadata,state,updated_at) VALUES($1,9,'{}','active',1)")
+                .bind(actor).execute(&pool).await.unwrap();
+        }
         Self {
             admin,
             schema,
@@ -234,7 +260,8 @@ impl Fixture {
     }
 }
 
-fn comment(id: i64, user: i64, association: &str, body: &str) -> Value {
+/// Every comment carries the label GitHub gives private organization members.
+fn comment(id: i64, user: i64, body: &str) -> Value {
     json!({
         "action": "created",
         "installation": {"id": 9},
@@ -248,7 +275,7 @@ fn comment(id: i64, user: i64, association: &str, body: &str) -> Value {
         "comment": {
             "id": id,
             "body": body,
-            "author_association": association,
+            "author_association": "CONTRIBUTOR",
             "html_url": format!("https://github.com/example/repo/issues/42#issuecomment-{id}"),
             "user": {"id": user, "login": format!("user{user}"), "type": "User"}
         }
@@ -260,24 +287,28 @@ fn comment(id: i64, user: i64, association: &str, body: &str) -> Value {
 async fn issue_mentions_reach_members_only_and_report_back_on_github() {
     let f = Fixture::new().await;
 
-    // Outsiders never become jobs; a redelivered comment is one job.
-    f.deliver("issue_comment", comment(900, 99, "NONE", "@zuse fix it"))
+    // Outsiders and plain comments never become jobs.
+    f.deliver("issue_comment", comment(900, 99, "@zusehq fix it"))
         .await;
-    f.deliver("issue_comment", comment(901, 77, "OWNER", "please fix"))
+    f.deliver("issue_comment", comment(901, 42, "please fix"))
         .await;
-    f.deliver("issue_comment", comment(902, 77, "OWNER", "@zuse fix it"))
-        .await;
-    f.deliver("issue_comment", comment(902, 77, "OWNER", "@zuse fix it"))
-        .await;
-    assert_eq!(f.jobs().await, 1);
+    assert_eq!(f.jobs().await, 0);
 
-    // A repository owner who is not a connected Zuse member: silence.
+    // Zuse users who cannot write to the repository: silence. A redelivered
+    // comment is one job.
+    f.deliver("issue_comment", comment(902, 43, "@zusehq fix it"))
+        .await;
+    f.deliver("issue_comment", comment(902, 43, "@zusehq fix it"))
+        .await;
+    f.deliver("issue_comment", comment(905, 44, "@zusehq fix it"))
+        .await;
+    assert_eq!(f.jobs().await, 2);
     f.settle().await;
     assert_eq!(f.jobs().await, 0);
     assert!(f.take_posts().is_empty());
 
     // A member with no cloud project for the repository is told so.
-    f.deliver("issue_comment", comment(903, 42, "OWNER", "@zuse fix it"))
+    f.deliver("issue_comment", comment(903, 42, "@zusehq fix it"))
         .await;
     f.settle().await;
     let posts = f.take_posts();
@@ -299,7 +330,7 @@ async fn issue_mentions_reach_members_only_and_report_back_on_github() {
     // With a project, the request reaches cloud computer creation; here it is
     // not enabled, and the member hears why instead of nothing.
     sqlx::query("INSERT INTO api_cloud_projects(project_id,account_id,repository_identity,repository_url,display_name,default_branch,visibility,git_connection_kind,configuration_digest,state,idempotency_key,created_at,updated_at) VALUES('proj-1','actor-one','github:11','https://github.com/example/repo.git','example/repo','main','private','github-app','d','ready','k',0,0)").execute(&f.pool).await.unwrap();
-    f.deliver("issue_comment", comment(904, 42, "MEMBER", "@zuse fix it"))
+    f.deliver("issue_comment", comment(904, 42, "/zuse fix it"))
         .await;
     f.settle().await;
     let posts = f.take_posts();
@@ -345,5 +376,50 @@ async fn issue_mentions_reach_members_only_and_report_back_on_github() {
     assert_eq!(comments[0].0, "/repos/example/repo/issues/42/comments");
     assert_eq!(comments[0].1["body"], "Opened #50 for this.");
 
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn pull_request_mentions_reach_the_desktop_only_with_write_access() {
+    let f = Fixture::new().await;
+    for (id, user) in [(910, 42), (911, 43), (912, 44), (913, 99)] {
+        let mut value = comment(id, user, "@zusehq fix it");
+        value["issue"]["pull_request"] = json!({"url": "https://api.github.com/x"});
+        f.deliver("issue_comment", value).await;
+    }
+    f.deliver(
+        "pull_request_review",
+        json!({
+            "action": "submitted",
+            "installation": {"id": 9},
+            "repository": {"id": 11, "full_name": "example/repo"},
+            "pull_request": {"number": 42, "title": "Fix", "head": {"ref": "fix"}},
+            "review": {
+                "id": 914,
+                "state": "changes_requested",
+                "body": "/zuse handle the empty case",
+                "html_url": "https://github.com/example/repo/pull/42#pullrequestreview-914",
+                "user": {"id": 42, "login": "user42", "type": "User"}
+            }
+        }),
+    )
+    .await;
+    let offered =
+        "SELECT account_id,event_id FROM zuse_rust_pull_request_mentions ORDER BY event_id";
+    // Nothing reaches a desktop before GitHub has confirmed who asked.
+    let rows: Vec<(String, String)> = sqlx::query_as(offered).fetch_all(&f.pool).await.unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
+    f.settle().await;
+    let rows: Vec<(String, String)> = sqlx::query_as(offered).fetch_all(&f.pool).await.unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("actor-one".to_owned(), "11:42:comment:910".to_owned()),
+            ("actor-one".to_owned(), "11:42:review:914".to_owned()),
+        ]
+    );
+    assert_eq!(f.jobs().await, 0);
+    assert!(f.take_posts().is_empty());
     f.close().await;
 }

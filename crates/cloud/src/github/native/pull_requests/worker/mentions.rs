@@ -1,8 +1,9 @@
-//! Run `@zuse` requests from GitHub in cloud chats.
+//! Run `@zusehq` and `/zuse` requests from GitHub in cloud chats.
 //!
 //! Each issue gets one cloud chat per Zuse account: the first mention starts
 //! it on a new cloud computer, later mentions continue it. The commenter must
-//! be a connected Zuse member who can run tasks in the workspace that owns a
+//! be able to write to the repository on GitHub, and be a connected Zuse
+//! member who can run tasks in the workspace that owns a
 //! cloud project for the repository; anyone else is ignored without a reply.
 use super::*;
 use crate::github::native::mentions::{Mention, Reply};
@@ -18,6 +19,23 @@ const JOB_LEASE_MS: i64 = 10 * 60 * 1000;
 /// A pull request mention waits this long for a desktop to start a chat for
 /// it before a cloud computer takes it.
 const DESKTOP_GRACE_MS: i64 = 10 * 60 * 1000;
+
+/// Where cloud chats started from GitHub run.
+const PROVIDER: &str = "boxd";
+
+/// Why a request did not start, for the person who asked.
+fn refusal_text(code: &str) -> String {
+    use zuse_protocol::cloud_launch::{Purpose, Refusal};
+    match Refusal::from_code(code) {
+        Some(refusal) => format!(
+            "I couldn't start on this. {} Then mention me again.",
+            refusal.message(Purpose::NewChat)
+        ),
+        None => format!(
+            "I couldn't start on this ({code}). Open Zuse to check your cloud setup, then mention me again."
+        ),
+    }
+}
 
 /// Who runs the request, and where.
 struct Target {
@@ -37,10 +55,12 @@ enum Resolved {
 impl PullRequestWorker {
     /// One pass over mention jobs and replies; true when more may be due.
     pub(super) async fn work_mentions(&self) -> Result<bool, ApiError> {
-        if self.runtime.is_none() || !self.github.mention_schema().await? {
+        if !self.github.mention_schema().await? {
             return Ok(false);
         }
-        self.adopt_unclaimed_pull_request_mentions().await?;
+        if self.runtime.is_some() {
+            self.adopt_unclaimed_pull_request_mentions().await?;
+        }
         let ran = self.run_mention_job().await?;
         let replied = self.github.deliver_replies().await?;
         Ok(ran || replied)
@@ -79,6 +99,7 @@ impl PullRequestWorker {
                 head_ref: pending.head_ref,
                 account_id: Some(account.clone()),
                 actor_id: Some(row.try_get("actor_id")?),
+                desktop: None,
             };
             self.github
                 .queue_mention(&mut tx, &format!("pr:{account}:{event_id}"), &mention)
@@ -123,42 +144,7 @@ impl PullRequestWorker {
         let mention = self
             .github
             .open_mention(&job, &row.try_get::<String, _>("payload")?)?;
-        let outcome = match self.resolve(&mention).await {
-            Ok(Resolved::Ignored) => Ok(()),
-            Ok(Resolved::NoProject) => {
-                let text = format!(
-                    "{} I can't start on this: none of your Zuse workspaces has a cloud project for {}. Add it in Zuse, then mention me again.",
-                    mention
-                        .author
-                        .as_deref()
-                        .map(|a| format!("@{a}"))
-                        .unwrap_or_default(),
-                    mention.repository
-                );
-                self.github
-                    .queue_reply(
-                        &self.github.pool,
-                        &job,
-                        &mention,
-                        Reply::Comment(text.trim()),
-                    )
-                    .await
-            }
-            Ok(Resolved::Run(target)) => match self.dispatch(&job, &mention, &target).await {
-                Err(error) if error.status.is_client_error() => {
-                    tracing::warn!(code = error.code, "GitHub mention could not start");
-                    let text = format!(
-                        "I couldn't start on this ({}). Open Zuse to check your cloud setup, then mention me again.",
-                        error.code
-                    );
-                    self.github
-                        .queue_reply(&self.github.pool, &job, &mention, Reply::Comment(&text))
-                        .await
-                }
-                other => other,
-            },
-            Err(error) => Err(error),
-        };
+        let outcome = self.handle_mention(&job, &mention).await;
         match outcome {
             Ok(()) => {
                 sqlx::query(
@@ -177,6 +163,48 @@ impl PullRequestWorker {
             }
         }
         Ok(true)
+    }
+
+    /// Check who asked, then start the work or say why not.
+    async fn handle_mention(&self, job: &str, mention: &Mention) -> Result<(), ApiError> {
+        // Mentions without an author were checked before a desktop was offered them.
+        if mention.author_id.is_some() && !self.github.author_can_write(mention).await? {
+            tracing::info!("GitHub mention ignored: the author cannot write to the repository");
+            return Ok(());
+        }
+        if let (Some(desktop), Some(account)) = (&mention.desktop, &mention.account_id) {
+            return self
+                .github
+                .offer_to_desktop(mention, account, desktop)
+                .await;
+        }
+        match self.resolve(mention).await? {
+            Resolved::Ignored => Ok(()),
+            Resolved::NoProject => {
+                let text = format!(
+                    "{} I can't start on this: none of your Zuse workspaces has a cloud project for {}. Add it in Zuse, then mention me again.",
+                    mention
+                        .author
+                        .as_deref()
+                        .map(|a| format!("@{a}"))
+                        .unwrap_or_default(),
+                    mention.repository
+                );
+                self.github
+                    .queue_reply(&self.github.pool, job, mention, Reply::Comment(text.trim()))
+                    .await
+            }
+            Resolved::Run(target) => match self.dispatch(job, mention, &target).await {
+                Err(error) if error.status.is_client_error() => {
+                    tracing::warn!(code = error.code, "GitHub mention could not start");
+                    let text = refusal_text(&error.code);
+                    self.github
+                        .queue_reply(&self.github.pool, job, mention, Reply::Comment(&text))
+                        .await
+                }
+                other => other,
+            },
+        }
     }
 
     /// The Zuse member behind the mention, and the workspace and project to run in.
@@ -269,19 +297,18 @@ impl PullRequestWorker {
                 Err(error) => return Err(error),
             }
         }
-        let (agent, model) = self.launch_choice(&target.access).await?;
-        let body = serde_json::from_value(json!({
+        let mut request = json!({
             "projectId": target.project_id,
-            "providerId": "boxd",
+            "providerId": PROVIDER,
             "baseRef": target.base_ref,
-            "agent": agent,
-            "model": model,
             "runtimeMode": CloudRuntimeMode::Auto,
             "idempotencyKey": format!("github-mention:{}", hash(&format!("{owner}\n{job}"))),
             "firstMessage": mention.prompt(),
             "initialMessageDelivery": wire::MODE,
-        }))
-        .map_err(|_| unavailable())?;
+        });
+        self.choose_launch(runtime, &target.access, &mut request)
+            .await?;
+        let body = serde_json::from_value(request).map_err(|_| unavailable())?;
         let (created, _) = runtime
             .create_workspace(&target.access, body, now())
             .await?;
@@ -308,8 +335,35 @@ impl PullRequestWorker {
             .await
     }
 
+    /// Put the agent, model and agent account into a creation request: the
+    /// member's Slack task choice or the cloud default when they can run it,
+    /// else whichever agent they have connected.
+    async fn choose_launch(
+        &self,
+        runtime: &crate::runtime::RuntimeControl,
+        access: &Access,
+        request: &mut Value,
+    ) -> Result<(), ApiError> {
+        let (agent, model) = self.preferred_launch(access).await?;
+        let (Some(store), Some(authority)) = (&self.store, runtime.credential_authority()) else {
+            request["agent"] = json!(agent);
+            request["model"] = json!(model);
+            return Ok(());
+        };
+        let choice = store
+            .as_ref()
+            .clone()
+            .with_shared_connections(authority)
+            .member_launch_offers(access, PROVIDER)
+            .await?
+            .choose_default(&crate::slack::preference(&agent, &model))
+            .map_err(|refusal| ApiError::conflict(refusal.code()))?;
+        crate::managed_bases::set_launch_choice(request, &choice);
+        Ok(())
+    }
+
     /// The member's Slack task choice when they have one, else the cloud default.
-    async fn launch_choice(&self, access: &Access) -> Result<(String, String), ApiError> {
+    async fn preferred_launch(&self, access: &Access) -> Result<(String, String), ApiError> {
         let slack: bool = crate::db::schema::present(
             &self.github.pool,
             "SELECT to_regclass('zuse_rust_slack_members') IS NOT NULL",
@@ -340,4 +394,34 @@ async fn delete_job(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zuse_protocol::cloud_launch::{LaunchChoice, Payer, Refusal};
+
+    #[test]
+    fn a_launch_names_the_agent_account_it_runs_on() {
+        let choice = LaunchChoice {
+            agent: zuse_protocol::HarnessId::ClaudeCode,
+            model: "opus".into(),
+            payer: Payer::Connection {
+                connection_id: "connection-1".into(),
+            },
+            reasoning: None,
+            model_options: Default::default(),
+        };
+        let mut request = json!({});
+        crate::managed_bases::set_launch_choice(&mut request, &choice);
+        assert_eq!(request["agentConnectionId"], "connection-1");
+        assert_eq!(request["agent"], "claude-code");
+    }
+
+    #[test]
+    fn a_missing_agent_is_explained_without_a_code() {
+        let text = refusal_text(Refusal::NothingConnected.code());
+        assert!(text.contains("Connect Claude or Codex"), "{text}");
+        assert!(!text.contains("launch_"), "{text}");
+    }
 }
