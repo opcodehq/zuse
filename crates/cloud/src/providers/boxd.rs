@@ -791,6 +791,10 @@ impl Boxd {
     pub async fn hibernate(&self, id: &str) -> Result<(), ProviderError> {
         self.action("HibernateVm", id).await
     }
+    /// Powers the machine off. Its disk stays; its memory does not.
+    pub async fn stop(&self, id: &str) -> Result<(), ProviderError> {
+        self.action("StopVm", id).await
+    }
     pub async fn wake(&self, id: &str) -> Result<(), ProviderError> {
         self.action("WakeVm", id).await
     }
