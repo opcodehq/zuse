@@ -2,7 +2,7 @@ name: Compile the WSL engine
 
 # The Linux engine inside the Windows app, which installs it in a person's WSL
 # distribution. It is the standalone command, built on an older Ubuntu than the
-# Linux release so it also starts on Ubuntu 22.04 and Debian 12.
+# Linux release so it also starts on Ubuntu 20.04 and Debian 12.
 on:
   workflow_call:
     inputs:
@@ -24,7 +24,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    container: ubuntu:22.04
+    container: ubuntu:20.04
     defaults:
       run:
         shell: bash
@@ -36,6 +36,8 @@ jobs:
       # Only whether the token exists, as in native-compile.yml.
       BUNDLE_REVIEWER: ${{ secrets.ZUSE_REVIEW_TOKEN != '' }}
       CARGO_PROFILE_RELEASE_LTO: 'false'
+      # Don't pick up a shared libz when the build image has zlib headers.
+      LIBZ_SYS_STATIC: '1'
       # The app reaches this engine over its standard input and output.
       ZUSE_REQUIRE_TSNET: '0'
       TARGET: x86_64-unknown-linux-gnu
@@ -60,8 +62,8 @@ jobs:
       - run: python3 scripts/cargo_dev.py --github-env
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-wsl-engine
-          env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION ZUSE_POSTHOG_KEY ZUSE_POSTHOG_HOST CARGO_PROFILE_RELEASE_LTO
+          shared-key: release-wsl-engine-focal
+          env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION ZUSE_POSTHOG_KEY ZUSE_POSTHOG_HOST CARGO_PROFILE_RELEASE_LTO LIBZ_SYS_STATIC
           cache-on-failure: true
       - run: bash scripts/ci-linux-linker.sh
       - name: Build the engine
@@ -90,13 +92,15 @@ jobs:
           cp "target/$TARGET/release/zuse-cli" wsl-engine/
           if [ "$BUNDLE_REVIEWER" = true ]; then cp "target-review/$TARGET/release/zuse-review" wsl-engine/; fi
           for binary in wsl-engine/*; do
-            extra=$(ldd "$binary" | awk '{print $1}' | grep -vE '^(linux-vdso|libc|libm|libdl|librt|libpthread|libgcc_s|libstdc\+\+|/lib64/ld-linux-x86-64)\.so' || true)
+            # Surface loader errors before filtering ldd output, including for Review.
+            LD_BIND_NOW=1 "$binary" --version
+            # Before glibc 2.34, openpty lives in glibc's separate libutil.
+            extra=$(ldd "$binary" | awk '{print $1}' | grep -vE '^(linux-vdso|libc|libm|libdl|librt|libpthread|libutil|libgcc_s|libstdc\+\+|/lib64/ld-linux-x86-64)\.so' || true)
             if [ -n "$extra" ]; then
               echo "::error::$binary needs libraries a WSL distribution may not have: $extra"
               exit 1
             fi
           done
-          wsl-engine/zuse-cli --version
           wsl-engine/zuse-cli wsl-host --help > /dev/null
       - uses: actions/upload-artifact@v4
         with:

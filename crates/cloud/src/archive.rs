@@ -1,13 +1,24 @@
 use serde_json::Value;
 use zuse_protocol::cloud::{ArchivePhase, CloudArchiveStatus, RecoveryArchive, archive_deadline};
 
+/// The backup record of a computer's settings. A list's row has the number of
+/// its pieces for the pieces (`store::computers`); any valid digest stands in
+/// for each, so both rows are judged by the one rule.
+fn backup(value: &Value) -> Result<RecoveryArchive, serde_json::Error> {
+    let mut value = value.clone();
+    if let Some(count) = value["manifest"]["chunks"].as_u64() {
+        let piece = value["manifest"]["archiveSha256"].clone();
+        // One more than a backup may have reads as invalid, as it would whole.
+        value["manifest"]["chunks"] = vec![piece; count.min(8193) as usize].into();
+    }
+    serde_json::from_value(value)
+}
+
 /// Reading archive progress never schedules work or asks a provider to wake.
 pub fn status(row: &Value) -> CloudArchiveStatus {
     let config = &row["request_config"];
     let workspace = row["workspace_id"].as_str().unwrap_or_default();
-    let archive = config
-        .get("recoveryArchive")
-        .map(|value| serde_json::from_value::<RecoveryArchive>(value.clone()));
+    let archive = config.get("recoveryArchive").map(backup);
     let parsed = archive.as_ref().and_then(|result| result.as_ref().ok());
     let valid = parsed.filter(|a| {
         a.valid_for(
