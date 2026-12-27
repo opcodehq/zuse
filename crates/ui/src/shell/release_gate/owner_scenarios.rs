@@ -1006,7 +1006,11 @@ pub(super) fn models_while_asleep(gate: &mut Gate) -> Result<(), String> {
     on_cloud_chat(gate, models_asleep)
 }
 
-fn models_asleep(gate: &mut Gate, chat: Entity<CloudConversation>) -> Result<(), String> {
+/// Sleep in the computer menu, until the chat reads its computer as asleep.
+pub(super) fn sleep_from_menu(
+    gate: &mut Gate,
+    chat: &Entity<CloudConversation>,
+) -> Result<(), String> {
     // The computer menu's Sleep (it refuses a computer with a draft; the
     // composer is empty after the first message).
     // The menu's Sleep is disabled while the computer finishes an update
@@ -1032,7 +1036,11 @@ fn models_asleep(gate: &mut Gate, chat: Entity<CloudConversation>) -> Result<(),
             }
             asleep
         },
-    )?;
+    )
+}
+
+fn models_asleep(gate: &mut Gate, chat: Entity<CloudConversation>) -> Result<(), String> {
+    sleep_from_menu(gate, &chat)?;
     let pickers = gate
         .cx
         .update(|_, cx| chat.read(cx).composer.read(cx).pickers().clone());

@@ -4,14 +4,18 @@
 //! a chat of 5,000 model requests (`heavy-account.sql`), so anything read whole
 //! breaks a budget at once.
 use super::cloud_chat;
-use super::owner_scenarios::open_from_sidebar;
+use super::owner_scenarios::{open_from_sidebar, sleep_from_menu};
 use super::*;
 use crate::state::CloudTarget;
 
 const KB: u64 = 1024;
-/// The app open, nothing happening, for [`IDLE`].
+/// The first read of the account after a server start.
+const FIRST_BUDGET: u64 = 4 * 1024 * KB;
+/// The app open, nothing happening, for [`IDLE`], its computer still awake.
 const IDLE_BUDGET: u64 = 60 * KB;
 const IDLE: Duration = Duration::from_secs(60);
+/// The same with the computer asleep: how an open app spends most of its time.
+const ASLEEP_BUDGET: u64 = 20 * KB;
 /// The app opened and one chat in it.
 const OPEN_BUDGET: u64 = 150 * KB;
 /// One message and its reply.
@@ -36,13 +40,13 @@ fn measured(gate: &mut Gate, target: &CloudTarget) -> Result<(), String> {
     gate.fault("heavy-account", &[&target.workspace])?;
     // The server reads the new chats once. What it holds is not sent again.
     gate.rest(SETTLE * 2);
-    gate.fault("database-sent", &[])?;
+    let first = gate.within("the first read of the account", FIRST_BUDGET);
 
     gate.rest(IDLE);
     let idle = gate.within("an idle minute", IDLE_BUDGET);
 
     gate.restart_app()?;
-    open_from_sidebar(gate, &target.workspace, &target.initial_session)?;
+    let chat = open_from_sidebar(gate, &target.workspace, &target.initial_session)?;
     gate.rest(SETTLE);
     let open = gate.within("opening the app and a chat", OPEN_BUDGET);
 
@@ -62,8 +66,14 @@ fn measured(gate: &mut Gate, target: &CloudTarget) -> Result<(), String> {
     )?;
     gate.rest(SETTLE);
     let message = gate.within("one message and its reply", MESSAGE_BUDGET);
+
+    sleep_from_menu(gate, &chat)?;
+    gate.rest(SETTLE * 2);
+    gate.fault("database-sent", &[])?;
+    gate.rest(IDLE);
+    let asleep = gate.within("an idle minute with the computer asleep", ASLEEP_BUDGET);
     // Every reading is taken before the first one over its budget fails.
-    idle.and(open).and(message)
+    first.and(idle).and(open).and(message).and(asleep)
 }
 
 impl Gate<'_> {
