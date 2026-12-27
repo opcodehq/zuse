@@ -1,4 +1,31 @@
 {
+	"0.30.1": {
+		"summary": "Localhost, wherever it runs",
+		"scene": "localhost-here",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "globe",
+				"title": "Open another computer's localhost",
+				"body": "Click a localhost link in a chat on another computer and the page opens here, live reload included."
+			},
+			{
+				"icon": "chat",
+				"title": "Long chats hold still",
+				"body": "Steering a queued message no longer throws the view to the top."
+			},
+			{
+				"icon": "folder",
+				"title": "One heading per repository",
+				"body": "A repository checked out on several computers shows once in the sidebar."
+			},
+			{
+				"icon": "bolt",
+				"title": "Quieter in the background",
+				"body": "Interns and computers update when something changes instead of asking every few seconds."
+			}
+		]
+	},
 	"0.30.0": {
 		"summary": "Messages that stay put",
 		"scene": "running-turn",
