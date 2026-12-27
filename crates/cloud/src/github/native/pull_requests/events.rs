@@ -413,7 +413,7 @@ mod tests {
             "thanks zuse",
             "cc @zuse-bot",
             "@zusehq-fan hello",
-            "mail hi@zuse.sh",
+            "mail support@zuse.sh",
             "bump @zuse/ui to 2.0",
             "see https://github.com/opcodehq/zuse for more",
             "run it from /zuse",
