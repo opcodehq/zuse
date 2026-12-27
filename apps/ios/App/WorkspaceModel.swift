@@ -500,6 +500,23 @@ private struct CloudLaunch {
     return ([home, source?.isCloud == true ? nil : focused] + saved + envPlaces).compactMap { $0 }
       .filter { seen.insert(ObjectIdentifier($0)).inserted }
   }
+  let usage = UsageStore()
+  /// The computers whose usage counts, each once even when it is listed twice.
+  var usageComputers: [UsageComputer] {
+    #if DEBUG
+      if UsageSamples.shown { return UsageSamples.computers }
+    #endif
+    let all = listed.filter { !$0.source.isCloud }.map { computer in
+      UsageComputer(
+        id: computer.deviceID ?? computer.source.key, name: computer.displayName,
+        state: computer.status, rpc: computer.connected ? computer.rpc : nil)
+    }
+    var seen = Set<String>()
+    return all.compactMap { entry in
+      guard seen.insert(entry.id).inserted else { return nil }
+      return all.first { $0.id == entry.id && $0.rpc != nil } ?? entry
+    }
+  }
   private func merged<Row: Identifiable>(_ rows: KeyPath<ComputerConnection, [Row]>) -> [Row]
   where Row.ID == String {
     let computers = listed

@@ -104,6 +104,16 @@ enum Request {
     TranscriptResume {
         entries: Vec<zuse_model::SessionMessageEntry>,
     },
+    /// Several computers' usage reports as one, added up the way desktop does it.
+    UsageMerge {
+        reports: Vec<UsageReport>,
+    },
+}
+#[derive(Deserialize)]
+struct UsageReport {
+    /// The device it came from.
+    device: String,
+    report: zuse_protocol::usage::Overview,
 }
 fn encoded(records: Vec<Vec<u8>>) -> Value {
     json!(
@@ -173,6 +183,13 @@ pub fn execute(input: &str) -> Value {
         }
         if let Request::TranscriptResume { entries } = &request {
             return Ok(json!({"resume": zuse_model::TranscriptResume::capture(entries)}));
+        }
+        if let Request::UsageMerge { reports } = &request {
+            let reports: Vec<_> = reports
+                .iter()
+                .map(|entry| (entry.device.as_str(), &entry.report))
+                .collect();
+            return Ok(json!({"report": zuse_protocol::usage::Overview::merge(&reports)}));
         }
         let mut sessions = SESSIONS
             .get_or_init(Default::default)
@@ -567,6 +584,22 @@ mod tests {
         };
         assert_ne!(frame("thinking", 0.0), frame("thinking", 0.7));
         assert_ne!(frame("reading", 0.7), frame("replying", 0.7));
+    }
+
+    #[test]
+    fn usage_reports_add_up() {
+        // Phones send whole numbers back as they decoded them, a few fields newer than ours too.
+        let report = |tokens: u64| {
+            let summary = json!({"inputTokens":tokens,"outputTokens":0,"cacheReadTokens":0,"cacheCreationTokens":0,"reasoningTokens":0,"costUsd":1,"costStatus":"known","recordCount":1,"possibleDuplicateCount":0,"later":true});
+            json!({"bucket":"daily","generatedAt":"2026-12-27T00:00:00Z","summary":summary,"sessionCount":1,"previousSummary":null,"previousSessionCount":null,"groups":[],"bySource":[],"byModel":[],"byProject":[],"previousBySource":[],"previousByModel":[],"previousByProject":[],"sources":[]})
+        };
+        let merged = call(json!({"op":"usageMerge","reports":[
+            {"device":"laptop","report":report(2)}, {"device":"studio","report":report(3)}
+        ]}));
+        assert_eq!(merged["report"]["summary"]["inputTokens"], 5);
+        assert_eq!(merged["report"]["sessionCount"], 2);
+        let broken = json!({"op":"usageMerge","reports":[{"device":"laptop","report":{}}]});
+        assert!(execute(&broken.to_string()).get("error").is_some());
     }
 
     fn record(value: &Value) -> Vec<u8> {
