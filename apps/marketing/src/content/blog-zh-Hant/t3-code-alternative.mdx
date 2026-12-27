@@ -1,6 +1,6 @@
 ---
 title: "T3 Code 替代品：2026 年的客觀選擇"
-description: "在找 T3 Code 的替代品？T3 Code 擅長什麼、在哪裡止步，以及 Zuse、Synara、Orca、Conductor、Capy 和 Paseo 的比較。更新日期：2026 年 12 月 3 日。"
+description: "在找 T3 Code 的替代品？T3 Code 擅長什麼、在哪裡止步，以及 Zuse、Synara、Orca、Conductor、Capy 和 Paseo 的比較。可將 T3 Code 執行緒匯入 Zuse。"
 date: "2026-12-03"
 category: "Guide"
 related: ["conductor-alternative", "devin-alternatives", "switch-coding-agents-mid-task"]
@@ -22,9 +22,9 @@ faq:
     a: "沒有。Zuse 由另一個團隊開發。T3 Code 是 T3 Tools, Inc. 的商標。"
 ---
 
-**簡短回答：** T3 Code 是最好的免費開源程式開發代理控制面板之一，對很多人來說，繼續用它就是正確的選擇。當你需要 T3 Code 有意不做的東西時，再考慮替代品：**合上筆電後仍能繼續工作的託管機器**（Zuse Cloud、Capy、Conductor Cloud）、**看板或桌面工作區風格**（Synara、Orca）、**以終端為主、能看到每個代理的檢視**（Orca、Emdash Classic），或者**帶共享席位、審查和 Slack 的團隊平台**（Capy）。如果你想保留 T3 Code 那種「自帶代理」的模式，再加上由 Zuse 執行並計費的可選雲端電腦（首週 $1 起），[Zuse](/zh-Hant) 是最接近的選擇。
+**簡短回答：** T3 Code 是最好的免費開源程式開發代理控制面板之一，對很多人來說，繼續用它就是正確的選擇。當你需要 T3 Code 有意不做的東西時，再考慮替代品：**合上筆電後仍能繼續工作的託管機器**（Zuse Cloud、Capy、Conductor Cloud）、**看板或桌面工作區風格**（Synara、Orca）、**以終端為主、能看到每個代理的檢視**（Orca、Emdash Classic），或者**帶共享席位、審查和 Slack 的團隊平台**（Capy）。如果你想保留 T3 Code 那種「自帶代理」的模式，再加上由 Zuse 執行並計費的可選雲端電腦（首週 $1 起），[Zuse](/zh-Hant) 是最接近的選擇。已經在用 T3 Code？Zuse 可以[匯入你的 T3 Code 專案和執行緒](#從-t3-code-遷移到-zuse)。
 
-Zuse 是我們做的，所以請把本文當作廠商寫的指南，並自行核對連結。T3 Code 的詳細資訊可在 [t3.codes](https://t3.codes)、[pingdotgg/t3code 儲存庫](https://github.com/pingdotgg/t3code)或其[文件](https://github.com/pingdotgg/t3code/tree/main/docs)中查到。更新於 2026 年 12 月 3 日。T3 Code 是 T3 Tools, Inc. 的商標；Zuse 與其沒有關聯。
+Zuse 是我們做的，所以請把本文當作廠商寫的指南，並自行核對連結。T3 Code 的詳細資訊可在 [t3.codes](https://t3.codes)、[pingdotgg/t3code 儲存庫](https://github.com/pingdotgg/t3code)或其[文件](https://github.com/pingdotgg/t3code/tree/main/docs)中查到。更新於 2026 年 12 月 27 日。T3 Code 是 T3 Tools, Inc. 的商標；Zuse 與其沒有關聯。
 
 ## T3 Code 是什麼
 
@@ -126,7 +126,7 @@ T3 Code 自稱「程式開發代理的開源控制面板」。它由 T3 Tools, I
 
 - **你的儲存庫、分支和 worktree** 都是普通的 Git。把同一個資料夾作為 Zuse 專案開啟即可。T3 Code 推送過的分支已經在你的遠端儲存庫上。
 - **你的代理登入狀態**會沿用，因為兩個工具驅動的是同一批 CLI。Zuse 會在 **Settings → Providers & accounts** 中檢查已安裝的內容（[服務供應商設定](https://docs.zuse.sh/providers/setup)）。
-- **最近的對話：** Zuse 的 **Import chat** 會列出電腦上受支援的代理應用程式中的最近對話，並把它們作為 Zuse 會話繼續（[第一個會話](https://docs.zuse.sh/start/first-chat)）。它匯入的是代理的對話，不是 T3 Code 自己的執行緒資料庫；我們沒有專門測試過 T3 Code 的執行緒歷史，所以請做好新開執行緒的準備。
+- **你的 T3 Code 專案和執行緒：** Zuse 0.30.0 新增了 **Import from T3 Code**，可以把你的專案和執行緒從這台電腦以及任何其他已連線的電腦（包括 WSL）帶過來。如果這台電腦上有 T3 Code 執行緒，首次執行設定會把它和你的代理一起列出；之後也可以在 **Settings → General** 中找到它。標題、訊息、工具呼叫、附件、日期、分支和 worktree 都會帶過來，已結算、已暫停和已封存的執行緒會保持原有狀態。如果 Claude Code 和 Codex 執行緒自己的會話仍在那台電腦上，它們會繼續該會話；否則代理會把匯入的對話作為上下文。T3 Code 的資料只會被讀取。有幾點限制：子代理執行緒和已刪除的執行緒會被跳過，T3 Code 仍以舊格式儲存的執行緒會帶過來訊息但不含工具呼叫，託管的雲端電腦不提供這項匯入（[匯入文件](https://docs.zuse.sh/concepts/project-chat-session#import-from-t3-code)，英文）。
 - **遠端設定：** 如果你之前用 `t3 up` 驅動家裡的伺服器，可以在那台機器上安裝 Zuse，執行 [`zuse serve`](https://docs.zuse.sh/serve)，然後透過 Wi-Fi 或 Tailscale 配對，或用 `zuse link` 把它關聯到你的帳號。
 - **雲端：** 如果不想再依賴一台常開的主機，可以用 Codex、Claude 或 Grok 帳號在 GitHub 儲存庫上發起一個 Cloud 會話。首週 $1。
 

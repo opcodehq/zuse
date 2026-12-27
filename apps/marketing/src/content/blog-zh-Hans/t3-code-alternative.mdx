@@ -1,6 +1,6 @@
 ---
 title: "T3 Code 替代品：2026 年的客观选择"
-description: "在找 T3 Code 的替代品？T3 Code 擅长什么、在哪里止步，以及 Zuse、Synara、Orca、Conductor、Capy 和 Paseo 的对比。更新日期：2026 年 12 月 3 日。"
+description: "在找 T3 Code 的替代品？T3 Code 擅长什么、在哪里止步，以及 Zuse、Synara、Orca、Conductor、Capy 和 Paseo 的对比。可将 T3 Code 线程导入 Zuse。"
 date: "2026-12-03"
 category: "Guide"
 related: ["conductor-alternative", "devin-alternatives", "switch-coding-agents-mid-task"]
@@ -22,9 +22,9 @@ faq:
     a: "没有。Zuse 由另一个团队开发。T3 Code 是 T3 Tools, Inc. 的商标。"
 ---
 
-**简短回答：** T3 Code 是最好的免费开源编程智能体控制面板之一，对很多人来说，继续用它就是正确的选择。当你需要 T3 Code 有意不做的东西时，再考虑替代品：**合上笔记本后仍能继续工作的托管机器**（Zuse Cloud、Capy、Conductor Cloud）、**看板或桌面工作区风格**（Synara、Orca）、**以终端为主、能看到每个智能体的视图**（Orca、Emdash Classic），或者**带共享席位、审查和 Slack 的团队平台**（Capy）。如果你想保留 T3 Code 那种“自带智能体”的模式，再加上由 Zuse 运行并计费的可选云端计算机（首周 $1 起），[Zuse](/zh-Hans) 是最接近的选择。
+**简短回答：** T3 Code 是最好的免费开源编程智能体控制面板之一，对很多人来说，继续用它就是正确的选择。当你需要 T3 Code 有意不做的东西时，再考虑替代品：**合上笔记本后仍能继续工作的托管机器**（Zuse Cloud、Capy、Conductor Cloud）、**看板或桌面工作区风格**（Synara、Orca）、**以终端为主、能看到每个智能体的视图**（Orca、Emdash Classic），或者**带共享席位、审查和 Slack 的团队平台**（Capy）。如果你想保留 T3 Code 那种“自带智能体”的模式，再加上由 Zuse 运行并计费的可选云端计算机（首周 $1 起），[Zuse](/zh-Hans) 是最接近的选择。已经在用 T3 Code？Zuse 可以[导入你的 T3 Code 项目和线程](#从-t3-code-迁移到-zuse)。
 
-Zuse 是我们做的，所以请把本文当作厂商写的指南，并自行核对链接。T3 Code 的详细信息可在 [t3.codes](https://t3.codes)、[pingdotgg/t3code 仓库](https://github.com/pingdotgg/t3code)或其[文档](https://github.com/pingdotgg/t3code/tree/main/docs)中查到。更新于 2026 年 12 月 3 日。T3 Code 是 T3 Tools, Inc. 的商标；Zuse 与其没有关联。
+Zuse 是我们做的，所以请把本文当作厂商写的指南，并自行核对链接。T3 Code 的详细信息可在 [t3.codes](https://t3.codes)、[pingdotgg/t3code 仓库](https://github.com/pingdotgg/t3code)或其[文档](https://github.com/pingdotgg/t3code/tree/main/docs)中查到。更新于 2026 年 12 月 27 日。T3 Code 是 T3 Tools, Inc. 的商标；Zuse 与其没有关联。
 
 ## T3 Code 是什么
 
@@ -126,7 +126,7 @@ T3 Code 自称“编程智能体的开源控制面板”。它由 T3 Tools, Inc.
 
 - **你的仓库、分支和 worktree** 都是普通的 Git。把同一个文件夹作为 Zuse 项目打开即可。T3 Code 推送过的分支已经在你的远程仓库上。
 - **你的智能体登录状态**会沿用，因为两个工具驱动的是同一批 CLI。Zuse 会在 **Settings → Providers & accounts** 中检查已安装的内容（[服务商设置](https://docs.zuse.sh/providers/setup)）。
-- **最近的对话：** Zuse 的 **Import chat** 会列出电脑上受支持的智能体应用中的最近对话，并把它们作为 Zuse 会话继续（[第一个会话](https://docs.zuse.sh/start/first-chat)）。它导入的是智能体的对话，不是 T3 Code 自己的线程数据库；我们没有专门测试过 T3 Code 的线程历史，所以请做好新开线程的准备。
+- **你的 T3 Code 项目和线程：** Zuse 0.30.0 新增了 **Import from T3 Code**，可以把你的项目和线程从这台电脑以及任何其他已连接的电脑（包括 WSL）带过来。如果这台电脑上有 T3 Code 线程，首次运行设置会把它和你的智能体一起列出；之后也可以在 **Settings → General** 中找到它。标题、消息、工具调用、附件、日期、分支和 worktree 都会带过来，已结算、已暂停和已归档的线程会保持原有状态。如果 Claude Code 和 Codex 线程自己的会话仍在那台电脑上，它们会继续该会话；否则智能体会把导入的对话作为上下文。T3 Code 的数据只会被读取。有几点限制：子智能体线程和已删除的线程会被跳过，T3 Code 仍以旧格式存储的线程会带过来消息但不含工具调用，托管的云端计算机不提供这项导入（[导入文档](https://docs.zuse.sh/concepts/project-chat-session#import-from-t3-code)，英文）。
 - **远程设置：** 如果你之前用 `t3 up` 驱动家里的服务器，可以在那台机器上安装 Zuse，运行 [`zuse serve`](https://docs.zuse.sh/serve)，然后通过 Wi-Fi 或 Tailscale 配对，或用 `zuse link` 把它关联到你的账号。
 - **云端：** 如果不想再依赖一台常开的主机，可以用 Codex、Claude 或 Grok 账号在 GitHub 仓库上发起一个 Cloud 会话。首周 $1。
 
