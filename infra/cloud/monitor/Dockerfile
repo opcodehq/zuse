@@ -31,7 +31,7 @@ FROM ${GUEST_IMAGE} AS guest
 ARG BROWSER_PACKAGES="chromium chromium-sandbox"
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3-aiohttp python3-xlib ${BROWSER_PACKAGES} openbox xvfb xauth xdotool ffmpeg python3-gi gir1.2-gtk-3.0 thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter fonts-dejavu-core papirus-icon-theme librsvg2-common picom libxdamage1 libxtst6 liblz4-1 libdeflate0 libyuv0 libx264-164 \
+    python3-aiohttp python3-xlib ${BROWSER_PACKAGES} openbox xvfb xauth xdotool ffmpeg python3-gi python3-gi-cairo gir1.2-gtk-3.0 thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter fonts-dejavu-core papirus-icon-theme librsvg2-common picom libxdamage1 libxtst6 liblz4-1 libdeflate0 libyuv0 libx264-164 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=streamer /usr/local/bin/zuse-capture /usr/local/bin/
 COPY --from=streamer /src/target/release/zuse-display /usr/local/bin/zuse-display
@@ -39,7 +39,7 @@ COPY --from=computer /out/cu-x11 /usr/local/bin/cu-x11
 COPY --from=computer /out/computer.mjs /usr/local/lib/poof/computer.mjs
 COPY --from=computer /usr/local/bin/node /usr/local/bin/node
 COPY demo/control.py demo/control.js /usr/local/lib/poof/
-COPY guest/desktop_style.py /usr/local/lib/poof/desktop_style.py
+COPY guest/desktop_style.py guest/walkthrough_frame.py /usr/local/lib/poof/
 COPY guest/desktop /usr/local/lib/poof/desktop
 COPY guest/assets/wallpaper.jpg /usr/local/share/zuse-monitor/wallpaper.jpg
 COPY guest/zuse-monitor guest/zuse-apps guest/zuse-computer /usr/local/bin/

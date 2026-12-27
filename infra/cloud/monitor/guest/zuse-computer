@@ -22,6 +22,7 @@ STATE = MONITOR / "computer"
 DISPLAY = ":91"
 SERVICE = "/usr/local/lib/poof/computer.mjs"
 HELPER = "/usr/local/bin/cu-x11"
+LIBRARY = "/usr/local/lib/poof"
 IMAGE = {"maxEdge": 1280}
 # GitHub shows an image up to 10 MB; the preview has to stay under it.
 PREVIEW_LIMIT = 9_500_000
@@ -217,6 +218,13 @@ def describe(video, media):
     return "\n".join(lines + ["", "</details>", ""])
 
 
+def framed(video, output):
+    """The film inside its player: title, chapter bar and chapters beside it."""
+    sys.path.insert(0, LIBRARY)
+    from walkthrough_frame import frame
+    frame(video, video["files"]["video"], output)
+
+
 def preview(video, output):
     """An animated picture of the video, small enough for GitHub to show in a comment."""
     for width, fps in ((960, 8), (800, 6), (640, 5), (480, 4)):
@@ -259,19 +267,18 @@ def post(url):
     video = load().get("video")
     if not video or not Path(video["files"]["video"]).exists():
         raise Problem("There is no finished video. Film one with `record`, `step`, `check` and `stop`.")
-    film = Path(video["files"]["video"])
-    if film.stat().st_size > VIDEO_LIMIT:
-        raise Problem(f"The video is over {VIDEO_LIMIT // 1_000_000} MB. Film a shorter one.")
     private = quiet("gh", "api", f"repos/{repository}", "--jq", ".private") != "false"
     with tempfile.TemporaryDirectory() as folder:
+        film = Path(folder) / "walkthrough.mp4"
+        framed(video, film)
+        if film.stat().st_size > VIDEO_LIMIT:
+            raise Problem(f"The video is over {VIDEO_LIMIT // 1_000_000} MB. Film a shorter one.")
         refused = None
         # A file uploaded to GitHub can be opened by anyone who has its address, even when the
         # repository is private. So that is only for public ones.
         if not private:
             try:
-                copy = Path(folder) / "walkthrough.mp4"
-                shutil.copyfile(film, copy)
-                link = comment(url, describe(video, f"![]({copy.name})"), "--attach", str(copy), folder=folder)
+                link = comment(url, describe(video, f"![]({film.name})"), "--attach", str(film), folder=folder)
                 return dict(posted=link, shown="player")
             except subprocess.CalledProcessError as error:
                 # gh posts nothing when its only upload fails. Anything else may have been posted.
@@ -336,5 +343,5 @@ if __name__ == "__main__":
         sys.exit(main())
     except subprocess.CalledProcessError as error:
         sys.exit(f"{error.cmd[0]} failed: {tail(error) if isinstance(error.stderr, str) else 'see above'}")
-    except (OSError, ValueError, KeyError, Problem) as error:
+    except (OSError, ValueError, KeyError, ImportError, RuntimeError) as error:
         sys.exit(str(error))

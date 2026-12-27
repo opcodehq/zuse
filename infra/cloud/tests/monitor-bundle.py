@@ -66,7 +66,7 @@ class Post(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, command, stderr=upload_error)
             return 'https://github.com/acme/shop/pull/7#issuecomment-1'
 
-        with patch.multiple(computer, quiet=quiet, load=lambda: dict(video=self.video),
+        with patch.multiple(computer, quiet=quiet, framed=lambda _, output: output.write_bytes(b'framed'), load=lambda: dict(video=self.video),
                             preview=lambda film, gif: gif.write_bytes(b'gif'), store=lambda *_: 'c0ffee'):
             return computer.post(PULL), comments
 

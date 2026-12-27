@@ -43,6 +43,7 @@ MEMBERS = {
     'lib/control.py': ('/usr/local/lib/poof/control.py', 0o644, 'demo/control.py'),
     'lib/control.js': ('/usr/local/lib/poof/control.js', 0o644, 'demo/control.js'),
     'lib/desktop_style.py': ('/usr/local/lib/poof/desktop_style.py', 0o644, 'guest/desktop_style.py'),
+    'lib/walkthrough_frame.py': ('/usr/local/lib/poof/walkthrough_frame.py', 0o644, 'guest/walkthrough_frame.py'),
     'lib/desktop/Xresources': ('/usr/local/lib/poof/desktop/Xresources', 0o644, 'guest/desktop/Xresources'),
     'lib/desktop/close.xbm': ('/usr/local/lib/poof/desktop/close.xbm', 0o644, 'guest/desktop/close.xbm'),
     'lib/desktop/editor.xml': ('/usr/local/lib/poof/desktop/editor.xml', 0o644, 'guest/desktop/editor.xml'),
