@@ -13,12 +13,15 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::{Message as ClientMessage, client::IntoClientRequest};
 struct Member {
     active: AtomicBool,
+    /// The actor's first sign-in has run out.
+    ended: AtomicBool,
 }
 #[async_trait::async_trait]
 impl Identity for Member {
     async fn verify(&self, token: &str) -> Result<Principal, ApiError> {
         let account = match token {
-            "test-actor-token" => "actor",
+            "test-actor-token" if !self.ended.load(Ordering::SeqCst) => "actor",
+            "test-renewed-token" => "actor",
             "test-observer-token" => "observer",
             _ => return Err(ApiError::unauthorized("test_token_rejected")),
         };
@@ -200,6 +203,7 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
     .unwrap();
     let identity = Arc::new(Member {
         active: AtomicBool::new(true),
+        ended: AtomicBool::new(false),
     });
     let mut store = Store::from_pool(pool.clone());
     store.events = Some(hub.clone());
@@ -394,6 +398,45 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
         ))
         .await
         .unwrap();
+    // The sign-in is renewed on the open connection, which goes on after the
+    // old one ended.
+    socket
+        .send(ClientMessage::Text(
+            json!({"type":"renew","token":"test-renewed-token"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    identity.ended.store(true, Ordering::SeqCst);
+    sqlx::query("INSERT INTO cloud_agent_connections(owner_id,connection_id,state,version) VALUES('actor','after-renewal','connected',1)").execute(&pool).await.unwrap();
+    hub.wake();
+    let renewed = frame(&mut socket).await;
+    assert_eq!(
+        renewed["events"][0]["resourceId"], "after-renewal",
+        "{renewed}"
+    );
+    let cursor = renewed["cursor"].as_str().unwrap().to_owned();
+    socket
+        .send(ClientMessage::Text(
+            json!({"type":"ack","cursor":cursor}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    identity.ended.store(false, Ordering::SeqCst);
+    // Another person's sign-in never takes a connection over.
+    socket
+        .send(ClientMessage::Text(
+            json!({"type":"renew","token":"test-observer-token"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let refused = frame(&mut socket).await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "account_event_scope_changed", "{refused}");
     let _ = socket.close(None).await;
     sqlx::query(
         "UPDATE api_cloud_workspaces SET state='sleeping',revision=2 WHERE workspace_id='visible'",

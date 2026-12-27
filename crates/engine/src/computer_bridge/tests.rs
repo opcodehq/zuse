@@ -14,6 +14,7 @@ struct Cloud {
     progress: HashMap<uuid::Uuid, Vec<String>>,
     finished: HashMap<uuid::Uuid, (String, String)>,
     offers: Vec<Instant>,
+    claims: usize,
     /// Requests are dropped as if the network were down.
     offline: bool,
     /// Finish reports are refused with this status (a rejected proof, say).
@@ -90,7 +91,10 @@ impl Transport for Fake {
                 cloud.offers.push(Instant::now());
                 Value::Null
             }
-            "claim" => cloud.approved.pop_front().unwrap_or(Value::Null),
+            "claim" => {
+                cloud.claims += 1;
+                cloud.approved.pop_front().unwrap_or(Value::Null)
+            }
             "check" => {
                 let id = request();
                 if cloud.revoked.contains(&id) || cloud.finished.contains_key(&id) {
@@ -131,6 +135,7 @@ fn timing() -> Timing {
         backoff_max: Duration::from_millis(320),
         stable_after: Duration::from_secs(60),
         claim_wait: Duration::ZERO,
+        offer_every: Duration::ZERO,
     }
 }
 
@@ -358,4 +363,37 @@ async fn work_claimed_as_the_connector_stops_never_starts() {
         fake.finished(id).map(|done| done.0).as_deref(),
         Some("stopped before start")
     );
+}
+
+#[tokio::test]
+async fn a_computer_with_nothing_to_do_only_waits_between_offers() {
+    let fake = Fake::default();
+    let every = Duration::from_millis(200);
+    let started = Instant::now();
+    let _host = start_with(
+        &fake,
+        tempfile::tempdir().unwrap(),
+        Arc::new(AtomicBool::new(true)),
+        Timing {
+            heartbeat: Duration::from_millis(10),
+            claim_wait: Duration::from_millis(30),
+            offer_every: every,
+            ..timing()
+        },
+    );
+    tokio::time::sleep(every * 4).await;
+    let (offers, claims) = {
+        let cloud = fake.0.lock().unwrap();
+        (cloud.offers.len(), cloud.claims)
+    };
+    let most = 1 + (started.elapsed().as_millis() / every.as_millis()) as usize;
+    assert!(
+        (2..=most).contains(&offers),
+        "{offers} offers, at most {most}"
+    );
+    assert!(claims <= offers, "{claims} claims for {offers} offers");
+    // Work approved during a wait is still claimed at once.
+    let id = fake.approve("echo seen", 5000);
+    let (status, output) = fake.wait_finished(id, Duration::from_secs(5)).await;
+    assert_eq!((status.as_str(), output.trim()), ("exit status: 0", "seen"));
 }

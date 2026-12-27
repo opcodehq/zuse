@@ -371,6 +371,8 @@ async fn connect(
     feed: &std::sync::Weak<Feed>,
     cancel: &CancellationToken,
 ) -> std::result::Result<(), Failure> {
+    // Before the token is read, so no renewal after it is missed.
+    let mut renewed = zuse_rpc::TokenSource::subscribe(auth);
     // Only a signed-out session is a denial. A refresh that could not reach
     // the network (offline, just woke from sleep) retries without touching
     // anything saved.
@@ -482,9 +484,24 @@ async fn connect(
     {
         return Err(Failure::Transient);
     }
-    while let Some(frame) =
-        tokio::select! {_=cancel.cancelled()=>return Ok(()),frame=socket.next()=>frame}
-    {
+    let mut token = token;
+    loop {
+        let frame = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            frame = socket.next() => match frame {
+                Some(frame) => frame,
+                None => break,
+            },
+            _ = changed(&mut renewed) => {
+                // The server ends a connection with the sign-in it was opened
+                // with, and a new connection reads everything again.
+                if let Some(next) = renewal(auth, scope, &token).await {
+                    send(&mut socket, json!({"type":"renew","token":next.as_str()})).await?;
+                    token = next;
+                }
+                continue;
+            }
+        };
         if !scope.matches(auth) {
             return Err(Failure::Denied);
         }
@@ -514,15 +531,7 @@ async fn connect(
                         }
                         apply_cache_effect(api, scope, frame_cache_effect(&value)).await;
                         publish(feed, scope, value);
-                        tokio::time::timeout(
-                            Duration::from_secs(10),
-                            socket.send(Message::Text(
-                                json!({"type":"ack","cursor":next}).to_string().into(),
-                            )),
-                        )
-                        .await
-                        .map_err(|_| Failure::Transient)?
-                        .map_err(|_| Failure::Transient)?;
+                        send(&mut socket, json!({"type":"ack","cursor":next})).await?;
                         *cursor = Some(next);
                     }
                     Some("error") => {
@@ -556,6 +565,36 @@ async fn connect(
         }
     }
     Err(Failure::Transient)
+}
+/// Returns when the sign-in was renewed, 30 s before the old one ends.
+async fn changed(renewed: &mut Option<watch::Receiver<u64>>) {
+    if let Some(renewed) = renewed
+        && renewed.changed().await.is_ok()
+    {
+        return;
+    }
+    futures::future::pending().await
+}
+/// The person's renewed sign-in, if `held` is an older one.
+async fn renewal(
+    auth: &Auth,
+    scope: &Scope,
+    held: &zeroize::Zeroizing<String>,
+) -> Option<zeroize::Zeroizing<String>> {
+    let current = zeroize::Zeroizing::new(auth.access_token().await.ok()?);
+    (scope.matches(auth) && current != *held).then_some(current)
+}
+async fn send<S>(socket: &mut S, value: Value) -> std::result::Result<(), Failure>
+where
+    S: futures::Sink<Message> + Unpin,
+{
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        socket.send(Message::Text(value.to_string().into())),
+    )
+    .await
+    .map_err(|_| Failure::Transient)?
+    .map_err(|_| Failure::Transient)
 }
 fn ticket_body(device: uuid::Uuid, cursor: Option<&str>, hints: bool) -> Value {
     let mut body = json!({"deviceId":device,"cursor":cursor});

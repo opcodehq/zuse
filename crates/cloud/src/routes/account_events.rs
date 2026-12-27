@@ -117,8 +117,8 @@ pub(super) async fn upgrade(
     let lease = hub.devices.claim(&pending.actor, pending.device_id)?;
     Ok(ws
         .protocols([PROTOCOL])
-        .max_message_size(4096)
-        .max_frame_size(4096)
+        .max_message_size(8192)
+        .max_frame_size(8192)
         .on_upgrade(move |socket| serve(state, hub, pending, socket, (lease, permit))))
 }
 /// How often an open connection with nothing to send checks its viewer's access
@@ -198,25 +198,44 @@ async fn send(socket: &mut WebSocket, value: Value) -> Result<(), ApiError> {
     .map_err(|_| ApiError::unavailable("account_event_backpressure"))?
     .map_err(|_| ApiError::unavailable("account_event_disconnected"))
 }
-async fn acknowledge(socket: &mut WebSocket, cursor: &str) -> Result<(), ApiError> {
+/// What an app says on its open connection.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum Said {
+    Ack {
+        cursor: String,
+    },
+    /// The same person's sign-in, renewed. Without it the connection ends when
+    /// the old one does, and the app reads everything again on the next.
+    Renew {
+        token: String,
+    },
+}
+/// Go on with the renewed sign-in, if it is the same person's. Workspace
+/// access is checked against it from the next check on.
+async fn renew(state: &AppState, p: &mut Pending, token: String) -> Result<(), ApiError> {
+    let token = zeroize::Zeroizing::new(token);
+    let actor = state.identity.verify(token.as_str()).await?;
+    if actor.account_id != p.actor {
+        return Err(ApiError::forbidden("account_event_scope_changed"));
+    }
+    p.bearer = token;
+    Ok(())
+}
+async fn acknowledge(
+    state: &AppState,
+    p: &mut Pending,
+    socket: &mut WebSocket,
+    cursor: &str,
+) -> Result<(), ApiError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match socket.recv().await {
-                Some(Ok(Message::Text(value))) => {
-                    #[derive(Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Ack {
-                        r#type: String,
-                        cursor: String,
-                    }
-                    let ack: Ack = serde_json::from_str(&value)
-                        .map_err(|_| ApiError::bad_request("invalid_account_event_ack"))?;
-                    return if ack.r#type == "ack" && ack.cursor == cursor {
-                        Ok(())
-                    } else {
-                        Err(ApiError::bad_request("invalid_account_event_ack"))
-                    };
-                }
+                Some(Ok(Message::Text(value))) => match serde_json::from_str(&value) {
+                    Ok(Said::Ack { cursor: seen }) if seen == cursor => return Ok(()),
+                    Ok(Said::Renew { token }) => renew(state, p, token).await?,
+                    _ => return Err(ApiError::bad_request("invalid_account_event_ack")),
+                },
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => return Err(ApiError::unavailable("account_event_disconnected")),
             }
@@ -327,7 +346,7 @@ fn checkpoint(
 async fn serve(
     state: AppState,
     hub: Arc<EventHub>,
-    p: Pending,
+    mut p: Pending,
     mut socket: WebSocket,
     (mut lease, _permit): (DeviceLease, OwnedSemaphorePermit),
 ) {
@@ -362,7 +381,7 @@ async fn serve(
             json!({"type":"ready","cursor":cursor,"revalidate":true}),
         )
         .await?;
-        acknowledge(&mut socket, &cursor).await?;
+        acknowledge(&state, &mut p, &mut socket, &cursor).await?;
         let mut recheck = tokio::time::interval(RECHECK);
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // The log is read when something was added to it, not on each check of
@@ -382,12 +401,19 @@ async fn serve(
                             if !revoked.is_empty(){
                                 let cursor=checkpoint(&hub,&p,position,personal)?;
                                 send(&mut socket,json!({"type":"events","events":[],"revokedWorkspaceIds":revoked,"cursor":cursor,"hasMore":false})).await?;
-                                acknowledge(&mut socket,&cursor).await?;known=allowed;
+                                acknowledge(&state,&mut p,&mut socket,&cursor).await?;known=allowed;
                             }
                         }
                         missed(&hub,&p,position,personal).await?
                     },
-                    incoming=socket.recv()=>match incoming{Some(Ok(Message::Ping(_)|Message::Pong(_)))=>false,_=>return Err(ApiError::unavailable("account_event_disconnected")),}
+                    incoming=socket.recv()=>match incoming{
+                        Some(Ok(Message::Ping(_)|Message::Pong(_)))=>false,
+                        Some(Ok(Message::Text(value)))=>match serde_json::from_str(&value){
+                            Ok(Said::Renew{token})=>{renew(&state,&mut p,token).await?;false},
+                            _=>return Err(ApiError::unavailable("account_event_disconnected")),
+                        },
+                        _=>return Err(ApiError::unavailable("account_event_disconnected")),
+                    }
                 };
                 continue;
             }
@@ -415,7 +441,7 @@ async fn serve(
                     json!({"type":"reset","cursor":cursor,"cacheRevoked":true}),
                 )
                 .await?;
-                acknowledge(&mut socket, &cursor).await?;
+                acknowledge(&state, &mut p, &mut socket, &cursor).await?;
                 position = latest;
                 personal = personal_latest;
                 known = baseline;
@@ -480,7 +506,7 @@ async fn serve(
                     || personal_next.is_some_and(|n| n < personal_replay.latest);
                 let cursor = checkpoint(&hub, &p, next, personal_next)?;
                 send(&mut socket,json!({"type":"events","events":events,"revokedWorkspaceIds":revoked,"cursor":cursor,"hasMore":has_more})).await?;
-                acknowledge(&mut socket, &cursor).await?;
+                acknowledge(&state, &mut p, &mut socket, &cursor).await?;
                 position = next;
                 personal = personal_next;
                 if known.len() > 4096 {
