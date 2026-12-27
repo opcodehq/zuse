@@ -191,7 +191,8 @@ try {
   await found("The wait lives in");
   await capture("file-path");
   await choose("The wait lives in");
-  await landed("search-uploads", "sync/src/retry.rs");
+  // The chat shows a file by its name.
+  await landed("search-uploads", "retry.rs");
   await capture("opened-at-message");
 
   await open();

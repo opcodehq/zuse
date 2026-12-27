@@ -241,7 +241,16 @@ export function FindBar(props: { host: FindHost }) {
         out.push(range);
       }
     }
-    return out;
+    // A file's link shows its name; a match in the rest of its path marks the link.
+    const links = [...root.querySelectorAll<HTMLElement>("a.md-ref[data-target]")].filter((link) => link.dataset.target!.toLowerCase().includes(q) && !link.textContent!.toLowerCase().includes(q));
+    for (const link of links) {
+      const range = document.createRange();
+      range.selectNodeContents(link);
+      const icon = link.querySelector(".md-ref-icon");
+      if (icon) range.setStartAfter(icon);
+      out.push(range);
+    }
+    return links.length ? out.sort((a, b) => a.compareBoundaryPoints(Range.START_TO_START, b)) : out;
   };
 
   let frame = 0;
