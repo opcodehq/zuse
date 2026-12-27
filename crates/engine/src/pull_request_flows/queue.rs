@@ -213,6 +213,8 @@ impl PullRequestWork {
             };
             entry.parent = Some(parent);
             entry.trunk = queued.trunk.clone();
+            // It merges where that one does, not into its branch.
+            entry.view.service = queued.view.service;
         } else {
             let parent = self.left_behind(&repository, &own, &below).await?;
             entry.landed = parent.map(|parent| (parent, entry.view.added_at));
@@ -259,11 +261,13 @@ impl PullRequestWork {
             )));
         }
         let parent = self.left_behind(&stack.repository, bottom, &below).await?;
+        // The others' bases are each other's branches, not where they merge.
+        let service = self.service(&bottom.url).await?;
         let group = crate::new_id();
         let mut entries: Vec<Queued> = Vec::new();
         for pr in stack.entries.iter().rev() {
             let detail = github.flow_detail(&pr.url).await.map_err(other)?;
-            let mut entry = self.entry(&detail, &request, stack.merge_service)?;
+            let mut entry = self.entry(&detail, &request, service)?;
             entry.view.stack = Some(group.clone());
             entry.trunk = stack.base.clone();
             match entries.last() {
@@ -359,7 +363,7 @@ impl PullRequestWork {
             let github = &self.inner.github;
             let out = match github.flow_queue(&url).await {
                 Ok(queue) if queue.entry.is_some() || queue.auto_merge => {
-                    github.flow_dequeue(&url).await.is_ok()
+                    matches!(github.flow_dequeue(&url).await, Ok(None))
                 }
                 Ok(_) => crate::now_ms() - since > LEAVING_MS,
                 Err(_) => false,
@@ -446,7 +450,12 @@ impl PullRequestWork {
         Next::Finished
     }
 
-    fn landed(&self, entry: &Queued) -> Next {
+    fn merged(&self, entry: &Queued, detail: &ChangeRequestDetail) -> Next {
+        if detail.base_ref_name != entry.trunk {
+            // Those above were to go where it was expected to.
+            self.update(entry, |saved| saved.finish(State::Merged, None));
+            return Next::Finished;
+        }
         if let Err(error) = self.change(|state| state.landed(&entry.id)) {
             tracing::warn!(%error, "merged pull request not recorded");
         }
@@ -510,12 +519,7 @@ impl PullRequestWork {
         let detail = github.flow_detail(&entry.view.url).await.map_err(other)?;
         let state = detail.state.to_ascii_uppercase();
         if state == "MERGED" {
-            if detail.base_ref_name != entry.trunk {
-                // Those above were to go where it was expected to.
-                self.update(entry, |saved| saved.finish(State::Merged, None));
-                return Ok(Next::Finished);
-            }
-            return Ok(self.landed(entry));
+            return Ok(self.merged(entry, &detail));
         }
         if state == "CLOSED" {
             return Ok(self.drop_out(entry, "Closed without merging"));
@@ -601,7 +605,7 @@ impl PullRequestWork {
                 return self.move_onto_trunk(&entry, &own, parent, at).await;
             }
             if !entry.placed {
-                self.update(&entry, |saved| saved.placed = true);
+                entry.view.service = self.placed(&entry).await?;
             }
         }
         if displaced {
@@ -717,7 +721,7 @@ impl PullRequestWork {
                 if let Ok(detail) = github.flow_detail(&entry.view.url).await
                     && detail.state.eq_ignore_ascii_case("merged")
                 {
-                    return Ok(self.landed(entry));
+                    return Ok(self.merged(entry, &detail));
                 }
                 if let Err(error) = result {
                     // It probably never arrived, so don't wait as long.
@@ -766,6 +770,16 @@ impl PullRequestWork {
         }
     }
 
+    /// It is on the trunk now, whose merge queue only shows from there.
+    async fn placed(&self, entry: &Queued) -> Result<MergeService, EngineError> {
+        let service = self.service(&entry.view.url).await?;
+        self.update(entry, |saved| {
+            saved.placed = true;
+            saved.view.service = service;
+        });
+        Ok(service)
+    }
+
     /// The one below merged: drop its commits from this one and put it on the
     /// trunk, the way a restack does.
     async fn move_onto_trunk(
@@ -775,7 +789,9 @@ impl PullRequestWork {
         parent: u64,
         landed_at: i64,
     ) -> Result<Next, EngineError> {
-        self.show(entry, State::Updating, None);
+        if !self.show(entry, State::Updating, None) {
+            return Ok(Next::Finished);
+        }
         let linked = self
             .inner
             .github
@@ -803,7 +819,6 @@ impl PullRequestWork {
     ) -> Result<Next, EngineError> {
         let github = &self.inner.github;
         let repository = &entry.view.repository;
-        self.show(entry, State::Updating, None);
         let below = Below {
             parent,
             base: entry.trunk.clone(),
@@ -814,9 +829,13 @@ impl PullRequestWork {
             Ok(checkout) => checkout,
             Err(error) => return Ok(self.drop_out(entry, error.to_string())),
         };
+        // Taken out meanwhile, its branch stays as it is.
+        if !self.show(entry, State::Updating, None) {
+            return Ok(Next::Finished);
+        }
         match self.place(&checkout, repository, own, &below, true).await? {
             Placed::Unchanged | Placed::Moved => {
-                self.update(entry, |saved| saved.placed = true);
+                self.placed(entry).await?;
                 github.flow_forget(repository).await;
                 Ok(Next::Hold(SOON))
             }

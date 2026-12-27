@@ -2216,3 +2216,86 @@ async fn a_checkout_moves_only_from_the_commit_it_was_seen_at() {
     assert_eq!(at(&chat), new);
     assert_eq!(sh(&chat, &["status", "--porcelain"]), "M b.txt");
 }
+
+#[tokio::test]
+async fn a_stack_uses_the_queue_of_the_branch_it_ends_on() {
+    for whole in [true, false] {
+        let world = World::new();
+        world.stack();
+        world.github().own_queue = true;
+        let work = world.work();
+        let stack = work.stack(&url(3)).await.unwrap();
+        assert_eq!(stack.merge_service, MergeService::Github);
+        if whole {
+            merge_stack(&work, 3).await.unwrap();
+        } else {
+            for number in 1..=3 {
+                queue(&work, number).await.unwrap();
+            }
+        }
+        let flows = work.subscribe().borrow().clone();
+        assert_eq!(flows.queue.len(), 3);
+        for entry in flows.queue {
+            assert_eq!(entry.service, MergeService::Github, "#{}", entry.number);
+        }
+    }
+    // Queued while it still targets the merged one's branch.
+    let world = World::new();
+    world.stack();
+    let work = world.work();
+    work.stack(&url(2)).await.unwrap();
+    merge_bottom(&world, &work).await;
+    world.github().own_queue = true;
+    queue(&work, 2).await.unwrap();
+    settle(&work).await;
+    assert_eq!(world.base_of(2), "main");
+    let entry = work.subscribe().borrow().queue[0].clone();
+    assert_eq!(entry.service, MergeService::Github);
+    assert_eq!(entry.state, State::WaitingForChecks);
+}
+
+#[tokio::test]
+async fn one_whose_base_changed_as_it_merged_does_not_take_the_rest_along() {
+    let world = World::new();
+    world.stack();
+    world.github().merges_into = Some("elsewhere");
+    let work = world.work();
+    merge_stack(&work, 1).await.unwrap();
+    let before = world.head("change-2");
+    settle(&work).await;
+    assert_eq!(shown(&work, 1).0, State::Merged);
+    assert_eq!(
+        shown(&work, 2).2.as_deref(),
+        Some("#1 below it didn't merge into main")
+    );
+    assert_eq!(world.head("change-2"), before);
+    assert_eq!(world.merges(), ["merge 1"]);
+}
+
+#[tokio::test]
+async fn one_taken_out_while_it_is_looked_at_is_not_rebased() {
+    let world = World::new();
+    world.stack();
+    let work = world.work();
+    merge_stack(&work, 2).await.unwrap();
+    pass(&work).await;
+    assert_eq!(shown(&work, 1).0, State::Merged);
+    let before = world.head("change-2");
+    let id = work
+        .store()
+        .state
+        .queue
+        .iter()
+        .find(|entry| entry.view.number == 2)
+        .unwrap()
+        .id
+        .clone();
+    let taking = work.clone();
+    world.github().on_compare = Some(Box::new(move || {
+        taking.change(|state| state.take_out(&id)).unwrap();
+    }));
+    settle(&work).await;
+    assert!(world.github().on_compare.is_none(), "it was compared");
+    assert_eq!(world.head("change-2"), before);
+    assert_eq!(world.base_of(2), "change-1");
+}
