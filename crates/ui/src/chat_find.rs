@@ -6,10 +6,10 @@
 //! survives streaming appends and rows scrolling in or out of view. Each
 //! painted text element looks up its own occurrences when it paints.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
-use gpui::{Hsla, SharedString};
+use gpui::{Bounds, Hsla, Pixels, SharedString};
 
 use crate::markdown::parser::{Block, InlineRun};
 
@@ -170,7 +170,18 @@ pub struct Highlight {
     /// The active match: its row id and occurrence inside that row.
     pub active: Option<(SharedString, usize)>,
     pub wash: Hsla,
-    pub active_wash: Hsla,
+    /// The active match is filled, and its text drawn again in the color
+    /// made for that fill.
+    pub active_fill: Hsla,
+    pub active_text: Hsla,
+}
+
+/// The active match of the text element painting now, in displayed bytes.
+#[derive(Clone)]
+pub struct ActiveMatch {
+    pub range: Range<usize>,
+    pub fill: Hsla,
+    pub text: Hsla,
 }
 
 impl Highlight {
@@ -184,6 +195,8 @@ impl Highlight {
 
 thread_local! {
     static HIGHLIGHT: RefCell<Option<Highlight>> = const { RefCell::new(None) };
+    static ACTIVE_MATCH: RefCell<Option<ActiveMatch>> = const { RefCell::new(None) };
+    static ACTIVE_BOUNDS: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
 /// Install (or replace) this frame's highlight for `highlight.surface`.
@@ -199,6 +212,30 @@ pub fn clear_highlight(surface: u64) {
             *h = None;
         }
     });
+}
+
+/// Leave the active match for the overlay painted right after its text.
+pub fn set_active_match(found: Option<ActiveMatch>) {
+    ACTIVE_MATCH.with(|active| *active.borrow_mut() = found);
+}
+
+pub fn take_active_match() -> Option<ActiveMatch> {
+    ACTIVE_MATCH.take()
+}
+
+/// Whether any surface is showing matches.
+pub fn highlighting() -> bool {
+    HIGHLIGHT.with(|h| h.borrow().is_some())
+}
+
+/// Where the painter put the active match, in window space.
+pub fn note_active_bounds(bounds: Bounds<Pixels>) {
+    ACTIVE_BOUNDS.set(Some(bounds));
+}
+
+/// Where the last frame put the active match; `None` when it painted none.
+pub fn take_active_bounds() -> Option<Bounds<Pixels>> {
+    ACTIVE_BOUNDS.take()
 }
 
 pub fn current_highlight(surface: u64) -> Option<Highlight> {

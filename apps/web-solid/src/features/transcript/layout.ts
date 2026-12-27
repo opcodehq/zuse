@@ -35,6 +35,17 @@ const isApproval = (part: Part<"input">) =>
 /** A settled assistant turn folds its work under one header, leaving only the reply. */
 export const foldsTurn = (entry: SessionMessageEntry) => entry.role === "assistant" && entry.status !== "streaming";
 
+/** Whether a settled turn keeps this text under its fold header: everything before the closing run of text. */
+export function foldedText(entry: SessionMessageEntry, partId: string): boolean {
+  if (!foldsTurn(entry)) return false;
+  const filled = (part: MessagePart | undefined) => part?.kind === "text" && /\S/.test(part.text);
+  let start = entry.parts.length - 1;
+  while (start >= 0 && !filled(entry.parts[start])) start--;
+  while (start > 0 && filled(entry.parts[start - 1])) start--;
+  const ix = entry.parts.findIndex((part) => part.id === partId);
+  return ix >= 0 && ix < start;
+}
+
 /**
  * Build display items. `filled[i]` says whether text/reasoning part `i` has visible text; it is passed in
  * so this never reads streamed text and reruns only when parts change shape.
