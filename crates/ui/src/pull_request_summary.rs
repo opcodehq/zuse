@@ -2360,13 +2360,14 @@ impl PullRequestDetailPage {
             .position(|row| row.pull.number == detail.number)?;
         // Places count from the bottom, those already merged included.
         let count = rows.len();
-        if count < 2 {
+        // Left alone once those below it merged, it can still need a restack.
+        if count < 2 && !flows.restack_pending() {
             return None;
         }
         // An open one whose base just merged names that branch for a moment.
         let trunk = flows
             .trunk()
-            .filter(|_| rows.iter().any(|row| row.merged))
+            .filter(|_| count < 2 || rows.iter().any(|row| row.merged))
             .unwrap_or(&stack.last()?.base_ref_name)
             .to_owned();
         // A sibling opens on this page's device: its remote target, or this

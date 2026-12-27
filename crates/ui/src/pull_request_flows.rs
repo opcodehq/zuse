@@ -178,6 +178,15 @@ fn stack_actions(stack: &PullRequestStack, flows: &PullRequestFlows, url: &str) 
     }
 }
 
+/// A pull request left alone in its stack still shows it while it needs a
+/// restack, or one is under way or stopped.
+fn restack_pending(stack: Option<&PullRequestStack>, flows: &PullRequestFlows, url: &str) -> bool {
+    stack.is_some_and(|stack| stack.entries.iter().any(|pr| pr.needs_restack.is_some()))
+        || flows
+            .stack_restack(stack, url)
+            .is_some_and(|restack| restack.state != RestackState::Done)
+}
+
 /// What a stack's row says about `url`.
 fn stack_status(
     stack: Option<&PullRequestStack>,
@@ -764,6 +773,12 @@ impl PullRequestFlowControl {
             Some(flows) => stack_rows(stack, flows, &self.url),
             None => stack_rows(stack, &PullRequestFlows::default(), &self.url),
         }
+    }
+
+    pub(crate) fn restack_pending(&self) -> bool {
+        self.flows
+            .as_ref()
+            .is_some_and(|flows| restack_pending(self.stack.as_ref(), flows, &self.url))
     }
 
     /// The branch the whole stack merges into.
@@ -1534,6 +1549,33 @@ mod tests {
         );
         // The row and the button say it already.
         assert_eq!(stack_note(&stack(Some(2)), &flows, &url(3)), None);
+    }
+
+    #[test]
+    fn the_last_of_a_stack_shows_it_until_it_is_restacked() {
+        let mut flows = PullRequestFlows::default();
+        let mut alone = stack(Some(3));
+        alone.entries.truncate(1);
+        assert!(restack_pending(Some(&alone), &flows, &url(3)));
+        assert!(stack_actions(&alone, &flows, &url(3)).restack.is_some());
+        alone.entries[0].needs_restack = None;
+        assert!(!restack_pending(Some(&alone), &flows, &url(3)));
+        for (state, pending) in [
+            (RestackState::Running, true),
+            (RestackState::Conflict, true),
+            (RestackState::Done, false),
+        ] {
+            flows.restacks = vec![Restack {
+                state,
+                items: vec![RestackItem {
+                    number: 3,
+                    url: url(3),
+                    step: RestackStep::Waiting,
+                }],
+                ..Default::default()
+            }];
+            assert_eq!(restack_pending(Some(&alone), &flows, &url(3)), pending);
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, Loading, PrStateIcon, SectionHead } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueRow, queueItem, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
-import { canQueue, queued } from "./pull-request-flows";
+import { canQueue, queued, stackShown } from "./pull-request-flows";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
@@ -492,7 +492,7 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
                     </Show>
                   </dl>
                   <Description body={d().body} references={references()} chatId={props.target.chatId} />
-                  <Show when={flows() && (stack()?.entries.length ?? 0) + (queueEntry()?.stack ? 1 : 0) > 1 && stack()}>
+                  <Show when={flows() && stack() && stackShown(stack()!, flows()!, props.url) && stack()}>
                     {(value) => <StackSection target={props.target} url={props.url} stack={value()} flows={flows()!} request={flow} />}
                   </Show>
                   <Show when={d().statusCheckRollup.length}>

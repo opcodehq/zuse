@@ -131,6 +131,12 @@ export function restackFor(flows: PullRequestFlows, url: string, stack: PullRequ
   return flows.restacks.filter((restack) => restack.items.some((item) => urls.has(item.url))).reduce<Restack | undefined>((latest, restack) => (!latest || restack.updatedAt >= latest.updatedAt ? restack : latest), undefined);
 }
 
+/** Whether there is a stack to show: one left alone keeps it while it needs a restack, or one is under way or stopped. */
+export function stackShown(stack: PullRequestStack, flows: PullRequestFlows, url: string): boolean {
+  const restack = restackFor(flows, url, stack);
+  return stack.entries.length + (queued(flows, url)?.stack ? 1 : 0) > 1 || stack.entries.some((entry) => entry.needsRestack) || (!!restack && restack.state !== "done");
+}
+
 export interface StackRow {
   number: number;
   title: string;
