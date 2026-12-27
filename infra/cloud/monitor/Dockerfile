@@ -18,7 +18,7 @@ RUN cargo build --release --locked
 
 # The desktop service behind zuse-computer: seeing, acting and filming.
 FROM node:24-bookworm AS computer
-ARG COMPUTER_USE_REVISION=0738b34939ddaf2ce0050cbbc5873203c897942e
+ARG COMPUTER_USE_REVISION=1138203683759dea39e5d18b7144ecfc991832dc
 RUN apt-get update && apt-get install -y --no-install-recommends libx11-dev libxtst-dev && npm install -g bun@1.3.10
 WORKDIR /src
 RUN git init -q . && git fetch -q --depth 1 https://github.com/opcodehq/computer-use.git "$COMPUTER_USE_REVISION" && git checkout -q FETCH_HEAD
