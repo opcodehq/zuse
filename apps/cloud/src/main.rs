@@ -1607,9 +1607,9 @@ async fn main() -> Result<()> {
                 Work::ProjectCache,
                 Work::IdleSleep,
                 Work::ArchiveRetention,
+                Work::InternReports,
             ];
             let mut asset_cleanup_at = 0;
-            let mut intern_reports_at = 0;
             let mut message_watch_at = 0;
             let mut idle_sleep_at = 0;
             // Condition-based retirement sweeps have no due time; they run as
@@ -1858,8 +1858,7 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
-                // Reports wake coordinators promptly, independently of hourly maintenance.
-                if now_ms() >= intern_reports_at {
+                if run(|d| d.intern_reports) {
                     // Intern worker threads report finished turns to their
                     // coordinator chats.
                     for _ in 0..20 {
@@ -1872,7 +1871,6 @@ async fn main() -> Result<()> {
                             }
                         }
                     }
-                    intern_reports_at = now_ms() + 1000;
                 }
                 // Messages that sit where none should become operator alerts
                 // within a minute; timeline rows past their retention go.
@@ -1975,7 +1973,6 @@ async fn main() -> Result<()> {
                         Some(stale_lifecycle_at),
                         Some(idle_sleep_at),
                         Some(asset_cleanup_at),
-                        Some(intern_reports_at),
                         Some(message_watch_at),
                     ]);
                     zuse_cloud::db::wake::next_wait(now_ms(), next, cadence)
@@ -2318,7 +2315,7 @@ async fn main() -> Result<()> {
                 let slack =
                     zuse_cloud::slack::Slack::connect(state.clone(), slack_config, db.pool.clone())
                         .await?;
-                let worker = slack.start_worker();
+                let worker = slack.start_worker(wakeups.clone());
                 app = app.merge(slack.router());
                 Some(worker)
             } else {
@@ -2327,7 +2324,7 @@ async fn main() -> Result<()> {
             let discord_worker = if zuse_cloud::discord::enabled() {
                 // Its worker lock is a session lock, as Slack's is.
                 let discord = zuse_cloud::discord::Discord::connect(state, db.pool.clone()).await?;
-                let worker = discord.start();
+                let worker = discord.start(wakeups.clone());
                 app = app.merge(discord.router());
                 Some(worker)
             } else {

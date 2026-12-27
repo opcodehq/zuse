@@ -57,15 +57,26 @@ pub(super) struct Link {
 }
 
 impl Discord {
-    pub(super) async fn run_worker(&self) {
+    pub(super) async fn run_worker(&self, wakeups: Arc<crate::db::wake::Wakeups>) {
+        let mut sleeper = crate::db::wake::Sleeper::new(
+            wakeups,
+            crate::db::wake::Work::Discord,
+            Duration::from_secs(2),
+        );
         loop {
             match self.work_once().await {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(error) => tracing::warn!(code = error.code, "Discord delivery deferred"),
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            sleeper.sleep(self.next_due().await).await;
         }
+    }
+    /// When the next step of a bot that is on is due.
+    async fn next_due(&self) -> Result<Option<i64>, ApiError> {
+        Ok(sqlx::query_scalar("SELECT min(j.next_at) FROM zuse_rust_discord_jobs j JOIN zuse_rust_discord_bots b USING(bot_id) WHERE j.phase NOT IN ('done','dead','choose') AND b.status IN ('connecting','online')")
+            .fetch_one(&self.pool)
+            .await?)
     }
     pub(super) async fn save(
         &self,

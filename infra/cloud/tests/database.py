@@ -50,9 +50,9 @@ class DatabaseBootstrapTest(unittest.TestCase):
         self.url = f"postgresql://zuse_test@127.0.0.1:{self.port}/{name}?sslmode=disable"
 
     def test_release_manifest_contains_command_and_recreation_after_admission(self):
-        expected=("0036_harness_bundles.sql","0037_user_images.sql","0038_app_role_grants.sql","0041_user_image_repositories.sql","0042_machine_versions_grants.sql","0043_work_wakeups.sql","0044_worker_due_index.sql","0045_auth_wakeups.sql","0046_plugin_wakeups.sql","0048_executor_wakeups.sql","0049_change_hints.sql","0050_archive_machine_deletion.sql","0051_archive_machine_due_cap.sql","0052_one_environment_credential.sql","0053_provider_machine_reconciliation.sql","0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql","0067_provider_connections.sql","0068_chat_handoffs_to_cloud.sql","0069_handoff_carried_queue.sql","0070_archive_retention_one_day.sql","0078_member_minute_limits.sql","0079_bridge_team_workspaces.sql","0080_retire_optional_compute_wallet.sql","0081_plugin_revocations.sql","0082_sender_usage.sql","0083_scope_pull_request_hints.sql", "0084_workspace_plugin_sharing.sql","0085_publications.sql","0086_antigravity_connections.sql","0087_publication_cascade.sql","0088_cloud_phones.sql","0089_member_agent_connections.sql","0090_personal_workspace_migrations.sql","0091_drive.sql","0092_zapper_snapshots.sql","0093_zapper_drive.sql","0094_zapper_threads.sql","0095_managed_inference.sql","0096_cloud_inference_attribution.sql","0097_plugin_schema_grants.sql","0098_drive_cleanup_and_thread_delivery.sql","0099_personal_drive_deletion_fence.sql","0100_update_attempt_history.sql","0101_update_swap_leases.sql","0102_runtime_canary.sql","0103_github_mentions.sql","0104_slack_workspaces.sql","0105_slack_cloud_zappers.sql","0106_slack_zapper_posts.sql","0107_model_usage.sql","0108_slack_granted_scopes.sql","0109_slack_channel_zappers.sql","0110_discord_zappers.sql","0111_boundless_provisioning.sql","0112_inference_plan_requests.sql","0113_zapper_proactive_channels.sql","0114_advertised_agent_models.sql","0115_computers.sql","0116_message_record.sql","0117_conversation_settings.sql","0118_message_events.sql","0119_workspace_turns.sql","0120_messages_that_join.sql","0121_github_pr_settings.sql","0122_drop_unused_tables.sql","0123_drop_first_cloud_tables.sql")
+        expected=("0036_harness_bundles.sql","0037_user_images.sql","0038_app_role_grants.sql","0041_user_image_repositories.sql","0042_machine_versions_grants.sql","0043_work_wakeups.sql","0044_worker_due_index.sql","0045_auth_wakeups.sql","0046_plugin_wakeups.sql","0048_executor_wakeups.sql","0049_change_hints.sql","0050_archive_machine_deletion.sql","0051_archive_machine_due_cap.sql","0052_one_environment_credential.sql","0053_provider_machine_reconciliation.sql","0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql","0067_provider_connections.sql","0068_chat_handoffs_to_cloud.sql","0069_handoff_carried_queue.sql","0070_archive_retention_one_day.sql","0078_member_minute_limits.sql","0079_bridge_team_workspaces.sql","0080_retire_optional_compute_wallet.sql","0081_plugin_revocations.sql","0082_sender_usage.sql","0083_scope_pull_request_hints.sql", "0084_workspace_plugin_sharing.sql","0085_publications.sql","0086_antigravity_connections.sql","0087_publication_cascade.sql","0088_cloud_phones.sql","0089_member_agent_connections.sql","0090_personal_workspace_migrations.sql","0091_drive.sql","0092_zapper_snapshots.sql","0093_zapper_drive.sql","0094_zapper_threads.sql","0095_managed_inference.sql","0096_cloud_inference_attribution.sql","0097_plugin_schema_grants.sql","0098_drive_cleanup_and_thread_delivery.sql","0099_personal_drive_deletion_fence.sql","0100_update_attempt_history.sql","0101_update_swap_leases.sql","0102_runtime_canary.sql","0103_github_mentions.sql","0104_slack_workspaces.sql","0105_slack_cloud_zappers.sql","0106_slack_zapper_posts.sql","0107_model_usage.sql","0108_slack_granted_scopes.sql","0109_slack_channel_zappers.sql","0110_discord_zappers.sql","0111_boundless_provisioning.sql","0112_inference_plan_requests.sql","0113_zapper_proactive_channels.sql","0114_advertised_agent_models.sql","0115_computers.sql","0116_message_record.sql","0117_conversation_settings.sql","0118_message_events.sql","0119_workspace_turns.sql","0120_messages_that_join.sql","0121_github_pr_settings.sql","0122_drop_unused_tables.sql","0123_drop_first_cloud_tables.sql","0124_delivery_wakeups.sql")
         self.assertEqual(database.FILES[-len(expected):],expected)
-        self.assertEqual(len(database.FILES),112)
+        self.assertEqual(len(database.FILES),113)
         self.assertIn("0026_task_command_admission.sql",database.FILES)
         self.assertNotIn("0022_computer_recreations.sql",database.FILES)
         self.assertNotIn("0022_recreation.sql",database.FILES)
@@ -250,6 +250,55 @@ SELECT 'after-auth-claim';
         # notification arrives once, after commit.
         self.assertLess(lines.index(notices[0]), lines.index("after-claim"))
         self.assertLess(lines.index("inside-transaction"), lines.index(notices[1]))
+
+    def test_message_work_wakes_its_loop_once_and_never_by_being_put_off(self):
+        database.execute(self.url, database.render("production"))
+        sql = """SET search_path TO zuse_production;
+LISTEN "zuse_cloud_work:zuse_production";
+INSERT INTO zuse_rust_slack_jobs(team_id,event_id,channel_id,message_ts,thread_ts,payload,next_at,created_at) VALUES('T','e1','C','1','1','p',100,1);
+SELECT 'slack-added';
+UPDATE zuse_rust_slack_jobs SET attempts=1,next_at=200 WHERE event_id='e1';
+UPDATE zuse_rust_slack_jobs SET phase='poll',next_at=300 WHERE event_id='e1';
+SELECT 'slack-put-off';
+UPDATE zuse_rust_slack_jobs SET phase='finish',next_at=150 WHERE event_id='e1';
+SELECT 'slack-sooner';
+UPDATE zuse_rust_slack_jobs SET phase='done',next_at=0 WHERE event_id='e1';
+SELECT 'slack-done';
+INSERT INTO zuse_rust_discord_bots(bot_id,application_id,bot_name,credentials,generation) VALUES('b','a','n','c','g');
+SELECT 'bot-added';
+UPDATE zuse_rust_discord_bots SET lease_owner='h',lease_until=50 WHERE bot_id='b';
+SELECT 'bot-leased';
+UPDATE zuse_rust_discord_bots SET status='online' WHERE bot_id='b';
+SELECT 'bot-online';
+INSERT INTO zuse_rust_discord_jobs(bot_id,event_id,conversation_id,result_message,payload,phase,next_at,created_at) VALUES('b','d1','c','r','p','choose',100,1);
+SELECT 'discord-undecided';
+UPDATE zuse_rust_discord_jobs SET phase='queued',next_at=200 WHERE event_id='d1';
+SELECT 'discord-decided';
+ALTER TABLE zuse_rust_zapper_thread_reports DROP CONSTRAINT zuse_rust_zapper_thread_reports_child_workspace_fkey;
+INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,created_at,due_at) VALUES('w1','c1','completed',1,100);
+SELECT 'report-added';
+UPDATE zuse_rust_zapper_thread_reports SET attempts=1,due_at=200 WHERE command_id='c1';
+SELECT 'report-put-off';
+UPDATE zuse_rust_zapper_thread_reports SET due_at=150 WHERE command_id='c1';
+SELECT 'report-sooner';
+"""
+        result = subprocess.run(["psql", "-X", "--no-align", "--tuples-only", "-v", "ON_ERROR_STOP=1"], input=sql,
+                                env=database.connection_environment(self.url), capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        heard = []
+        for line in result.stdout.splitlines():
+            for kind in ("slack", "discord", "intern_reports"):
+                if f'payload "{kind}"' in line:
+                    heard.append(kind)
+            if "-" in line and not line.startswith("Asynchronous"):
+                heard.append(line)
+        # psql prints a notification after the statement that sent it.
+        self.assertEqual(heard, [
+            "slack", "slack-added", "slack-put-off", "slack", "slack-sooner", "slack-done",
+            "discord", "bot-added", "bot-leased", "discord", "bot-online",
+            "discord-undecided", "discord", "discord-decided",
+            "intern_reports", "report-added", "report-put-off", "intern_reports", "report-sooner",
+        ], result.stdout)
 
     def test_archive_deadline_schedules_machine_deletion_and_wakes_worker(self):
         database.execute(self.url, database.render("production"))

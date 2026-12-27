@@ -2,8 +2,8 @@
 //!
 //! Loops sleep until the earliest of:
 //! - a PostgreSQL `NOTIFY` saying matching work was created or rescheduled
-//!   (triggers from migrations `0043_work_wakeups.sql` and
-//!   `0045_auth_wakeups.sql`),
+//!   (triggers from migrations `0043_work_wakeups.sql`,
+//!   `0045_auth_wakeups.sql` and `0124_delivery_wakeups.sql`),
 //! - the next known due time of their work (`due_at`, `next_attempt_at`,
 //!   lease expiry), or
 //! - an idle fallback timer.
@@ -65,6 +65,12 @@ pub enum Work {
     /// (sent by the API with its `computer-request` hint); bridge long-polls
     /// re-read.
     Bridge,
+    /// A message to or from Slack is to be carried (migration 0124).
+    Slack,
+    /// The same for Discord, or one of its bots changed (migration 0124).
+    Discord,
+    /// An Intern's thread has something to report (migration 0124).
+    InternReports,
     /// Notifications may have been missed (listener reconnected or lagged).
     All,
 }
@@ -84,6 +90,9 @@ impl Work {
             "plugins" => Self::Plugins,
             "archive_retention" => Self::ArchiveRetention,
             "bridge" => Self::Bridge,
+            "slack" => Self::Slack,
+            "discord" => Self::Discord,
+            "intern_reports" => Self::InternReports,
             _ => return None,
         })
     }
@@ -101,6 +110,9 @@ impl Work {
             Self::Plugins => "plugins",
             Self::ArchiveRetention => "archive_retention",
             Self::Bridge => "bridge",
+            Self::Slack => "slack",
+            Self::Discord => "discord",
+            Self::InternReports => "intern_reports",
             Self::All => "all",
         }
     }
@@ -712,9 +724,92 @@ pub async fn sleep_or_notify(
     }
 }
 
+/// The sleep of a loop that works through one table of due work: until the
+/// next of it is due, or a notification says there is some.
+pub struct Sleeper {
+    wakeups: Arc<Wakeups>,
+    receiver: broadcast::Receiver<Work>,
+    interest: Work,
+    cadence: Cadence,
+}
+
+impl Sleeper {
+    /// `busy` is the pause while work is due that could not be done yet, and
+    /// between looks when nothing notifies this process.
+    pub fn new(wakeups: Arc<Wakeups>, interest: Work, busy: Duration) -> Self {
+        Self {
+            receiver: wakeups.subscribe(),
+            cadence: Cadence {
+                idle: if wakeups.enabled() {
+                    Duration::from_millis(IDLE_WITH_LISTEN_MS)
+                } else {
+                    busy
+                },
+                busy,
+            },
+            wakeups,
+            interest,
+        }
+    }
+    /// `next` is when the earliest work is due (epoch ms), as read after the
+    /// last look. A failed read looks again after the busy pause.
+    pub async fn sleep(&mut self, next: Result<Option<i64>, crate::error::ApiError>) -> Reason {
+        let wait = match next {
+            Ok(next) => next_wait(chrono::Utc::now().timestamp_millis(), next, self.cadence).0,
+            Err(error) => {
+                tracing::warn!(
+                    code = error.code,
+                    work = self.interest.as_str(),
+                    "Due time deferred"
+                );
+                self.cadence.busy
+            }
+        };
+        let reason = sleep_or_notify(
+            &mut self.receiver,
+            &[self.interest],
+            self.wakeups.bounded(wait),
+            Reason::Idle,
+        )
+        .await;
+        // Whatever arrived by now is seen by the look that follows.
+        while matches!(
+            self.receiver.try_recv(),
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_))
+        ) {}
+        reason
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-27: Slack and Discord delivery asked every 2 s whether there
+    /// was work, half of what an idle server read from the database.
+    #[tokio::test(start_paused = true)]
+    async fn a_loop_without_work_sleeps_until_told_of_some() {
+        let wakeups = Arc::new(Wakeups::new(true, 8));
+        let mut sleeper = Sleeper::new(wakeups.clone(), Work::Slack, Duration::from_secs(2));
+        let start = Instant::now();
+        wakeups.notify(Work::Discord);
+        assert_eq!(sleeper.sleep(Ok(None)).await, Reason::Idle);
+        assert_eq!(start.elapsed(), Duration::from_millis(IDLE_WITH_LISTEN_MS));
+        // Several notifications are one reason to look.
+        let start = Instant::now();
+        wakeups.notify(Work::Slack);
+        wakeups.notify(Work::Slack);
+        assert_eq!(sleeper.sleep(Ok(None)).await, Reason::Notify(Work::Slack));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // Due work that could not be done is looked at again soon.
+        assert_eq!(sleeper.sleep(Ok(Some(0))).await, Reason::Idle);
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        // Without notifications the loop asks as often as it always did.
+        let mut alone = Sleeper::new(Wakeups::disabled(), Work::Slack, Duration::from_secs(2));
+        let start = Instant::now();
+        alone.sleep(Ok(None)).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+    }
 
     /// 2026-12-19: `serve` heard automation work on a `PgListener` that held
     /// one of its 3 shared-pool connections forever. It now arrives on the

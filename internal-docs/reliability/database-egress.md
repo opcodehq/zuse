@@ -19,6 +19,7 @@ changed, never how long apps stay open or how many computers an account has.
 | 2026-12-26 | Each list of a person's workspaces asked the database about 120 questions: for some 60 tables, whether it exists and whether the account has a row in it. | A loop over the tables of the old personal space, one statement each. | Two statements for all tables. |
 | 2026-12-26 | With large reads gone, thousands of tiny answers were most of the traffic: about 40 statements a second for one person with two apps open. | Every request for a team workspace asked again whether tables exist before asking about its deletion, membership, seat and plan. | The answer "this table exists" is remembered (`db::schema::present`); the plan check asks about all its tables in one statement. |
 | 2026-12-26 | The billing worker sent about 3,700 questions in every hourly pass, about 1.2 MB, to settle nothing. | It asked about each machine and day of the last 41 days on its own. | One statement per day; a machine that is not ours is looked up once per pass. |
+| 2026-12-27 | An idle server read 77 KB in 50 s, 4 GB a month, with no app open. | Fixed timers beside the wake-up signal every other loop uses: Slack and Discord delivery took a lock and asked for work every 2 s, the pull request loop asked nine questions every 10 s, and a check for Intern thread reports every second kept the whole runtime worker, with its big due-time query, running every second. | They sleep until their next known due time and are told of new work (`db::wake::Sleeper`, migration 0124). |
 
 ## Invariants
 
@@ -34,11 +35,13 @@ changed, never how long apps stay open or how many computers an account has.
 | EGRESS-9 | Whether an account still has an old personal space takes two statements, however many tables there are. | `personal_migration::tests::concurrent_calls_make_one_organization_and_move_every_listed_table` checks the answers (Postgres, ignored by default); the number of statements is not asserted | ADDED |
 | EGRESS-10 | A settlement pass asks once per day of reports which are still open. | `billing::settlement::tests` settle through it; the number of statements is not asserted | ADDED |
 | EGRESS-12 | A closed day is settled when it closes and once more when the next one closes, then no pass asks about it again. Before, every pass asked about every day since billing began (41 on 2026-12-26), and a machine without a plan made it repeat every few minutes. | `billing::settlement::tests::boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries`, last part (Postgres, ignored by default) | ADDED |
+| EGRESS-13 | A loop with nothing due asks nothing until a notification or its next due time: at most once in 5 minutes. | `db::wake::tests::a_loop_without_work_sleeps_until_told_of_some` | ADDED |
+| EGRESS-14 | Every Slack or Discord step and thread report that appears or becomes due earlier wakes its loop, and one that is put off does not. | `infra/cloud/tests/database.py`, `test_message_work_wakes_its_loop_once_and_never_by_being_put_off` | ADDED |
 | EGRESS-3 | An idle open app costs the database almost nothing. Spec: hold two event connections open for a minute on an account with 200 computers and assert the bytes the server's connections received stay under 100 KB. | none | MISSING |
 
 ## Before you write a query, read this
 
 1. Never select `to_jsonb(w)` or `request_config` for more than one computer. Lists and checks over an account's computers use `AccountComputers::rows`; permission checks in SQL use `access::PERMISSION_CONFIG`. One chat's row is read with `db::chat_row`.
 2. Whether a table exists is asked with `db::schema::present`, never with a statement of its own on a pool.
-3. Anything on a timer or per open connection: ask what it costs per app per day. 5 MB every 10 s is 45 GB a day.
+3. A loop over a table of work sleeps with `db::wake::Sleeper` or is a source of `runtime::due`, never on a fixed timer. Anything else on a timer or per open connection: ask what it costs per app per day. 5 MB every 10 s is 45 GB a day.
 4. Measure on the server, not by guessing: `ss -ti` inside the API container shows `bytes_received` per database connection; two samples a minute apart name the busy one.
