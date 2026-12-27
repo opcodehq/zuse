@@ -137,6 +137,11 @@ services:
       - path: ${ZUSE_CONFIG_DIR:?}/api.env
         format: raw
         required: false
+      # It starts computers, and a process that knows no transcript storage
+      # refuses to (cloud_transcript_store_unavailable).
+      - path: ${ZUSE_CONFIG_DIR:?}/storage.env
+        format: raw
+        required: false
     cpus: ${AUTOMATION_WORKER_CPUS:-0.25}
     mem_limit: ${AUTOMATION_WORKER_MEMORY:-128m}
     networks: [edge]

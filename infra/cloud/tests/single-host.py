@@ -187,6 +187,13 @@ class SingleHostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ZUSE_AUTOMATIONS_ENABLED"):
             deploy.compose(self.root, "staging")
 
+    def test_every_process_that_starts_computers_knows_the_transcript_storage(self):
+        # 2026-12-27: the automation worker did not, so it refused every wake
+        # of a computer that keeps its transcript there.
+        hosted = services(deploy.HERE / "compose.yaml")
+        for name in ("api", "worker", "automation-worker"):
+            self.assertIn("path: ${ZUSE_CONFIG_DIR:?}/storage.env\n        format: raw", hosted[name], name)
+
     def test_every_process_gets_the_same_model_settings(self):
         # 2026-12-24: only the API had them. Whenever the worker was the first
         # to take a waiting message on a credit model, it refused it for good.
