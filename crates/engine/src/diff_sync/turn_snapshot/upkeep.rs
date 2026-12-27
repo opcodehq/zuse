@@ -169,9 +169,14 @@ mod tests {
         }
         assert!(open.tree.store.dir.exists(), "a reader keeps its base");
 
-        // Deleting a chat now frees its base without waiting for a restart.
-        let dir = sync.turn_snapshot("kept").unwrap().tree.store.dir.clone();
+        // Deleting a chat now frees its base without waiting for a restart,
+        // but not from under a diff that is still reading it.
+        let reader = sync.turn_snapshot("kept").unwrap();
+        let dir = reader.tree.store.dir.clone();
         forget(&sync.inner, "kept").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(dir.exists(), "a reader keeps its base");
+        drop(reader);
         for _ in 0..200 {
             if !dir.exists() {
                 break;

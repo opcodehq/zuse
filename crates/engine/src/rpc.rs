@@ -1002,6 +1002,10 @@ impl EngineRpc {
         self
     }
 
+    pub(crate) fn with_archives(mut self, archives: crate::archives::Archives) -> Self {
+        self.archives = archives;
+        self
+    }
     pub(crate) fn with_chat_search(mut self, search: crate::chat_search::ChatSearch) -> Self {
         self.chat_search = Some(search);
         self

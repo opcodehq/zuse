@@ -335,13 +335,11 @@ impl ArchivedWorkspace {
         &self,
         relative: &WorkspaceRelativePath,
     ) -> Result<(PathBuf, WorkspaceRelativePath), WorkspaceFilesError> {
-        let original = self.record.checkout.join(relative.as_path());
         let (file, root) = self
             .archives
-            .attachment(&original)
+            .saved_file(&self.record, relative.as_path())
             .await
-            .map_err(archive_error)?
-            .ok_or_else(|| WorkspaceFilesError::NotFound("Saved file is unavailable.".into()))?;
+            .map_err(archive_error)?;
         let path = file.strip_prefix(&root).map_err(archive_error)?;
         Ok((
             root.clone(),

@@ -110,14 +110,30 @@ pub(in crate::diff_sync) fn load(
         tree: TreeSnapshot {
             tree: r.tree,
             skipped: Arc::new(r.skipped),
-            store: Arc::new(ObjectStore {
-                dir,
-                alternates: alternates_value(&[&r.repository_objects]),
-                _base: None,
-                persistent: AtomicBool::new(true),
-            }),
+            store: open_store(dir, &r.repository_objects),
         },
     }))
+}
+/// Stores in use, by folder. Whoever retires one removes its files with the
+/// last handle, so there may only be one set of handles per folder.
+static OPEN: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<ObjectStore>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn open_store(dir: PathBuf, repository_objects: &Path) -> Arc<ObjectStore> {
+    let mut open = crate::diff_sync::lock(&OPEN);
+    if let Some(store) = open.get(&dir).and_then(std::sync::Weak::upgrade) {
+        return store;
+    }
+    let store = Arc::new(ObjectStore {
+        dir: dir.clone(),
+        alternates: alternates_value(&[repository_objects]),
+        _base: None,
+        persistent: AtomicBool::new(true),
+    });
+    open.retain(|_, store| store.strong_count() > 0);
+    open.insert(dir, Arc::downgrade(&store));
+    store
 }
 pub(in crate::diff_sync) fn forget(data: &Path, chat: &str) -> Result<(), EngineError> {
     // Refuse to overwrite malformed records with a new capture.
@@ -319,6 +335,10 @@ impl Unpublished {
             .store
             .persistent
             .store(true, Ordering::Release);
+        crate::diff_sync::lock(&OPEN).insert(
+            self.snapshot.store.dir.clone(),
+            Arc::downgrade(&self.snapshot.store),
+        );
         #[cfg(unix)]
         std::fs::File::open(&parent)?.sync_all()?;
         Ok(self.snapshot)
@@ -477,6 +497,24 @@ pub(super) async fn shrink(data: &Path, chat: &str) -> Result<Option<Unpublished
         .map_err(|_| fail("Checking latest-turn objects timed out."))??;
     if !complete.success() {
         return Err(fail("The smaller latest-turn pack is incomplete."));
+    }
+    // That finds every object but does not read file contents.
+    let mut packs = Vec::new();
+    for entry in std::fs::read_dir(small.snapshot.store.objects_dir().join("pack"))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "idx") {
+            packs.push(path);
+        }
+    }
+    if !packs.is_empty() {
+        let mut check = git_command();
+        check.arg("-C").arg(cwd).arg("verify-pack").args(&packs);
+        let intact = tokio::time::timeout(SNAPSHOT_TIMEOUT, check.status())
+            .await
+            .map_err(|_| fail("Checking latest-turn objects timed out."))??;
+        if !intact.success() {
+            return Err(fail("The smaller latest-turn pack is damaged."));
+        }
     }
     Ok(Some(small))
 }

@@ -45,8 +45,8 @@ impl Archives {
         }
         Ok(found)
     }
-    /// Every archive with a record, for one checkout. The folder's newest one
-    /// takes its state from `record.json`, which older versions also write.
+    /// Every archive with a record, for one checkout, oldest first. The folder's
+    /// newest one takes its state from `record.json`, which older versions also write.
     pub(super) fn archives_of(
         &self,
         current: &CheckoutArchive,
@@ -59,6 +59,7 @@ impl Archives {
                 found.push(record);
             }
         }
+        found.sort_by_key(|record| record.archived_at);
         let mut current = current.clone();
         self.fill_owners(&mut current);
         found.push(current);
@@ -165,6 +166,14 @@ impl Archives {
             self.archives_of(&current)?.into_iter().partition(|record| {
                 !record.chats.is_empty() && record.chats.iter().all(|id| chats.contains(id))
             });
+        // One shared with chats that stay goes when the last of them does.
+        for record in &mut kept {
+            let shared = record.chats.len();
+            record.chats.retain(|id| !chats.contains(id));
+            if record.chats.len() != shared {
+                self.save_now(record)?;
+            }
+        }
         if gone.is_empty() {
             return Ok(());
         }
@@ -223,7 +232,16 @@ impl Archives {
     }
     /// Give archives made before records named their chats back to them.
     /// Only sure matches count; everything else stays on disk, unclaimed.
-    pub(crate) async fn reconnect(&self, chats: &[Chat]) -> Result<usize, EngineError> {
+    /// `exclusive` keeps an archive or restore from changing a record meanwhile.
+    pub(crate) async fn reconnect<Guard, Wait>(
+        &self,
+        chats: &[Chat],
+        exclusive: &impl Fn() -> Wait,
+    ) -> Result<usize, EngineError>
+    where
+        Guard: Send + 'static,
+        Wait: Future<Output = Guard>,
+    {
         let mut folders: HashMap<PathBuf, (CheckoutArchive, Vec<&Chat>)> = HashMap::new();
         for chat in chats.iter().filter(|chat| chat.archived) {
             let Some(cwd) = chat.cwd.as_deref().map(Path::new) else {
@@ -240,7 +258,7 @@ impl Archives {
         }
         let mut claimed = 0;
         for (current, chats) in folders.into_values() {
-            match self.reconnect_folder(&current, &chats).await {
+            match self.reconnect_folder(&current, &chats, exclusive).await {
                 Ok(found) => claimed += found,
                 Err(err) => tracing::debug!(
                     checkout = %current.checkout.display(), error = %err,
@@ -253,11 +271,16 @@ impl Archives {
         }
         Ok(claimed)
     }
-    async fn reconnect_folder(
+    async fn reconnect_folder<Guard, Wait>(
         &self,
         current: &CheckoutArchive,
         chats: &[&Chat],
-    ) -> Result<usize, EngineError> {
+        exclusive: &impl Fn() -> Wait,
+    ) -> Result<usize, EngineError>
+    where
+        Guard: Send + 'static,
+        Wait: Future<Output = Guard>,
+    {
         let known = self.archives_of(current)?;
         let owned: HashSet<&str> = known
             .iter()
@@ -309,23 +332,53 @@ impl Archives {
             }
         }
         let mut claimed = 0;
-        for (mut record, ids) in found.into_values() {
-            if !self
-                .root
-                .join(key(&record.checkout))
-                .join(&record.generation)
-                .is_dir()
-            {
-                continue;
-            }
-            claimed += ids.len();
-            record.chats.extend(ids);
-            let path = self.own_record_path(&record);
-            tokio::task::spawn_blocking(move || durable_json(&path, &record))
-                .await
-                .map_err(|err| error(err.to_string()))??;
+        for (record, ids) in found.into_values() {
+            let count = ids.len();
+            let written = self
+                .update_own(record, exclusive, move |record, found| {
+                    record.chats.extend(ids);
+                    record.branch = record.branch.take().or(found.branch);
+                })
+                .await?;
+            claimed += if written { count } else { 0 };
         }
         Ok(claimed)
+    }
+    /// Change an archive's own record as it is now, not as it was when `found`
+    /// was read: it may have been restored since. False when it is gone.
+    async fn update_own<Guard, Wait>(
+        &self,
+        found: CheckoutArchive,
+        exclusive: &impl Fn() -> Wait,
+        change: impl FnOnce(&mut CheckoutArchive, CheckoutArchive) + Send + 'static,
+    ) -> Result<bool, EngineError>
+    where
+        Guard: Send + 'static,
+        Wait: Future<Output = Guard>,
+    {
+        let guard = exclusive().await;
+        let archives = self.clone();
+        tokio::task::spawn_blocking(move || {
+            // Held until the write is done, also when the caller goes away.
+            let _guard = guard;
+            let folder = archives.root.join(key(&found.checkout));
+            let Some(current) = archives.record(&found.checkout)? else {
+                return Ok(false);
+            };
+            if !folder.join(&found.generation).is_dir() {
+                return Ok(false);
+            }
+            let mut record = archives
+                .archives_of(&current)?
+                .into_iter()
+                .find(|record| record.generation == found.generation)
+                .unwrap_or_else(|| found.clone());
+            change(&mut record, found);
+            durable_json(&archives.own_record_path(&record), &record)?;
+            Ok(true)
+        })
+        .await
+        .map_err(|err| error(err.to_string()))?
     }
     /// Every archive made here, with its time. One whose record was replaced
     /// is read back from its checkpoint.
