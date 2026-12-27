@@ -50,8 +50,13 @@
 @keyframes x-fade { from { opacity: 0; } }
 @keyframes x-dialog-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
 
-/* Command palette */
-.x-palette { width: min(576px, calc(100vw - 32px)); }
+/* Command palette. Centered at its full height (results plus 137px). A shorter
+   one keeps that top edge, so rows stay put when results arrive below them. */
+.x-palette {
+  --x-results: clamp(100px, calc(100vh - 180px), 360px);
+  width: min(576px, calc(100vw - 32px));
+  align-self: flex-start; margin-top: max(0px, calc((100vh - var(--x-results) - 137px) / 2));
+}
 .x-palette-head { min-height: 50px; padding: 8px 16px; display: flex; align-items: center; gap: 10px; flex: none; }
 .x-palette-glyph { width: 22px; height: 22px; flex: none; display: grid; place-items: center; color: var(--text-muted); }
 .x-palette-input {
@@ -72,10 +77,12 @@
 .x-palette-tab:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); color: var(--text); }
 .x-palette-tab[aria-selected="true"] { background: var(--control-selected); color: var(--text-strong); box-shadow: var(--control-shadow); }
 .x-palette-list {
-  min-height: 0; max-height: clamp(100px, calc(100vh - 180px), 360px); overflow-y: auto; overscroll-behavior: contain;
+  min-height: 0; max-height: var(--x-results); overflow-y: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 2px;
 }
 .x-palette-list > .x-empty { padding: 24px 16px; }
+/* Its place is kept while messages are looked up, but it says so only once it is known. */
+.x-palette-list[data-unknown] > .x-empty { visibility: hidden; }
 .x-section { display: flex; flex-direction: column; gap: 2px; }
 .x-section:first-child { padding-top: 8px; }
 .x-section:last-child { padding-bottom: 8px; }
