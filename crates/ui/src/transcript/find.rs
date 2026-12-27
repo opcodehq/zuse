@@ -372,6 +372,10 @@ impl Transcript {
             current
         };
         find.active = chat_find::wrap_index(start + direction, find.matches.len());
+        if find.active.is_some() {
+            // The reader moved on from a search result still being loaded.
+            self.landing = None;
+        }
         self.reveal_find_match(cx);
         cx.notify();
     }
