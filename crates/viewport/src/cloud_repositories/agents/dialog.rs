@@ -25,6 +25,10 @@ pub(super) fn login_error(code: Option<&str>) -> Option<&'static str> {
         Some("auth_code_rejected") => {
             Some("Google didn't accept that code. Start sign-in again for a new one.")
         }
+        Some("auth_token_rejected") => {
+            Some("That wasn't accepted. Make a new one and paste all of it.")
+        }
+        Some("auth_verification_timeout") => Some("Checking it took too long. Try again."),
         Some("auth_tool_unavailable") => {
             Some("Antigravity sign-in isn't available on this server yet.")
         }

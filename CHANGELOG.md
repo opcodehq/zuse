@@ -9,6 +9,7 @@
 ### Changed
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
+- Connecting a coding agent says when a token or key was refused or the check took too long. A plan that has used up its limit can be connected.
 
 ## 0.30.2 - 2026-12-27
 
