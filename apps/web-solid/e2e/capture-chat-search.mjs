@@ -243,9 +243,11 @@ try {
   assert.equal(await E(`!!document.querySelector(".t-find")`), false, "an abandoned result does not open find later");
 
   // Deleting a chat takes its messages out of search.
+  const billing = async () => (await search("one cent")).hits.some((hit) => hit.chatId === "search-billing");
+  assert.ok(await billing(), "found before it is deleted");
   await mutate("setChatArchived", { chatId: "search-billing", archived: true });
   await mutate("forceDeleteChat", { chatId: "search-billing" });
-  for (let i = 0; (await search("cent rounded")).hits.length; i++) {
+  for (let i = 0; await billing(); i++) {
     if (i > 100) throw new Error("a deleted chat is still found");
     await sleep(100);
   }
@@ -269,8 +271,8 @@ try {
   await sleep(100);
   // A slow browser start leaves the index time to finish first.
   if ((await E(list)).includes("Indexing…")) await page.screenshot(join(shots, `${String(++shot).padStart(2, "0")}-indexing.png`));
-  await found("exponential backoff");
-  assert.ok(!(await E(list)).includes("Indexing…"));
+  // The first matches can be listed while other chats are still being read.
+  await page.waitFor(`${list}.includes("exponential backoff") && !${list}.includes("Indexing…")`);
   console.log("ok", shots);
 } finally {
   await page?.close();
