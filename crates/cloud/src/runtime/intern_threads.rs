@@ -19,6 +19,9 @@ use zuse_protocol::presentation::intern_message::{InternSender, from_sender};
 /// Progress reporting must keep working on a server whose database predates
 /// Intern threads.
 const THREADS_SCHEMA: &str = "SELECT to_regclass('zuse_rust_zapper_thread_reports') IS NOT NULL";
+/// When the next report is to be posted (see `super::due`).
+pub(super) const DUE_SOURCE: &str =
+    "SELECT 'intern_reports', min(due_at)::bigint FROM zuse_rust_zapper_thread_reports";
 /// Retries of a report that could not be posted yet, before it is dropped.
 const MAX_ATTEMPTS: i32 = 20;
 /// Execution row `e` is a message its thread's Intern sent and a person sent
@@ -389,6 +392,10 @@ impl RuntimeControl {
             }
         }
         Ok(false)
+    }
+
+    pub(super) async fn intern_reports_stored(&self) -> Result<bool, ApiError> {
+        Ok(crate::db::schema::present(&self.pool, THREADS_SCHEMA).await?)
     }
 
     /// Post one due report into its coordinator chat. Returns whether one was

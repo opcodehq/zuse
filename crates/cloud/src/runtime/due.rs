@@ -32,6 +32,8 @@ pub struct WorkerDue {
     pub archive_retention: Option<i64>,
     /// The provider reconciliation pass (machines, or the daily cost check).
     pub provider_reconciliation: Option<i64>,
+    /// What an Intern's thread has to tell its Intern.
+    pub intern_reports: Option<i64>,
 }
 
 impl WorkerDue {
@@ -50,6 +52,7 @@ impl WorkerDue {
             self.project_cache,
             self.archive_retention,
             self.provider_reconciliation,
+            self.intern_reports,
         ])
     }
     fn set(&mut self, source: &str, at: Option<i64>) {
@@ -66,6 +69,7 @@ impl WorkerDue {
             "project_cache" => &mut self.project_cache,
             "archive_retention" => &mut self.archive_retention,
             "provider_reconciliation" => &mut self.provider_reconciliation,
+            "intern_reports" => &mut self.intern_reports,
             _ => return,
         };
         *slot = crate::db::wake::earliest([*slot, at]);
@@ -113,7 +117,12 @@ fn archive_retention_source() -> String {
     )
 }
 
-fn statement(project_cache: bool, archive_retention: bool, reconciliation: bool) -> String {
+fn statement(
+    project_cache: bool,
+    archive_retention: bool,
+    reconciliation: bool,
+    intern_reports: bool,
+) -> String {
     let mut parts = vec![
         JOBS.to_owned(),
         TASK_DRAINS.to_owned(),
@@ -129,6 +138,9 @@ fn statement(project_cache: bool, archive_retention: bool, reconciliation: bool)
     if reconciliation {
         parts.push(super::provider_reconciliation::DUE_SOURCE.to_owned());
     }
+    if intern_reports {
+        parts.push(super::intern_threads::DUE_SOURCE.to_owned());
+    }
     parts.join(" UNION ALL ")
 }
 
@@ -138,13 +150,21 @@ impl RuntimeControl {
         let project_cache = self.project_cache_control.available().await?;
         let archive_retention = self.archive_retention_scheduled().await?;
         let reconciliation = self.provider_reconciliation_scheduled().await?;
-        static STATEMENTS: [std::sync::OnceLock<String>; 8] =
-            [const { std::sync::OnceLock::new() }; 8];
+        let intern_reports = self.intern_reports_stored().await?;
+        static STATEMENTS: [std::sync::OnceLock<String>; 16] =
+            [const { std::sync::OnceLock::new() }; 16];
         let slot = usize::from(project_cache)
             | usize::from(archive_retention) << 1
-            | usize::from(reconciliation) << 2;
-        let sql = STATEMENTS[slot]
-            .get_or_init(|| statement(project_cache, archive_retention, reconciliation));
+            | usize::from(reconciliation) << 2
+            | usize::from(intern_reports) << 3;
+        let sql = STATEMENTS[slot].get_or_init(|| {
+            statement(
+                project_cache,
+                archive_retention,
+                reconciliation,
+                intern_reports,
+            )
+        });
         let mut query = sqlx::query_as::<_, (String, Option<i64>)>(sql).bind(&WORKER_JOB_KINDS[..]);
         if archive_retention {
             query = query.bind(self.recovery_policy());

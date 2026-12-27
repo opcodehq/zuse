@@ -2,8 +2,8 @@
 //! push, delivering events to chats hosted on cloud computers, and running
 //! `@zuse` requests from GitHub in cloud chats.
 //!
-//! Webhooks wake the worker at once; a short timer covers checks that come
-//! due later. GitHub is only asked about a pull request after a push that can
+//! Webhooks wake the worker at once; a short timer runs only while something
+//! recorded comes due later. GitHub is only asked about a pull request after a push that can
 //! change whether it merges cleanly, never on a schedule of its own.
 use super::*;
 use crate::runtime::messages::{NewMessage, Origin};
@@ -75,12 +75,32 @@ impl PullRequestWorker {
                         tracing::warn!(code = error.code, "pull request work deferred")
                     }
                 }
+                let pause = match self.waiting().await {
+                    Ok(false) => Duration::from_secs(60),
+                    _ => Duration::from_secs(10),
+                };
                 tokio::select! {
                     _ = WAKE.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                    _ = tokio::time::sleep(pause) => {}
                 }
             }
         })
+    }
+
+    /// Whether anything is recorded that a pass may still have to do. Without
+    /// it a webhook wakes the loop, which is all it waits for.
+    async fn waiting(&self) -> Result<bool, ApiError> {
+        if !self.github.pull_request_schema().await? {
+            return Ok(false);
+        }
+        let mentions = if self.github.mention_schema().await? {
+            " OR EXISTS(SELECT 1 FROM zuse_rust_pull_request_mentions) OR EXISTS(SELECT 1 FROM zuse_rust_github_mention_jobs) OR EXISTS(SELECT 1 FROM zuse_rust_github_replies)"
+        } else {
+            ""
+        };
+        Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM zuse_rust_pull_request_owners WHERE conflict_due_at IS NOT NULL AND state='open') OR EXISTS(SELECT 1 FROM zuse_rust_pull_request_inbox q JOIN zuse_rust_pull_request_owners o USING(account_id,repository_id,number) WHERE o.workspace_id IS NOT NULL){mentions}"))
+            .fetch_one(&self.github.pool)
+            .await?)
     }
 
     /// One pass; true when there may be more to do right away.
