@@ -10,6 +10,10 @@
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
 
+### Fixed
+
+- A connected computer on slow Wi-Fi no longer drops and reconnects every half minute while it's still answering.
+
 ## 0.30.1 - 2026-12-27
 
 ### Added

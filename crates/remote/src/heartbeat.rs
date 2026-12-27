@@ -25,6 +25,8 @@ struct Pending {
     nonce: [u8; NONCE_BYTES],
     sent_at: u64,
     deadline: u64,
+    /// How long the peer may stay silent while this challenge is unanswered.
+    patience: u64,
 }
 fn frame(kind: u8, nonce: &[u8; NONCE_BYTES]) -> Vec<u8> {
     let mut payload = Vec::with_capacity(PREFIX.len() + 1 + NONCE_BYTES);
@@ -75,11 +77,28 @@ impl Heartbeat {
     /// Check now with a short deadline, because the path may just have changed.
     pub fn expedite(&mut self, now: u64, timeout_ms: u64) {
         match &mut self.pending {
-            Some(pending) => pending.deadline = pending.deadline.min(now + timeout_ms),
+            Some(pending) => {
+                pending.deadline = pending.deadline.min(now + timeout_ms);
+                pending.patience = pending.patience.min(timeout_ms);
+            }
             None => {
                 self.next_at = now;
                 self.expedited_timeout_ms = Some(timeout_ms);
             }
+        }
+    }
+    /// The peer's encrypted traffic is arriving, so an unanswered challenge is
+    /// queued behind it on a slow link, not lost. The reply is still required
+    /// within `TIMEOUT_MS`: traffic alone never keeps a link.
+    pub fn heard(&mut self, now: u64) {
+        if let Some(pending) = &mut self.pending
+            && now < pending.deadline
+        {
+            let limit = pending.sent_at.saturating_add(TIMEOUT_MS);
+            pending.deadline = now
+                .saturating_add(pending.patience)
+                .min(limit)
+                .max(pending.deadline);
         }
     }
     /// Time from the latest challenge to its encrypted reply.
@@ -109,6 +128,7 @@ impl Heartbeat {
             nonce,
             sent_at: now,
             deadline: now.saturating_add(timeout),
+            patience: timeout,
         });
         Ok(Action::Send(frame(0, &nonce)))
     }
@@ -128,5 +148,64 @@ impl Heartbeat {
         self.confirmed = true;
         self.next_at = now.saturating_add(self.interval_ms);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A confirmed heartbeat with 10 s checks and 15 s patience, and the reply
+    /// to its next challenge, sent at 20 s.
+    fn challenged() -> (Heartbeat, Vec<u8>) {
+        let mut heartbeat = Heartbeat::new();
+        let Ok(Action::Send(first)) = heartbeat.poll(0) else {
+            panic!("no first challenge");
+        };
+        let reply = response(&first).unwrap().unwrap();
+        assert!(heartbeat.consume(&reply, 100).unwrap());
+        heartbeat.set_limits(10_000, 15_000);
+        let Ok(Action::Send(next)) = heartbeat.poll(20_100) else {
+            panic!("no second challenge");
+        };
+        (heartbeat, response(&next).unwrap().unwrap())
+    }
+
+    #[test]
+    fn a_silent_peer_expires_on_time() {
+        let (mut heartbeat, _) = challenged();
+        assert!(matches!(heartbeat.poll(35_099), Ok(Action::Wait(1))));
+        assert!(matches!(heartbeat.poll(35_100), Ok(Action::Expired)));
+        // Traffic after the deadline cannot bring it back.
+        heartbeat.heard(35_100);
+        assert!(matches!(heartbeat.poll(35_100), Ok(Action::Expired)));
+    }
+
+    #[test]
+    fn arriving_traffic_keeps_a_slow_link_until_its_reply() {
+        let (mut heartbeat, reply) = challenged();
+        heartbeat.heard(34_000);
+        assert!(matches!(heartbeat.poll(40_000), Ok(Action::Wait(9_000))));
+        assert!(heartbeat.consume(&reply, 40_000).unwrap());
+        assert_eq!(heartbeat.last_rtt_ms(), Some(19_900));
+    }
+
+    #[test]
+    fn traffic_without_a_reply_still_expires() {
+        let (mut heartbeat, _) = challenged();
+        for now in (21_000..80_100).step_by(1_000) {
+            heartbeat.heard(now);
+        }
+        assert!(matches!(heartbeat.poll(80_099), Ok(Action::Wait(1))));
+        assert!(matches!(heartbeat.poll(80_100), Ok(Action::Expired)));
+    }
+
+    #[test]
+    fn a_path_change_stays_quick_to_notice_silence() {
+        let (mut heartbeat, _) = challenged();
+        heartbeat.expedite(21_000, 3_000);
+        heartbeat.heard(22_000);
+        assert!(matches!(heartbeat.poll(24_999), Ok(Action::Wait(1))));
+        assert!(matches!(heartbeat.poll(25_000), Ok(Action::Expired)));
     }
 }

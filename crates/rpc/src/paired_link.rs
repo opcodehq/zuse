@@ -366,10 +366,12 @@ fn attach_frame(request: &AttachRequest) -> Result<String, ()> {
 }
 
 fn tuned(route: &Route, mut heartbeat: Heartbeat) -> Heartbeat {
-    // A dead LAN socket should be replaced at once. A tailnet on a relayed
-    // path or a mobile link can stall this long while perfectly alive.
+    // Busy Wi-Fi, a relayed tailnet and a mobile link can all stall for seconds
+    // while perfectly alive, and replacing the socket only adds to the queue.
+    // A changed network is checked at once (`PATH_CHANGE_CHECK_MS`).
     match route.kind {
-        RouteKind::Loopback | RouteKind::Lan => heartbeat.set_limits(10_000, 5_000),
+        RouteKind::Loopback => heartbeat.set_limits(10_000, 5_000),
+        RouteKind::Lan => heartbeat.set_limits(10_000, 15_000),
         _ => heartbeat.set_limits(15_000, 15_000),
     }
     heartbeat
@@ -707,6 +709,8 @@ impl Link {
         let payload = match attached.channel.open(&record) {
             Ok(Some(payload)) => {
                 self.last_host_contact = SystemTime::now();
+                let now = attached.elapsed();
+                attached.heartbeat.heard(now);
                 payload
             }
             Ok(None) => return None,
@@ -1023,6 +1027,27 @@ mod tests {
             base + Duration::from_secs(60),
             base
         ));
+    }
+
+    #[test]
+    fn a_lan_host_answering_after_seven_seconds_keeps_its_link() {
+        let mut heartbeat = Heartbeat::new();
+        let Ok(Action::Send(first)) = heartbeat.poll(0) else {
+            panic!("no first challenge");
+        };
+        let reply = zuse_remote::heartbeat::response(&first).unwrap().unwrap();
+        assert!(heartbeat.consume(&reply, 1_000).unwrap());
+        let route = Route {
+            kind: RouteKind::Lan,
+            origin: "http://192.168.1.20:27657".into(),
+        };
+        let mut heartbeat = tuned(&route, heartbeat);
+        let Ok(Action::Send(next)) = heartbeat.poll(21_000) else {
+            panic!("no second challenge");
+        };
+        assert!(matches!(heartbeat.poll(28_000), Ok(Action::Wait(_))));
+        let reply = zuse_remote::heartbeat::response(&next).unwrap().unwrap();
+        assert!(heartbeat.consume(&reply, 28_000).unwrap());
     }
 
     #[test]
