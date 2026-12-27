@@ -11,13 +11,18 @@ use std::{
     path::Component,
 };
 use tar::{Archive, Builder, EntryType, Header};
-const ROOTS: [&str; 5] = [
+const ROOTS: [&str; 7] = [
     "data",
     "repositories",
     "claude-projects",
     "claude-file-history",
     "codex",
+    "antigravity-conversations",
+    "antigravity-brain",
 ];
+/// agy's app data folder on a cloud computer. It also holds the Google
+/// sign-in, so only the two folders of its memory are roots, never this one.
+const ANTIGRAVITY: &str = ".gemini/antigravity-cli";
 pub(super) fn relative(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.components().all(|c| matches!(c, Component::Normal(_)))
 }
@@ -35,7 +40,7 @@ pub(super) fn private_directory(path: &Path) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
-fn roots(layout: &Layout) -> [(String, PathBuf); 5] {
+fn roots(layout: &Layout) -> [(String, PathBuf); 7] {
     [
         ("data".into(), layout.data.clone()),
         ("repositories".into(), layout.repositories.clone()),
@@ -48,6 +53,14 @@ fn roots(layout: &Layout) -> [(String, PathBuf); 5] {
             layout.home.join(".claude/file-history"),
         ),
         ("codex".into(), layout.home.join(".codex")),
+        (
+            "antigravity-conversations".into(),
+            layout.home.join(ANTIGRAVITY).join("conversations"),
+        ),
+        (
+            "antigravity-brain".into(),
+            layout.home.join(ANTIGRAVITY).join("brain"),
+        ),
     ]
 }
 fn resolved(path: &Path) -> Result<PathBuf> {
@@ -305,7 +318,11 @@ pub(super) fn source_digest(layout: &Layout) -> Result<String> {
         match fs::canonicalize(&source) {
             Ok(source) => walk(&root, &source, Path::new(""), &mut hash)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                hash.update(format!("{root}\0absent\n").as_bytes());
+                // An archive from before Antigravity's memory was kept stays
+                // current for a computer that has none.
+                if !root.starts_with("antigravity-") {
+                    hash.update(format!("{root}\0absent\n").as_bytes());
+                }
             }
             Err(e) => return Err(e.into()),
         }
@@ -580,6 +597,7 @@ pub(super) fn validate(data: &Path, binding: &Binding) -> Result<()> {
                         | zuse_protocol::HarnessId::Mock
                         | zuse_protocol::HarnessId::ClaudeCode
                         | zuse_protocol::HarnessId::Codex
+                        | zuse_protocol::HarnessId::Antigravity
                 ))),
             "recovery_native_agent_unsupported"
         );
@@ -904,8 +922,8 @@ pub(super) fn install(layout: &Layout, binding: &Binding, stage: &Path) -> Resul
 mod login_exclusion_tests {
     use super::*;
 
-    /// Backups carry an allow-list of roots. Antigravity's Google sign-in in
-    /// `~/.gemini` is never one of them, nor inside one.
+    /// Backups carry an allow-list of roots. Antigravity's memory is kept,
+    /// and its Google sign-in, in the folder above, never is.
     #[test]
     fn backups_never_include_the_antigravity_sign_in() {
         let home = PathBuf::from("/home/zuse");
@@ -922,7 +940,10 @@ mod login_exclusion_tests {
                 !token.starts_with(&root),
                 "{name} would back up agy's token"
             );
-            assert!(!root.starts_with(&gemini), "{name} lies inside ~/.gemini");
+            assert!(
+                !root.starts_with(&gemini) || name.starts_with("antigravity-"),
+                "{name} lies inside ~/.gemini"
+            );
         }
     }
 }
