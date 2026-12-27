@@ -10,7 +10,7 @@ use crate::state::CloudTarget;
 
 const KB: u64 = 1024;
 /// The first read of the account after a server start.
-const FIRST_BUDGET: u64 = 4 * 1024 * KB;
+const FIRST_BUDGET: u64 = 2560 * KB;
 /// The app open, nothing happening, for [`IDLE`], its computer still awake.
 const IDLE_BUDGET: u64 = 60 * KB;
 const IDLE: Duration = Duration::from_secs(60);
