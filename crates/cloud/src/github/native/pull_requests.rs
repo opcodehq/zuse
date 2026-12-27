@@ -592,7 +592,11 @@ impl NativeGithub {
         if let Some(draft) = draft
             .as_ref()
             .filter(|d| d.kind.is_feedback() && !d.bot)
-            .filter(|_| written.as_str().is_some_and(events::mentions_zuse))
+            .filter(|_| {
+                written
+                    .as_str()
+                    .is_some_and(|text| events::mentions_zuse(&events::bounded(text)))
+            })
             && let [number] = numbers.as_slice()
         {
             return self

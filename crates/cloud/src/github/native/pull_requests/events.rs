@@ -347,7 +347,7 @@ pub(crate) fn clip(text: &str, limit: usize) -> String {
     }
 }
 
-fn bounded(text: &str) -> String {
+pub(crate) fn bounded(text: &str) -> String {
     clip(text.trim(), BODY_LIMIT)
 }
 
