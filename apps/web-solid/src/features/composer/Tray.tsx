@@ -255,7 +255,10 @@ function ProviderRows() {
   const pending = () => recovery.status()?.pending;
   const resetTime = () => {
     const at = pending()?.resetsAt;
-    return at ? new Date(at).toLocaleString([], { hour: "numeric", minute: "2-digit", month: "short", day: "numeric" }) : null;
+    if (!at) return null;
+    const date = new Date(at);
+    const day = date.toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" } as const;
+    return date.toLocaleString([], { hour: "numeric", minute: "2-digit", ...day });
   };
   const activeLogin = () => (login()?.chatId === chatId() ? login() : null);
   const needsSignIn = () => kind() === "signIn" && !signedInErrors().has(error()!.id);
@@ -323,8 +326,8 @@ function ProviderRows() {
               role="alert"
               tone={k() === "usage" ? "warning" : k() === "reconnecting" ? "default" : "danger"}
               icon={k() === "usage" ? "dashboard-speed" : k() === "reconnecting" ? "refresh" : "alert-circle"}
-              title={proxy()?.[0] ?? (k() === "usage" && pending()?.enabled && resetTime() ? `Usage limit reached. Resuming at ${resetTime()}` : ERROR_COPY[k()])}
-              subtitle={recovery.error() ?? proxy()?.[1] ?? (k() === "usage" && pending() && !resetTime() ? "The provider hasn't supplied a reset time. Resume when your limit resets." : firstLine(e().message))}
+              title={proxy()?.[0] ?? ERROR_COPY[k()]}
+              subtitle={recovery.error() ?? proxy()?.[1] ?? (k() === "usage" && pending() ? (resetTime() ? `${pending()!.enabled ? "Resumes" : "Resets"} at ${resetTime()}` : "Resume when your limit resets.") : firstLine(e().message))}
               details={e().message}
             >
               <Show when={k() === "usage" && pending()}>
@@ -333,7 +336,7 @@ function ProviderRows() {
                 </button>
                 <Show when={resetTime()}>
                   <button type="button" class="cmp-text-action" disabled={recovery.busy() || state.connection.kind !== "connected"} onClick={() => void recovery.setEnabled(!pending()?.enabled)}>
-                    {pending()?.enabled ? "Cancel auto-resume" : "Auto-resume"}
+                    {pending()?.enabled ? "Cancel" : "Auto-resume"}
                   </button>
                 </Show>
               </Show>
