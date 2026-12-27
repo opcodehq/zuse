@@ -9,7 +9,13 @@
 ### Changed
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
-- In a team workspace, the app checks once a minute that you're still a member, instead of every few seconds. A connection that drops for less than two minutes no longer stops running agents.
+
+## 0.30.2 - 2026-12-27
+
+### Changed
+
+- In a team workspace, the app checks once a minute that you're still a member, instead of every few seconds. A connection that drops for less than a minute no longer stops running agents.
+- The team settings read the workspace's members again only while they are on screen.
 
 ## 0.30.1 - 2026-12-27
 
