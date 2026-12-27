@@ -14,7 +14,7 @@
 
 ### Changed
 
-- In a team workspace, the app checks once a minute that you're still a member, instead of every few seconds. A connection that drops for less than two minutes no longer stops running agents.
+- In a team workspace, the app checks once a minute that you're still a member, instead of every few seconds. A connection that drops for less than a minute no longer stops running agents.
 - The team settings read the workspace's members again only while they are on screen.
 
 ## 0.30.1 - 2026-12-27

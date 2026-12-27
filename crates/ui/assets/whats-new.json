@@ -7,7 +7,7 @@
 			{
 				"icon": "bolt",
 				"title": "A short drop stops nothing",
-				"body": "In a team workspace, the app no longer stops the agents on your computer when the connection is gone for less than two minutes."
+				"body": "In a team workspace, the app no longer stops the agents on your computer when the connection is gone for less than a minute."
 			},
 			{
 				"icon": "cloud",
