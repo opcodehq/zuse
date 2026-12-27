@@ -39,7 +39,7 @@ fn open_below(stack: &Value, number: u64) -> Option<Vec<u64>> {
 impl GitHubCli {
     /// `gh api`, returning GitHub's JSON even for a refusal: `gh` prints the
     /// body of a failed request too.
-    async fn stack_api(
+    pub(super) async fn stack_api(
         &self,
         args: Vec<String>,
         body: Option<&Value>,

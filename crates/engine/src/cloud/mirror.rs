@@ -619,6 +619,10 @@ pub struct Manager {
     >,
     /// Cleanups waiting for the gate. One pass takes them all.
     queue: std::sync::Arc<std::sync::Mutex<Vec<Queued>>>,
+    /// The chats with a folder here when this app started.
+    found: std::sync::Arc<tokio::sync::OnceCell<HashSet<String>>>,
+    /// Chats looked up since they left the list of open ones.
+    looked_up: std::sync::Arc<std::sync::Mutex<HashSet<(String, String)>>>,
     #[cfg(test)]
     scans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -638,6 +642,8 @@ impl Manager {
             gate: Default::default(),
             roots: Default::default(),
             queue: Default::default(),
+            found: Default::default(),
+            looked_up: Default::default(),
             #[cfg(test)]
             scans: Default::default(),
         }
@@ -649,6 +655,62 @@ impl Manager {
             .entry((account.into(), workspace.into()))
             .or_default()
             .insert(root);
+    }
+    /// The chats that have something on this computer, `here` or a folder, and
+    /// are not among the `open` ones, less those already dealt with.
+    pub(super) async fn left(
+        &self,
+        account: &str,
+        mut here: HashSet<String>,
+        open: &[String],
+    ) -> HashSet<String> {
+        use std::sync::PoisonError;
+        let found = self
+            .found
+            .get_or_init(|| async {
+                let base = self.base.clone();
+                tokio::task::spawn_blocking(move || {
+                    discover_all(&base)
+                        .map(|roots| roots.into_keys().collect())
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default()
+            })
+            .await;
+        here.extend(found.iter().cloned());
+        here.extend(
+            self.roots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .keys()
+                .filter(|(owner, _)| owner == account)
+                .map(|(_, workspace)| workspace.clone()),
+        );
+        let mut looked_up = self
+            .looked_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for workspace in open {
+            here.remove(workspace);
+            looked_up.remove(&(account.to_owned(), workspace.clone()));
+        }
+        let records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        here.retain(|workspace| {
+            let key = (account.to_owned(), workspace.clone());
+            !looked_up.contains(&key) && !records.contains_key(&key)
+        });
+        here
+    }
+    pub(super) fn looked_up(&self, account: &str, workspaces: &HashSet<String>) {
+        self.looked_up
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(
+                workspaces
+                    .iter()
+                    .map(|workspace| (account.to_owned(), workspace.clone())),
+            );
     }
     pub(crate) fn base(&self) -> &Path {
         &self.base

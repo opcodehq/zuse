@@ -219,9 +219,10 @@ wsl/engine.tar.gz          zuse, zuse-review when built, release.json
 wsl/engine.tar.gz.sha256   its digest, which names the installed copy
 ```
 
-`wsl-engine.yml` builds it from `zuse-cli` in an Ubuntu 22.04 container (glibc
-2.35), older than the Linux release's baseline, and fails if it needs a library
-outside the base system. `package.py` takes it from `wsl-engine/` inside the
+`wsl-engine.yml` builds `zuse-cli` and the optional reviewer in an Ubuntu 20.04
+container (glibc 2.31), older than the Linux release's baseline. It starts each
+binary there and fails if it needs a library outside the base system.
+`package.py` takes the binaries from `wsl-engine/` inside the
 `--binaries` directory. A package assembled without that directory works, but
 cannot turn WSL on. To try one in development, set `ZUSE_WSL_ENGINE` to an
 archive with its `.sha256` beside it.

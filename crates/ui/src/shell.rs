@@ -2895,6 +2895,8 @@ pub struct Shell {
     sidebar_opened_at: u64,
     /// Last selected session survives opening the blank Appshot destination.
     last_appshot_chat: Option<String>,
+    /// A chat about to come in front, and the pull request to show beside it.
+    pull_request_beside: Option<(String, String)>,
     /// Last observed `window.is_window_active()` — rising edge fires a
     /// ProbeSync so a broadcast-deaf room heals as the user looks at the app.
     was_window_active: bool,
@@ -3767,6 +3769,7 @@ impl Shell {
             settings,
             sidebar_opened_at: 0,
             last_appshot_chat: None,
+            pull_request_beside: None,
             was_window_active: false,
             debug_dialog,
             debug_gate,
@@ -14099,7 +14102,11 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape" && self.chat(cx).transcript().read(cx).find_open() {
+        // The palette opens over the find bar and closes first.
+        if event.keystroke.key == "escape"
+            && self.command_palette.is_none()
+            && self.chat(cx).transcript().read(cx).find_open()
+        {
             self.chat(cx)
                 .transcript()
                 .clone()
@@ -17383,6 +17390,7 @@ impl Render for Shell {
         self.with_chat(cx, |chat, cx| {
             chat.restore_persisted_panels_for_active_chat(window, cx)
         });
+        self.show_pull_request_beside(window, cx);
         // A local chat handed off elsewhere takes no messages here; read
         // once where the chat in front moved.
         let local_chat = {
@@ -17765,7 +17773,7 @@ impl Render for Shell {
                             card.update(cx, |card, cx| card.refresh_on_focus(cx));
                         }
                         this.sidebar_controls
-                            .update(cx, |controls, cx| controls.refresh_plan(cx));
+                            .update(cx, |controls, cx| controls.retry_plan(cx));
                     }
                     if window.is_window_active()
                         && let Some(update) = crate::app_update::AppUpdate::global(cx)
@@ -18068,6 +18076,13 @@ impl Render for Shell {
                         device: target.clone(),
                     });
                     this.show_pull_request_detail(action.0.clone(), target, window, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, action: &crate::pull_request_detail::OpenPullRequestChat, _, cx| {
+                    let (chat, url) = (action.0.clone(), action.1.clone());
+                    this.pull_request_beside = url.map(|url| (chat.clone(), url));
+                    this.open_chat(chat, cx);
                 },
             ))
             .on_action(cx.listener(

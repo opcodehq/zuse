@@ -66,6 +66,7 @@ mod change_request_store;
 pub mod change_requests;
 pub mod chat2_host;
 pub mod chat_runtime;
+mod chat_search;
 pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
 mod chat_persistence;
@@ -264,7 +265,10 @@ pub struct EngineCore {
     /// The chat lifecycle (admission, drain, runs, queue holds, preparation,
     /// turn facts, park and retire) over `doc_host` and `sessions`.
     pub chat_runtime: ChatRuntime,
+    /// Absent on cloud computers.
+    chat_search: Option<chat_search::ChatSearch>,
     pub pr_watches: pr_watch::PrWatches,
+    pub pull_request_work: source_control::pull_request_flows::PullRequestWork,
     pub usage: usage::Usage,
     pub doc_host: DocHost,
     pub workspace: WorkspaceHost,
@@ -416,6 +420,7 @@ impl EngineCore {
             DocsStore::open(profile.store_root())?
         });
         boot.mark("docs_store");
+        let search_store = store.clone();
         let submit = submit::Shared::new(store.clone(), data_dir.join("outbox"));
         let interns = interns::Interns::open(profile.store_root(), &device_id)
             .map_err(|e| EngineError::Other(e.to_string()))?;
@@ -476,6 +481,16 @@ impl EngineCore {
             Err(err) => tracing::error!(error = %err, "stale-session recovery failed"),
         }
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
+        // A cloud computer holds a few chats for one thread and is billed by
+        // the minute; its chats are searched from no palette yet.
+        let chat_search = (!profile.durable_command_commits()).then(|| {
+            chat_search::ChatSearch::start(
+                &search_store,
+                profile.store_root(),
+                workspace.watch_chats(),
+                &device_id,
+            )
+        });
         boot.mark("recover_stale");
         let repos = Repos::new(data_dir, &device_id);
         sessions.set_scratch_root(repos.scratch_root());
@@ -814,6 +829,18 @@ impl EngineCore {
             pr_watch::PrWatches::open(profile.store_root(), workspace.clone(), doc_host.clone())?;
         pr_watches.start();
         pr_watches.follow_sessions(sessions.watch_sessions());
+        let pull_request_work = source_control::pull_request_flows::PullRequestWork::open(
+            profile.store_root(),
+            workspace.clone(),
+            doc_host.clone(),
+            repos.clone(),
+            pr_watches.clone(),
+            pr_watches
+                .github()
+                .unwrap_or_default()
+                .with_launcher(github_launcher.clone()),
+        )?;
+        pull_request_work.start();
         boot.mark("access_pr_watches");
         let analytics = zuse_analytics::Analytics::open(data_dir);
         for (provider, models) in zuse_providers::analytics_model_catalogs() {
@@ -862,6 +889,7 @@ impl EngineCore {
             ),
             analytics,
             pr_watches,
+            pull_request_work,
             usage,
             relay_access,
             direct_access,
@@ -883,6 +911,7 @@ impl EngineCore {
             plugins,
             sessions,
             chat_runtime,
+            chat_search,
             doc_host,
             workspace,
             registry,
@@ -1097,6 +1126,7 @@ impl EngineCore {
         )
         .with_analytics(self.analytics.clone())
         .with_pr_watches(self.pr_watches.clone())
+        .with_pull_request_work(self.pull_request_work.clone())
         .with_automations(self.automations.clone())
         .with_project_creation(self.project_creation.clone())
         .with_github_launcher(self.github_launcher.clone())
@@ -1124,6 +1154,9 @@ impl EngineCore {
         .with_pull_request_links(self.pull_request_links.clone())
         .with_previews(self.previews.clone())
         .with_harness_updates(self.harness_updates.clone());
+        if let Some(search) = &self.chat_search {
+            rpc = rpc.with_chat_search(search.clone());
+        }
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -1152,6 +1185,7 @@ impl EngineCore {
         self.direct_access.begin_close();
         self.tailscale_access.begin_close();
         self.pr_watches.shutdown();
+        self.pull_request_work.shutdown();
         self.automations.shutdown().await;
         self.managed_host.begin_close();
         self.browser_access.begin_close();
@@ -1188,6 +1222,7 @@ impl EngineCore {
             self.relay_access.close(),
             self.direct_access.close(),
             self.tailscale_access.close(),
+            self.pull_request_work.finish_starting(),
         );
         self.chat_runtime.stop_runs().await;
         self.harness_models.shutdown().await;
@@ -1223,6 +1258,10 @@ impl EngineCore {
         self.spaces_sync.shutdown().await;
         self.chat_runtime.retire().await;
         self.workspace.shutdown();
+        if let Some(search) = self.chat_search.clone() {
+            // Joins the indexing thread, which may be reading one chat.
+            let _ = tokio::task::spawn_blocking(move || search.shutdown()).await;
+        }
         self.analytics.capture("app closed", serde_json::json!({}));
         self.analytics.shutdown().await;
     }

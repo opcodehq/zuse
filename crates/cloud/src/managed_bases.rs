@@ -2,6 +2,7 @@
 mod admission_validation;
 pub mod bootstrap;
 pub(crate) mod offers;
+pub(crate) mod verified;
 use crate::error::ApiError;
 pub(crate) use admission_validation::source_from_locked_records;
 mod admission_lock;
@@ -219,7 +220,7 @@ impl crate::store::Store {
                 unread: vec![],
             });
         }
-        let records:Vec<(String,Value)>=sqlx::query_as("SELECT provider,runtime_manifest FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY created_at DESC,release_id DESC").fetch_all(&self.pool).await?;
+        let records = self.bases.read(&self.pool).await?;
         let mut seen = std::collections::HashSet::new();
         let credits = match &self.inference {
             Some(inference) if inference.authorize(owner).is_ok() => {
@@ -235,8 +236,9 @@ impl crate::store::Store {
             unread.push(zuse_protocol::HarnessId::Zuse);
         }
         let credits = credits.catalog;
-        for (provider, record) in records {
-            let release: ManagedBaseRelease = serde_json::from_value(record)
+        for base in records {
+            let provider = base.provider.clone();
+            let release: ManagedBaseRelease = serde_json::from_value(base.record.clone())
                 .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
             release
                 .validate()
@@ -993,7 +995,7 @@ mod inference_tests {
             .query_pairs_mut()
             .append_pair("options", &format!("-csearch_path={schema}"));
         let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
-        sqlx::query("CREATE TABLE cloud_managed_bases(provider text, release_id text, state text, created_at bigint, runtime_manifest jsonb)")
+        sqlx::query("CREATE TABLE cloud_managed_bases(provider text, release_id text, state text, created_at bigint, runtime_manifest jsonb, capabilities jsonb NOT NULL DEFAULT '{}')")
             .execute(&pool).await.unwrap();
         let now = chrono::Utc::now().timestamp_millis();
         crate::inference::tests::subscription_fixture(&pool).await;

@@ -12,6 +12,7 @@
 //! `failed`, or `none` for no machine version yet; default `ready`).
 //! `FIXTURE_LOCAL_SPACE=1` adds a local checkout of a Cloud repository
 //! (`2` adds a second checkout of it on this computer).
+//! `FIXTURE_COMPUTERS=1` adds two more of the account's computers, one offline.
 //! `FIXTURE_ACCOUNT=signed-out` starts signed out. `FIXTURE_ARCHIVED=1`
 //! archives the first chat. `FIXTURE_CLICKS="x,y;x,y"` clicks those window
 //! points (via XTest, under Xvfb) before the capture, and
@@ -352,7 +353,10 @@ fn group(key: &str, label: &str, days_ago: i64, scale: u64, source: &str) -> Gro
 fn overview() -> Overview {
     let groups = (0..30)
         .rev()
-        .map(|d| group(&format!("d{d}"), "", d, 1 + ((d * 7) % 9) as u64, "codex"))
+        .map(|d| {
+            let day = (Utc::now() - chrono::Duration::days(d)).format("%Y-%m-%d");
+            group(&day.to_string(), "", d, 1 + ((d * 7) % 9) as u64, "codex")
+        })
         .collect();
     Overview {
         bucket: "day".into(),
@@ -813,6 +817,12 @@ fn main() {
             s.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
             s.local_device_id = Some("fixture-local".into());
             s.devices = vec![serde_json::from_value(json!({"id":"fixture-local","name":"Studio Mac","platform":"macos","lastSeenAt":null})).unwrap()];
+            // `FIXTURE_COMPUTERS=1`: two more of the account's computers, one online.
+            if std::env::var("FIXTURE_COMPUTERS").is_ok() {
+                for (id, name, seen) in [("fixture-laptop", "Laptop", Utc::now().to_rfc3339()), ("fixture-attic", "Attic", "2026-01-01T00:00:00Z".into())] {
+                    s.devices.push(serde_json::from_value(json!({"id":id,"name":name,"platform":"linux","lastSeenAt":seen})).unwrap());
+                }
+            }
             s.auto_selected = true;
             s.spaces_synced = true;
             s.chats_synced = true;

@@ -14,6 +14,7 @@ struct Cloud {
     progress: HashMap<uuid::Uuid, Vec<String>>,
     finished: HashMap<uuid::Uuid, (String, String)>,
     offers: Vec<Instant>,
+    claims: usize,
     /// Requests are dropped as if the network were down.
     offline: bool,
     /// Finish reports are refused with this status (a rejected proof, say).
@@ -24,6 +25,8 @@ struct Cloud {
     refuse_wait: Option<u16>,
     /// Waits for approved work received.
     waits: usize,
+    /// The next wait is told to offer again (the cloud restarted, say).
+    forgot: bool,
 }
 
 #[derive(Default, Clone)]
@@ -65,6 +68,9 @@ impl Transport for Fake {
                         return Err(SendError::Rejected(status));
                     }
                     cloud.waits += 1;
+                    if std::mem::take(&mut cloud.forgot) {
+                        return Ok(Value::Null);
+                    }
                     if !cloud.approved.is_empty() {
                         return Ok(json!(true));
                     }
@@ -90,7 +96,10 @@ impl Transport for Fake {
                 cloud.offers.push(Instant::now());
                 Value::Null
             }
-            "claim" => cloud.approved.pop_front().unwrap_or(Value::Null),
+            "claim" => {
+                cloud.claims += 1;
+                cloud.approved.pop_front().unwrap_or(Value::Null)
+            }
             "check" => {
                 let id = request();
                 if cloud.revoked.contains(&id) || cloud.finished.contains_key(&id) {
@@ -358,4 +367,33 @@ async fn work_claimed_as_the_connector_stops_never_starts() {
         fake.finished(id).map(|done| done.0).as_deref(),
         Some("stopped before start")
     );
+}
+
+#[tokio::test]
+async fn a_computer_with_nothing_to_do_only_waits() {
+    let fake = Fake::default();
+    let _host = start_with(
+        &fake,
+        tempfile::tempdir().unwrap(),
+        Arc::new(AtomicBool::new(true)),
+        Timing {
+            heartbeat: Duration::from_millis(10),
+            claim_wait: Duration::from_millis(30),
+            ..timing()
+        },
+    );
+    let asked = || {
+        let cloud = fake.0.lock().unwrap();
+        (cloud.offers.len(), cloud.claims)
+    };
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(asked(), (1, 1));
+    // A cloud that no longer has the offer gets it once more.
+    fake.0.lock().unwrap().forgot = true;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(asked(), (2, 2));
+    // Work approved during a wait is still claimed at once.
+    let id = fake.approve("echo seen", 5000);
+    let (status, output) = fake.wait_finished(id, Duration::from_secs(5)).await;
+    assert_eq!((status.as_str(), output.trim()), ("exit status: 0", "seen"));
 }

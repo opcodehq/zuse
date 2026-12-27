@@ -1183,6 +1183,21 @@ mod database {
         let catalog = authority.catalog(&access).await.unwrap();
         assert_eq!(catalog.repositories.len(), 1);
         assert_eq!(catalog.can_manage_installations, Some(false));
+        // EGRESS-21: every open app reads the catalog again when the revision
+        // moves, so a read that finds nothing new must not move it.
+        let revision = async || -> i64 {
+            sqlx::query_scalar("SELECT revision FROM zuse_rust_github_installations WHERE owner_id=$1 AND installation_id=9")
+                .bind(&access.owner_id).fetch_one(&pool).await.unwrap()
+        };
+        let before = revision().await;
+        for _ in 0..3 {
+            authority.catalog(&access).await.unwrap();
+        }
+        assert_eq!(revision().await, before, "a read asked for the next read");
+        sqlx::query("UPDATE zuse_rust_github_installations SET metadata=metadata||'{\"was\":\"other\"}' WHERE owner_id=$1 AND installation_id=9")
+            .bind(&access.owner_id).execute(&pool).await.unwrap();
+        authority.catalog(&access).await.unwrap();
+        assert_eq!(revision().await, before + 1, "what GitHub changed is told");
         // Two members share an installation, never its administrator's token.
         // Complete the second actor's own browser-bound OAuth exchange.
         let second_access = self::access("actor-two");

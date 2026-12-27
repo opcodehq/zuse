@@ -11,6 +11,8 @@ mod create;
 mod creation_sources;
 #[path = "source_control_launcher.rs"]
 mod launcher;
+#[path = "pull_request_flows/mod.rs"]
+pub mod pull_request_flows;
 #[path = "source_control_review_threads.rs"]
 mod review_threads;
 #[path = "source_control_stack_merge.rs"]

@@ -106,12 +106,7 @@ pub(crate) async fn require_workspace_seat(
     membership: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    let installed: bool = crate::db::schema::present(
-        pool,
-        "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL",
-    )
-    .await?;
-    if !installed {
+    if !crate::db::schema::any_agreement(pool).await? {
         return Ok(());
     }
     let plan:Option<(String,Value)>=sqlx::query_as("SELECT a.plan_id,t.terms FROM zuse_brokeboy_workspace_agreements a JOIN zuse_brokeboy_agreement_terms t USING(plan_id) WHERE a.account_id=$1 AND a.effective_at<=$2 ORDER BY a.effective_at DESC LIMIT 1").bind(format!("organization:{organization}")).bind(now).fetch_optional(pool).await?;
@@ -139,7 +134,7 @@ impl crate::store::Store {
             return Ok(0);
         };
         let installed:bool=crate::db::schema::present(pool, "SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL AND to_regclass('zuse_workspace_seat_grants') IS NOT NULL").await?;
-        if !installed {
+        if !installed || !crate::db::schema::any_agreement(pool).await? {
             return Ok(0);
         }
         let organizations:Vec<String>=sqlx::query_scalar("SELECT DISTINCT substring(a.account_id from 14) FROM zuse_brokeboy_workspace_agreements a JOIN zuse_brokeboy_agreement_terms t USING(plan_id) WHERE a.account_id LIKE 'organization:%' AND t.terms->>'seatPriceMicros' IS NOT NULL").fetch_all(pool).await?;

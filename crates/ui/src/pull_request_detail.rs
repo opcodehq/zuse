@@ -41,6 +41,12 @@ pub struct OpenPullRequest(pub String, pub Option<String>);
 #[action(namespace = shell, no_json)]
 pub struct ClosePullRequest;
 
+/// Go to the chat working on a pull request, from the board too, and show
+/// that pull request beside it.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct OpenPullRequestChat(pub String, pub Option<String>);
+
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
 pub struct OpenPrImage(pub String);
@@ -652,6 +658,16 @@ impl PullRequestCache {
             .retain(|((device, entry), _)| device != target || entry != url);
     }
 
+    /// A pull request was started on top of `url`: what is kept of its stack
+    /// no longer lists all of it, so each is read again when next opened.
+    fn stack_grew(&mut self, url: &str) {
+        for ((_, entry), snapshot) in &mut self.entries {
+            if entry == url || snapshot.detail.stack.iter().any(|pr| pr.url == url) {
+                snapshot.detail_fetched = None;
+            }
+        }
+    }
+
     fn set_draft(&mut self, target: &Option<String>, url: &str, text: &str, error: Option<String>) {
         let key = (target.clone(), url.to_owned());
         if text.is_empty() {
@@ -712,6 +728,11 @@ pub struct PullRequestDetailPage {
     /// is linked to it.
     link_control: Option<Entity<crate::pull_request_link::PullRequestLinkControl>>,
     zuse_review: Option<Entity<crate::code_reviews::PullRequestReview>>,
+    /// The stack's work and this pull request's place in the merge queue.
+    flows: Entity<crate::pull_request_flows::PullRequestFlowControl>,
+    flows_subscription: Option<Subscription>,
+    /// The queue's merge this page was last read again for.
+    reread_for: Option<i64>,
     /// A clicked review finding waiting for the diff to load.
     pending_finding: bool,
     pub url: String,
@@ -846,6 +867,17 @@ impl PullRequestDetailPage {
             watch_chat: None,
             link_control: None,
             zuse_review: None,
+            flows: cx.new(|cx| {
+                crate::pull_request_flows::PullRequestFlowControl::new(
+                    state.clone(),
+                    url.clone(),
+                    target.clone(),
+                    None,
+                    cx,
+                )
+            }),
+            flows_subscription: None,
+            reread_for: None,
             pending_finding: false,
             state,
             url,
@@ -996,6 +1028,7 @@ impl PullRequestDetailPage {
                 cx.notify();
             },
         ));
+        page.watch_flows(cx);
         cx.on_release(|page: &mut Self, cx| {
             crate::markdown::render::clear_selection_surface(&page.selection_prefix);
             page.close_diagram_zoom(cx);
@@ -1116,8 +1149,9 @@ impl PullRequestDetailPage {
         if let Some(pending) = pending {
             page.observe_submission(pending, cx);
         }
-        if page.detail.is_none() {
-            page.load(stale, cx);
+        // A kept copy shows at once, and is read again when it is old.
+        if page.is_stale() {
+            page.load(stale || page.detail.is_some(), cx);
         }
         page
     }
@@ -1173,6 +1207,8 @@ impl PullRequestDetailPage {
             )
         }));
         self.offer_head_to_link(cx);
+        self.flows
+            .update(cx, |flows, _| flows.set_chat(chat_id.clone()));
         self.watch_control = Some(cx.new(|cx| {
             crate::pr_watch::PrWatchControl::new(
                 self.state.clone(),
@@ -1206,12 +1242,71 @@ impl PullRequestDetailPage {
             page.ensure_diff(cx);
             cx.notify();
         }));
+        self.flows = cx.new(|cx| {
+            crate::pull_request_flows::PullRequestFlowControl::new(
+                self.state.clone(),
+                self.url.clone(),
+                self.target.clone(),
+                None,
+                cx,
+            )
+        });
+        self.watch_flows(cx);
         if let Some(chat) = self.watch_chat.clone() {
             self.watch_in_chat(chat, cx);
         }
         self.ensure_watch(cx);
         self.ensure_diff(cx);
         cx.notify();
+    }
+
+    fn watch_flows(&mut self, cx: &mut Context<Self>) {
+        self.flows_subscription = Some(cx.observe(&self.flows, |page, _, cx| {
+            page.offer_detail_to_flows(cx);
+            page.reread_once_merged(cx);
+            if page
+                .flows
+                .update(cx, |flows, _| std::mem::take(&mut flows.started_on_top))
+            {
+                page.cache.borrow_mut().stack_grew(&page.url);
+                page.detail_fetched = None;
+            }
+            cx.notify();
+        }));
+        self.offer_detail_to_flows(cx);
+    }
+
+    /// A new head, base or state means the stack may have changed.
+    fn offer_detail_to_flows(&self, cx: &mut Context<Self>) {
+        if let Some(detail) = &self.detail {
+            let key = format!(
+                "{} {} {} {}",
+                detail.state,
+                detail.head_ref_oid,
+                detail.base_ref_name,
+                detail.stack.len()
+            );
+            self.flows
+                .update(cx, |flows, cx| flows.read_stack(Some(key), cx));
+        }
+    }
+
+    /// The queue merged it: a page out of sight has no watch to tell it.
+    fn reread_once_merged(&mut self, cx: &mut Context<Self>) {
+        let merged = self.flows.read(cx).merged_at();
+        let open = self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.state.eq_ignore_ascii_case("open"));
+        if open
+            && merged.is_some()
+            && merged != self.reread_for
+            && !self.loading
+            && !self.updating_pr
+        {
+            self.reread_for = merged;
+            self.load(true, cx);
+        }
     }
 
     /// Hand the chat's link control the pull request's head branch, so it
@@ -1467,6 +1562,26 @@ impl PullRequestDetailPage {
                                 }),
                             ),
                         )
+                        .when(is_open && self.flows.read(cx).available(), |el| {
+                            el.child(
+                                row(
+                                    "pr-menu-stack-start",
+                                    crate::icons::GIT_BRANCH,
+                                    "Start a pull request on top",
+                                )
+                                .on_click(cx.listener(
+                                    |page, _, window, cx| {
+                                        page.more_open = false;
+                                        let Some(detail) = &page.detail else { return };
+                                        let (number, branch) =
+                                            (detail.number, detail.head_ref_name.clone());
+                                        page.flows.update(cx, |flows, cx| {
+                                            flows.begin_start(number, branch, window, cx)
+                                        });
+                                    },
+                                )),
+                            )
+                        })
                         .child(crate::popover::menu_separator())
                     })
                     .child(
@@ -1550,6 +1665,7 @@ impl PullRequestDetailPage {
                             cx.listener(|page, _, _, cx| {
                                 page.more_open = false;
                                 page.refresh(cx);
+                                page.flows.update(cx, |flows, cx| flows.reload(cx));
                             }),
                         ),
                     )
@@ -2076,12 +2192,14 @@ impl PullRequestDetailPage {
         if self.loading || self.updating_pr {
             return;
         }
-        if self
-            .detail_fetched
-            .is_none_or(|fetched| fetched.elapsed() >= REOPEN_REFRESH)
-        {
+        if self.is_stale() {
             self.refresh(cx);
         }
+    }
+
+    fn is_stale(&self) -> bool {
+        self.detail_fetched
+            .is_none_or(|fetched| fetched.elapsed() >= REOPEN_REFRESH)
     }
 
     /// Reload the details, and the diff now or on the next Code visit.
@@ -2183,7 +2301,10 @@ impl PullRequestDetailPage {
                     detail, fetched: Instant::now(), detail_fetched: Some(Instant::now()), diff: None, diff_refresh_owed: false,
                 })
             }).await;
-            let _ = this.update(cx, |page, cx| page.accept_snapshot(result, cx));
+            let _ = this.update(cx, |page, cx| {
+                page.accept_snapshot(result, cx);
+                page.reread_once_merged(cx);
+            });
         }));
         cx.notify();
     }
@@ -2232,6 +2353,7 @@ impl PullRequestDetailPage {
                 self.activity_bodies = snapshot.activity.clone();
                 self.detail = Some(snapshot.detail.clone());
                 self.offer_head_to_link(cx);
+                self.offer_detail_to_flows(cx);
                 self.cache
                     .borrow_mut()
                     .put(self.target.clone(), self.url.clone(), snapshot);
@@ -2256,6 +2378,10 @@ impl PullRequestDetailPage {
             self.watch_engine = None;
         } else {
             self.retry_unrouted(cx);
+            // The watch says nothing of what changed while this was hidden.
+            if !self.loading && !self.updating_pr && self.is_stale() {
+                self.load(true, cx);
+            }
             self.ensure_watch(cx);
             self.ensure_diff(cx);
             cx.notify();
@@ -2395,19 +2521,13 @@ impl PullRequestDetailPage {
                                     });
                                 (
                                     detail,
-                                    page.loading,
                                     discussion_loaded,
                                     threads_stale,
                                     page.detail_fetched,
                                 )
                             });
-                            let Ok((
-                                detail,
-                                loading,
-                                discussion_loaded,
-                                threads_stale,
-                                detail_fetched,
-                            )) = prepared
+                            let Ok((detail, discussion_loaded, threads_stale, detail_fetched)) =
+                                prepared
                             else {
                                 return;
                             };
@@ -2445,6 +2565,8 @@ impl PullRequestDetailPage {
                                 {
                                     return;
                                 }
+                                // A read that ended meanwhile isn't under way anymore.
+                                let loading = page.loading;
                                 page.accept_snapshot(Ok(snapshot), cx);
                                 page.loading = loading;
                                 if !loading
@@ -4322,6 +4444,13 @@ impl Render for PullRequestDetailPage {
                     .min_h_0()
                     .child(content),
             );
+        root = root.children(
+            crate::pull_request_flows::PullRequestFlowControl::start_dialog(
+                &self.flows,
+                window,
+                cx,
+            ),
+        );
         self.ensure_diagram_worker(cx);
         if let Some(preview) = &self.image_preview {
             let weak = cx.weak_entity();

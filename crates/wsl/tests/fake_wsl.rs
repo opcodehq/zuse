@@ -200,7 +200,11 @@ async fn a_distribution_that_cannot_run_the_engine_says_so_and_keeps_nothing() {
     for (name, script) in [
         (
             "old-glibc",
-            "#!/bin/sh\necho \"zuse: version \\`GLIBC_2.35' not found\" >&2\nexit 1\n",
+            "#!/bin/sh\necho \"zuse: version \\`GLIBC_2.31' not found\" >&2\nexit 1\n",
+        ),
+        (
+            "old-libstdcxx",
+            "#!/bin/sh\necho \"zuse: version \\`GLIBCXX_3.4.28' not found\" >&2\nexit 1\n",
         ),
         ("no-loader", "#!/no/such/loader\n"),
     ] {
@@ -210,7 +214,7 @@ async fn a_distribution_that_cannot_run_the_engine_says_so_and_keeps_nothing() {
             .err()
             .unwrap();
         assert!(
-            matches!(&error, Error::Unsupported(message) if message.contains("Ubuntu 22.04")),
+            matches!(&error, Error::Unsupported(message) if message.contains("Ubuntu 20.04")),
             "{name}: {error:?}"
         );
         assert_eq!(fixture.installed(), Vec::<String>::new(), "{name}");

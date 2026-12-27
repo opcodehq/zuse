@@ -21,11 +21,14 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 use zuse_protocol::computer_tasks::{
-    DEFAULT_TIMEOUT_SECS, HEARTBEAT_SECS, MAX_TIMEOUT_SECS, MAX_WAIT_MS,
+    CONNECTOR_WAIT_MS, DEFAULT_TIMEOUT_SECS, HEARTBEAT_SECS, MAX_TIMEOUT_SECS,
 };
 
 /// Commands one computer runs at once; later approvals wait their turn.
 const MAX_CONCURRENT: usize = 4;
+/// A request to the cloud is given up after this long, a wait for work after
+/// this long on top of its own time.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bytes kept from the start and the end of each output stream.
 const HEAD_BYTES: usize = 4096;
 const TAIL_BYTES: usize = 8192;
@@ -181,6 +184,7 @@ impl Transport for Http {
             .post(&self.url)
             .bearer_auth(credential.access_token)
             .header("dpop", proof)
+            .timeout(REQUEST_TIMEOUT + Duration::from_millis(body["waitMs"].as_u64().unwrap_or(0)))
             .json(&body)
             .send()
             .await
@@ -222,7 +226,7 @@ impl Default for Timing {
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
             stable_after: Duration::from_secs(60),
-            claim_wait: Duration::from_millis(u64::from(MAX_WAIT_MS)),
+            claim_wait: Duration::from_millis(u64::from(CONNECTOR_WAIT_MS)),
         }
     }
 }
@@ -337,6 +341,9 @@ impl Host {
         // The last wait said work was ready; if the claim then finds none, the
         // next round sleeps instead of asking again at once.
         let mut woken = false;
+        // The last wait found nothing, and the offer stands while waiting:
+        // wait again, without another offer or claim.
+        let mut still = false;
         loop {
             while runs.try_join_next().is_some() {}
             self.set_running(runs.len());
@@ -346,7 +353,13 @@ impl Host {
                 finish(&mut runs).await;
                 return Ok(Exit::AccountChanged);
             }
-            match self.transport.send(offer.clone()).await {
+            let quiet = std::mem::take(&mut still);
+            let standing = if quiet {
+                Ok(Value::Null)
+            } else {
+                self.transport.send(offer.clone()).await
+            };
+            match standing {
                 Ok(_) => {
                     if !online {
                         online = true;
@@ -357,11 +370,14 @@ impl Host {
                     }
                     if runs.len() < MAX_CONCURRENT && !stop.is_cancelled() {
                         let was_woken = std::mem::take(&mut woken);
-                        match self
-                            .transport
-                            .send(json!({"action":"claim","task":self.task}))
-                            .await
-                        {
+                        let claim = if quiet {
+                            Ok(Value::Null)
+                        } else {
+                            self.transport
+                                .send(json!({"action":"claim","task":self.task}))
+                                .await
+                        };
+                        match claim {
                             Ok(Value::Null) if waits && !was_woken => {
                                 let wait = json!({"action":"wait","task":self.task,
                                     "waitMs":self.timing.claim_wait.as_millis() as u64});
@@ -378,8 +394,14 @@ impl Host {
                                             woken = true;
                                             continue;
                                         }
-                                        // Waited its full time: offer again and keep waiting.
-                                        Ok(_) if started.elapsed() >= self.timing.heartbeat => continue,
+                                        // Waited its full time: keep waiting.
+                                        Ok(Value::Bool(false))
+                                            if started.elapsed() >= self.timing.heartbeat =>
+                                        {
+                                            still = true;
+                                            continue;
+                                        }
+                                        // The cloud no longer has the offer.
                                         Ok(_) => {}
                                         Err(SendError::Rejected(400 | 404 | 405 | 422)) => {
                                             waits = false;
@@ -817,7 +839,6 @@ fn local_host(
         url: format!("{}/v1/cloud/bridge/host-task", api_origin()?),
         client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
             .build()?,
     });
     let watched = account.clone();
