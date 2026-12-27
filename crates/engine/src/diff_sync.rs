@@ -401,6 +401,7 @@ impl CheckoutDiffSync {
             sync.inner.cancel.clone(),
         ));
         *lock(&sync.inner.supervisor) = Some(task);
+        sync.start_upkeep();
         sync
     }
 

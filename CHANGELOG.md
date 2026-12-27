@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- Saved turns no longer fill the disk. Each chat kept a full copy of its project for the "Latest turn" changes; now it keeps only what Git doesn't already have. Existing copies shrink in the background after you update, and deleting a chat frees its copy.
+- Archiving a chat leaves out rebuildable folders such as `DerivedData` and `node_modules` inside `.context`. Archives you already have are trimmed once.
 - On iPhone and Android, a computer that's both paired and linked to your account shows once, and goes through your account when its own address doesn't answer.
 - Removing a computer from your account, or turning off remote access on it, takes it off the list on all your devices.
 - A repository checked out on several computers shows once in the sidebar, matched by its remote URL, even when one of the clones is shallow.

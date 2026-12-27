@@ -107,6 +107,7 @@ impl EngineRpc {
             let _ = self.sessions.interrupt(&old.id).await;
             let _ = self.workspace.delete_chat(&old.id);
             self.doc_host.purge_chat(&old.id);
+            self.diff_sync.forget_chat(&old.id);
         }
     }
 

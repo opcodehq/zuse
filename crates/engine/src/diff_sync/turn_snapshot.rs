@@ -16,7 +16,8 @@
 //!   its own object directory under the data dir (`GIT_OBJECT_DIRECTORY`) and
 //!   reads the checkout's objects as an alternate. The checkout's database is
 //!   never written to. Temporary stores retire with their readers; a single
-//!   durable latest base per chat survives restart in a self-contained pack.
+//!   durable latest base per chat survives restart in a pack of what the
+//!   checkout's commit does not hold, and a private ref keeps that commit.
 //! - **The work is bounded.** Untracked files past [`MAX_UNTRACKED_FILE_BYTES`]
 //!   and untracked directories past the untracked budget are left out, and the
 //!   whole snapshot runs under [`SNAPSHOT_TIMEOUT`]. A left-out path simply
@@ -32,6 +33,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 mod persistence;
+mod upkeep;
 pub(super) use persistence::{forget as forget_saved, load as load_saved, sweep_saved};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::AsyncWriteExt;
@@ -206,12 +208,10 @@ impl Drop for ObjectStore {
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 runtime.spawn_blocking(move || {
-                    let _ = std::fs::remove_dir_all(dir);
+                    persistence::remove_store(&dir);
                 });
             }
-            Err(_) => {
-                let _ = std::fs::remove_dir_all(dir);
-            }
+            Err(_) => persistence::remove_store(&dir),
         }
     }
 }
@@ -882,11 +882,14 @@ mod persistence_tests {
         );
         let objects = saved.store.dir.clone();
         drop(saved);
+        // The pack leaves out what the commit holds, so the commit has to stay
+        // even when nothing of the project's own reaches it any more.
+        git(&root, &["reset", "-q", "--hard", "HEAD~1"]).await;
+        git(&root, &["reflog", "expire", "--expire=now", "--all"]).await;
         git(&root, &["gc", "--prune=now"]).await;
         remove_other_runs(&data.join(STORE_DIR), OsStr::new(run_id()));
         persistence::sweep_saved(&data);
-        let mut loaded = load_saved(&data, "chat/a").unwrap().unwrap();
-        Arc::get_mut(&mut loaded.tree.store).unwrap().alternates = OsString::new();
+        let loaded = load_saved(&data, "chat/a").unwrap().unwrap();
         assert_eq!(loaded.at, at);
         assert!(objects.exists());
         assert!(tree_paths(&root, &loaded.tree).await.contains("pre.txt"));
@@ -928,5 +931,139 @@ mod persistence_tests {
                 0o600
             );
         }
+    }
+
+    /// Bytes of pack data in one store.
+    fn pack_bytes(store: &Path) -> u64 {
+        std::fs::read_dir(store.join("objects/pack"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "pack"))
+            .map(|e| e.metadata().unwrap().len())
+            .sum()
+    }
+
+    async fn pins(root: &Path) -> usize {
+        let listed = crate::diff_sync::capture_git(
+            root,
+            &["for-each-ref", "--format=%(refname)", "refs/zuse/turn/"],
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+        String::from_utf8(listed.stdout).unwrap().lines().count()
+    }
+
+    /// Content that does not compress, committed to the project.
+    async fn commit_large_file(root: &Path) {
+        let mut noise = Vec::new();
+        for _ in 0..16 * 1024 {
+            noise.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        }
+        std::fs::write(root.join("large.bin"), noise).unwrap();
+        git(root, &["add", "."]).await;
+        git(root, &["commit", "-m", "Large file"]).await;
+    }
+
+    #[tokio::test]
+    async fn a_saved_turn_holds_only_what_the_commit_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, repos, data) = fixture(temp.path()).await;
+        commit_large_file(&root).await;
+        std::fs::write(root.join("a.txt"), "edited\n").unwrap();
+        let saved = snapshot_tree(&repos, &root)
+            .await
+            .unwrap()
+            .persist_latest(&data, "chat", &root, chrono::Utc::now())
+            .await
+            .unwrap();
+        assert!(pack_bytes(&saved.store.dir) < 4096);
+        assert_eq!(pins(&root).await, 1);
+        // Replaced: the pack and its ref go with the last reader.
+        let dir = saved.store.dir.clone();
+        saved.retire();
+        tokio::task::spawn_blocking(move || drop(saved))
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            if !dir.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!dir.exists());
+        assert_eq!(pins(&root).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_saved_turn_without_a_commit_is_complete() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-b", "main"]).await;
+        std::fs::write(root.join("first.txt"), "no commit yet\n").unwrap();
+        let data = temp.path().join("data");
+        let repos = Repos::new(&data, "device-test");
+        let saved = snapshot_tree(&repos, &root)
+            .await
+            .unwrap()
+            .persist_latest(&data, "chat", &root, chrono::Utc::now())
+            .await
+            .unwrap();
+        assert!(tree_paths(&root, &saved).await.contains("first.txt"));
+        assert_eq!(pins(&root).await, 0);
+    }
+
+    /// Bases saved before packs left out the commit are full copies.
+    async fn save_full_copy(repos: &Repos, data: &Path, chat: &str, root: &Path) -> PathBuf {
+        let snapshot = snapshot_tree(repos, root).await.unwrap();
+        let saved = snapshot
+            .persist_full(data, chat, root, chrono::Utc::now())
+            .await
+            .unwrap();
+        saved.store.dir.clone()
+    }
+
+    #[tokio::test]
+    async fn an_old_full_copy_becomes_small_and_reads_the_same() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, repos, data) = fixture(temp.path()).await;
+        commit_large_file(&root).await;
+        std::fs::write(root.join("a.txt"), "edited\n").unwrap();
+        let full = save_full_copy(&repos, &data, "chat", &root).await;
+        assert!(pack_bytes(&full) > 200_000);
+        // Even after the checkout moved on.
+        std::fs::write(root.join("a.txt"), "later work\n").unwrap();
+        git(&root, &["add", "."]).await;
+        git(&root, &["commit", "-m", "Later"]).await;
+
+        let small = persistence::shrink(&data, "chat").await.unwrap().unwrap();
+        assert!(small.replaces_current(&data));
+        small.publish(&data).unwrap();
+        persistence::sweep_saved(&data);
+        assert!(!full.exists());
+        let loaded = load_saved(&data, "chat").unwrap().unwrap();
+        assert!(pack_bytes(&loaded.tree.store.dir) < 4096);
+        let source = crate::diff_sync::capture_git_in(
+            &root,
+            &["show", &format!("{}:a.txt", loaded.tree.tree())],
+            1024,
+            Some(&loaded.tree),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.stdout, b"edited\n");
+        assert!(tree_paths(&root, &loaded.tree).await.contains("large.bin"));
+        assert!(persistence::shrink(&data, "chat").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_old_full_copy_stays_when_its_repository_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, repos, data) = fixture(temp.path()).await;
+        let full = save_full_copy(&repos, &data, "chat", &root).await;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(persistence::shrink(&data, "chat").await.unwrap().is_none());
+        assert!(full.exists());
     }
 }

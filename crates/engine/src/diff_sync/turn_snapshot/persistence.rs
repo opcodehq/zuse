@@ -1,4 +1,9 @@
-//! One private, self-contained latest-turn pack per chat; no checkout objects written.
+//! One private latest-turn pack per chat; no checkout objects written.
+//!
+//! The pack holds only what the checkout's current commit does not: a full copy
+//! per chat once cost 20 GB for repositories that already had 99.8% of it. A
+//! private ref keeps that commit, so project garbage collection cannot take
+//! away the part the pack leaves out. Without a commit the pack is complete.
 use super::*;
 use crate::diff_sync::TurnSnapshot;
 use serde::{Deserialize, Serialize};
@@ -8,6 +13,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const SAVED: &str = "saved";
 const MAX_RECORD: u64 = 16 * 1024 * 1024;
+/// Most new data one chat may keep. Past it the base lasts until restart only.
+const MAX_SAVED_BYTES: u64 = 256 * 1024 * 1024;
+/// Beside a store's objects: which ref keeps the commit its pack relies on.
+/// Written before the ref, so removing a store always finds it.
+const PIN: &str = "pin.json";
+const PIN_REFS: &str = "refs/zuse/turn/";
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pin {
+    git_dir: PathBuf,
+    reference: String,
+    commit: String,
+}
+/// A finished pack its record does not name yet; dropping it removes the pack.
+pub(super) struct Unpublished {
+    record: Record,
+    snapshot: TreeSnapshot,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record {
@@ -126,15 +149,7 @@ impl TreeSnapshot {
     ) -> Result<Self, EngineError> {
         // Corrupt metadata remains available for recovery, even after a later turn.
         let _ = read_record(data, chat)?;
-        let parent = std::path::absolute(saved_root(data))?;
-        private_dir(&parent)?;
-        private_dir(&parent.join("objects"))?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let dir = parent.join("objects").join(&id);
-        private_dir(&dir)?;
-        private_dir(&dir.join("objects"))?;
-        private_dir(&dir.join("objects/pack"))?;
-        let objects = capture_git(
+        let listed = capture_git(
             root,
             &[
                 "rev-parse",
@@ -145,24 +160,80 @@ impl TreeSnapshot {
             16 * 1024,
         )
         .await?;
-        let repository_objects = PathBuf::from(path_argument(
-            objects
-                .stdout
-                .strip_suffix(b"\n")
-                .unwrap_or(&objects.stdout),
-        ));
+        let repository_objects =
+            PathBuf::from(path_argument(strip_newline(listed.stdout.as_slice())));
+        // An unborn branch has no commit: the pack then carries everything.
+        let commit = match capture_git(
+            root,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            1024,
+        )
+        .await
+        {
+            Ok(head) => Some(commit_id(&head.stdout)?),
+            Err(_) => None,
+        };
+        self.write_pack(data, chat, root, root, at, repository_objects, commit)
+            .await?
+            .publish(data)
+    }
+    /// A base as it was saved before packs left out the commit.
+    #[cfg(test)]
+    pub(super) async fn persist_full(
+        &self,
+        data: &Path,
+        chat: &str,
+        root: &Path,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Self, EngineError> {
+        let objects = root.join(".git/objects");
+        self.write_pack(data, chat, root, root, at, objects, None)
+            .await?
+            .publish(data)
+    }
+    /// Pack this tree into a new store, leaving out what `commit` holds.
+    /// `cwd` is any folder git can run in; `root` is what the record names.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_pack(
+        &self,
+        data: &Path,
+        chat: &str,
+        root: &Path,
+        cwd: &Path,
+        at: chrono::DateTime<chrono::Utc>,
+        repository_objects: PathBuf,
+        commit: Option<String>,
+    ) -> Result<Unpublished, EngineError> {
+        let parent = std::path::absolute(saved_root(data))?;
+        private_dir(&parent)?;
+        private_dir(&parent.join("objects"))?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = parent.join("objects").join(&id);
+        private_dir(&dir)?;
+        private_dir(&dir.join("objects"))?;
+        private_dir(&dir.join("objects/pack"))?;
         let store = Arc::new(ObjectStore {
             dir,
             alternates: alternates_value(&[&repository_objects]),
             _base: None,
             persistent: AtomicBool::new(false),
         });
-        // A full non-thin pack owns every tree/blob, so checkout pruning cannot
-        // invalidate it. Git streams to disk; disable delta windows to bound RAM.
+        let mut wanted = format!("{}\n", self.tree());
+        // Where the ref cannot be written, the pack carries everything instead.
+        if let Some(commit) = commit
+            && pin(&store.dir, &id, &repository_objects, &commit)
+                .await
+                .is_ok()
+        {
+            wanted.insert_str(0, &format!("^{commit}^{{tree}}\n"));
+        }
+        // Not thin: every object in the pack is whole. Git streams to disk;
+        // disable delta windows to bound RAM.
         let prefix = store.objects_dir().join("pack/snapshot");
         let packed = async {
-            let mut cmd = tokio::process::Command::new("git");
-            cmd.current_dir(root)
+            let mut cmd = git_command();
+            cmd.arg("-C")
+                .arg(cwd)
                 .args([
                     "-c",
                     "pack.threads=1",
@@ -173,16 +244,11 @@ impl TreeSnapshot {
                     "--window=0",
                 ])
                 .arg(&prefix)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
+                .stdin(std::process::Stdio::piped());
             self.apply_to(&mut cmd);
             let mut child = cmd.spawn()?;
             let mut input = child.stdin.take().unwrap();
-            input
-                .write_all(format!("{}\n", self.tree()).as_bytes())
-                .await?;
+            input.write_all(wanted.as_bytes()).await?;
             drop(input);
             if !child.wait().await?.success() {
                 return Err(fail("Could not preserve latest-turn objects."));
@@ -193,8 +259,18 @@ impl TreeSnapshot {
             .await
             .map_err(|_| fail("Preserving latest-turn objects timed out."))??;
         let pack_dir = store.objects_dir().join("pack");
+        let mut packs = Vec::new();
+        let mut bytes = 0;
         for entry in std::fs::read_dir(&pack_dir)? {
-            std::fs::File::open(entry?.path())?.sync_all()?;
+            let entry = entry?;
+            bytes += entry.metadata()?.len();
+            packs.push(entry.path());
+        }
+        if bytes > MAX_SAVED_BYTES {
+            return Err(fail("Latest-turn objects exceed their storage limit."));
+        }
+        for pack in packs {
+            std::fs::File::open(pack)?.sync_all()?;
         }
         #[cfg(unix)]
         for path in [
@@ -205,17 +281,31 @@ impl TreeSnapshot {
         ] {
             std::fs::File::open(path)?.sync_all()?;
         }
-        let record = Record {
-            version: 1,
-            chat_id: chat.into(),
-            root: root.into(),
-            repository_objects,
-            store_id: id,
-            tree: self.tree.clone(),
-            skipped: (*self.skipped).clone(),
-            at,
-        };
-        let bytes = serde_json::to_vec(&record)
+        Ok(Unpublished {
+            record: Record {
+                version: 1,
+                chat_id: chat.into(),
+                root: root.into(),
+                repository_objects,
+                store_id: id,
+                tree: self.tree.clone(),
+                skipped: (*self.skipped).clone(),
+                at,
+            },
+            snapshot: Self {
+                tree: self.tree.clone(),
+                store,
+                skipped: self.skipped.clone(),
+            },
+        })
+    }
+}
+impl Unpublished {
+    /// Point the chat's record at this pack. Synchronous: nothing can interrupt
+    /// between the durable pointer and retaining its store.
+    pub(super) fn publish(self, data: &Path) -> Result<TreeSnapshot, EngineError> {
+        let parent = saved_root(data);
+        let bytes = serde_json::to_vec(&self.record)
             .map_err(|_| fail("Could not encode latest-turn metadata."))?;
         if bytes.len() as u64 > MAX_RECORD {
             return Err(fail("Latest-turn metadata exceeds its storage limit."));
@@ -223,17 +313,180 @@ impl TreeSnapshot {
         let mut file = tempfile::NamedTempFile::new_in(&parent)?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
-        file.persist(record_path(data, chat))
+        file.persist(record_path(data, &self.record.chat_id))
             .map_err(|e| EngineError::Other(e.error.to_string()))?;
-        // No await between publishing the durable pointer and retaining its store.
-        store.persistent.store(true, Ordering::Release);
+        self.snapshot
+            .store
+            .persistent
+            .store(true, Ordering::Release);
         #[cfg(unix)]
         std::fs::File::open(&parent)?.sync_all()?;
-        Ok(Self {
-            tree: self.tree.clone(),
-            store,
-            skipped: self.skipped.clone(),
-        })
+        Ok(self.snapshot)
+    }
+}
+fn strip_newline(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    bytes.strip_suffix(b"\r").unwrap_or(bytes)
+}
+fn commit_id(bytes: &[u8]) -> Result<String, EngineError> {
+    std::str::from_utf8(strip_newline(bytes))
+        .ok()
+        .filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .ok_or_else(|| fail("Git returned an invalid commit."))
+}
+fn git_command() -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.as_std_mut().creation_flags(0x08000000);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    cmd
+}
+/// `update-ref` without the project's own hooks: this ref is Zuse's business.
+fn update_ref_args(git_dir: &Path) -> Vec<OsString> {
+    let mut dir = OsString::from("--git-dir=");
+    dir.push(git_dir);
+    vec![
+        dir,
+        "-c".into(),
+        "core.hooksPath=/dev/null".into(),
+        "update-ref".into(),
+    ]
+}
+async fn pin(
+    store: &Path,
+    id: &str,
+    repository_objects: &Path,
+    commit: &str,
+) -> Result<(), EngineError> {
+    let pin = Pin {
+        git_dir: repository_objects
+            .parent()
+            .ok_or_else(|| fail("Git object directory has no parent."))?
+            .to_owned(),
+        reference: format!("{PIN_REFS}{id}"),
+        commit: commit.to_owned(),
+    };
+    let bytes = serde_json::to_vec(&pin).map_err(|_| fail("Could not encode the saved commit."))?;
+    let mut file = std::fs::File::create(store.join(PIN))?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    let status = git_command()
+        .args(update_ref_args(&pin.git_dir))
+        .args([&pin.reference, &pin.commit])
+        .status()
+        .await?;
+    if !status.success() {
+        std::fs::remove_file(store.join(PIN))?;
+        return Err(fail("Could not keep the commit latest-turn objects need."));
+    }
+    Ok(())
+}
+/// Remove a store and the ref that kept its commit. Blocking.
+pub(super) fn remove_store(dir: &Path) {
+    if let Some(pin) = std::fs::read(dir.join(PIN))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Pin>(&bytes).ok())
+        .filter(|pin| pin.reference.starts_with(PIN_REFS) && pin.git_dir.is_dir())
+    {
+        let mut cmd = std::process::Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        // A failure leaves one small ref behind, never a broken diff.
+        let _ = cmd
+            .args(update_ref_args(&pin.git_dir))
+            .args(["-d", &pin.reference])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+/// Chats with a readable record.
+pub(super) fn saved_chats(data: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(saved_root(data)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|e| e == "json"))
+        .filter(|e| e.metadata().is_ok_and(|m| m.len() <= MAX_RECORD))
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+        .map(|record| record.chat_id)
+        .collect()
+}
+/// A smaller pack for a base saved as a full copy of its repository, or `None`
+/// when it already is small or nothing can stand in for the copy. The old
+/// pack stays the chat's base until the caller publishes the new one.
+pub(super) async fn shrink(data: &Path, chat: &str) -> Result<Option<Unpublished>, EngineError> {
+    let (Some(record), Some(saved)) = (read_record(data, chat)?, load(data, chat)?) else {
+        return Ok(None);
+    };
+    if saved.tree.store.dir.join(PIN).exists() {
+        return Ok(None);
+    }
+    let Some(git_dir) = record.repository_objects.parent().filter(|d| d.is_dir()) else {
+        return Ok(None);
+    };
+    let cwd = if record.root.is_dir() {
+        record.root.as_path()
+    } else {
+        git_dir
+    };
+    // The commit nearest the turn shares the most with it.
+    let before = format!("--before={}", record.at.to_rfc3339());
+    let found = capture_git(cwd, &["rev-list", "-1", &before, "HEAD"], 1024).await?;
+    let Ok(commit) = commit_id(&found.stdout) else {
+        return Ok(None);
+    };
+    let small = saved
+        .tree
+        .write_pack(
+            data,
+            chat,
+            &record.root,
+            cwd,
+            record.at,
+            record.repository_objects.clone(),
+            Some(commit),
+        )
+        .await?;
+    if !small.snapshot.store.dir.join(PIN).exists() {
+        return Ok(None);
+    }
+    // Read the whole tree back without the old pack before trusting it.
+    let mut check = git_command();
+    check
+        .arg("-C")
+        .arg(cwd)
+        .args(["rev-list", "--objects", small.snapshot.tree()]);
+    small.snapshot.apply_to(&mut check);
+    let complete = tokio::time::timeout(SNAPSHOT_TIMEOUT, check.status())
+        .await
+        .map_err(|_| fail("Checking latest-turn objects timed out."))??;
+    if !complete.success() {
+        return Err(fail("The smaller latest-turn pack is incomplete."));
+    }
+    Ok(Some(small))
+}
+impl Unpublished {
+    /// Whether the chat's record still names the base this was made from.
+    pub(super) fn replaces_current(&self, data: &Path) -> bool {
+        read_record(data, &self.record.chat_id)
+            .ok()
+            .flatten()
+            .is_some_and(|now| now.at == self.record.at && now.tree == self.record.tree)
     }
 }
 /// Runs before turn admission is wired. Unknown/corrupt records inhibit collection.
@@ -269,7 +522,7 @@ pub(in crate::diff_sync) fn sweep_saved(data: &Path) {
     };
     for entry in objects.flatten() {
         if !keep.contains(&entry.file_name().to_string_lossy().to_string()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            remove_store(&entry.path());
         }
     }
 }

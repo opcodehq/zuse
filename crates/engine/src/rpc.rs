@@ -1826,6 +1826,7 @@ impl EngineRpc {
                 // write into an orphaned session doc).
                 let sessions = self.sessions.clone();
                 let doc_host = self.doc_host.clone();
+                let diff_sync = self.diff_sync.clone();
                 let chat_ids = deleted.chat_ids;
                 tokio::spawn(async move {
                     for chat_id in chat_ids {
@@ -1833,6 +1834,7 @@ impl EngineRpc {
                             tracing::debug!(chat = %chat_id, error = %err, "deleteSpace teardown skipped");
                         }
                         doc_host.purge_chat(&chat_id);
+                        diff_sync.forget_chat(&chat_id);
                     }
                 });
                 Ok(())
@@ -1966,6 +1968,7 @@ impl EngineRpc {
                 self.workspace.delete_chat(&chat_id).map_err(failed)?;
                 self.simulators.forget_chat(&chat_id);
                 self.doc_host.purge_chat(&chat_id);
+                self.diff_sync.forget_chat(&chat_id);
                 Ok(())
             }
             MutateParams::RenameDevice { device_id, name } => self

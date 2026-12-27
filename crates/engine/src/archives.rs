@@ -103,9 +103,76 @@ fn cache_path(path: &Path) -> bool {
                     | "__pycache__"
                     | "coverage"
                     | ".gradle"
+                    | "DerivedData"
+                    | ".build"
             )
         )
     })
+}
+/// A folder inside retained files that tools rebuild on their own. Narrower
+/// than [`cache_path`]: here a `build` or `dist` may be the user's own work,
+/// so only names no one uses for that count, or a cache that says it is one.
+fn rebuildable_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+        && (matches!(
+            path.file_name().and_then(OsStr::to_str),
+            Some(
+                "node_modules"
+                    | "DerivedData"
+                    | "__pycache__"
+                    | ".next"
+                    | ".nuxt"
+                    | ".turbo"
+                    | ".venv"
+                    | ".gradle"
+            )
+        ) || std::fs::read(path.join("CACHEDIR.TAG"))
+            .is_ok_and(|tag| tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55")))
+}
+/// A built application needs the dependencies inside it.
+fn app_bundle(path: &Path) -> bool {
+    path.extension() == Some(OsStr::new("app"))
+}
+/// What archiving keeps from one folder: `caches` says whether to leave
+/// rebuildable folders out, which stops applying inside an application.
+fn kept_entries(dir: &Path, caches: Caches) -> std::io::Result<Vec<OsString>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if caches == Caches::Keep || !rebuildable_dir(&entry.path()) {
+            names.push(entry.file_name());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Caches {
+    Keep,
+    LeaveOut,
+}
+impl Caches {
+    fn within(self, dir: &Path) -> Self {
+        if app_bundle(dir) { Self::Keep } else { self }
+    }
+}
+/// Remove the rebuildable folders below `dir`; returns how many went.
+fn trim_caches(dir: &Path) -> std::io::Result<usize> {
+    let mut removed = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_dir() || app_bundle(&path) {
+            continue;
+        }
+        if rebuildable_dir(&path) {
+            std::fs::remove_dir_all(&path)?;
+            removed += 1;
+        } else {
+            removed += trim_caches(&path)?;
+        }
+    }
+    Ok(removed)
 }
 async fn git(cwd: &Path, args: &[&OsStr], index: Option<&Path>) -> Result<Vec<u8>, EngineError> {
     let mut cmd = tokio::process::Command::new("git");
@@ -208,13 +275,13 @@ fn digest(path: &Path) -> Result<Vec<u8>, EngineError> {
     Ok(hash.finalize().to_vec())
 }
 /// Merge only identical existing entries; never overwrite newer work during restore.
-fn copy_tree(source: &Path, target: &Path) -> Result<(), EngineError> {
+fn copy_tree(source: &Path, target: &Path, caches: Caches) -> Result<(), EngineError> {
+    let caches = caches.within(source);
     let metadata = std::fs::symlink_metadata(source)?;
     if let Ok(existing) = std::fs::symlink_metadata(target) {
         if metadata.is_dir() && existing.is_dir() {
-            for entry in std::fs::read_dir(source)? {
-                let entry = entry?;
-                copy_tree(&entry.path(), &target.join(entry.file_name()))?;
+            for name in kept_entries(source, caches)? {
+                copy_tree(&source.join(&name), &target.join(&name), caches)?;
             }
             sync_dir(target)?;
             return Ok(());
@@ -252,9 +319,8 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), EngineError> {
         }
     } else if metadata.is_dir() {
         std::fs::create_dir(target)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            copy_tree(&entry.path(), &target.join(entry.file_name()))?;
+        for name in kept_entries(source, caches)? {
+            copy_tree(&source.join(&name), &target.join(&name), caches)?;
         }
         std::fs::set_permissions(target, metadata.permissions())?;
         sync_dir(target)?;
@@ -269,7 +335,8 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), EngineError> {
     }
     Ok(())
 }
-fn verify_tree(source: &Path, saved: &Path) -> Result<(), EngineError> {
+fn verify_tree(source: &Path, saved: &Path, caches: Caches) -> Result<(), EngineError> {
+    let caches = caches.within(source);
     let current = std::fs::symlink_metadata(source)?;
     let prior = std::fs::symlink_metadata(saved)?;
     let same = if current.file_type().is_symlink() && prior.file_type().is_symlink() {
@@ -277,19 +344,13 @@ fn verify_tree(source: &Path, saved: &Path) -> Result<(), EngineError> {
     } else if current.is_file() && prior.is_file() {
         current.len() == prior.len() && digest(source)? == digest(saved)?
     } else if current.is_dir() && prior.is_dir() {
-        let mut a = std::fs::read_dir(source)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut b = std::fs::read_dir(saved)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<Result<Vec<_>, _>>()?;
-        a.sort();
-        b.sort();
+        let a = kept_entries(source, caches)?;
+        let b = kept_entries(saved, caches)?;
         if a != b {
             false
         } else {
             for name in a {
-                verify_tree(&source.join(&name), &saved.join(name))?;
+                verify_tree(&source.join(&name), &saved.join(name), caches)?;
             }
             true
         }
@@ -434,6 +495,62 @@ impl Archives {
             .map_err(|err| error(err.to_string()))??;
         self.notify_change();
         Ok(())
+    }
+    /// Free the caches that archives kept before new ones left them out. Runs
+    /// once, in the background. Restore skips the same folders, so the two
+    /// never meet.
+    pub(crate) fn trim_old_caches(&self) {
+        let archives = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let done = archives.root.join("caches-trimmed-v1");
+            if !archives.root.is_dir() || done.exists() {
+                return;
+            }
+            match archives.trim_caches_now() {
+                Ok(removed) => {
+                    tracing::info!(removed, "archives: rebuildable folders removed");
+                    let _ = std::fs::write(done, b"");
+                }
+                Err(err) => tracing::debug!(error = %err, "archives: cache trim will retry"),
+            }
+        });
+    }
+    fn trim_caches_now(&self) -> std::io::Result<usize> {
+        let mut removed = 0;
+        for entry in std::fs::read_dir(&self.root)? {
+            let Ok(bytes) = std::fs::read(entry?.path().join("record.json")) else {
+                continue;
+            };
+            let Ok(record) = serde_json::from_slice::<CheckoutArchive>(&bytes) else {
+                continue;
+            };
+            // Any other phase is an archive or a restore still under way.
+            if record.version != 1
+                || record.phase != Phase::Removed
+                || !safe_relative(Path::new(&record.generation))
+            {
+                continue;
+            }
+            let retained = self.retained_root(&record);
+            for path in record.retained.iter().filter(|path| safe_relative(path)) {
+                let saved = retained.join(path);
+                if !std::fs::symlink_metadata(&saved).is_ok_and(|metadata| metadata.is_dir()) {
+                    continue;
+                }
+                if !cache_path(path) {
+                    if !app_bundle(&saved) {
+                        removed += trim_caches(&saved)?;
+                    }
+                } else if std::fs::read_dir(&saved)?.next().is_some() {
+                    // The record names this folder, and older versions of Zuse
+                    // expect to find everything it names.
+                    std::fs::remove_dir_all(&saved)?;
+                    std::fs::create_dir(&saved)?;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
     }
     pub(crate) fn notify_change(&self) {
         self.changes
@@ -733,7 +850,7 @@ impl Archives {
         tokio::task::spawn_blocking(move || {
             private_dir(&saved)?;
             for path in entries {
-                copy_tree(&source.join(&path), &saved.join(path))?;
+                copy_tree(&source.join(&path), &saved.join(path), Caches::LeaveOut)?;
             }
             sync_dir(&saved)
         })
@@ -771,7 +888,7 @@ impl Archives {
         let entries = record.retained.clone();
         tokio::task::spawn_blocking(move || {
             for path in entries {
-                verify_tree(&source.join(&path), &saved.join(path))?;
+                verify_tree(&source.join(&path), &saved.join(path), Caches::LeaveOut)?;
             }
             Ok::<_, EngineError>(())
         })
@@ -880,10 +997,16 @@ impl Archives {
         text(&record.checkout, &["reset", "--mixed", "HEAD"]).await?;
         let source = self.retained_root(record);
         let target = record.checkout.clone();
-        let entries = record.retained.clone();
+        // Archives made before caches were left out may still list some.
+        let entries: Vec<_> = record
+            .retained
+            .iter()
+            .filter(|path| !cache_path(path))
+            .cloned()
+            .collect();
         tokio::task::spawn_blocking(move || {
             for path in entries {
-                copy_tree(&source.join(&path), &target.join(path))?;
+                copy_tree(&source.join(&path), &target.join(path), Caches::LeaveOut)?;
             }
             Ok::<_, EngineError>(())
         })
@@ -1134,6 +1257,72 @@ mod tests {
                 .unwrap(),
             record.checkpoint
         );
+    }
+    fn put(path: PathBuf) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "content").unwrap();
+    }
+    #[tokio::test]
+    async fn archives_leave_out_caches_inside_context_but_keep_work_and_applications() {
+        let f = Fixture::new().await;
+        let context = f.checkout.join(".context");
+        put(context.join("tool/node_modules/dep/index.js"));
+        put(context.join("tool/build/report.html"));
+        put(context.join("Test.app/Contents/node_modules/dep/index.js"));
+        put(context.join("rust/out/object.o"));
+        std::fs::write(
+            context.join("rust/out/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
+        let mut record = f.remove().await;
+        f.archives.restore(&mut record).await.unwrap();
+        assert!(!context.join("tool/node_modules").exists());
+        assert!(!context.join("rust/out").exists());
+        assert!(context.join("tool/build/report.html").exists());
+        assert!(
+            context
+                .join("Test.app/Contents/node_modules/dep/index.js")
+                .exists()
+        );
+    }
+    #[tokio::test]
+    async fn trimming_old_archives_frees_caches_and_they_still_restore() {
+        let f = Fixture::new().await;
+        put(f.checkout.join(".context/note.md"));
+        let mut record = f.remove().await;
+        // What an archive made before caches were left out looks like.
+        let retained = f.archives.retained_root(&record);
+        put(retained.join(".context/tool/node_modules/dep/index.js"));
+        put(retained.join("apps/ios/DerivedData/Build/object.o"));
+        record.retained.push("apps/ios/DerivedData".into());
+        f.archives.save(&record).await.unwrap();
+
+        assert_eq!(f.archives.trim_caches_now().unwrap(), 2);
+        assert!(!retained.join(".context/tool/node_modules").exists());
+        assert_eq!(
+            std::fs::read_dir(retained.join("apps/ios/DerivedData"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(f.archives.trim_caches_now().unwrap(), 0);
+        f.archives.restore(&mut record).await.unwrap();
+        assert!(f.checkout.join(".context/note.md").exists());
+        assert!(!f.checkout.join("apps").exists());
+    }
+    #[tokio::test]
+    async fn trimming_leaves_an_unfinished_archive_alone() {
+        let f = Fixture::new().await;
+        put(f.checkout.join(".context/note.md"));
+        let record = f.archives.prepare(&f.repo, &f.checkout).await.unwrap();
+        let cache = f
+            .archives
+            .retained_root(&record)
+            .join(".context/node_modules/index.js");
+        put(cache.clone());
+        assert_eq!(f.archives.trim_caches_now().unwrap(), 0);
+        assert!(cache.exists());
     }
     #[tokio::test]
     async fn archive_restore_refuses_occupied_path_and_retains_checkpoint() {

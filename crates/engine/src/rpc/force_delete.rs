@@ -153,6 +153,7 @@ impl EngineRpc {
             self.workspace.delete_chat(id).map_err(failed)?;
             self.simulators.forget_chat(id);
             self.doc_host.purge_chat(id);
+            self.diff_sync.forget_chat(id);
         }
         self.archives.notify_change();
         Ok(())
