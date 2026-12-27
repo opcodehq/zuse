@@ -88,7 +88,18 @@ if [[ ! -x /usr/sbin/sshd ]]; then
 fi
 # Authenticate gh at command time through the task broker; never gh auth login.
 [[ -f /usr/bin/gh && ! -L /usr/bin/gh ]]
-/usr/bin/gh --version | head -n 1 | grep -E '^gh version 2\.' >/dev/null
+# The distribution's gh cannot attach videos to a pull request (added in 2.99), so
+# install one exact release over it, checked against that release's checksums file.
+gh_version=2.108.0
+gh_sha256=76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f
+gh_work="$(mktemp -d /var/tmp/zuse-gh.XXXXXX)"
+curl -fsSL --retry 3 --proto '=https' -o "$gh_work/gh.deb" \
+  "https://github.com/cli/cli/releases/download/v$gh_version/gh_${gh_version}_linux_amd64.deb"
+printf '%s  %s\n' "$gh_sha256" "$gh_work/gh.deb" | sha256sum -c --quiet - \
+  || { printf '%s\n' gh_checksum_mismatch >&2; exit 1; }
+dpkg -i "$gh_work/gh.deb" >/dev/null
+rm -rf -- "$gh_work"
+/usr/bin/gh --version | head -n 1 | grep -F "gh version $gh_version " >/dev/null
 apt-get install -y -qq libssl3t64 || apt-get install -y -qq libssl3
 apt-get install -y -qq libasound2t64 || apt-get install -y -qq libasound2
 getent group zuse >/dev/null || groupadd --gid 10001 zuse
@@ -101,7 +112,7 @@ if [[ -f "$bundle_root/monitor.tar" ]]; then
   [[ ! -L "$bundle_root/monitor.tar" && -f "$bundle_root/monitor-bundle.py" && ! -L "$bundle_root/monitor-bundle.py" ]]
   apt-get install -y -qq --no-install-recommends \
     python3-aiohttp python3-xlib openbox xvfb xauth xdotool ffmpeg python3-gi gir1.2-gtk-3.0 \
-    thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter papirus-icon-theme librsvg2-common picom libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 fonts-dejavu-core
+    thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter papirus-icon-theme librsvg2-common picom libxdamage1 libxtst6 liblz4-1 libdeflate0 libyuv0 libx264-164 fonts-dejavu-core
   os_id="$(. /etc/os-release && printf '%s' "$ID")"
   case "$os_id" in
     debian) apt-get install -y -qq --no-install-recommends chromium chromium-sandbox ;;

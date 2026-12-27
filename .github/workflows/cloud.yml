@@ -129,6 +129,7 @@ jobs:
       - run: python3 infra/cloud/tests/single-host.py
       - run: python3 infra/cloud/tests/launch-runtime.py
       - run: python3 infra/cloud/tests/computer-control.py
+      - run: python3 infra/cloud/tests/monitor-bundle.py
       - run: python3 infra/cloud/tests/runtime-supervisor.py
       - run: python3 infra/cloud/tests/runtime-update.py
       - run: python3 infra/cloud/tests/runtime-update-launch-repair.py

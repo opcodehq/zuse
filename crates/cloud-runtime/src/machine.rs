@@ -24,12 +24,29 @@ use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
 };
-use zuse_protocol::cloud_computers::MachineDelivery;
+use zuse_protocol::cloud_computers::{MachineDelivery, MachineSkill};
 
 /// The bootstrap field the server fills for runtimes advertising
 /// [`zuse_protocol::cloud_computers::MACHINE_DELIVERY_CAPABILITY`].
 pub const FIELD: &str = "machineDelivery";
 const RECEIPT: &str = "machine-delivery.json";
+/// Sees, uses and films this computer's desktop. Only bases with Cloud Desktop have it.
+const COMPUTER_TOOL: &str = "/usr/local/bin/zuse-computer";
+
+/// Zuse's own skills for what this computer can do. An account's skill of the
+/// same name replaces one.
+pub fn built_in_skills() -> Vec<MachineSkill> {
+    skills_for(Path::new(COMPUTER_TOOL))
+}
+fn skills_for(computer_tool: &Path) -> Vec<MachineSkill> {
+    if !computer_tool.is_file() {
+        return Vec::new();
+    }
+    vec![MachineSkill {
+        name: "test-video".into(),
+        content: include_str!("test_video_skill.md").into(),
+    }]
+}
 
 /// Where the agents on this computer look for user-level configuration.
 #[derive(Clone, Debug)]
@@ -60,10 +77,29 @@ impl Layout {
         })
     }
 
-    /// Every destination for `delivery`, later entries winning: home files
-    /// first, so instructions and skills are never replaced by one of them.
-    fn targets(&self, delivery: &MachineDelivery) -> BTreeMap<PathBuf, String> {
+    fn add_skills(&self, targets: &mut BTreeMap<PathBuf, String>, skills: &[MachineSkill]) {
+        for skill in skills {
+            for root in [self.claude.join("skills"), self.home.join(".agents/skills")] {
+                targets.insert(
+                    root.join(&skill.name).join("SKILL.md"),
+                    skill.content.clone(),
+                );
+            }
+        }
+    }
+
+    /// Every destination, later entries winning: built-in skills, then home
+    /// files, so instructions and skills are never replaced by one of them.
+    fn targets(
+        &self,
+        delivery: Option<&MachineDelivery>,
+        built_in: &[MachineSkill],
+    ) -> BTreeMap<PathBuf, String> {
         let mut targets = BTreeMap::new();
+        self.add_skills(&mut targets, built_in);
+        let Some(delivery) = delivery else {
+            return targets;
+        };
         for file in &delivery.files {
             targets.insert(
                 self.home.join(file.path.trim_start_matches("./")),
@@ -74,14 +110,7 @@ impl Layout {
             targets.insert(self.claude.join("CLAUDE.md"), delivery.instructions.clone());
             targets.insert(self.codex.join("AGENTS.md"), delivery.instructions.clone());
         }
-        for skill in &delivery.skills {
-            for root in [self.claude.join("skills"), self.home.join(".agents/skills")] {
-                targets.insert(
-                    root.join(&skill.name).join("SKILL.md"),
-                    skill.content.clone(),
-                );
-            }
-        }
+        self.add_skills(&mut targets, &delivery.skills);
         targets
     }
 }
@@ -118,10 +147,16 @@ pub fn from_bootstrap(
     Ok(Some(delivery))
 }
 
-/// Apply `delivery` (or retire a previous one when `None`). Idempotent:
+/// Apply `delivery` (or retire a previous one when `None`) and the skills Zuse
+/// brings itself (see [`built_in_skills`]). Idempotent:
 /// entries already written with the same content are left alone, even if an
 /// agent has since edited them.
-pub fn apply(data: &Path, layout: &Layout, delivery: Option<&MachineDelivery>) -> Result<Applied> {
+pub fn apply(
+    data: &Path,
+    layout: &Layout,
+    delivery: Option<&MachineDelivery>,
+    built_in: &[MachineSkill],
+) -> Result<Applied> {
     if let Some(delivery) = delivery {
         delivery.validate().map_err(anyhow::Error::msg)?;
     }
@@ -135,7 +170,7 @@ pub fn apply(data: &Path, layout: &Layout, delivery: Option<&MachineDelivery>) -
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Receipt::default(),
         Err(error) => return Err(error.into()),
     };
-    let targets = delivery.map(|d| layout.targets(d)).unwrap_or_default();
+    let targets = layout.targets(delivery, built_in);
     if targets.is_empty() && previous.written.is_empty() && !receipt_path.exists() {
         // Nothing delivered now or before: leave the data directory as is.
         return Ok(Applied::default());
@@ -255,7 +290,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zuse_protocol::cloud_computers::{MachineFile, MachineSkill};
+    use zuse_protocol::cloud_computers::MachineFile;
 
     fn fixture() -> (tempfile::TempDir, PathBuf, Layout) {
         let root = tempfile::tempdir().unwrap();
@@ -315,7 +350,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, layout.home.join("linked")).unwrap();
-        let applied = apply(&data, &layout, Some(&d)).unwrap();
+        let applied = apply(&data, &layout, Some(&d), &[]).unwrap();
         assert_eq!(read(layout.checkout.join("AGENTS.md")), "repository rules");
         assert!(!outside.join("config").exists());
         assert!(
@@ -338,7 +373,9 @@ mod tests {
             content: "{}".into(),
         }];
         assert_eq!(
-            apply(&data, &layout, Some(&d)).unwrap_err().to_string(),
+            apply(&data, &layout, Some(&d), &[])
+                .unwrap_err()
+                .to_string(),
             "invalid_machine_file"
         );
         assert!(!layout.home.join(".claude").exists());
@@ -347,17 +384,17 @@ mod tests {
     #[test]
     fn restarts_keep_agent_edits_and_new_versions_retire_removed_entries() {
         let (_root, data, layout) = fixture();
-        apply(&data, &layout, Some(&delivery(1))).unwrap();
+        apply(&data, &layout, Some(&delivery(1)), &[]).unwrap();
         let instructions = layout.home.join(".claude/CLAUDE.md");
         std::fs::write(&instructions, "edited by the agent").unwrap();
-        let again = apply(&data, &layout, Some(&delivery(1))).unwrap();
+        let again = apply(&data, &layout, Some(&delivery(1)), &[]).unwrap();
         assert!(again.written.is_empty(), "same delivery is a no-op");
         assert_eq!(read(&instructions), "edited by the agent");
 
         let mut next = delivery(2);
         next.skills.clear();
         next.instructions = "Run the tests you touched.".into();
-        let applied = apply(&data, &layout, Some(&next)).unwrap();
+        let applied = apply(&data, &layout, Some(&next), &[]).unwrap();
         assert_eq!(read(&instructions), "Run the tests you touched.");
         assert!(
             !layout
@@ -369,12 +406,36 @@ mod tests {
 
         // An emptied recipe removes what it wrote but leaves edited files.
         std::fs::write(layout.home.join(".gitconfig"), "[user]\n\tname = Edited\n").unwrap();
-        apply(&data, &layout, None).unwrap();
+        apply(&data, &layout, None, &[]).unwrap();
         assert!(!instructions.exists());
         assert!(!layout.home.join(".codex/AGENTS.md").exists());
         assert_eq!(
             read(layout.home.join(".gitconfig")),
             "[user]\n\tname = Edited\n"
         );
+    }
+
+    #[test]
+    fn built_in_skills_follow_the_tool_and_yield_to_the_accounts_own() {
+        let (root, data, layout) = fixture();
+        let tool = root.path().join("zuse-computer");
+        assert!(skills_for(&tool).is_empty());
+        std::fs::write(&tool, "").unwrap();
+        let built_in = skills_for(&tool);
+        let claude = layout.claude.join("skills/test-video/SKILL.md");
+        let shared = layout.home.join(".agents/skills/test-video/SKILL.md");
+
+        apply(&data, &layout, None, &built_in).unwrap();
+        assert_eq!(read(&claude), built_in[0].content);
+        assert_eq!(read(&shared), built_in[0].content);
+
+        let mut own = delivery(1);
+        own.skills[0].name = "test-video".into();
+        apply(&data, &layout, Some(&own), &built_in).unwrap();
+        assert_eq!(read(&shared), "# Release notes");
+
+        // A base without the tool must not keep telling agents to use it.
+        apply(&data, &layout, None, &[]).unwrap();
+        assert!(!claude.exists() && !shared.exists());
     }
 }

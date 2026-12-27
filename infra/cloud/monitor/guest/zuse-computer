@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""See and use this computer's desktop, film what you do, and post the video on a pull request."""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+HOME = Path.home()
+MONITOR = HOME / ".local/state/zuse-monitor"
+STATE = MONITOR / "computer"
+DISPLAY = ":91"
+SERVICE = "/usr/local/lib/poof/computer.mjs"
+HELPER = "/usr/local/bin/cu-x11"
+IMAGE = {"maxEdge": 1280}
+# GitHub shows an image up to 10 MB; the preview has to stay under it.
+PREVIEW_LIMIT = 9_500_000
+VIDEO_LIMIT = 50_000_000
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class Problem(RuntimeError):
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def quiet(*command, **options):
+    return subprocess.run(command, check=True, capture_output=True, text=True, **options).stdout.strip()
+
+
+def tail(error):
+    return ((error.stderr or "").strip().splitlines() or ["no reason given"])[-1][:300]
+
+
+# --- the desktop service -----------------------------------------------------------
+
+def registry():
+    key = hashlib.sha256(f"{os.getuid()}:{DISPLAY}.0".encode()).hexdigest()[:24]
+    return HOME / f".local/state/opcode/displays/{key}.json"
+
+
+def generation():
+    """Changes when the desktop is restarted, so an older service is never reused."""
+    pid = (MONITOR / "serve.pid").read_text().strip()
+    started = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    return f"poof-{pid}-{started}"
+
+
+def rpc(service, method, arguments):
+    body = json.dumps(dict(id=str(uuid.uuid4()), generation=service["generation"],
+                           method=method, args=arguments)).encode()
+    request = urllib.request.Request(service["endpoint"].rstrip("/") + "/rpc", body, {
+        "Authorization": "Bearer " + service["token"], "Content-Type": "application/json"})
+    try:
+        with LOCAL.open(request, timeout=100) as response:
+            reply = json.load(response)
+    except urllib.error.HTTPError as error:
+        reply = json.load(error)
+    if not reply.get("ok"):
+        error = reply.get("error") or {}
+        raise Problem(error.get("message", "The desktop service refused."), error.get("code"))
+    return reply["result"]
+
+
+def service():
+    """The running service for this desktop, starting both if needed."""
+    subprocess.run(["zuse-monitor", "start"], check=True)
+    now = generation()
+    try:
+        current = json.loads(registry().read_text())
+        if current["generation"] == now:
+            rpc(current, "health", {})
+            return current
+        rpc(current, "shutdown", {})
+        time.sleep(0.5)
+    except (OSError, ValueError, KeyError, Problem):
+        pass
+    result = subprocess.run(["node", SERVICE, "attach", "--display", DISPLAY, "--generation", now,
+                             "--authority", str(MONITOR / "Xauthority"), "--helper", HELPER],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise Problem("The desktop service did not start: " + (result.stderr or result.stdout).strip()[-300:])
+    return json.loads(registry().read_text())
+
+
+# --- looking and acting ------------------------------------------------------------
+
+def load():
+    try:
+        return json.loads((STATE / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save(**changes):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state = {**load(), **changes}
+    draft = STATE / "state.json.new"
+    draft.write_text(json.dumps(state))
+    draft.replace(STATE / "state.json")
+
+
+def keep(observation):
+    """Put the picture in a file, so an agent opens it instead of reading base64."""
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    image = observation["image"]
+    path = STATE / f"screen-{time.time_ns()}.{image['mimeType'].split('/')[1]}"
+    path.write_bytes(base64.b64decode(image["base64"]))
+    for old in sorted(STATE.glob("screen-*"))[:-20]:
+        old.unlink(missing_ok=True)
+    save(seen=str(path))
+    return dict(screen=str(path), width=image["width"], height=image["height"])
+
+
+def shades(path):
+    return subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=160:90",
+                           "-f", "rawvideo", "-pix_fmt", "gray", "-"], check=True, capture_output=True).stdout
+
+
+def same_screen(before, after):
+    """A clock tick or a blinking caret is the same screen. A new dialog is not."""
+    a, b = shades(before), shades(after)
+    return len(a) == len(b) and sum(abs(x - y) > 24 for x, y in zip(a, b)) <= len(a) // 200
+
+
+def see():
+    return keep(rpc(service(), "observe", dict(image=IMAGE)))
+
+
+def act(steps):
+    seen = load().get("seen")
+    if not seen or not Path(seen).exists():
+        raise Problem("Look first: run `zuse-computer see` and choose points from that picture.")
+    desktop = service()
+    lease = rpc(desktop, "acquire", {})["id"]
+    try:
+        # Points were chosen from the last picture. They only hold if it still looks like that.
+        now = rpc(desktop, "observe", dict(image=IMAGE))
+        fresh = keep(now)
+        if not same_screen(seen, fresh["screen"]):
+            return dict(status="not_started", next="The screen changed since you last looked. "
+                        "Nothing was sent. Choose again from this picture.", **fresh)
+        result = rpc(desktop, "batch", dict(leaseId=lease, observationId=now["observationId"], image=IMAGE,
+                                            steps=[dict(action=step) for step in steps]))
+    finally:
+        try:
+            rpc(desktop, "release", dict(leaseId=lease))
+        except (OSError, Problem):
+            pass
+    observation = result.pop("observation", None)
+    return {**result, **(keep(observation) if observation else {})}
+
+
+def browse(url):
+    browser = next((b for b in ("chromium", "google-chrome", "firefox-esr") if shutil.which(b)), None)
+    if not browser:
+        raise Problem("This computer has no browser.")
+    chrome = ["--no-first-run", "--no-default-browser-check", "--start-maximized"] if browser != "firefox-esr" else []
+    with (MONITOR / "browser.log").open("w") as log:
+        subprocess.Popen(["zuse-monitor", "launch", browser, *chrome, url], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, start_new_session=True)
+    time.sleep(4)
+    return see()
+
+
+# --- filming -----------------------------------------------------------------------
+
+def filming():
+    walkthrough = load().get("walkthrough")
+    if not walkthrough:
+        raise Problem("Nothing is being filmed. Run `zuse-computer record TITLE` first.")
+    return walkthrough
+
+
+def finish(directory):
+    folder = Path(directory).resolve() if directory else STATE / "videos"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    done = rpc(service(), "walkthrough.stop", dict(id=filming(), directory=str(folder)))
+    save(walkthrough=None, video=done)
+    return {key: done[key] for key in ("title", "state", "error", "durationSeconds", "summary", "files") if key in done}
+
+
+# --- the pull request ----------------------------------------------------------------
+
+def clock(seconds):
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def plain(text):
+    """Text from a chapter as text: no markup, and nobody is notified by it."""
+    return re.sub(r"([\\`*_\[\]<>|#])", r"\\\1", " ".join(text.split())).replace("@", "@\u200b")
+
+
+def describe(video, media):
+    marks = dict(passed="✅", failed="❌", step="▸")
+    summary = video["summary"]
+    checks = summary["passed"] + summary["failed"]
+    verdict = (f"{summary['passed']} of {checks} checks passed" if checks else "No checks were made")
+    lines = [f"### {plain(video['title'])}", "", f"{verdict}, judged by the agent that filmed it.", ""]
+    if video["state"] != "completed":
+        lines += [f"The recording is incomplete: {plain(video.get('error') or 'it ended early')}", ""]
+    lines += [media, "", "<details><summary>Chapters</summary>", ""]
+    for chapter in video["chapters"]:
+        note = f" — {plain(chapter['note'])}" if chapter.get("note") else ""
+        lines.append(f"- {marks[chapter['status']]} `{clock(chapter['startSeconds'])}` {plain(chapter['title'])}{note}")
+    return "\n".join(lines + ["", "</details>", ""])
+
+
+def preview(video, output):
+    """An animated picture of the video, small enough for GitHub to show in a comment."""
+    for width, fps in ((960, 8), (800, 6), (640, 5), (480, 4)):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-filter_complex",
+                        f"fps={fps},scale={width}:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];"
+                        "[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle", str(output)], check=True)
+        if output.stat().st_size <= PREVIEW_LIMIT:
+            return
+    raise Problem("The video is too long to preview in a comment. Film a shorter one.")
+
+
+def store(repository, number, files):
+    """Keep files in the repository, readable by whoever can read it. They hang off a ref of
+    their own: no branch appears and no checks or deployments run."""
+    with tempfile.TemporaryDirectory() as folder:
+        index = dict(os.environ, GIT_INDEX_FILE=str(Path(folder) / "index"),
+                     GIT_AUTHOR_NAME="Zuse", GIT_AUTHOR_EMAIL="noreply@zuse.sh",
+                     GIT_COMMITTER_NAME="Zuse", GIT_COMMITTER_EMAIL="noreply@zuse.sh")
+        for name, path in files.items():
+            blob = quiet("git", "hash-object", "-w", str(path))
+            quiet("git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}", env=index)
+        tree = quiet("git", "write-tree", env=index)
+        commit = quiet("git", "commit-tree", tree, "-m", f"Test video for #{number}", env=index)
+    quiet("git", "push", f"https://github.com/{repository}.git",
+          f"{commit}:refs/zuse/videos/pr-{number}/{commit[:12]}")
+    return commit
+
+
+def comment(url, body, *attach, folder):
+    path = Path(folder) / "comment.md"
+    path.write_text(body)
+    return quiet("gh", "pr", "comment", url, "--body-file", str(path), *attach)
+
+
+def post(url):
+    match = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)/?", url)
+    if not match:
+        raise Problem("Give the pull request's address: https://github.com/OWNER/REPO/pull/NUMBER")
+    repository, number = match.groups()
+    video = load().get("video")
+    if not video or not Path(video["files"]["video"]).exists():
+        raise Problem("There is no finished video. Film one with `record`, `step`, `check` and `stop`.")
+    film = Path(video["files"]["video"])
+    if film.stat().st_size > VIDEO_LIMIT:
+        raise Problem(f"The video is over {VIDEO_LIMIT // 1_000_000} MB. Film a shorter one.")
+    private = quiet("gh", "api", f"repos/{repository}", "--jq", ".private") != "false"
+    with tempfile.TemporaryDirectory() as folder:
+        refused = None
+        # A file uploaded to GitHub can be opened by anyone who has its address, even when the
+        # repository is private. So that is only for public ones.
+        if not private:
+            try:
+                copy = Path(folder) / "walkthrough.mp4"
+                shutil.copyfile(film, copy)
+                link = comment(url, describe(video, f"![]({copy.name})"), "--attach", str(copy), folder=folder)
+                return dict(posted=link, shown="player")
+            except subprocess.CalledProcessError as error:
+                # gh posts nothing when its only upload fails. Anything else may have been posted.
+                refused = tail(error) if "no comment was posted" in error.stderr else None
+                if refused is None and "attach" not in error.stderr:
+                    raise
+        gif = Path(folder) / "walkthrough.gif"
+        preview(film, gif)
+        commit = store(repository, number, {"walkthrough.gif": gif, "walkthrough.mp4": film})
+        base = f"https://github.com/{repository}/raw/{commit}/walkthrough"
+        link = comment(url, describe(video, f"[![Test video]({base}.gif)]({base}.mp4)\n\n[Full video]({base}.mp4)"),
+                       folder=folder)
+        return dict(posted=link, shown="preview", **(dict(playerRefused=refused) if refused else {}))
+
+
+# --- commands ----------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("see", help="take a picture of the screen")
+    commands.add_parser("open", help="open an address in the browser").add_argument("url")
+    commands.add_parser("do", help="send actions, then take a picture").add_argument(
+        "actions", help="a JSON list of actions, or - to read it from standard input")
+    commands.add_parser("record", help="start filming").add_argument("title")
+    commands.add_parser("step", help="start a chapter").add_argument("title")
+    check = commands.add_parser("check", help="judge the current chapter")
+    check.add_argument("verdict", choices=["pass", "fail"])
+    check.add_argument("note", nargs="?")
+    check.add_argument("--title", help="make it a chapter of its own")
+    commands.add_parser("stop", help="finish the video").add_argument("--out", help="folder for the files")
+    commands.add_parser("post", help="comment the finished video on a pull request").add_argument("url")
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.command == "see":
+        result = see()
+    elif args.command == "open":
+        result = browse(args.url)
+    elif args.command == "do":
+        actions = json.loads(sys.stdin.read() if args.actions == "-" else args.actions)
+        result = act(actions if isinstance(actions, list) else [actions])
+    elif args.command == "record":
+        started = rpc(service(), "walkthrough.start", dict(title=args.title))
+        save(walkthrough=started["id"], video=None)
+        result = dict(filming=args.title)
+    elif args.command == "step":
+        result = rpc(service(), "walkthrough.step", dict(id=filming(), title=args.title))
+    elif args.command == "check":
+        result = rpc(service(), "walkthrough.check", dict(
+            id=filming(), passed=args.verdict == "pass",
+            **{k: v for k, v in dict(note=args.note, title=args.title).items() if v}))
+    elif args.command == "stop":
+        result = finish(args.out)
+    else:
+        result = post(args.url)
+    print(json.dumps(result, ensure_ascii=False))
+    return 1 if result.get("status") in ("not_started", "stopped") else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"{error.cmd[0]} failed: {tail(error) if isinstance(error.stderr, str) else 'see above'}")
+    except (OSError, ValueError, KeyError, Problem) as error:
+        sys.exit(str(error))

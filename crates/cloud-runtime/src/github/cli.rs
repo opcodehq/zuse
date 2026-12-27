@@ -342,15 +342,23 @@ impl GithubAuth {
 /// Decide which GitHub identity a `gh` invocation should use:
 /// - `gh pr create`: follows the user's Commit author setting (`"commit"`).
 /// - `gh auth ...`: uses the user's own token (`"user"`).
+/// - Attaching a file: the user's own token. GitHub's upload endpoint takes
+///   tokens from only some Apps.
 /// - Comments, PR edits, reviews, issues and reads: default to the Zuse GitHub
 ///   App installation token (`"app"`), falling back to the user token only if
 ///   the server does not support App grants yet.
 pub(crate) fn classify_cli_identity(args: &[OsString]) -> &'static str {
     let first = args.first().and_then(|a| a.to_str());
     let second = args.get(1).and_then(|a| a.to_str());
+    let attaches = || {
+        args.iter()
+            .filter_map(|a| a.to_str())
+            .any(|a| a == "--attach" || a.starts_with("--attach="))
+    };
     match (first, second) {
         (Some("pr"), Some("create")) => "commit",
         (Some("auth"), _) => "user",
+        (Some("pr" | "issue"), _) if attaches() => "user",
         _ => "app",
     }
 }
@@ -518,6 +526,13 @@ mod tests {
             classify_cli_identity(&[OsString::from("auth"), OsString::from("status")]),
             "user"
         );
+        // GitHub refuses uploads from most Apps, so attaching needs the user's token.
+        for attach in ["--attach", "--attach=video.mp4"] {
+            assert_eq!(
+                classify_cli_identity(&["pr", "comment", "5", attach].map(OsString::from)),
+                "user"
+            );
+        }
     }
 }
 

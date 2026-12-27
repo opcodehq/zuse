@@ -66,6 +66,22 @@ Turn on **Desktop** in **Settings → Cloud computer**, open a chat, and select 
 
 Zuse prepares SSH with the computer’s pinned host key and runs `zuse-monitor attach-control`. The interactive viewer uses guest loopback port 6912 and a separate credential sent through the SSH session. Port 6901 remains available for read-only clients. Closing the tab disconnects the viewer. Applications continue running on the machine until the machine stops. `zuse-monitor stop` stops the display and its applications. A computer whose image has no `zuse-monitor` shows “Desktop isn’t on this computer yet”. Managed bases include it when built with a monitor archive; see [Cloud Desktop](../MANAGED_BASE_RELEASES.md#cloud-desktop).
 
+## Test an app and film it
+
+`zuse-computer` is for the agent on the machine. It takes pictures, sends clicks and keys, and films the desktop with chapters and pass or fail marks.
+
+```sh
+zuse-computer open http://localhost:3000
+zuse-computer record "Sign up with a new account"
+zuse-computer step "Fill in the form"
+zuse-computer do '[{"kind":"click","x":640,"y":131},{"kind":"text","text":"Ada"}]'
+zuse-computer check pass "The page greets Ada by name"
+zuse-computer stop
+zuse-computer post https://github.com/OWNER/REPO/pull/NUMBER
+```
+
+`do` compares the screen with the last picture first and sends nothing if it changed. `post` attaches the video as a player on public repositories. GitHub lets anyone with the address open an attached file, so on private ones the video goes into the repository under `refs/zuse/videos/` and the comment shows a moving preview that links to it. Agents get these steps as the `test-video` skill.
+
 ## Desktop appearance
 
 The desktop uses a sunset mountain wallpaper, a compact top bar and a three-icon dock. Click Poof for application shortcuts or the button next to the clock to show and restore the desktop. The left-side window controls close, minimize and maximize windows. The dock marks running applications: click to focus an existing window, or Shift-click to open another. Files opens the workspace directory when it exists, with Documents as the fallback. Maximized windows leave room for both bars.
