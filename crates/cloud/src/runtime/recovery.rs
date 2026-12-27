@@ -640,21 +640,27 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
         quote(&staged),
         quote(&directory),
         STOP_PARKED_RUNTIME,
-        OPEN_READ_ONLY_DIRECTORIES,
+        PREPARE_DISK,
         quote(&plan.operation_id)
     );
     (staged, command)
 }
-/// Make read-only directories writable before capture.
+/// Leave out the agent CLIs the runtime downloaded, and make read-only
+/// directories writable, before capture.
+///
+/// The CLIs are about 700 MB, more than any chat, and too much for the disk
+/// that verifies a backup. Without them a computer starts from its image's and
+/// downloads the current ones again, as every restored computer does.
 ///
 /// The helper unpacks its own archive to check it, and an unpacked directory
 /// takes its recorded mode before its files arrive, so one read-only directory
-/// fails the whole backup with `recovery_io_permissiondenied`. The runtime
-/// seals the agent CLIs it downloads that way. Archived computers never get
-/// newer software, so this belongs to the server's launch, not to the helper.
+/// fails the whole backup with `recovery_io_permissiondenied`. Archived
+/// computers never get newer software, so this belongs to the server's launch,
+/// not to the helper.
+///
 /// `cd /` first: `find -exec` changes nothing when the task user cannot enter
 /// the directory the command starts in.
-pub(super) const OPEN_READ_ONLY_DIRECTORIES: &str = "(cd / && sudo -n -u zuse find /home/zuse -xdev -type d ! -perm -u+w -exec chmod u+w {} +) || { echo recovery_open_directories_failed >&2; exit 1; }\n";
+pub(super) const PREPARE_DISK: &str = "(cd / && sudo -n -u zuse find /home/zuse -xdev -type d ! -perm -u+w -exec chmod u+w {} + && sudo -n -u zuse rm -rf /home/zuse/.zuse-data/harnesses) || { echo recovery_prepare_disk_failed >&2; exit 1; }\n";
 /// Stop a runtime that is still alive before capture.
 ///
 /// A computer slept with memory keeps its runtime process parked in memory,
