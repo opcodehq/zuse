@@ -1,4 +1,5 @@
 import { Seam } from "./Seam";
+import { newInternOpen } from "@/features/interns/state";
 import { internsEnabled } from "@/core/experiments";
 import { hiddenInternChat } from "@/core/interns";
 import { inComputerFrame, multiMode } from "@/features/connection/multi/model";
@@ -27,7 +28,7 @@ const loadSettings = () => import("@/features/settings");
 const loadProjects = () => import("@/features/projects");
 const loadPlugins = () => import("@/features/plugins-cloud");
 const Interns = lazy(() => import("@/features/interns/Page").then(m => ({ default: m.InternPage })));
-const InternConfig = lazy(() => import("@/features/interns/Config").then(m => ({ default: m.ConfigPage })));
+const NewIntern = lazy(() => import("@/features/interns/NewIntern").then(m => ({ default: m.NewInternDialog })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
@@ -48,6 +49,7 @@ export function App() {
         <WebOnboarding><Frame /></WebOnboarding>
       </ConnectionGate>
       <Extras />
+      <Show when={internsEnabled() && newInternOpen()}><NewIntern /></Show>
       <ToastRegion />
     </Errored>
   );
@@ -59,6 +61,8 @@ const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 300;
 const SIDEBAR_DEFAULT = 232;
 const RIGHT_MIN = 360;
+/** Desktop's RIGHT_PANE_DEFAULT (520) less the gutter it counts. */
+const RIGHT_DEFAULT = 516;
 const CHAT_MIN = 300;
 const GUTTER = 4;
 /** The titlebar band; seams start below it, like desktop's resize hitboxes. */
@@ -114,8 +118,8 @@ function Frame() {
   const space = () => windowWidth() - (sidebarShown() ? sidebarWidth() : 0) - 3 * GUTTER;
   const rightMax = () => Math.max(RIGHT_MIN, space() - CHAT_MIN);
   const rightWidth = () => clamp(view.preferences.rightPanelWidth, RIGHT_MIN, rightMax());
-  // Desktop's content_split: equal halves, the panel keeping its minimum and the conversation as much of its own as fits.
-  const resplit = () => setView(draft => { draft["preferences"]!["rightPanelWidth"] = Math.round(clamp(space() / 2, RIGHT_MIN, rightMax())); });
+  // The panel opens at desktop's width and keeps whatever width it was dragged to; the conversation takes the rest.
+  const resetRight = () => setView(draft => { draft["preferences"]!["rightPanelWidth"] = RIGHT_DEFAULT; });
   const snapTo = (write: () => void) => {
     snap = true;
     (write)();
@@ -132,14 +136,10 @@ function Frame() {
     enter[key] = false;
     return value;
   };
-  createEffect(sidebarShown, () => {
-    // Opening or closing a column re-splits the conversation and the panel, like desktop; both ease together.
-    if (rightOpen() && !narrowLayout()) resplit();
-  }, { defer: true });
   createEffect(rightOpen, (open) => {
     if (narrowLayout()) return;
     if (open) {
-      if (!view.preferences.rightPanelSized) resplit();
+      if (!view.preferences.rightPanelSized) resetRight();
       if (!rightMounted()) {
         enter.right = true;
         setRightMounted(true);
@@ -150,11 +150,8 @@ function Frame() {
     setRightMounted(rightOpen() && !narrow);
   }, { defer: true });
   const onResize = () =>
-    // eslint-disable-next-line solid/reactivity -- runs from the window's resize event
     snapTo(() => {
       setWindowWidth(window.innerWidth);
-      // Desktop keeps the halves equal while the window changes size; a dragged seam holds until then.
-      if (rightOpen() && !narrowLayout()) resplit();
     });
   window.addEventListener("resize", onResize);
   onCleanup(() => window.removeEventListener("resize", onResize));
@@ -202,10 +199,7 @@ function Frame() {
                 onActive={setDragging}
                 onDrag={(x) => setView(draft => { draft["preferences"]!["sidebarWidth"] = clamp(Math.round(x - GUTTER / 2), SIDEBAR_MIN, SIDEBAR_MAX); })}
                 onKey={(delta) => snapTo(() => setView(draft => { draft["preferences"]!["sidebarWidth"] = clamp(sidebarWidth() + delta, SIDEBAR_MIN, SIDEBAR_MAX); }))}
-                onReset={() => (() => {
-                  setView(draft => { draft["preferences"]!["sidebarWidth"] = SIDEBAR_DEFAULT; });
-                  if (rightOpen()) resplit();
-                })()}
+                onReset={() => setView(draft => { draft["preferences"]!["sidebarWidth"] = SIDEBAR_DEFAULT; })}
               />
             </Show>
           </>
@@ -241,7 +235,6 @@ function Frame() {
             <Show when={cloudChats()}><CloudTask /></Show>
             <Switch>
               <Match when={view.route.kind === "interns" && internsEnabled()}><Interns /></Match>
-              <Match when={view.route.kind === "newIntern" && internsEnabled()}><InternConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
               <Match when={view.route.kind === "usage"}><Usage /></Match>
               <Match when={view.route.kind === "pullRequests"}><PullRequests /></Match>
@@ -296,7 +289,7 @@ function Frame() {
                 onKey={(delta) => snapTo(() => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(rightWidth() - delta, RIGHT_MIN, rightMax()); draft["preferences"]!["rightPanelSized"] = true; }))}
                 onReset={() => {
                   setView(draft => { draft["preferences"]!.rightPanelSized = false; });
-                  resplit();
+                  resetRight();
                 }}
               />
             </Show>

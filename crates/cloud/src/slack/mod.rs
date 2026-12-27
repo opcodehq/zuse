@@ -173,6 +173,11 @@ impl Slack {
             routes,
             "Apply 0109_slack_channel_zappers.sql before enabling Slack"
         );
+        let wakes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='zuse_rust_slack_jobs'::regclass AND tgname='zuse_cloud_slack_jobs_wake')").fetch_one(&pool).await?;
+        anyhow::ensure!(
+            wakes,
+            "Apply 0124_delivery_wakeups.sql before enabling Slack"
+        );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")
                 .or_else(|_| std::env::var("CLOUD_CREDENTIAL_VAULT_KEY"))?,
@@ -241,8 +246,16 @@ impl Slack {
             .with_state(self)
     }
     /// One worker per process; a PostgreSQL advisory lock serializes all replicas.
-    pub fn start_worker(&self) -> tokio::task::JoinHandle<()> {
+    pub fn start_worker(
+        &self,
+        wakeups: Arc<crate::db::wake::Wakeups>,
+    ) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
+        let mut sleeper = crate::db::wake::Sleeper::new(
+            wakeups,
+            crate::db::wake::Work::Slack,
+            Duration::from_secs(2),
+        );
         tokio::spawn(async move {
             loop {
                 // Drain due work back to back; idle and errors wait. A processed
@@ -252,7 +265,7 @@ impl Slack {
                     Ok(false) => {}
                     Err(error) => tracing::warn!(code = error.code, "Slack delivery deferred"),
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                sleeper.sleep(service.next_due().await).await;
             }
         })
     }

@@ -1,5 +1,5 @@
 // What the Intern Overview lists in each section. A port of the Overview split in crates/viewport/src/intern_issues.rs.
-import type { IssuePriority, Intern, InternDecision, InternFile, InternIssue } from "@/core/intern-types";
+import type { IssuePriority, IssueStatus, Intern, InternDecision, InternFile, InternIssue } from "@/core/intern-types";
 import { ISSUE_STATUS_ORDER } from "@/ui/issue-status";
 import type { ThreadMark } from "./thread-model";
 import { latestFiles } from "./files-model";
@@ -47,3 +47,21 @@ export function shortAge(millis: number, now = Date.now()): string {
   const s = Math.max(0, Math.floor((now - millis) / 1000));
   return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : s < 604800 ? `${Math.floor(s / 86400)}d` : `${Math.floor(s / 604800)}w`;
 }
+
+/** Whether an issue answers a search: its number, title, description or labels. */
+export const issueMatches = (issue: InternIssue, query: string) =>
+  `zap-${issue.number} ${issue.details.title} ${issue.details.description} ${issue.details.labels.join(" ")}`.toLowerCase().includes(query.trim().toLowerCase());
+
+export interface WorkGroup { status: IssueStatus; issues: InternIssue[] }
+/** The Work tab's groups in board order. `whole` keeps Done and Canceled listed while they are empty. */
+export function workGroups(issues: readonly InternIssue[], whole: boolean): WorkGroup[] {
+  return ISSUE_STATUS_ORDER
+    .map(status => ({
+      status,
+      issues: issues.filter(issue => issue.details.status === status).sort((a, b) => PRIORITIES.indexOf(a.details.priority) - PRIORITIES.indexOf(b.details.priority)),
+    }))
+    .filter(group => group.issues.length || (whole && CLOSED.has(group.status)));
+}
+
+/** "#12" for a pull request's address. */
+export const prNumber = (url: string) => `#${url.replace(/\/$/, "").split("/").at(-1)}`;

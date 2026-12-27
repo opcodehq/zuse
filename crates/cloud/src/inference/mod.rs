@@ -40,7 +40,9 @@ pub const MIGRATION: &str = concat!(
     "\n",
     include_str!("../../migrations/0112_inference_plan_requests.sql"),
 );
-pub const BODY_LIMIT: usize = 2 * 1024 * 1024;
+/// Holds the 5 MB of pictures a computer sends at most, and the text beside it.
+/// A computer sends at most `INFERENCE_LIMIT`, in one frame of this size.
+pub const BODY_LIMIT: usize = zuse_protocol::cloud_gateway::MAX_PAYLOAD;
 
 struct AdmittedRequest {
     owner: String,

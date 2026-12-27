@@ -8,6 +8,8 @@ const MAX_ENTRY_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskHistoryOptions {
+    /// Asked for by the desktop and web apps when they open a chat. They load
+    /// older messages by themselves, so they are sent a short first page.
     pub include_workspace: bool,
     pub projection_only: bool,
     pub known_generation: Option<i64>,
@@ -397,13 +399,7 @@ impl RuntimeControl {
             if !enabled(&mut tx).await? {
                 return Err(ApiError::unavailable("cloud_task_history_schema_not_ready"));
             }
-            let metadata = sqlx::query(
-                "SELECT ciphertext,message_count FROM zuse_rust_task_history_sessions WHERE workspace_id=$1 AND session_id=$2",
-            )
-            .bind(id)
-            .bind(session)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let metadata = crate::db::sealed::history_head(&mut *tx, id, session).await?;
             // A runtime may publish its genuine empty head before checkout/auth are
             // ready. Keep the durable first user entry as a separate presentation
             // overlay; never alter that head's cursor, baseline or certificate.
@@ -416,7 +412,7 @@ impl RuntimeControl {
                 && row["initial_session_id"] == session
                 && metadata
                     .as_ref()
-                    .is_some_and(|entry| entry.get::<i64, _>("message_count") == 0)
+                    .is_some_and(|(_, messages)| *messages == 0)
             {
                 if let Some(entry) = sqlx::query(
                     "SELECT ciphertext,created_at FROM zuse_rust_task_admissions WHERE workspace_id=$1 AND session_id=$2",
@@ -462,8 +458,7 @@ impl RuntimeControl {
             let queue_paused = registered.as_ref().and_then(|v| v["queuePaused"].as_bool());
 
             let orig_before = before;
-            let body = if let Some(metadata) = metadata {
-                let total: i64 = metadata.get("message_count");
+            let body = if let Some((sealed, total)) = metadata {
                 let before = orig_before.unwrap_or(total + 1);
                 if before < 1 || before > total + 1 {
                     return Err(ApiError::bad_request("invalid_history_cursor"));
@@ -472,7 +467,7 @@ impl RuntimeControl {
                     .master
                     .open_api(
                         &history_context(&access.owner_id, id, session, None),
-                        metadata.get("ciphertext"),
+                        &sealed,
                     )
                     .map_err(|_| invalid())?;
                 let mut head: Value = serde_json::from_slice(&plain).map_err(|_| invalid())?;
@@ -483,6 +478,11 @@ impl RuntimeControl {
                     .to_owned();
                 let version = head["cursor"]["version"].as_i64().ok_or_else(invalid)?;
                 let cursor = format!("{generation}:{epoch}:{version}");
+                let limit = match orig_before {
+                    Some(_) => crate::db::chat_messages::OLDER_PAGE,
+                    None if options.include_workspace => crate::db::chat_messages::NEWEST_PAGE,
+                    None => crate::db::chat_messages::ONLY_PAGE,
+                };
                 // `not-modified` must describe what a full read would serve. A gap in
                 // the opening page sends that read to the object checkpoint, which can
                 // be newer than this row, so only answer from the validator when the
@@ -490,7 +490,7 @@ impl RuntimeControl {
                 let known_page_complete = if orig_before.is_none()
                     && known_cursor_matches(&options, generation, &epoch, version)
                 {
-                    let expected = (before - 1).min(crate::db::chat_messages::PAGE);
+                    let expected = (before - 1).min(limit);
                     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence>=$3 AND message_sequence<$4 AND projection_cursor=$5")
                         .bind(id).bind(session).bind(before - expected).bind(before).bind(&cursor).fetch_one(&mut *tx).await?;
                     stored == expected
@@ -510,9 +510,15 @@ impl RuntimeControl {
                     if let Some(config) = &saved_config {
                         overlay_saved_config(&mut head, session, config);
                     }
-                    let records =
-                        crate::db::chat_messages::page(&mut *tx, id, session, before - 1, &cursor)
-                            .await?;
+                    let records = crate::db::chat_messages::page(
+                        &mut *tx,
+                        id,
+                        session,
+                        before - 1,
+                        &cursor,
+                        limit,
+                    )
+                    .await?;
                     let mut next = before - 1;
                     let mut entries = Vec::new();
                     let mut missing_page = false;
@@ -977,7 +983,11 @@ mod tests {
             chat_id: Some("session".into()),
             ..Default::default()
         };
-        let usage = control.agent_usage(&access, &usage_scope).await.unwrap();
+        let computers = std::slice::from_ref(&row);
+        let usage = control
+            .agent_usage(&access, &usage_scope, computers)
+            .await
+            .unwrap();
         assert_eq!(usage.summary.record_count, 1);
         assert_eq!(usage.summary.tokens.total(), 55);
         assert_eq!(usage.summary.cost_usd, Some(0.001));
@@ -985,12 +995,78 @@ mod tests {
         assert_eq!(usage.by_funding[0].label, "API key");
         assert_eq!(
             control
-                .agent_usage(&stranger, &usage_scope)
+                .agent_usage(&stranger, &usage_scope, computers)
                 .await
                 .unwrap_err()
                 .code,
             "cloud_workspace_not_found"
         );
+        // EGRESS-16: the database adds a chat's records up. Its totals are
+        // those of the records themselves, whatever they lack.
+        let records: Vec<zuse_protocol::usage::MeteredRecord> = (0..400_i64)
+            .map(|n| {
+                let started = 1_793_400_000_000 + n * 600_000;
+                let mut record = json!({
+                    "id":format!("record-{n}"),"model":if n % 3 == 0 {"model-a"} else {"model-b"},
+                    "startedAt":chrono::DateTime::from_timestamp_millis(started),
+                    "endedAt":chrono::DateTime::from_timestamp_millis(started + 90_000),
+                    "tokens":{"inputTokens":n,"outputTokens":2*n,"cacheReadTokens":3*n,"cacheCreationTokens":1,"reasoningTokens":n%7},
+                    "costUsd":(n % 5 != 0).then_some(0.25),"partial":n == 399
+                });
+                if n % 2 == 0 {
+                    record["funding"] = json!("subscription");
+                }
+                serde_json::from_value(record).unwrap()
+            })
+            .collect();
+        sqlx::query("DELETE FROM zuse_cloud_agent_usage_records")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO zuse_cloud_agent_usage_records(workspace_id,session_id,record_id,started_at,ended_at,record) SELECT 'computer','session',value->>'id',(value->>'started')::bigint,(value->>'ended')::bigint,value->'usage' FROM jsonb_array_elements($1)")
+            .bind(Value::from_iter(records.iter().map(|record| {
+                json!({"id":record.id,"started":record.started_at.timestamp_millis(),"ended":record.ended_at.timestamp_millis(),"usage":record})
+            })))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let attributed: Vec<_> = records
+            .into_iter()
+            .map(|record| zuse_usage::aggregate::AttributedRecord {
+                machine_id: "computer".into(),
+                machine_label: usage.by_machine[0].label.clone(),
+                chat_id: "session".into(),
+                chat_label: "Task".into(),
+                usage: record,
+            })
+            .collect();
+        let whole = zuse_protocol::usage::SummaryRequest {
+            machine_id: Some("computer".into()),
+            chat_id: Some("session".into()),
+            ..Default::default()
+        };
+        let part = zuse_protocol::usage::SummaryRequest {
+            since: chrono::DateTime::from_timestamp_millis(1_793_400_000_000 + 50 * 600_000),
+            until: chrono::DateTime::from_timestamp_millis(1_793_400_000_000 + 200 * 600_000),
+            ..whole.clone()
+        };
+        for (scope, count) in [(whole, 400), (part, 150)] {
+            let told = control
+                .agent_usage(&access, &scope, computers)
+                .await
+                .unwrap();
+            let expected = zuse_usage::aggregate::scoped_summary(
+                &attributed,
+                &scope,
+                false,
+                told.generated_at,
+            );
+            assert_eq!(told.summary.record_count, count);
+            assert_eq!(
+                serde_json::to_value(&told).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+        }
         let latest = control
             .task_history(&access, "computer", "session", None)
             .await
@@ -1006,6 +1082,28 @@ mod tests {
             64
         );
         assert_eq!(latest["olderMessageSequence"], 6);
+        // EGRESS-20: an app that loads older messages as its reader scrolls is
+        // sent a screen of them.
+        let opened = control
+            .task_history_with_options(
+                &access,
+                "computer",
+                "session",
+                None,
+                false,
+                TaskHistoryOptions {
+                    include_workspace: true,
+                    ..TaskHistoryOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(opened["olderMessageSequence"], 60);
+        let scrolled = control
+            .task_history(&access, "computer", "session", Some(61))
+            .await
+            .unwrap();
+        assert_eq!(scrolled["olderMessageSequence"], 30);
         let cached = control
             .task_history_cached(&access, "computer", "session", None, true)
             .await

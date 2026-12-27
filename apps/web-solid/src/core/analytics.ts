@@ -117,7 +117,7 @@ export function startAnalytics(): void {
   createRoot(() => {
     createEffect(() => [view.route.kind, view.selectedChatId, state.connection.kind, state.workspaceSynced], () => untrack(reportChatOpened));
     createEffect(() => view.route.kind, route => {
-      currentScreen = route === "newProject" || route === "newIntern" ? "other" : route === "archive" ? "archives" : route === "interns" ? "chat" : route;
+      currentScreen = route === "newProject" ? "other" : route === "archive" ? "archives" : route === "interns" ? "chat" : route;
       captureAnalytics("screen viewed", { screen: currentScreen });
     });
     createEffect(() => {

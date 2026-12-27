@@ -22,11 +22,13 @@ const sent = method => `interns.requests.filter(r => r.method === '${method}').a
 try {
   page = await openBrowser(`http://127.0.0.1:${server.httpServer.address().port}/e2e/web-parity/cloud-interns.html`, { width: 1440, height: 900 });
   await page.waitFor("!!window.interns", 90000);
-  await page.waitFor("document.querySelectorAll('.zp-directory-card').length === 3");
+  await page.waitFor("document.querySelectorAll('.zp-sidebar .zp-row').length === 3");
   assert.equal(await page.eval(has("Interns unavailable")), false);
   // The controller has no Intern watch, so the hosted app must not ask for one.
   assert.equal(await page.eval("interns.requests.some(r => /Watch(Interns|Zappers|Zots)/.test(r.method))"), false);
   assert.equal(await page.eval(has("Computer failed to start")), true);
+  // The rows are dressed before any Intern page has loaded.
+  assert.equal(await page.eval("document.querySelector('.zp-sidebar .zp-row').getBoundingClientRect().height"), 52);
   await shot("01-list");
 
   await press("New Intern");
@@ -38,8 +40,6 @@ try {
   await press("Create Intern");
   await page.waitFor(has("Choose a Cloud project"));
   await shot("02-new");
-  await press("More options");
-  await page.waitFor("!!document.querySelector('[aria-label=\"Automatic memory\"]')");
   await press("Automatic memory");
   await shot("03-new-options");
   await page.eval(`(() => { const t = document.querySelector('[aria-label="Works in"]'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
@@ -60,16 +60,22 @@ try {
   await page.waitFor(has("Its cloud computer is deleted with it."));
   await shot("05-delete");
   await page.eval(`[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Delete Intern').click()`);
-  await page.waitFor("document.querySelectorAll('.zp-directory-card').length === 3");
+  await page.waitFor("document.querySelectorAll('.zp-sidebar .zp-row').length === 3");
   assert.equal((await page.eval(sent("CloudInternComputerDelete"))).internId, id);
 
-  await press("Open Intern Release captain");
+  await page.click('[data-intern-id="release"]');
+  // Like desktop, the conversation opens alone and the Intern's name opens its panel.
+  await page.waitFor(`!!document.querySelector('iframe')?.contentDocument?.querySelector('.zp-context-name')`, 60000);
+  // Text can be read from a hidden frame, so ask what a person would see.
+  await page.waitFor("getComputedStyle(document.querySelector('iframe')).visibility === 'visible'");
+  assert.equal(await page.eval(`!!${frame}.querySelector('.zp-inspector')`), false);
+  await page.eval(`${frame}.querySelector('.zp-context-name').click()`);
   await page.waitFor(`!!document.querySelector('iframe')?.contentDocument?.querySelector('.zp-auto-row')`, 60000);
   await page.waitFor(has("Yes. Checkout is fixed", frame));
   const text = await page.eval(`${frame}.body.innerText`);
   for (const wanted of ["1 of 2 done", "Computer running", "Morning summary", "Daily 08:00", "Check-ins", "Paused", "Sent by Grace in #releases · Slack", "Release captain reacted 👍", "Keep main green."]) assert.ok(text.includes(wanted), `missing: ${wanted}`);
   for (const hidden of ["SECRET", "Introduce yourself"]) assert.ok(!text.includes(hidden), `shown: ${hidden}`);
-  assert.equal(await page.eval(`${frame}.querySelector('.cmp-editor textarea, textarea')?.placeholder`), "Message your Intern…");
+  assert.equal(await page.eval(`${frame}.querySelector('.cmp-root textarea')?.placeholder`), "Message your Intern…");
   await shot("06-open");
   await press("Review", frame);
   await page.waitFor(has("When a check fails on main", frame));

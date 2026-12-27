@@ -143,13 +143,13 @@ pub struct Space {
     /// survives renames, transfers and remote spellings), else for a shallow
     /// or empty history the normalized origin remote (`host/owner/repo`),
     /// else `local:` + a device-scoped hash of the common git dir. Opaque to
-    /// readers: projects with equal ids group together.
+    /// readers. Projects group by `remote_repository` first, and by this id
+    /// only without one ([`crate::view::project_repository`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository_id: Option<String>,
     /// Owner-stamped when git: the `origin` remote (else the first remote)
-    /// as `host/owner/repo`, for display only — the sidebar shows the
-    /// owner's avatar for GitHub-hosted projects. Unlike `repository_id`
-    /// it never groups projects.
+    /// as `host/owner/repo`. Clones with the same remote are one project,
+    /// and the sidebar shows the owner's avatar for GitHub-hosted ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_repository: Option<String>,
     pub created_at: DateTime<Utc>,

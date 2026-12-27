@@ -299,6 +299,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(native_link_challenge),
         )
         .route(
+            "/v1/client/environment-unlink",
+            post(native_unlink).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/v1/environments/{id}/heartbeat",
             post(native_heartbeat).layer(DefaultBodyLimit::max(32768)),
         )
@@ -2147,6 +2151,26 @@ async fn native_link(
     Ok(Json(authority.link(&access.actor.account_id, &body).await?))
 }
 
+async fn native_unlink(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    if !matches!(access.scope, access::Scope::Personal) {
+        return Err(ApiError::forbidden("environment_scope_not_supported"));
+    }
+    let authority = state
+        .store
+        .devices
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("device_authority_disabled"))?;
+    let Json(body) = body.map_err(|_| ApiError::bad_request("invalid_environment_id"))?;
+    Ok(Json(
+        authority.unlink(&access.actor.account_id, &body).await?,
+    ))
+}
+
 async fn native_link_challenge(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2407,7 +2431,14 @@ async fn agent_usage(
         zuse_usage::aggregate::scoped_summary(&[], &query, false, chrono::Utc::now())
     } else {
         let access = state.access(&headers, AccessKind::Content).await?;
-        runtime(&state)?.agent_usage(&access, &query).await?
+        let store = &state.store;
+        let computers = store
+            .account_computers
+            .rows(&store.pool, &access.owner_id)
+            .await?;
+        runtime(&state)?
+            .agent_usage(&access, &query, &computers)
+            .await?
     };
     if team {
         report.team_minutes = Some(workspace_members::team_usage(&state, &access).await?);

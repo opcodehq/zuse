@@ -1,8 +1,8 @@
 ---
 title: "T3 Code alternative: honest options in 2026"
-description: "Looking for a T3 Code alternative? What T3 Code does well, where it stops, and how Zuse, Synara, Orca, Conductor, Capy and Paseo compare. Updated 3 Dec 2026."
+description: "T3 Code alternatives in 2026: what T3 Code does well, where it stops, how Zuse, Synara, Orca and others compare, and bringing your T3 Code threads to Zuse."
 date: "2026-12-03"
-updated: "2026-12-22"
+updated: "2026-12-27"
 category: "Guide"
 related: ["synara-alternative", "conductor-alternative", "best-cloud-coding-agents"]
 timeToRead: "13 min read"
@@ -25,9 +25,9 @@ faq:
     a: "No. Zuse is built by a different team. T3 Code is a trademark of T3 Tools, Inc."
 ---
 
-**Short answer:** T3 Code is one of the best free, open-source control planes for coding agents, and for many people the right move is to keep using it. Look for an alternative when you need something T3 Code deliberately does not do: **hosted machines that keep working with your laptop closed** (Zuse Cloud, Capy, Conductor Cloud), **a Kanban or desktop-workspace style** (Synara, Orca), **a terminal-first view of every agent** (Orca, Emdash Classic), or **a team platform with shared seats, review and Slack** (Capy). [Zuse](/) is the closest fit if you want T3 Code's bring-your-own-agent model plus optional cloud computers that Zuse runs and bills, from $1 for the first week.
+**Short answer:** T3 Code is one of the best free, open-source control planes for coding agents, and for many people the right move is to keep using it. Look for an alternative when you need something T3 Code deliberately does not do: **hosted machines that keep working with your laptop closed** (Zuse Cloud, Capy, Conductor Cloud), **a Kanban or desktop-workspace style** (Synara, Orca), **a terminal-first view of every agent** (Orca, Emdash Classic), or **a team platform with shared seats, review and Slack** (Capy). [Zuse](/) is the closest fit if you want T3 Code's bring-your-own-agent model plus optional cloud computers that Zuse runs and bills, from $1 for the first week. Already using T3 Code? Zuse can [import your T3 Code projects and threads](#migrating-from-t3-code-to-zuse).
 
-We build Zuse, so treat this as a vendor's guide and check the links. You can find T3 Code's details at [t3.codes](https://t3.codes), in the [pingdotgg/t3code repository](https://github.com/pingdotgg/t3code), or in its [docs](https://github.com/pingdotgg/t3code/tree/main/docs). Updated 22 December 2026. T3 Code is a trademark of T3 Tools, Inc.; Zuse is not affiliated with it.
+We build Zuse, so treat this as a vendor's guide and check the links. You can find T3 Code's details at [t3.codes](https://t3.codes), in the [pingdotgg/t3code repository](https://github.com/pingdotgg/t3code), or in its [docs](https://github.com/pingdotgg/t3code/tree/main/docs). Updated 27 December 2026. T3 Code is a trademark of T3 Tools, Inc.; Zuse is not affiliated with it.
 
 ## What T3 Code is
 
@@ -133,7 +133,7 @@ What carries over, and what does not:
 
 - **Your repositories, branches and worktrees** are plain Git. Open the same folder as a Zuse project. Branches T3 Code pushed are already on your remote.
 - **Your agent logins** carry over because both tools drive the same CLIs. Zuse checks what is installed in **Settings → Providers & accounts** ([provider setup](https://docs.zuse.sh/providers/setup)).
-- **Recent conversations:** Zuse's **Import chat** lists recent conversations from supported agent apps on the computer and continues them as Zuse chats ([first chat](https://docs.zuse.sh/start/first-chat)). It imports agent conversations, not T3 Code's own thread database; we have not tested T3 Code thread history specifically, so expect to start fresh threads.
+- **Your T3 Code projects and threads:** Zuse 0.30.0 added **Import from T3 Code**, which brings your projects and threads over from this computer and any other connected computer, WSL included. You'll find it in first-run setup, listed with your agents when this computer has T3 Code threads, and later in **Settings → General**. Titles, messages, tool calls, attachments, dates, branches and worktrees come over, and settled, snoozed and archived threads keep that state. Claude Code and Codex threads resume their own session when it is still on that computer; otherwise the agent gets the imported conversation as context. T3 Code's data is only read. A few limits: subagent threads and deleted threads are skipped, threads T3 Code still stores in its older format come over without their tool calls, and managed cloud computers don't offer the import ([import docs](https://docs.zuse.sh/concepts/project-chat-session#import-from-t3-code)).
 - **Remote setup:** if you drove a home server with `t3 up`, install Zuse there, run [`zuse serve`](https://docs.zuse.sh/serve), and either pair over Wi-Fi or Tailscale or link it to your account with `zuse link`.
 - **Cloud:** to stop depending on an always-on host, start a Cloud chat on a GitHub repository with a Codex, Claude or Grok account. The first week is $1.
 

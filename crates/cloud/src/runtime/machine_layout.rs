@@ -89,10 +89,11 @@ impl Layout {
         }
     }
     /// Where certification uploads its check script (a home base accepts
-    /// uploads only under its user's home).
+    /// uploads only under its user's home). On disk: a new computer reboots to
+    /// take its size, and an upload before `/tmp` is mounted again is lost.
     pub(crate) fn certification_script(self) -> String {
         match self {
-            Self::Root => "/tmp/zuse-certification.sh".into(),
+            Self::Root => "/var/tmp/zuse-certification.sh".into(),
             Self::Home { dir } => format!("{dir}/boot/zuse-certification.sh"),
         }
     }

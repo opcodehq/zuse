@@ -12,7 +12,7 @@ import { createEffect, createSignal, createStore, For, Show, untrack } from "sol
 import { openSubagent, selectedSubagent, setSelectedSubagent } from "./agents";
 import "@/features/transcript/transcript.css";
 
-export function Agents(props: { chatId: string; active: boolean; docId?: string }) {
+export function Agents(props: { chatId: string; active: boolean; docId?: string; /** Only this conversation, without the list of agents beside it. */ alone?: boolean }) {
   const agents = () => (state.transcript?.chatId === props.chatId ? state.transcript.messages : []).flatMap(entry =>
     entry.parts.filter((part): part is ToolPart => part.kind === "tool" && isSubagentSpawn(callOf(part)) && !!part.subagentRef));
   const selected = () => props.docId ?? (selectedSubagent()?.chatId === props.chatId ? selectedSubagent()!.docId : null);
@@ -58,7 +58,7 @@ export function Agents(props: { chatId: string; active: boolean; docId?: string 
   });
   return (
     <div class="ws-agents">
-      <nav class="ws-agent-list" aria-label="Subagents">
+      <Show when={!props.alone}><nav class="ws-agent-list" aria-label="Subagents">
         <Show when={agents().length} fallback={<p class="ws-muted">Delegated agents appear here when your agent starts them.</p>}>
           <For each={agents()}>{part => <button type="button" class="ws-agent-row" aria-pressed={selected() === part.subagentRef ? "true" : "false"} onClick={() => props.docId ? openSubagent(props.chatId,part.subagentRef!) : setSelectedSubagent({ chatId: props.chatId, docId: part.subagentRef! })}>
             <Icon name="tool-agent" size={14} />
@@ -66,13 +66,13 @@ export function Agents(props: { chatId: string; active: boolean; docId?: string 
             <span class="ws-agent-state" data-status={agentStatus(part)}><span />{agentStatus(part) === "running" ? "Working" : agentStatus(part) === "done" ? "Complete" : "Failed"}</span>
           </button>}</For>
         </Show>
-      </nav>
+      </nav></Show>
       <Show when={selected()} fallback={<div class="ws-empty ws-muted">Select an agent to read its conversation.</div>}>
         <Show when={error()}>{message => <div role="alert" class="ws-empty">{message()} <button type="button" onClick={() => setRetry(value => value + 1)}>Try again</button></div>}</Show>
-        <Show when={ready()} fallback={<Show when={!error()}><div class="ws-empty" role="status">Loading agent conversation…</div></Show>}>
+        <Show when={ready()} fallback={<Show when={!error()}><div class="ws-empty" role="status">{props.alone ? "Loading thread…" : "Loading agent conversation…"}</div></Show>}>
           <div class="t-root ws-agent-transcript">
             <For each={history.messages}>{entry => <Entry entry={entry} ctx={{ chatId: props.chatId, device: () => state.chats[props.chatId]?.deviceId ?? null, harness: () => chatProvider(state.chats[props.chatId]?.config) ?? undefined, last: () => history.messages.at(-1)?.id === entry.id }} />}</For>
-            <Show when={!history.messages.length}><p class="ws-empty ws-muted">Waiting for the agent’s first message…</p></Show>
+            <Show when={!history.messages.length}><p class="ws-empty ws-muted">{props.alone ? "Nothing said yet." : "Waiting for the agent’s first message…"}</p></Show>
           </div>
         </Show>
       </Show>

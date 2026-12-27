@@ -1,4 +1,4 @@
-import { panelFor, showPage } from "./panel";
+import { panelFor, setEditingIntern, showPage } from "./panel";
 import { threadLabel, threadMark, type ThreadMark, type ThreadStatus } from "./thread-model";
 import { isEnvelopeTitle, threadReport, type InternSender } from "./messages";
 import { createSignal, createStore, reconcile } from "solid-js";
@@ -7,7 +7,8 @@ import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state, setState } from "@/core/store";
 import { uuid, errorText } from "@/core/util";
-import { openChat, view } from "@/core/view";
+import { openChat, setInternThreadOpener, setView, view } from "@/core/view";
+import { inCloudComputer, tellHost } from "./host";
 import { internForChat } from "@/core/interns";
 import { internsEnabled } from "@/core/experiments";
 import { eventsFromWire } from "@/core/intern-legacy";
@@ -132,7 +133,36 @@ export function openIntern(intern: Intern) {
 export type Tab = "overview" | "issues" | "threads" | "drive" | "history";
 export const tab = (): Tab | undefined => { const z=selectedIntern();const page=panelFor(z?.id ?? "").active;return page.kind === "section" ? page.name : page.kind === "history" ? "history" : undefined; };
 export function setTab(next: Tab) { const z=selectedIntern(); if(z)showPage(z.id,next === "history" ? {kind:"history"} : {kind:"section",name:next}); }
-export const [inspectorOpen, setInspectorOpen] = createSignal(true);
+/** The panel beside the conversation. Closed until the Intern's name opens it, like desktop. */
+export const [inspectorOpen, setInspectorOpen] = createSignal(false);
+/** The New Intern dialog, which opens over whatever is showing. */
+export const [newInternOpen, setNewInternOpen] = createSignal(false);
+export const openNewIntern = () => { if (internsEnabled()) { dismissError(); setNewInternOpen(true); } };
+export function openInternSettings(intern: Intern) {
+  dismissError();
+  openIntern(intern);
+  showPanel();
+  setEditingIntern(intern.id);
+}
+/** Bring the Intern panel forward, over the workspace panel. */
+export function showPanel() {
+  setInspectorOpen(true);
+  setView(draft => { draft.rightPanel = null; });
+}
+/** An Intern's thread opens as a tab beside its conversation, which stays in front. */
+export function openThread(intern: Intern, chatId: string) {
+  // On a cloud Intern's computer its threads run elsewhere; only the app around the frame can open them.
+  const queued = intern.workers.some(w => w.chatId === chatId && w.queuePosition !== undefined);
+  if (inCloudComputer() && window.parent !== window && !queued && !state.chats[chatId]) return tellHost({ kind: "thread", internId: intern.id, chatId });
+  showPage(intern.id, { kind: "agent", docId: chatId, chatId, title: workerLabel(intern, chatId) });
+  showPanel();
+}
+setInternThreadOpener((internId, chatId) => {
+  const intern = state.interns.find(z => z.id === internId);
+  if (!intern?.workers.some(w => w.chatId === chatId)) return null;
+  openThread(intern, chatId);
+  return intern.coordinatorChatId;
+});
 export const [resources, setResources] = createStore({
   id: "",
   files: [] as InternFile[],
@@ -238,9 +268,3 @@ export const workerMark = (intern: Pick<Intern, "workers">, id: string): ThreadM
 export const workerVisible = (id: string) => !state.chats[id]?.archived;
 export const threadStarted = (id: string) =>
   !!(state.chats[id]?.lastMessageAt || state.sessions[id]?.startedAt);
-export const threadActive = (id: string) =>
-  ["working", "awaitingInput", "errored"].includes(
-    state.sessions[id]?.status ?? "",
-  ) ||
-  !threadStarted(id) ||
-  view.selectedChatId === id;

@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, createStore, For, Show } from "
 import type { Intern, InternAction, InternFile } from "@/core/intern-types";
 import { Button, Dialog, IconButton, Menu } from "@/ui/primitives";
 import { closePage, panelFor, pageKey, showPage } from "./panel";
-import { ancestors, buildTree, folderReview, isReserved, latestFiles, parentOf, pathProblem, RESERVED, reservedRole, rowKey, visibleRows, type TreeNode, type TreeRow } from "./files-model";
+import { ABOUT, ancestors, buildTree, folderReview, isReserved, latestFiles, parentOf, pathProblem, RESERVED, reservedRole, rowKey, visibleRows, type TreeNode, type TreeRow } from "./files-model";
 import { command, commandState, loadResources, resources } from "./state";
 
 // Per Intern: which folders are open and which row is selected, kept while the inspector changes pages.
@@ -139,22 +139,18 @@ function FileTree(props: { intern: Intern; onOpen?: (path: string) => void }) {
     event.preventDefault();
     keys[key]!();
   };
-  const selectedFolder = () => {
-    const key = tree().selected;
-    if (!key) return "";
-    const path = key.slice(2);
-    return key.startsWith("d:") ? path : parentOf(path);
-  };
   return (
     <div class="zp-files">
-      <div class="zp-section-heading">
-        <h3>Files</h3>
-        <div>
-          <IconButton size="sm" icon="document-add" label="New file" title="New file" onClick={() => newFile(selectedFolder())} />
-          <IconButton size="sm" icon="folder-add" label="New folder" title="New folder" onClick={() => setPending({ kind: "folder", path: prefix(selectedFolder()) })} />
-          <IconButton size="sm" icon="refresh" label="Refresh files" title="Refresh" busy={resources.loading} onClick={() => void loadResources(props.intern)} />
-        </div>
+      <div class="zp-list-head"><h3>About {props.intern.config.name}</h3></div>
+      <div class="zp-about">
+        <For each={ABOUT}>
+          {path => {
+            const written = () => !!latestFiles(resources.files).find(f => f.path === path)?.content.trim();
+            return <button type="button" data-empty={written() ? undefined : "true"} title={written() ? path : `${path} · empty`} aria-label={written() ? reservedRole(path)! : `${reservedRole(path)}, empty`} onClick={() => props.onOpen?.(path)}>{reservedRole(path)}</button>;
+          }}
+        </For>
       </div>
+      <div class="zp-list-head"><h3>Files</h3></div>
       <Show when={resources.error}>
         <div class="zp-error zp-files-error" role="alert">
           <span>{resources.error}</span>
@@ -202,9 +198,6 @@ function FileTree(props: { intern: Intern; onOpen?: (path: string) => void }) {
                   </span>
                   <FileIcon name={node().name} directory={folder()} open={row().expanded} />
                   <span class="zp-tree-name">{node().name}</span>
-                  <Show when={!folder() && row().depth === 0 && reservedRole(node().path)}>
-                    {(role) => <span class="zp-tree-hint">{file() ? role() : role() + " · not written"}</span>}
-                  </Show>
                   <Show when={node().kind === "file" && (node() as Extract<TreeNode, { kind: "file" }>).conflict}>
                     <span class="zp-tree-hint zp-tree-conflict">conflicts with folder</span>
                   </Show>
@@ -236,6 +229,15 @@ function FileTree(props: { intern: Intern; onOpen?: (path: string) => void }) {
 
 const reservedAbout = (path: string) => (isReserved(path) ? RESERVED[path] : undefined);
 const prefix = (folder: string) => (folder ? folder + "/" : "");
+const selectedFolder = (id: string) => {
+  const key = treeOf(id).selected;
+  return !key ? "" : key.startsWith("d:") ? key.slice(2) : parentOf(key.slice(2));
+};
+/** The panel's New file and New folder, which start in the selected folder. */
+export const driveActions = {
+  newFile: (intern: Intern) => newFile(selectedFolder(intern.id)),
+  newFolder: (intern: Intern) => setPending({ kind: "folder", path: prefix(selectedFolder(intern.id)) }),
+};
 const newFile = (folder: string) => setPending({ kind: "edit", draft: { path: prefix(folder), content: "", version: 0 } });
 
 function rowActions(intern: Intern, node: TreeNode, onOpen?: (path: string) => void) {

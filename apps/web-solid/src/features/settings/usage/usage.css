@@ -1,0 +1,64 @@
+/* Agent usage: the cost pill, its framed card and the cloud breakdown. Meters are DitherMeter canvases. */
+.au-trigger { height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: var(--text-sm); font-variant-numeric: tabular-nums; cursor: pointer; }
+.au-trigger:hover, .au-trigger[data-expanded] { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.au-trigger[data-empty] { color: var(--text-muted); }
+/* Frame + inset card, the usage dashboard's surface language at popover scale. */
+.au-card { width: 320px; padding: 4px; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; background: var(--frame); }
+.au-card:focus { outline: none; }
+.au-frame-head { height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 8px 0 10px; }
+.au-eyebrow { display: inline-flex; align-items: center; gap: 7px; font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
+.au-eyebrow i { width: 6px; height: 6px; border-radius: 2px; background: #358ff3; }
+.au-switch { display: inline-flex; align-items: center; gap: 2px; }
+.au-switch button { height: 22px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--text-xs); cursor: pointer; transition: color 120ms ease; }
+.au-switch button:hover { color: var(--text); }
+.au-switch button[aria-checked="true"] { color: var(--text-strong); }
+.au-switch button + button::before { content: ""; display: inline-block; width: 1px; height: 9px; margin: 0 8px 0 -4px; vertical-align: -1px; background: var(--border); }
+.au-inner { display: flex; flex-direction: column; gap: 12px; padding: 14px 14px 8px; border-radius: 9px; border: 1px solid var(--card-border); background: var(--card); }
+.au-funding { margin-top: -8px; }
+.au-total { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.au-total strong { font-size: 24px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.au-total span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.au-rows { display: flex; flex-direction: column; max-height: 248px; overflow-y: auto; margin: 0 -8px; }
+.au-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 56px; align-items: center; gap: 12px; height: 28px; padding: 0 8px; border-radius: 6px; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.au-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.au-row[data-link] { cursor: pointer; }
+.au-row-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.au-row-label i, .au-cell-name i { display: inline-block; width: 6px; height: 6px; margin-right: 9px; border-radius: 2px; vertical-align: 1px; }
+.au-row[data-current] .au-row-label, .au-row:hover .au-row-label { color: var(--text); }
+.au-row-meter { width: 56px; }
+.au-row-cost { text-align: right; color: var(--text); }
+.au-row-empty { padding: 6px 8px 10px; }
+.au-frame-foot { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 10px; font-size: var(--text-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.au-frame-foot > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.au-note { margin: 0; font-size: var(--text-xs); color: var(--text-muted); }
+.au-link { padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.au-link::after { content: " →"; color: var(--text-muted); }
+.au-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.au-worker { font-variant-numeric: tabular-nums; }
+.au-crumbs { display: flex; align-items: center; gap: 6px; font-size: var(--text-sm); color: var(--text-muted); min-width: 0; }
+.au-crumbs button { padding: 2px 6px; margin-left: -6px; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; }
+.au-crumbs button:hover { background: var(--frame); color: var(--text); }
+.au-crumbs span[data-last] { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.au-count { font-size: var(--text-sm); font-weight: 400; color: var(--text-muted); }
+.au-chart-empty { height: 256px; display: grid; place-items: center; color: var(--text-muted); }
+.au-table td:first-child { width: auto; }
+.au-table th:nth-child(2), .au-table td:nth-child(2) { width: 180px; }
+.au-table th:nth-child(3), .au-table td:nth-child(3) { width: 96px; }
+.au-table th:nth-child(4), .au-table td:nth-child(4) { width: 96px; padding-right: 14px; }
+.au-table th:first-child, .au-table td:first-child { padding-left: 14px; }
+.au-table td { color: var(--text); }
+.au-table tbody tr[data-link] { cursor: pointer; }
+.au-table tbody tr:hover td { background: color-mix(in srgb, var(--text) 3%, transparent); }
+.au-table tbody tr:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
+.au-cell-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
+.au-cell-name[data-rank="top"], .au-table tbody tr:hover .au-cell-name { color: var(--text); }
+.au-share { display: inline-flex; align-items: center; justify-content: flex-end; gap: 12px; width: 100%; color: var(--text-muted); }
+.au-share > span:last-child { min-width: 44px; text-align: right; }
+.au-share-meter { width: 88px; }
+.au-muted { color: var(--text-muted) !important; }
+.au-table-empty { height: 64px !important; text-align: center !important; color: var(--text-muted) !important; }
+/* DitherMeter's host rules, for surfaces that load without the cloud plugin styles. */
+.au-card .pc-dither, .us-root .pc-dither { position: relative; width: 100%; flex: none; }
+.au-card .pc-dither > canvas, .us-root .pc-dither > canvas { position: absolute; inset: 0; display: block; image-rendering: pixelated; }
+.au-row-meter.pc-dither { width: 56px; }
+.au-share-meter.pc-dither { width: 88px; }

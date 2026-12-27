@@ -408,6 +408,51 @@ private struct CloudLaunch {
   func computerName(_ environment: RemoteEnvironment) -> String {
     computerName(environment.id, label: environment.label)
   }
+  /// The account's computers, without the ones listed as paired.
+  var accountComputers: [RemoteEnvironment] {
+    ConnectionProfiles.unpaired(environments, besides: savedConnections)
+  }
+  /// The same computer on the account, for a paired one that is linked too.
+  func accountEnvironment(for connection: RemoteConnection) -> RemoteEnvironment? {
+    guard account.signedIn, let id = connection.environmentID else { return nil }
+    return environments.first { $0.id == id }
+  }
+  /// Entries that look like an older pairing or link of a connected computer.
+  var outdatedComputers: [(old: ComputerReference, current: ComputerReference)] {
+    let references =
+      savedConnections.map { ComputerReference.saved($0.id) }
+      + accountComputers.map { ComputerReference.account($0.id) }
+    let outdated = ListedComputer.outdated(
+      references.map { reference in
+        ListedComputer(
+          key: reference.key, name: name(of: reference),
+          endpoint: savedConnection(reference)?.endpoint, connected: isConnected(reference))
+      })
+    return references.compactMap { old in
+      guard let key = outdated[old.key], let current = references.first(where: { $0.key == key })
+      else { return nil }
+      return (old, current)
+    }
+  }
+  /// Every other listed computer `reference` could be an older entry of.
+  func mergeTargets(for reference: ComputerReference) -> [ComputerReference] {
+    (savedConnections.map { .saved($0.id) } + accountComputers.map { .account($0.id) })
+      .filter { $0 != reference }
+  }
+  func savedConnection(_ reference: ComputerReference) -> RemoteConnection? {
+    guard case .saved(let id) = reference else { return nil }
+    return savedConnections.first { $0.id == id }
+  }
+  func name(of reference: ComputerReference) -> String {
+    switch reference {
+    case .saved: return savedConnection(reference)?.displayName ?? ComputerName.placeholder
+    case .account(let id):
+      return computerName(id, label: environments.first { $0.id == id }?.label)
+    }
+  }
+  func isConnected(_ reference: ComputerReference) -> Bool {
+    places[reference.key]?.status == .connected
+  }
   /// Environments connected on the user's primary computer(s) that aren't already listed in
   /// Paired or Zuse account.
   var primaryConnectedComputers: [PrimaryEnvironment] {
@@ -451,7 +496,7 @@ private struct CloudLaunch {
   private var listed: [ComputerConnection] {
     var seen = Set<ObjectIdentifier>()
     let saved = savedConnections.map { places[Source.remote($0).key] }
-    let envPlaces = environments.map { places[Source.environment($0.id).key] }
+    let envPlaces = accountComputers.map { places[Source.environment($0.id).key] }
     return ([home, source?.isCloud == true ? nil : focused] + saved + envPlaces).compactMap { $0 }
       .filter { seen.insert(ObjectIdentifier($0)).inserted }
   }
@@ -1358,12 +1403,65 @@ private struct CloudLaunch {
       let updated = savedConnections.filter { $0.id != connection.id }
       try Vault.write(JSONEncoder().encode(updated), key: "computers")
       savedConnections = updated
-      if activeConnectionID == connection.id { leaveFocus() }
-      prunePlaces()
+      letGo(of: connection.id)
       if let target = connection.ssh?.target {
         Task { await SSHSessionPool.shared.close(target) }
       }
     } catch { self.error = error.localizedDescription }
+  }
+  /// Takes a computer off the list. `fromAccount` also ends its link to the account, for every
+  /// device; without it a paired computer that is linked too stays listed through the account.
+  /// Nothing changes here unless the account let go of it.
+  @discardableResult
+  func removeComputer(_ reference: ComputerReference, fromAccount: Bool) async -> Bool {
+    let connection = savedConnection(reference)
+    var linked: String?
+    if case .account(let id) = reference {
+      linked = id
+    } else if fromAccount, let connection {
+      linked = accountEnvironment(for: connection)?.id
+    }
+    if let linked {
+      let generation = account.generation
+      do {
+        try await cloud.unlinkEnvironment(linked)
+        guard account.generation == generation else { return false }
+      } catch {
+        account.recordAuthenticationFailure(error)
+        self.error = error.localizedDescription
+        return false
+      }
+      environments.removeAll { $0.id == linked }
+      if let data = try? Vault.read("last-workspace"),
+        let location = try? JSONDecoder().decode(WorkspaceLocation.self, from: data),
+        location.kind == .environment, location.id == linked
+      {
+        try? Vault.write(nil, key: "last-workspace")
+      }
+      letGo(of: Source.environment(linked).key)
+      // Also replaces a list that was being fetched while the computer was still on it.
+      Task { await refreshCloud() }
+    }
+    if let connection { forgetComputer(connection) }
+    return true
+  }
+  /// Joins an older entry of a computer into its current one, which keeps its own pairing and
+  /// chats. The older one goes everywhere it was listed, or it would come back from the account.
+  @discardableResult
+  func mergeComputer(_ old: ComputerReference, into current: ComputerReference) async -> Bool {
+    guard old != current else { return false }
+    let name = name(of: old)
+    let wasInFocus = focused != nil && focused === places[old.key]
+    guard await removeComputer(old, fromAccount: true) else { return false }
+    if let kept = savedConnection(current) {
+      if ComputerName.known(kept.label) == nil, ComputerName.known(name) != nil {
+        renameComputer(kept, label: name)
+      }
+      if wasInFocus { openRemote(kept) }
+    } else if wasInFocus, case .account(let id) = current {
+      focus(on: .environment(id))
+    }
+    return true
   }
   func renameComputer(_ connection: RemoteConnection, label: String) {
     do {
@@ -1451,6 +1549,14 @@ private struct CloudLaunch {
   /// Brings a computer or cloud workspace into focus, opening it if it isn't open yet, and one
   /// of its chats when asked.
   private func focus(on source: Source, sessionID: String? = nil, waking: Bool = false) {
+    var source = source
+    // One computer, one connection: a paired one also goes through the account by itself.
+    if case .environment(let id) = source,
+      let paired = savedConnections.first(where: { $0.environmentID == id }),
+      let connection = try? paired.validated()
+    {
+      source = .remote(connection)
+    }
     leaveChat()
     let place = place(for: source)
     selection = UUID()
@@ -1506,6 +1612,13 @@ private struct CloudLaunch {
       place.close()
       places[key] = nil
     }
+  }
+  /// Closes a computer that is no longer listed, in focus or not.
+  private func letGo(of key: String) {
+    if let place = places[key] {
+      if place === focused { leaveFocus() } else if place === home { home = nil }
+    }
+    prunePlaces()
   }
   /// Nothing is in focus any more; another connected computer takes over if there is one.
   private func leaveFocus() {

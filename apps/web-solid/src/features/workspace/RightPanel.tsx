@@ -1,16 +1,17 @@
 // The right panel: a strip of open surfaces with a `+` menu, like desktop's right pane
 // (crates/ui/src/shell/panel_menu.rs). Open surfaces stay mounted so terminals and editors keep state.
-import { setView, view, type RightPanel as Panel } from "@/core/view";
+import { setView, view } from "@/core/view";
+import { formatKeys } from "@/core/keys";
+import { SidebarGlyph } from "@/ui/SidebarGlyph";
 import { Icon } from "@/ui/Icon";
 import { Popover } from "@kobalte/core/popover";
 import { Loading as Placeholder, PrStateIcon } from "./parts";
 import { rovingKeys } from "./util";
 import { IconButton } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
-import { closePanelTab, linkedPullRequests, openPanel, openPullRequest, selectedTarget, targetMemoOptions, workspace, type Target } from "./store";
+import { closePanelTab, linkedPullRequests, openPanel, openPullRequest, selectedTarget, targetMemoOptions, workspace, type Surface, type Target } from "./store";
 // Surfaces load when first opened; the chat screen does not need them.
 const Changes = lazy(() => import("./Changes").then((m) => ({ default: m.Changes })));
-const GitPanel = lazy(() => import("./Git").then((m) => ({ default: m.GitPanel })));
 const History = lazy(() => import("./History").then((m) => ({ default: m.History })));
 const PullRequest = lazy(() => import("./PullRequest").then((m) => ({ default: m.PullRequest })));
 const Browser = lazy(() => import("./Browser").then((m) => ({ default: m.Browser })));
@@ -20,28 +21,31 @@ const Terminal = lazy(() => import("./Terminal").then((m) => ({ default: m.Termi
 
 const Agents = lazy(() => import("./AgentsPanel").then(m => ({ default: m.Agents })));
 
-type Surface = Exclude<Panel, null>;
-
-const SURFACES: Record<Surface, { label: string; icon: string; git?: boolean }> = {
+const SURFACES: Record<Exclude<Surface, "git">, { label: string; icon: string; git?: boolean }> = {
   agents: { label: "Agents", icon: "tool-agent" },
   files: { label: "Files", icon: "folder" },
-  pullRequest: { label: "PRs", icon: "pull-request" },
-  changes: { label: "Changes", icon: "git-compare", git: true },
-  git: { label: "Git", icon: "git-merge", git: true },
+  pullRequest: { label: "Pull requests", icon: "pull-request" },
+  // Its open tab shows a list instead, like desktop's.
+  changes: { label: "Diff", icon: "git-compare", git: true },
   history: { label: "History", icon: "git-branch", git: true },
   terminal: { label: "Terminal", icon: "terminal" },
   browser: { label: "Browser", icon: "globe" },
 };
-// Desktop order (crates/ui/src/shell/panel_menu.rs), with Git beside Changes and History last.
-const ORDER: Surface[] = ["agents", "files", "pullRequest", "changes", "git", "terminal", "browser", "history"];
+type PanelSurface = keyof typeof SURFACES;
+// Desktop's order (crates/ui/src/shell/panel_menu.rs). History is offered from the `+` menu only; an agent opens from
+// the conversation, and source control from the Diff tab.
+const LAUNCHER: PanelSurface[] = ["browser", "terminal", "files", "changes", "pullRequest"];
+const ORDER: PanelSurface[] = [...LAUNCHER, "history"];
+const isSurface = (surface: Surface): surface is PanelSurface => surface in SURFACES;
 
 export function RightPanel() {
   const target = createMemo(selectedTarget, targetMemoOptions);
   const [expanded, setExpanded] = createSignal<number | null>(null);
-  const available = (surface: Surface) => !SURFACES[surface].git || !!target()?.git;
-  const choices = () => ORDER.filter((s) => available(s) && (s === "pullRequest" || !workspace.tabs.includes(s)));
+  const available = (surface: PanelSurface) => !SURFACES[surface].git || !!target()?.git;
+  const tabs = () => workspace.tabs.filter(isSurface).filter(available);
+  const choices = () => ORDER.filter(available);
   // While the panel eases closed it keeps showing the surface it had, like desktop's last frame behind the mask.
-  const current = () => view.rightPanel ?? workspace.lastPanel;
+  const current = () => view.rightPanel ?? (workspace.tabs.length ? workspace.lastPanel : "launcher");
   // Tabs scrolled out of the strip fade at that edge (desktop's tab_strip_region).
   let strip: HTMLDivElement | undefined;
   const [fade, setFade] = createSignal({ left: false, right: false });
@@ -106,7 +110,7 @@ export function RightPanel() {
           data-fade-right={fade().right ? "true" : undefined}
           onScroll={measure}
         >
-          <For each={workspace.tabs.filter(available)}>
+          <For each={tabs()}>
             {(surface) => (
               <div class="ws-tab" data-active={current() === surface ? "true" : undefined}>
                 <button
@@ -121,8 +125,9 @@ export function RightPanel() {
                   onClick={() => openPanel(surface)}
                   onAuxClick={(e) => e.button === 1 && closePanelTab(surface)}
                 >
-                  <Icon name={SURFACES[surface].icon} size={14} class="ws-tab-icon" />
-                  <span>{SURFACES[surface].label}</span>
+                  <Icon name={surface === "changes" ? "list" : SURFACES[surface].icon} size={14} class="ws-tab-icon" />
+                  {/* The label also holds its selected width, so choosing a tab never moves the others. */}
+                  <span data-label={SURFACES[surface].label}>{SURFACES[surface].label}</span>
                 </button>
                 <button type="button" class="ws-tab-close" aria-label={`Close ${SURFACES[surface].label}`} title="Close tab" onClick={() => closePanelTab(surface)}>
                   <Icon name="close" size={12} />
@@ -143,12 +148,17 @@ export function RightPanel() {
           class="ws-strip-btn"
           onClick={toggleExpand}
         />
-        <IconButton icon="close" label="Close panel" size="sm" iconSize={14} class="ws-strip-btn" onClick={() => setView(draft => { draft["rightPanel"] = null; })} />
+        <button type="button" class="icon-btn" data-size="sm" aria-label="Hide panel" title="Hide panel" aria-pressed="true" onClick={() => setView(draft => { draft["rightPanel"] = null; })}>
+          <SidebarGlyph open />
+        </button>
       </div>
       <div class="ws-right-body">
+        <Show when={target() && current() === "launcher"}>
+          <Launcher choices={LAUNCHER.filter(available)} />
+        </Show>
         <Show when={target()?.chatId} fallback={<div class="ws-empty ws-muted">Select a conversation to see its workspace.</div>} keyed>
           {(chatId: string) => (
-            <For each={workspace.tabs.filter(available)}>
+            <For each={tabs()}>
               {(surface) => (
                 <section
                   class="ws-surface"
@@ -163,7 +173,6 @@ export function RightPanel() {
                       <Match when={surface === "agents"}><Agents chatId={chatId} active={view.rightPanel === "agents"} /></Match>
                       <Match when={surface === "files"}><Files target={target()!} /></Match>
                       <Match when={surface === "changes"}><Changes target={target()!} /></Match>
-                      <Match when={surface === "git"}><GitPanel target={target()!} /></Match>
                       <Match when={surface === "history"}><History target={target()!} active={view.rightPanel === "history"} /></Match>
                       <Match when={surface === "pullRequest"}><PullRequest target={target()!} active={view.rightPanel === "pullRequest"} /></Match>
                       <Match when={surface === "terminal"}><Terminal target={target()!} active={view.rightPanel === "terminal"} /></Match>
@@ -181,7 +190,24 @@ export function RightPanel() {
 }
 
 
-function PanelAddMenu(props: { choices: Surface[]; target: Target | null }) {
+/** The empty panel lists what it can show, like desktop's. */
+function Launcher(props: { choices: PanelSurface[] }) {
+  return (
+    <div class="ws-launcher" role="group" aria-label="Open in panel" onKeyDown={(event) => rovingKeys(event, ".ws-launcher-row")}>
+      <For each={props.choices}>
+        {(surface) => (
+          <button type="button" class="ws-launcher-row" onClick={() => openPanel(surface)}>
+            <Icon name={SURFACES[surface].icon} size={16} />
+            <span class="ws-grow">{SURFACES[surface].label}</span>
+            <Show when={surface === "terminal"}><kbd>{formatKeys("mod+j")}</kbd></Show>
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
+
+function PanelAddMenu(props: { choices: PanelSurface[]; target: Target | null }) {
   const [open, setOpen] = createSignal(false);
   const [prs, setPrs] = createSignal(false);
   const [search, setSearch] = createSignal("");
@@ -203,8 +229,9 @@ function PanelAddMenu(props: { choices: Surface[]; target: Target | null }) {
             <For each={props.choices}>{surface => <button type="button" role="menuitem" class="ws-add-menu-row" onClick={() => {
               if (surface === "pullRequest") { setPrs(true); setSearch(""); queueMicrotask(() => input?.focus()); }
               else { openPanel(surface); setOpen(false); }
-            }}><Icon name={SURFACES[surface].icon} size={14} /><span class="ws-grow">{surface === "pullRequest" ? "Pull requests" : SURFACES[surface].label}</span>
-              <Show when={surface === "pullRequest"}><span class="ws-muted">{rows().length}</span><Icon name="alt-arrow-right" size={12} /></Show>
+            }}><Icon name={SURFACES[surface].icon} size={14} /><span class="ws-grow">{SURFACES[surface].label}</span>
+              <Show when={surface === "pullRequest"}><span class="ws-muted">{rows().length}</span><Icon name="arrow-right" size={12} class="ws-muted" /></Show>
+              <Show when={surface === "terminal"}><kbd class="ws-kbd">{formatKeys("mod+j")}</kbd></Show>
             </button>}</For>
           </div>
         }>

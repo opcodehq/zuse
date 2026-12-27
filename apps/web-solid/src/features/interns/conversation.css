@@ -42,6 +42,6 @@
 .zp-run-state[data-kind="failed"], .zp-run-state[data-kind="replyRetrying"] { color: var(--danger, #e16d76); }
 .zp-run-dots { flex: none; width: 10px; height: 10px; background-image: radial-gradient(circle, var(--warning) 1px, transparent 1.5px); background-size: 4px 4px; }
 .zp-run-state[data-kind="unconfirmed"] .zp-run-dots, .zp-run-state[data-kind="queued"] .zp-run-dots, .zp-run-state[data-kind="replyQueued"] .zp-run-dots { background-image: radial-gradient(circle, var(--text-faint) 1px, transparent 1.5px); }
-.zp-composer { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); padding: 10px 12px 8px; }
-.zp-composer textarea { border: 0; background: none; color: var(--text); font: inherit; resize: vertical; min-height: 40px; outline: none; }
+.zp-composer { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); padding: 10px 12px; }
+.zp-composer textarea { border: 0; background: none; color: var(--text); font: inherit; resize: none; field-sizing: content; min-height: 20px; max-height: 240px; outline: none; }
 .zp-composer-actions { display: flex; justify-content: flex-end; gap: 6px; }

@@ -121,6 +121,8 @@ impl FailureClass {
             "unsupported_inference_input",
             "unsupported_inference_tools",
             "unsupported_inference_reasoning",
+            // Larger than a model request may be.
+            "managed_inference_http_413",
         ]) {
             Self::UnsupportedInput
         } else if any(&[
@@ -312,6 +314,7 @@ mod tests {
             "Model request failed (unsupported_reasoning).",
             "Model request failed (unsupported_reasoning_level).",
             "Model request failed (managed_inference_unsupported_inference_input).",
+            "Model request failed (managed_inference_http_413).",
         ] {
             assert_eq!(FailureClass::classify(text), UnsupportedInput, "{text}");
         }

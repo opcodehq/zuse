@@ -15105,6 +15105,7 @@ dependencies = [
  "flate2",
  "futures",
  "hayro",
+ "image",
  "libc",
  "reqwest 0.12.28",
  "serde",

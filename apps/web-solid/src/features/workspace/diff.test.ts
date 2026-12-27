@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { inlineSegments, lineSegments, parsePatch, splitSegments } from "./diff";
+import { diffRows, fileFingerprint, hunkParts, inlineSegments, lineSegments, parsePatch, splitPairs, splitSegments, textRuns } from "./diff";
 
 const join = (segs: { text: string; changed: boolean }[]) => segs.map((s) => (s.changed ? `[${s.text}]` : s.text)).join("");
 
@@ -73,5 +73,40 @@ describe("splitSegments", () => {
     const [head, tail] = splitSegments([{ text: "ab", changed: false }], 0);
     assert.equal(head.length, 0);
     assert.equal(join(tail), "ab");
+  });
+});
+
+describe("split view", () => {
+  const patch = (body: string) => parsePatch(`diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1,4 +1,4 @@ fn a()\n${body}`)[0]!;
+  const shape = (body: string) => splitPairs(patch(body).hunks[0]!.lines).map((row) => ("kind" in row ? row.kind : [row.left?.text ?? null, row.right?.text ?? null]));
+
+  test("sits a change beside what it replaces and leaves a gap for the rest", () => {
+    assert.deepEqual(shape(" a\n-b\n-c\n+d\n e"), [["a", "a"], ["b", "d"], ["c", null], ["e", "e"]]);
+  });
+  test("starts a new pair when removals follow additions", () => {
+    assert.deepEqual(shape("-a\n+b\n-c\n+d"), [["a", "b"], ["c", "d"]]);
+  });
+  test("keeps a no-newline note out of the pairing", () => {
+    assert.deepEqual(shape("-a\n\\ No newline at end of file\n+b"), [["a", "b"], "meta"]);
+  });
+  test("rows follow the layout and skip collapsed files", () => {
+    const files = [patch("-a\n+b")];
+    assert.deepEqual(diffRows(files, () => true).map((r) => r.kind), ["file"]);
+    assert.deepEqual(diffRows(files, () => false).map((r) => r.kind), ["file", "hunk", "line", "line", "end"]);
+    assert.deepEqual(diffRows(files, () => false, true).map((r) => r.kind), ["file", "hunk", "pair", "end"]);
+  });
+  test("a viewed mark changes with the file's contents", () => {
+    assert.equal(fileFingerprint(patch("-a\n+b")), fileFingerprint(patch("-a\n+b")));
+    assert.notEqual(fileFingerprint(patch("-a\n+b")), fileFingerprint(patch("-a\n+c")));
+  });
+  test("reads the scope after a hunk's range", () => {
+    assert.deepEqual(hunkParts("@@ -1,4 +1,4 @@ fn a()"), ["@@ -1,4 +1,4 @@", "fn a()"]);
+    assert.deepEqual(hunkParts("@@ -1 +1 @@"), ["@@ -1 +1 @@", ""]);
+  });
+  test("cuts a line at colours and changed words", () => {
+    assert.deepEqual(
+      textRuns("let a", [{ text: "let ", changed: false }, { text: "a", changed: true }], [[0, 3, "red", 0]]),
+      [{ text: "let", changed: false, color: "red", style: 0 }, { text: " ", changed: false, color: undefined, style: 0 }, { text: "a", changed: true, color: undefined, style: 0 }],
+    );
   });
 });

@@ -372,22 +372,25 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
     asked(&fixture);
     let pass =
         |now: i64, newest_only: bool| control.settle_boxd_once(&provider, config, now, newest_only);
+    // Counted from midday: in the half hour before a day closes, the oldest day
+    // still waiting is already past the month.
+    let midday = end + DAY / 2;
     // The first day still has a report the provider has not completed.
-    let next = pass(now + DAY, false).await.unwrap();
+    let next = pass(midday + DAY, false).await.unwrap();
     assert_eq!(asked(&fixture), [start, end]);
     assert_eq!((next.settled, next.deferred), (0, 1));
     assert!(!next.latest_pending, "no period is no reason to ask again");
     assert!(next.errors[0].ends_with(NO_PERIOD));
-    pass(now + DAY, true).await.unwrap();
+    pass(midday + DAY, true).await.unwrap();
     assert_eq!(
         asked(&fixture),
         [end],
         "a retry asks about the newest day only"
     );
     // A month later both are given up; only the newer days are left.
-    pass(now + 32 * DAY, false).await.unwrap();
+    pass(midday + 32 * DAY, false).await.unwrap();
     assert_eq!(asked(&fixture).len(), 33);
-    pass(now + 32 * DAY, false).await.unwrap();
+    pass(midday + 32 * DAY, false).await.unwrap();
     let left = asked(&fixture);
     assert!(!left.contains(&start) && !left.contains(&end));
     assert_eq!(left.len(), 30);

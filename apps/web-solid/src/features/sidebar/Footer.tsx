@@ -1,5 +1,5 @@
 // The footer (crates/viewport sidebar_controls.rs plus crates/ui's settings trigger): General-account
-// plan, provider usage limits, the running-agent count, Git and Settings.
+// plan, provider usage limits, the running-agent count and Settings.
 import { hostedBrowser } from "@/core/auth";
 import { formatKeys } from "@/core/keys";
 import { navigate, view } from "@/core/view";
@@ -8,7 +8,7 @@ import { Icon } from "@/ui/Icon";
 import { Tooltip } from "@/ui/primitives";
 import { For, Match, Show, Switch } from "solid-js";
 import { account, accountAction, accountDisabled, type AgentAccount, available, loadUsage, percentLeft, planLabel, providerAccounts, PROVIDERS, resetLabel, signedIn } from "./account";
-import { toggleRightPanel, toggleSettings } from "./actions";
+import { toggleSettings } from "./actions";
 import { EntriesMenu, type Entry } from "./menus";
 import { workingThreads } from "./model";
 import { now } from "./util";
@@ -29,7 +29,7 @@ function AccountButton() {
         onClick={accountAction}
       >
         <Show when={!signedIn() && label() === "Sign in"}>
-          <Icon name="global" size={14} />
+          <Icon name="login" size={14} />
         </Show>
         <Show when={label() === "Cloud"}>
           <Icon name="cloud" size={14} />
@@ -123,12 +123,10 @@ function usageEntries(): Entry[] {
   return entries;
 }
 
-export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean; onGit?: () => void; gitEnabled?: boolean; gitOpen?: boolean; working?: number }) {
+export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean; working?: number }) {
   const working = () => props.working ?? workingThreads(now());
   const settingsOpen = () => props.settingsOpen ?? view.route.kind === "settings";
-  const gitEnabled = () => props.gitEnabled ?? !!view.selectedChatId;
   const workingAvailable = () => props.working !== undefined || available();
-  const gitOpen = () => props.gitOpen ?? ((view.route.kind === "chat" || view.route.kind === "interns") && view.rightPanel === "git");
   return (
     <div class="sb-foot">
       <Show
@@ -138,7 +136,7 @@ export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean;
         <div class="sb-workspace" data-tour="workspace"><WorkspaceSwitcher /></div>
       </Show>
       <div class="sb-foot-spacer" />
-      {/* Usage, running agents and Git describe this computer's chats. The hosted app has none; cloud chats have their own. */}
+      {/* Usage and running agents describe this computer's chats. The hosted app has none; cloud chats have their own. */}
       <Show when={!hostedBrowser()}>
         <Show when={account.usageError}>
           {(error) => (
@@ -163,18 +161,6 @@ export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean;
           <Icon name="bot" size={14} />
           {workingAvailable() ? working() : "—"}
         </span>
-        <Tooltip content={gitEnabled() ? (gitOpen() ? "Close Git" : "Git") : "Open a chat to see its Git status"}>
-          <button
-            type="button"
-            class="sb-fbtn"
-            aria-label="Git"
-            aria-pressed={(gitOpen()) ? "true" : "false"}
-            disabled={!gitEnabled()}
-            onClick={() => props.onGit ? props.onGit() : toggleRightPanel("git")}
-          >
-            <Icon name="git-branch" size={14} />
-          </button>
-        </Tooltip>
       </Show>
       <Tooltip content={`${settingsOpen() ? "Close settings" : "Settings"} · ${formatKeys("mod+,")}`}>
         <button type="button" class="sb-fbtn" data-tour="settings" aria-label={settingsOpen() ? "Close settings" : "Settings"} aria-pressed={(settingsOpen()) ? "true" : "false"} onClick={() => props.onSettings ? props.onSettings() : toggleSettings()}>

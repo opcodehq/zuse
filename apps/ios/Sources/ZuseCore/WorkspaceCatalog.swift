@@ -30,9 +30,9 @@ public struct SessionRow: Codable, Identifiable, Hashable, Sendable {
 public struct ProjectRow: Codable, Identifiable, Hashable, Sendable {
   public let id: String
   public let name: String
-  /// The engine's repository identity for the folder (`Space.repositoryId`): shared by every
-  /// clone and worktree of one repository, so projects with equal ids are one project. Opaque:
+  /// The engine's repository identity for the folder (`Space.repositoryId`). Opaque:
   /// `commit:<sha>`, a remote as `host/owner/repo`, or `local:<hash>`. Nil outside git.
+  /// Projects group by `remoteRepository` first (`RepositorySpelling.project`).
   public let repositoryId: String?
   /// The folder's `origin` remote as `host/owner/repo` (`Space.remoteRepository`), for naming
   /// the repository and its owner's picture. Nil outside git or without a remote.

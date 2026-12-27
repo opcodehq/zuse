@@ -45,7 +45,17 @@ impl WorkspaceView {
 
     fn creation_workspace_mode(&self) -> WorkspaceMode {
         self.creation_workspace_key()
-            .and_then(|key| self.preferences.workspace_by_project.get(&key).copied())
+            .and_then(|key| {
+                let saved = &self.preferences.workspace_by_project;
+                saved
+                    .get(&key)
+                    .or_else(|| {
+                        let path = self.project.as_ref()?["path"].as_str()?;
+                        let space = self.spaces.iter().find(|s| s.path == path)?;
+                        saved.get(&zuse_protocol::view::legacy_project_key(space)?)
+                    })
+                    .copied()
+            })
             .unwrap_or_default()
     }
 

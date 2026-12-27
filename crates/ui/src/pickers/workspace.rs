@@ -70,6 +70,10 @@ impl Pickers {
         match defaults
             .workspace_by_project
             .get(&zuse_protocol::view::project_key(space))
+            .or_else(|| {
+                let legacy = zuse_protocol::view::legacy_project_key(space)?;
+                defaults.workspace_by_project.get(&legacy)
+            })
             .copied()
             .unwrap_or_default()
         {

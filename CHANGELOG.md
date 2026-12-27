@@ -7,9 +7,19 @@
 - The palette also finds chats by what was said in them. Choose a message to open its chat at that place. It covers chats on this computer and on connected ones, archived chats too.
 - Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
 
+- On iPhone and Android, remove any computer, also one that's only linked to your account, and merge an old entry of a computer into its current one.
+
 ### Changed
 
 - On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.
+- The desktop app's setup checklist, Intern list and computer panel update when something changes instead of asking every few seconds.
+
+### Fixed
+
+- On iPhone and Android, a computer that's both paired and linked to your account shows once, and goes through your account when its own address doesn't answer.
+- Removing a computer from your account, or turning off remote access on it, takes it off the list on all your devices.
+- A repository checked out on several computers shows once in the sidebar, matched by its remote URL, even when one of the clones is shallow.
+- Steering a queued message in a long chat no longer throws the view to the top and back down.
 
 ## 0.30.0 - 2026-12-26
 

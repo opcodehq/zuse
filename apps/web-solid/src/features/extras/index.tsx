@@ -3,7 +3,8 @@
 import { registerShortcut } from "@/core/keys";
 import { state } from "@/core/store";
 import { navigate, setSidebarVisible, sidebarVisible } from "@/core/view";
-import { newProject } from "@/features/sidebar/actions";
+import { newChat, newProject } from "@/features/sidebar/actions";
+import { NEW_THREAD_KEYS } from "@/features/sidebar/SidebarChrome";
 import { lazy, Match, onCleanup, onSettled, Switch } from "solid-js";
 import "./extras.css";
 import { watchUncaughtErrors } from "./feedback";
@@ -38,6 +39,15 @@ function registerAppShortcuts() {
       run: when(() => {
         closeOverlay(false);
         navigate({ kind: "settings" });
+      }),
+    }),
+    registerShortcut({
+      keys: NEW_THREAD_KEYS,
+      label: "New thread",
+      inInputs: true,
+      run: when(() => {
+        closeOverlay(false);
+        newChat();
       }),
     }),
     registerShortcut({

@@ -64,7 +64,7 @@ claude --worktree csv-export     # terminal 2
 
 Each session starts in `.claude/worktrees/<name>/` on a new branch `worktree-<name>`, branched from your remote's default branch unless you set `worktree.baseRef` to `"head"` ([worktree docs](https://code.claude.com/docs/en/worktrees)). Add `.claude/worktrees/` to `.gitignore`. While a session runs with `--worktree`, Claude Code blocks edits and git commands aimed at your main checkout, so a confused agent can't wander back into it. To branch from a pull request, pass `claude -w "#1234"`.
 
-When you exit, Claude Code removes a clean worktree from an unnamed session and asks about anything with changes. More on that, and on the folder layout, in [the worktree post](/blog/git-worktrees-for-every-chat).
+When you exit, Claude Code removes a clean worktree from an unnamed session and asks about anything with changes. More on that, and on the folder layout, in [the worktree post](/blog/git-worktrees-for-every-chat). If you run agents in worktrees you create yourself with `git worktree add`, the [Git worktree command generator](/tools/git-worktree-generator) writes the commands for each branch, plus the cleanup.
 
 ### tmux
 

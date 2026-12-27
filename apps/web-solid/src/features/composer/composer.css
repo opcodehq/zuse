@@ -16,18 +16,16 @@
   --cmp-radius: 19.2px;
 }
 .cmp-root { flex-shrink: 0; display: flex; flex-direction: column; align-items: center; min-width: 0; }
-/* The landing centres the heading and card in the whole pane; the empty transcript yields its space. */
+/* The landing docks the card at the pane's bottom, where a conversation has it, and centres the heading in the space
+   above; the empty transcript yields its room. */
 .app-chat:has(> .cmp-root[data-landing="true"]) > :not(.cmp-root) { flex: 0 1 auto; }
 .cmp-root[data-landing="true"] { flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
-/* Auto margins centre the content while it fits. When it does not, they collapse, so the top stays at the scroll
-   origin; justify-content: center would put the overflow above the origin, out of reach of scrolling. */
-.cmp-root[data-landing="true"] > :first-child { margin-top: auto; }
-.cmp-root[data-landing="true"] > :last-child { margin-bottom: auto; }
+.cmp-root[data-landing="true"] > .cmp-landing { flex: 1 0 auto; justify-content: center; }
 /* When the pane is short (a phone keyboard is open) a heading with no actions shrinks and clips first, so the pane
    scrolls only when the card alone is taller than it. A landing with actions keeps its size and the pane scrolls to them. */
-.cmp-root[data-landing="true"] > .cmp-landing:not(:has(button)) { min-height: 0; overflow: hidden; }
+.cmp-root[data-landing="true"] > .cmp-landing:not(:has(button)) { flex-shrink: 1; min-height: 0; overflow: hidden; }
 .cmp-root[data-landing="true"] > .cmp-column { flex-shrink: 0; }
-.cmp-landing { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 24px 28px; text-align: center; }
+.cmp-landing { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 24px 118px; text-align: center; }
 .cmp-heading { margin: 0; font-size: 24px; line-height: 32px; font-weight: 500; color: var(--text-strong); letter-spacing: -0.01em; }
 .cmp-onboarding { display: flex; flex-direction: column; align-items: center; }
 .cmp-onboarding-logo { width: 41.9px !important; color: color-mix(in srgb, var(--text) 9%, transparent); }
@@ -43,7 +41,9 @@
 .cmp-link:hover { color: var(--text); }
 
 .cmp-column { width: 100%; max-width: 768px; padding: 0 12px 8px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.cmp-root[data-landing="true"] .cmp-column { padding-bottom: 12px; }
+.cmp-root[data-landing="true"] .cmp-column { padding-bottom: 26px; }
+/* In a conversation the card is as wide as the transcript above it. */
+.cmp-root:not([data-landing="true"]) .cmp-column { max-width: calc(736px + 24px); }
 
 /* Trays tucked behind the card's top edge, one step narrower than the card. */
 .cmp-tray {
@@ -210,15 +210,15 @@ button.cmp-pill-body { cursor: pointer; }
 /* A phone-width screen trims the editor padding so the card is not tall for no reason. */
 @media (max-width: 620px) { .cmp-editor { padding: 12px 16px 6px; } }
 .cmp-input {
-  /* The line height scales with the font. A browser minimum font size makes the text larger than 12px, and a fixed 18px
-     line then lets the last line spill below the box, which shows a scrollbar. 12.5 lines plus 1px is 226px at 12px. */
-  display: block; width: 100%; min-height: 30px; max-height: calc(12.5lh + 1px); resize: none; border: 0; outline: none; padding: 0; margin: 0;
-  background: transparent; color: var(--text); font: 400 12px / 1.5 var(--font-sans); overflow-y: auto;
+  /* The line height scales with the font. A browser minimum font size can make the text larger, and a fixed
+     line then lets the last line spill below the box, which shows a scrollbar. 11.3 lines of 20px is 226px. */
+  display: block; width: 100%; min-height: 30px; max-height: 11.3lh; resize: none; border: 0; outline: none; padding: 0; margin: 0;
+  background: transparent; color: var(--text); font: 400 14px / calc(20 / 14) var(--font-sans); overflow-y: auto;
   field-sizing: content;
 }
 /* The editor shows focus with its caret; keep the global control ring off this surface. */
 .cmp-input:focus, .cmp-input:focus-visible { outline: none; box-shadow: none; }
-.cmp-input::placeholder { color: var(--text-faint); }
+.cmp-input::placeholder { color: var(--text-muted); }
 .cmp-input:disabled { opacity: 0.6; }
 .cmp-toolbar { height: 40px; display: flex; align-items: center; padding: 4px 12px 8px; min-width: 0; cursor: default; }
 /* On a cramped card the model pill truncates before the add key disappears. */
@@ -250,11 +250,12 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-model {
   height: 28px; max-width: min(248px, 100%); min-width: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;
   border: 0; border-radius: 999px; background: color-mix(in srgb, var(--cmp-muted) 65%, transparent); color: var(--text);
-  font-size: var(--text-sm); font-weight: 500; cursor: pointer; white-space: nowrap; transition: background-color 150ms, color 150ms;
+  font-size: var(--text-xs); font-weight: 500; cursor: pointer; white-space: nowrap; transition: background-color 150ms, color 150ms;
 }
 .cmp-model:hover:not(:disabled), .cmp-model[data-expanded] { background: var(--cmp-muted); color: var(--text-strong); }
 .cmp-model:disabled { cursor: default; opacity: 0.6; }
 .cmp-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cmp-model > .cmp-chevron { flex: none; color: var(--text-muted); }
 .cmp-model-suffix { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--text-muted) 70%, transparent); }
 .cmp-ghost-bar { width: 56px; height: 8px; border-radius: 4px; background: var(--cmp-muted); }
 
@@ -265,6 +266,16 @@ button.cmp-pill-body { cursor: pointer; }
 }
 .cmp-send:hover:not([aria-disabled="true"]) { opacity: 0.88; }
 .cmp-send[aria-disabled="true"] { background: var(--cmp-muted); border-color: transparent; color: var(--text-muted); cursor: default; }
+/* An Intern's box: one round-ended line until something is written, then the usual card (crates/ui/src/composer). */
+.cmp-card[data-intern] { border-radius: 22px; }
+.cmp-card[data-intern] :is(.cmp-send, .cmp-stop), .cmp-card[data-intern] .cmp-toolbar-lead > .cmp-key:first-child { border-radius: 50%; }
+.cmp-card[data-intern] .cmp-toolbar-lead > .cmp-key:first-child { background: var(--cmp-muted); }
+.cmp-card[data-slim] { flex-direction: row; align-items: center; min-height: 44px; padding: 0 7px; }
+.cmp-card[data-slim] .cmp-editor { flex: 1; order: 1; min-width: 0; padding: 7px 8px; }
+.cmp-card[data-slim] .cmp-toolbar { display: contents; }
+.cmp-card[data-slim] .cmp-toolbar-lead { flex: none; order: 0; }
+.cmp-card[data-slim] .cmp-toolbar-end { order: 2; padding-left: 0; }
+.cmp-card[data-slim] .cmp-input { min-height: 20px; }
 .cmp-stop {
   position: relative; width: 28px; height: 28px; flex-shrink: 0; border: 0; border-radius: 7px; padding: 0; cursor: pointer;
   background: var(--text); display: inline-flex; align-items: center; justify-content: center;
@@ -288,7 +299,7 @@ button.cmp-pill-body { cursor: pointer; }
 
 /* Popovers and menus. */
 .cmp-popover {
-  border-radius: 12px; border: 1px solid var(--border-strong); background: var(--cmp-popup); box-shadow: var(--shadow);
+  border-radius: var(--radius-popup); border: 1px solid var(--border-strong); background: var(--cmp-popup); box-shadow: var(--popup-shadow);
   z-index: 50; outline: none; color: var(--text); overflow: hidden;
 }
 .cmp-menu { padding: 4px; display: flex; flex-direction: column; gap: 2px; }
@@ -503,7 +514,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-emoji-glyph { width: 20px; flex-shrink: 0; font-size: 15px; text-align: center; }
 .cmp-emoji-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 14px / 20px var(--font-mono); color: var(--text); }
 
-@media (max-width: 800px) { .cmp-landing { padding-left: 16px; padding-right: 16px; } }
+@media (max-width: 800px) { .cmp-landing { padding: 0 16px 24px; } .cmp-root[data-landing="true"] .cmp-column { padding-bottom: 12px; } }
 
 /* Desktop model_menu.rs / model_detail.rs: separate 344px list and 240px card. */
 .cmp-models.cmp-popover { width: min(592px, calc(100vw - 24px)); max-height: none; padding: 0; border: 0; background: transparent; box-shadow: none; overflow: visible; }

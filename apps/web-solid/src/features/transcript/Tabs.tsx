@@ -2,23 +2,19 @@
 // `+` for a new conversation in the same checkout, and the history of closed ones.
 import type { Chat } from "@/core/protocol";
 import { state } from "@/core/store";
+import { timeAgo } from "@/core/util";
 import { openChat } from "@/core/view";
 import { agentIcon, agentTint, chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
-import { createMemo, For, onSettled, Show } from "solid-js";
+import { createMemo, For, onCleanup, onSettled, Show } from "solid-js";
 import { addConversation, closeConversation, conversationTabs, restoreConversation } from "./actions";
 
-function timeAgo(iso: string | null | undefined) {
+const age = (iso: string | null | undefined) => {
   const at = iso ? Date.parse(iso) : NaN;
-  if (!Number.isFinite(at)) return "";
-  const s = Math.max(0, (Date.now() - at) / 1000);
-  if (s < 60) return "now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}
+  return Number.isFinite(at) ? timeAgo(at) : "";
+};
 
 /** Desktop's title for chats without one: the last message, then a generic name. */
 const fallbackTitle = (chat: Chat, generic: string) => chat.title?.trim() || chat.lastMessagePreview?.trim() || generic;
@@ -83,7 +79,7 @@ export function ConversationTabs() {
       {(t) => (
         <div class="t-tabs">
           <TabStrip tabs={t} />
-          <History chats={t().hidden} />
+          <Show when={t().hidden.length}><History chats={t().hidden} /></Show>
         </div>
       )}
     </Show>
@@ -105,7 +101,7 @@ function History(props: { chats: Chat[] }) {
                 <DropdownMenu.Item class="menu-item t-history-row" onSelect={() => restoreConversation(chat.id)}>
                   <Icon name={agentIcon(chatProvider(chat.config), chat.config?.model, "chat-round-line")} size={14} style={{ color: agentTint(chatProvider(chat.config), chat.config?.model) }} />
                   <span class="t-history-title">{fallbackTitle(chat, "Untitled chat")}</span>
-                  <span class="t-history-time">{timeAgo(chat.lastMessageAt ?? chat.createdAt)}</span>
+                  <span class="t-history-time">{age(chat.lastMessageAt ?? chat.createdAt)}</span>
                   <Icon name="restore" size={13} />
                 </DropdownMenu.Item>
               )}
@@ -117,8 +113,27 @@ function History(props: { chats: Chat[] }) {
   );
 }
 
+/** Fade a title's end only while it is cut off, as desktop does. Call in a component body; returns the title's ref. */
+function clippedTitle() {
+  let title: HTMLElement | undefined;
+  const update = () => {
+    if (!title) return;
+    if (title.scrollWidth > title.clientWidth + 1) title.dataset["clipped"] = "";
+    else delete title.dataset["clipped"];
+  };
+  const resize = new ResizeObserver(update);
+  const text = new MutationObserver(update);
+  onCleanup(() => { resize.disconnect(); text.disconnect(); });
+  return (el: HTMLElement) => {
+    title = el;
+    resize.observe(el);
+    text.observe(el, { childList: true, characterData: true, subtree: true });
+  };
+}
+
 function Tab(props: { chat: Chat; title: string; active: boolean; closable: boolean; side?: boolean; onSelect: () => void }) {
   const working = () => state.sessions[props.chat.id]?.status === "working";
+  const title = clippedTitle();
   return (
     <div
       class="t-tab"
@@ -152,7 +167,7 @@ function Tab(props: { chat: Chat; title: string; active: boolean; closable: bool
       <Show when={working()} fallback={<Icon name={agentIcon(chatProvider(props.chat.config), props.chat.config?.model, "chat-round-line")} size={14} style={{ color: agentTint(chatProvider(props.chat.config), props.chat.config?.model) }} />}>
         <GlyphSpinner label="Working" cell={2} box={14} />
       </Show>
-      <span class="t-tab-title">{props.title}</span>
+      <span class="t-tab-title" ref={title}>{props.title}</span>
       <Show when={props.closable}>
         <button
           type="button"

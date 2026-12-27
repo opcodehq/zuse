@@ -3700,15 +3700,22 @@ impl Pickers {
         self.selected_project_key(cx).is_some() && self.device_rows(cx).len() <= 1
     }
 
-    /// The computer (device id) last used for a project, by repository identity.
-    pub(crate) fn last_computer_for(&self, project: &str) -> Option<String> {
-        self.defaults.computer_by_project.get(project).cloned()
+    /// The computer (device id) last used for `space`'s project.
+    pub(crate) fn last_computer_for(&self, space: &Space) -> Option<String> {
+        let saved = &self.defaults.computer_by_project;
+        saved
+            .get(&crate::shell::shared_project_key(space))
+            .or_else(|| saved.get(&zuse_protocol::view::legacy_project_key(space)?))
+            .cloned()
     }
 
     /// The computer last used for the selected project, by device id.
     fn last_computer_for_project(&self, cx: &App) -> Option<String> {
-        let project = self.selected_project_key(cx)?;
-        self.defaults.computer_by_project.get(&project).cloned()
+        let state = self.state.read(cx);
+        if state.cloud_project.is_some() {
+            return None;
+        }
+        self.last_computer_for(state.selected_space_row()?)
     }
 
     /// Remember `device` as the computer last used for the selected project.
