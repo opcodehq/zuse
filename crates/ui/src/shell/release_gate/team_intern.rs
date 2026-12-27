@@ -371,7 +371,7 @@ fn drive(gate: &mut Gate, id: &str) -> Result<(), String> {
         ("queue and Send next", |gate, _| {
             queue_and_send_next(gate).map(drop)
         }),
-        ("image message", |gate, _| image_message(gate)),
+        ("image message", |gate, _| image_seen(gate)),
         ("model change", |gate, _| change_model(gate).map(drop)),
         ("Interns icon", interns_icon),
     ];
@@ -581,8 +581,8 @@ pub(super) fn acted_once(gate: &mut Gate, nonce: &str, pressed: &str) -> Result<
 }
 
 /// A message with an image attached (the paperclip) is sent, shows with its
-/// image, and gets a reply.
-pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
+/// image, and gets a reply: that reply.
+pub(super) fn image_message(gate: &mut Gate) -> Result<String, String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = directory.path().join("gate-image.jpg");
     // As heavy as a phone's photo: it is sent again with every later message.
@@ -654,11 +654,17 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
             says: "",
         },
     )?;
-    let shown = format!(
+    gate.note(format!(
         "reply to the image: {:?}",
         reply.chars().take(120).collect::<String>()
-    );
-    gate.note(shown.clone());
+    ));
+    drop(directory);
+    Ok(reply)
+}
+
+/// [`image_message`] to a model that can view images: it saw this one.
+fn image_seen(gate: &mut Gate) -> Result<(), String> {
+    let reply = image_message(gate)?;
     // The local stack's scripted model sees no color: it counts what it got.
     let saw = if target().fault_command.is_some() {
         reply.contains("I read 1 attached image")
@@ -667,9 +673,7 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
             .split(|c: char| !c.is_alphabetic())
             .any(|word| word.eq_ignore_ascii_case("red"))
     };
-    gate.expect("the Intern saw the image", saw, shown)?;
-    drop(directory);
-    Ok(())
+    gate.expect("the Intern saw the image", saw, format!("{reply:?}"))
 }
 
 /// The message [`change_model`] sends once the picker has the new model.
