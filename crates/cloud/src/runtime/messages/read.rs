@@ -21,11 +21,13 @@ type Columns = (
 
 /// A message with its latest attempt, whether an earlier message of its
 /// conversation still waits, and whether the conversation has a turn going.
-const WITH_ATTEMPT: &str = "SELECT to_jsonb(q),to_jsonb(e),
+fn with_attempt(columns: &str, chosen: &str) -> String {
+    format!("SELECT {columns},
       EXISTS(SELECT 1 FROM zuse_rust_task_command_queue b WHERE b.workspace_id=q.workspace_id AND b.session_id=q.session_id AND b.state='queued' AND (b.position,b.queue_id)<(q.position,q.queue_id)),
       EXISTS(SELECT 1 FROM zuse_rust_task_command_execution r WHERE r.workspace_id=q.workspace_id AND r.session_id=q.session_id AND r.message_id IS NOT NULL AND r.state IN ('queued','starting','running','waiting-input'))
      FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id
-     WHERE q.workspace_id=$1 AND q.session_id=$2";
+     WHERE q.workspace_id=$1 AND q.session_id=$2 AND {chosen}")
+}
 
 /// The rows of [`tell_turns`] for the computers `$1`. The states sort as they
 /// count: running before waiting for a person. However long a conversation is,
@@ -421,9 +423,27 @@ impl RuntimeControl {
         } else {
             // By change when asked what changed, else as they were sent. An
             // id cancelled before its message arrived is here only by name.
-            let stored: Vec<(Value, Option<Value>, bool, bool)> = sqlx::query_as(&format!("{WITH_ATTEMPT} AND q.record_revision>$3 AND ($4::text[] IS NULL OR q.message_id=ANY($4)) AND ($4::text[] IS NOT NULL OR NOT (q.state='deleted' AND q.ciphertext='')) ORDER BY CASE WHEN $5 THEN q.record_revision END,q.created_at,q.queue_id LIMIT $6"))
-                .bind(id).bind(session).bind(query.since.unwrap_or(-1)).bind(&ids).bind(query.since.is_some()).bind(limit as i64 + 1)
+            type Changed = (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                bool,
+                bool,
+            );
+            let mut list = List::of(id, session);
+            let answered: Vec<Changed> = sqlx::query_as(&with_attempt(concat!(columns!("q", "$7"), ",", columns!("e", "$7")), "q.record_revision>$3 AND ($4::text[] IS NULL OR q.message_id=ANY($4)) AND ($4::text[] IS NOT NULL OR NOT (q.state='deleted' AND q.ciphertext='')) ORDER BY CASE WHEN $5 THEN q.record_revision END,q.created_at,q.queue_id LIMIT $6"))
+                .bind(id).bind(session).bind(query.since.unwrap_or(-1)).bind(&ids).bind(query.since.is_some()).bind(limit as i64 + 1).bind(list.versions())
                 .fetch_all(&mut **tx).await?;
+            let mut stored = Vec::with_capacity(answered.len());
+            for (of_message, message, of_attempt, attempt, behind, turn_running) in answered {
+                let Some(message) = list.row(of_message, message)? else {
+                    continue;
+                };
+                let attempt = list.row(of_attempt, attempt)?;
+                stored.push((message, attempt, behind, turn_running));
+            }
+            list.keep();
             more = stored.len() > limit;
             let mut records = Vec::with_capacity(limit);
             for (message, attempt, behind, turn_running) in stored.iter().take(limit) {
@@ -473,8 +493,9 @@ impl RuntimeControl {
         session: &str,
         key: &str,
     ) -> Result<Option<Receipt>, ApiError> {
-        let found: Option<(Value, Option<Value>, bool, bool)> = sqlx::query_as(&format!(
-            "{WITH_ATTEMPT} AND (q.message_id=$3 OR q.queue_id=$3) ORDER BY q.message_id=$3 DESC LIMIT 1"
+        let found: Option<(Value, Option<Value>, bool, bool)> = sqlx::query_as(&with_attempt(
+            "to_jsonb(q)-'ciphertext',to_jsonb(e)-'presentation_ciphertext'",
+            "(q.message_id=$3 OR q.queue_id=$3) ORDER BY q.message_id=$3 DESC LIMIT 1",
         ))
         .bind(workspace)
         .bind(session)

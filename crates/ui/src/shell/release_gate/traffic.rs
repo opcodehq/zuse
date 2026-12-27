@@ -10,12 +10,12 @@ use crate::state::CloudTarget;
 
 const KB: u64 = 1024;
 /// The app open, nothing happening, for [`IDLE`].
-const IDLE_BUDGET: u64 = 100 * KB;
+const IDLE_BUDGET: u64 = 60 * KB;
 const IDLE: Duration = Duration::from_secs(60);
 /// The app opened and one chat in it.
-const OPEN_BUDGET: u64 = 300 * KB;
+const OPEN_BUDGET: u64 = 150 * KB;
 /// One message and its reply.
-const MESSAGE_BUDGET: u64 = 300 * KB;
+const MESSAGE_BUDGET: u64 = 250 * KB;
 /// What a step sets off has ended by then: the lists it refreshes, the chat's
 /// cost, the messages saved after the reply.
 const SETTLE: Duration = Duration::from_secs(15);

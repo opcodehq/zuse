@@ -4284,8 +4284,9 @@ impl Inner {
             self.observe_execution(chat, &steer.message_id, None, state);
         }
     }
-    /// This runtime is being stopped, and its agents with it. An error a turn
-    /// ends with now says nothing about the turn: the restart cut it off.
+    /// This runtime is being stopped, and its agents with it. However a turn
+    /// ends now, unless it was done or a person had stopped it, the restart cut
+    /// it off.
     fn stopping(&self) -> bool {
         self.shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
@@ -6331,6 +6332,8 @@ async fn drive_run(
     // stream (its token was cancelled); past it, a terminal Done is synthesized.
     let mut interrupt_deadline: Option<tokio::time::Instant> = None;
     let mut interrupted = false;
+    // What ended it was a Stop, not this runtime's own end.
+    let mut by_person = false;
     // What was read from the agent's stream and waits: for the Stop that came
     // first, or for the card that comes before the end (see where it is read).
     let mut early = std::collections::VecDeque::new();
@@ -6540,6 +6543,7 @@ async fn drive_run(
                         break SessionStatus::AwaitingInput;
                     }
                     interrupted = true;
+                    by_person = !inner.stopping();
                     interrupt_deadline = Some(
                         tokio::time::Instant::now() + std::time::Duration::from_secs(3),
                     );
@@ -8009,11 +8013,11 @@ async fn drive_run(
                 };
                 // Every message of the turn ends with it, the same way.
                 last_end = match status {
-                    DoneStatus::Interrupted => State::Cancelled,
                     DoneStatus::Completed => State::Completed,
-                    DoneStatus::Errored if inner.stopping() => {
+                    _ if inner.stopping() && !by_person => {
                         State::OutcomeUnknown(FailureClass::RuntimeLost)
                     }
+                    DoneStatus::Interrupted => State::Cancelled,
                     DoneStatus::Errored => State::Failed(class()),
                 };
                 let reported =
@@ -8254,7 +8258,7 @@ async fn drive_run(
         inner.observe_turn(&chat_id, &message, Some(entry_id.clone()), |_| {
             State::OutcomeUnknown(if stalled {
                 FailureClass::Stalled
-            } else if inner.stopping() {
+            } else if inner.stopping() && !by_person {
                 FailureClass::RuntimeLost
             } else if interrupted {
                 FailureClass::Unknown
