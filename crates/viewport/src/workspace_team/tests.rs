@@ -891,3 +891,31 @@ fn a_row_action_that_wasnt_sent_leaves_no_success_behind(cx: &mut TestAppContext
         assert_eq!(card.pending_success.as_deref(), Some("Cancelled."));
     });
 }
+
+#[gpui::test]
+fn only_a_card_on_screen_reads_its_members_again(cx: &mut TestAppContext) {
+    let (window, seen) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        owner_team(),
+    );
+    let wait = |cx: &mut TestAppContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(31));
+        cx.run_until_parked();
+    };
+    for _ in 0..2 {
+        wait(cx);
+        let (read, _) = last(&seen, methods::CLOUD_WORKSPACE_TEAM);
+        seen.borrow_mut().clear();
+        act(cx, &window, |card, cx| {
+            card.receive(read, bound(Some("team"), owner_team()), cx)
+        });
+    }
+    // Another page is in front: nothing draws the card.
+    act(cx, &window, |card, _| card.drawn = false);
+    wait(cx);
+    wait(cx);
+    assert!(!emitted(&seen, methods::CLOUD_WORKSPACE_TEAM));
+}

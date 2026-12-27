@@ -9,7 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
-const LEASE: Duration = Duration::from_secs(30);
+const LEASE: Duration = Duration::from_secs(120);
+/// Running agents renew once this much of the lease is used. A renewal that
+/// gets no answer is tried again every `POLL` for the rest of it.
+const RENEW_AFTER: Duration = Duration::from_secs(60);
 pub(crate) const POLL: Duration = Duration::from_secs(5);
 struct Lease {
     validated: Option<Instant>,
@@ -17,6 +20,10 @@ struct Lease {
     membership: Option<String>,
 }
 impl Lease {
+    fn renewal_due(&self, now: Instant) -> bool {
+        self.validated
+            .is_none_or(|last| now.saturating_duration_since(last) >= RENEW_AFTER)
+    }
     fn transient(&self, now: Instant) {
         if self
             .validated
@@ -25,7 +32,9 @@ impl Lease {
             self.token.cancel();
         }
     }
-    fn deny(&self) {
+    /// Due again at once, so an agent that outlived the refusal is stopped too.
+    fn deny(&mut self) {
+        self.validated = None;
         self.token.cancel();
     }
 }
@@ -208,9 +217,16 @@ impl WorkspaceAuthority {
             }
             Err(false) => {
                 lease.transient(now);
-                Err(EngineError::Other(if lease.token.is_cancelled(){"Workspace authority could not be renewed within 30 seconds. Execution paused; reconnect and retry."}else{"Workspace authority is temporarily unavailable. New execution is blocked; the current authority lease is bounded to 30 seconds."}.into()))
+                Err(EngineError::Other(if lease.token.is_cancelled(){"Workspace authority could not be renewed within two minutes. Execution paused; reconnect and retry."}else{"Workspace authority is temporarily unavailable. New execution is blocked; the current authority lease is bounded to two minutes."}.into()))
             }
         }
+    }
+    /// Whether running agents need their access asked for again now.
+    pub fn renewal_due(&self) -> bool {
+        self.lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .renewal_due(Instant::now())
     }
     pub async fn admit(&self) -> Result<CancellationToken, EngineError> {
         self.refresh().await?;
@@ -239,17 +255,24 @@ mod tests {
             token: CancellationToken::new(),
             membership: Some("member".into()),
         };
-        lease.transient(now + Duration::from_secs(29));
+        assert!(!lease.renewal_due(now + RENEW_AFTER - POLL));
+        assert!(lease.renewal_due(now + RENEW_AFTER));
+        lease.transient(now + LEASE - POLL);
         assert!(!lease.token.is_cancelled());
+        assert!(
+            lease.renewal_due(now + LEASE - POLL),
+            "a renewal without an answer is tried again"
+        );
         lease.transient(now + LEASE);
         assert!(lease.token.is_cancelled());
-        let denied = Lease {
+        let mut denied = Lease {
             validated: Some(now),
             token: CancellationToken::new(),
             membership: None,
         };
         denied.deny();
         assert!(denied.token.is_cancelled());
+        assert!(denied.renewal_due(now));
     }
     #[tokio::test]
     async fn mock_denial_cancels_immediately_but_transient_does_not_claim_revocation() {
@@ -268,7 +291,9 @@ mod tests {
         let account = Account::fixture_signed_in(root.path(), origin.clone(), "alice");
         let authority =
             WorkspaceAuthority::new(account, "alice".into(), "team".into(), origin).unwrap();
+        assert!(authority.renewal_due());
         let run = authority.admit().await.unwrap();
+        assert!(!authority.renewal_due(), "a new run's check counts");
         // A workspace without a plan still runs on this computer: a plan
         // only unlocks cloud computers.
         unpaid.store(true, std::sync::atomic::Ordering::Release);
