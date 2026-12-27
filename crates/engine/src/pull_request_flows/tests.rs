@@ -1592,6 +1592,7 @@ async fn a_branch_other_work_lands_on_is_never_rewritten() {
         let root = &world.host.root;
         sh(root, &["branch", branch, "change-1"]);
         sh(root, &["push", "--quiet", "origin", branch]);
+        world.push_elsewhere(branch, "own.txt", "own\n");
         let before = world.head(branch);
         let pr = |number, head: &str, base: &str, state| Pr {
             number,
