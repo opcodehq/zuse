@@ -115,6 +115,7 @@ icon_assets![
     (TAG, "tag"),
     (KEY_MINIMALISTIC, "key-minimalistic"),
     (KEYBOARD, "keyboard"),
+    (HELP_CIRCLE, "help-circle"),
     (ARROW_UP, "arrow-up"),
     (SEND, "send"),
     (ARROW_DOWN, "arrow-down"),
@@ -233,6 +234,7 @@ icon_assets![
     (ANTIGRAVITY_MARK, "antigravity-mark"),
     // Site marks for compact links (`site_links`), drawn in one tint.
     (SITE_GITHUB, "site-github"),
+    (SITE_X, "site-x"),
     (CLOUD_BOXD, "cloud-boxd"),
     (CHECK_CIRCLE, "check-circle"),
     (CHECK_CIRCLE_FILLED, "check-circle-filled"),
