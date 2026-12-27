@@ -5,7 +5,11 @@ use crate::{
     EngineError,
     git_workspace::{git, text},
 };
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 pub(super) enum Rebased {
     Head(String),
@@ -327,13 +331,13 @@ impl Repository {
     ) -> Result<(), EngineError> {
         let local = self.local(branch).await;
         if local.as_deref() != seen {
-            return Err(EngineError::Other("it has newer work.".into()));
+            return Err(newer_work());
         }
-        let Some(local) = local else { return Ok(()) };
+        let Some(local) = local.filter(|local| local != new) else {
+            return Ok(());
+        };
         if let Some(owner) = self.owner(branch).await {
-            return git(&owner, &["reset", "--keep", new], &[])
-                .await
-                .map(|_| ());
+            return move_checkout(&owner, branch, &local, new).await;
         }
         let name = format!("refs/heads/{branch}");
         git(&self.root, &["update-ref", &name, new, &local], &[])
@@ -353,4 +357,49 @@ impl Repository {
             let _ = git(&self.root, &["update-ref", "-d", name], &[]).await;
         }
     }
+}
+
+fn newer_work() -> EngineError {
+    EngineError::Other("it has newer work.".into())
+}
+
+/// Move `branch`, checked out at `owner`, from `seen` to `new` with its files.
+/// Git holds the branch at `seen` meanwhile: nobody can commit to it or leave
+/// it halfway, and unless this ends with `commit` it stays where it was.
+pub(super) async fn move_checkout(
+    owner: &Path,
+    branch: &str,
+    seen: &str,
+    new: &str,
+) -> Result<(), EngineError> {
+    let mut hold = tokio::process::Command::new("git")
+        .args(["update-ref", "-m", "restack", "--stdin"])
+        .current_dir(owner)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut input = hold.stdin.take().expect("it is piped");
+    let mut answers = BufReader::new(hold.stdout.take().expect("it is piped")).lines();
+    let moved = async {
+        let ask = format!("start\nupdate HEAD {new} {seen}\nprepare\n");
+        input.write_all(ask.as_bytes()).await?;
+        while answers.next_line().await?.ok_or_else(newer_work)? != "prepare: ok" {}
+        let on = text(owner, &["symbolic-ref", "HEAD"]).await?;
+        if on != format!("refs/heads/{branch}") {
+            return Err(newer_work());
+        }
+        // Keeps what is edited here, or changes nothing when it can't.
+        git(owner, &["read-tree", "-m", "-u", seen, new], &[]).await?;
+        Ok(input.write_all(b"commit\n").await?)
+    }
+    .await;
+    drop(input);
+    let done = hold.wait().await?;
+    moved?;
+    if !done.success() {
+        git(owner, &["read-tree", "-m", "-u", new, seen], &[]).await?;
+        return Err(EngineError::Other("Git couldn't move the branch.".into()));
+    }
+    Ok(())
 }

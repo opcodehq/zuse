@@ -64,7 +64,14 @@ struct Github {
     failing_merges: usize,
     /// A pull request's base can't be changed.
     fixed_bases: bool,
+    /// `main` merges through GitHub's own queue.
     own_queue: bool,
+    /// How often GitHub refuses to take one out of its queue.
+    locked: usize,
+    /// Whoever merges finds the base changed to this one.
+    merges_into: Option<&'static str>,
+    /// Happens while two branches are being compared.
+    on_compare: Option<Box<dyn FnOnce() + Send>>,
     /// Opening a pull request is refused with this reason.
     refuse: Option<&'static str>,
     in_queue: HashMap<u64, &'static str>,
@@ -129,6 +136,10 @@ impl FakeGithub {
             let query = field("query");
             if query.contains("dequeuePullRequest") {
                 let number = field("id").parse().unwrap();
+                if github.locked > 0 {
+                    github.locked -= 1;
+                    return Err("The pull request is locked".into());
+                }
                 github.in_queue.remove(&number);
                 github.writes.push(format!("dequeue {number}"));
                 return Ok(json!({}));
@@ -145,7 +156,7 @@ impl FakeGithub {
             if query.contains("isMergeQueueEnabled") {
                 return Ok(json!({ "data": { "repository": { "pullRequest": {
                     "id": number.to_string(),
-                    "isMergeQueueEnabled": github.own_queue,
+                    "isMergeQueueEnabled": github.own_queue && pr.base == "main",
                     "autoMergeRequest": null,
                     "mergeQueueEntry": github.in_queue.get(&number)
                         .map(|state| json!({ "state": state, "position": 4 })),
@@ -205,6 +216,9 @@ impl FakeGithub {
         }
         if let Some(range) = path.strip_prefix("/compare/") {
             let range = range.strip_suffix("?per_page=1").unwrap();
+            if let Some(act) = github.on_compare.take() {
+                act();
+            }
             let count = sh(&self.bare, &["rev-list", "--left-right", "--count", range]);
             let (behind, ahead) = count.split_once('\t').unwrap();
             let base = range.split("...").next().unwrap();
@@ -330,6 +344,9 @@ impl FakeGithub {
             );
             sh(&self.bare, &["update-ref", &base, &squashed]);
             github.prs[ix].state = "MERGED";
+            if let Some(base) = github.merges_into {
+                github.prs[ix].base = base.into();
+            }
             github.prs[ix].kept = Some(head);
         } else {
             assert!(!args.contains(&"--rebase".to_owned()), "GitHub rewrote it");
@@ -1568,33 +1585,43 @@ async fn a_restack_never_touches_the_branch_of_the_same_name_as_a_forks() {
 
 #[tokio::test]
 async fn a_branch_other_work_lands_on_is_never_rewritten() {
-    let world = World::new();
-    world.open(1, "main", "a.txt", "a\n");
-    let root = &world.host.root;
-    sh(root, &["branch", "develop", "change-1"]);
-    sh(root, &["push", "--quiet", "origin", "develop"]);
-    world.github().prs.push(Pr {
-        number: 2,
-        head: "develop".into(),
-        base: "change-1".into(),
-        state: "OPEN",
-        draft: false,
-        review: "",
-        kept: None,
-        fork: false,
-    });
-    amend_bottom(&world);
-    let before = world.head("develop");
-    let work = world.work();
-    let (checkout, pr, below) = placing(&work, 2).await;
-    let placed = work
-        .place(&checkout, "acme/app", &pr, &below, false)
-        .await
-        .unwrap();
-    assert!(matches!(placed, stack::Placed::Stopped(_)));
-    assert_eq!(world.head("develop"), before);
+    // One known by its name, one by what already merged into it.
+    for branch in ["develop", "integration"] {
+        let world = World::new();
+        world.open(1, "main", "a.txt", "a\n");
+        let root = &world.host.root;
+        sh(root, &["branch", branch, "change-1"]);
+        sh(root, &["push", "--quiet", "origin", branch]);
+        let before = world.head(branch);
+        let pr = |number, head: &str, base: &str, state| Pr {
+            number,
+            head: head.into(),
+            base: base.into(),
+            state,
+            draft: false,
+            review: "",
+            kept: (state == "MERGED").then(|| before.clone()),
+            fork: false,
+        };
+        let open = pr(2, branch, "change-1", "OPEN");
+        world.github().prs.push(open);
+        if branch == "integration" {
+            let merged = pr(3, "old-work", branch, "MERGED");
+            world.github().prs.push(merged);
+        }
+        amend_bottom(&world);
+        let work = world.work();
+        let (checkout, pr, below) = placing(&work, 2).await;
+        let placed = work
+            .place(&checkout, "acme/app", &pr, &below, false)
+            .await
+            .unwrap();
+        assert!(matches!(placed, stack::Placed::Stopped(_)), "{branch}");
+        assert_eq!(world.head(branch), before);
+    }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_commit_made_here_during_a_push_stays() {
     let world = World::new();
@@ -2000,6 +2027,10 @@ async fn one_taken_out_while_github_gets_it_does_not_stay_there() {
     world.github().in_queue.insert(1, "QUEUED");
     drop(work);
     let work = world.work();
+    // GitHub doesn't let it go at first.
+    world.github().locked = 1;
+    work.withdraw(&mut Schedule::default()).await;
+    assert_eq!(world.github().in_queue.len(), 1);
     work.withdraw(&mut Schedule::default()).await;
     assert!(world.github().in_queue.is_empty());
     // Whoever puts it back there now means it.
@@ -2140,4 +2171,48 @@ async fn a_refused_pull_request_on_top_says_why_and_where_its_branch_is() {
         Some("A pull request already exists for acme:zuse/on-top.")
     );
     assert_eq!(world.commits("change-1", "zuse/on-top"), ["The next step"]);
+}
+
+#[tokio::test]
+async fn a_checkout_moves_only_from_the_commit_it_was_seen_at() {
+    let world = World::new();
+    world.stack();
+    let chat = world.second_chat();
+    let (seen, new) = (world.head("change-2"), world.head("change-3"));
+    let at = |dir: &Path| sh(dir, &["rev-parse", "change-2"]);
+
+    // Committed between the look and the move.
+    sh(&chat, &["commit", "--quiet", "--allow-empty", "-m", "Mine"]);
+    let mine = at(&chat);
+    let moved = git::move_checkout(&chat, "change-2", &seen, &new).await;
+    assert!(moved.is_err());
+    assert_eq!(at(&chat), mine);
+    assert_eq!(sh(&chat, &["status", "--porcelain"]), "");
+    sh(&chat, &["reset", "--quiet", "--hard", &seen]);
+
+    // Another branch checked out there meanwhile, at the same commit.
+    sh(&chat, &["checkout", "--quiet", "-b", "aside"]);
+    let moved = git::move_checkout(&chat, "change-2", &seen, &new).await;
+    assert!(moved.is_err());
+    assert_eq!(
+        sh(&chat, &["rev-parse", "aside", "change-2"]),
+        format!("{seen}\n{seen}")
+    );
+    sh(&chat, &["checkout", "--quiet", "change-2"]);
+
+    // An edit in the way.
+    std::fs::write(chat.join("c.txt"), "mine\n").unwrap();
+    let moved = git::move_checkout(&chat, "change-2", &seen, &new).await;
+    assert!(moved.is_err());
+    assert_eq!(at(&chat), seen);
+    assert_eq!(sh(&chat, &["status", "--porcelain"]), "?? c.txt");
+    std::fs::remove_file(chat.join("c.txt")).unwrap();
+
+    // One that isn't stays.
+    std::fs::write(chat.join("b.txt"), "mine\n").unwrap();
+    git::move_checkout(&chat, "change-2", &seen, &new)
+        .await
+        .unwrap();
+    assert_eq!(at(&chat), new);
+    assert_eq!(sh(&chat, &["status", "--porcelain"]), "M b.txt");
 }
