@@ -662,18 +662,26 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<String, String> {
     Ok(reply)
 }
 
-/// [`image_message`] to a model that can view images: it saw this one.
+/// Two of [`image_message`] to a model that can view images: it saw both. The
+/// second request carries both photos, as every later one of the chat does.
 fn image_seen(gate: &mut Gate) -> Result<(), String> {
-    let reply = image_message(gate)?;
-    // The local stack's scripted model sees no color: it counts what it got.
-    let saw = if target().fault_command.is_some() {
-        reply.contains("I read 1 attached image")
-    } else {
-        reply
-            .split(|c: char| !c.is_alphabetic())
-            .any(|word| word.eq_ignore_ascii_case("red"))
-    };
-    gate.expect("the Intern saw the image", saw, format!("{reply:?}"))
+    for photo in ["first", "second"] {
+        let reply = image_message(gate)?;
+        // The local stack's scripted model sees no color: it says that it got one.
+        let saw = if target().fault_command.is_some() {
+            reply.contains(" I read ") && reply.contains(" attached image")
+        } else {
+            reply
+                .split(|c: char| !c.is_alphabetic())
+                .any(|word| word.eq_ignore_ascii_case("red"))
+        };
+        gate.expect(
+            &format!("the Intern saw the {photo} photo"),
+            saw,
+            format!("{reply:?}"),
+        )?;
+    }
+    Ok(())
 }
 
 /// The message [`change_model`] sends once the picker has the new model.

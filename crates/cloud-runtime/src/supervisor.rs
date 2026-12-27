@@ -414,7 +414,8 @@ mod tests {
         handshake::server::{Request, Response},
     };
     use zuse_protocol::cloud_gateway::{
-        INFERENCE_REPLY, INFERENCE_REQUEST, InferenceRequest, RUST_PROTOCOL, RUST_RPC,
+        INFERENCE_LIMIT, INFERENCE_REPLY, INFERENCE_REQUEST, InferenceRequest, MAX_PAYLOAD,
+        RUST_PROTOCOL, RUST_RPC,
     };
 
     struct NoRpc;
@@ -442,19 +443,25 @@ mod tests {
         .unwrap()
     }
 
-    // INF-12. Prod 2026-12-21: a new computer's first turn was relaying its
-    // model stream when preparation finished; ending the preparation cycle
-    // closed the gateway socket and the turn failed with
-    // managed_inference_stream_interrupted.
-    #[tokio::test]
-    async fn finishing_preparation_hands_the_live_socket_on_with_its_relay_request() {
-        const WORKSPACE: &str = "workspace-startup-handoff";
+    /// A computer that can dial `gateway`, and a server that asks nothing of it.
+    struct Computer {
+        gateway: tokio::net::TcpListener,
+        authority: Authority,
+        identity: Identity,
+        credentials: tokio::sync::watch::Sender<zuse_protocol::cloud::CloudRuntimeBootstrap>,
+        _held: (
+            AbortOnDropHandle<()>,
+            tempfile::TempDir,
+            tokio::sync::watch::Receiver<zuse_protocol::cloud::CloudRuntimeBootstrap>,
+        ),
+    }
+    async fn computer(workspace: &'static str) -> Computer {
         let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", api.local_addr().unwrap());
-        let _api = AbortOnDropHandle::new(tokio::spawn(async move {
+        let api = AbortOnDropHandle::new(tokio::spawn(async move {
             let router = axum::Router::new().route(
-                &format!("/v1/cloud/workspaces/{WORKSPACE}/runtime/lifecycle"),
+                &format!("/v1/cloud/workspaces/{workspace}/runtime/lifecycle"),
                 axum::routing::post(|| async { axum::Json(serde_json::json!({"directive":null})) }),
             );
             axum::serve(api, router).await.unwrap();
@@ -464,7 +471,7 @@ mod tests {
         let mut identity = Identity::open(
             root.path(),
             &crate::IdentityBinding {
-                workspace: WORKSPACE.into(),
+                workspace: workspace.into(),
                 api_url: authority.origin(),
                 incarnation: "storage".into(),
                 generation: 1,
@@ -473,17 +480,123 @@ mod tests {
         )
         .unwrap();
         let boot: zuse_protocol::cloud::CloudRuntimeBootstrap = serde_json::from_value(serde_json::json!({
-            "workspaceId": WORKSPACE, "zuseAccountId": "organization:team", "chatId": "chat",
+            "workspaceId": workspace, "zuseAccountId": "organization:team", "chatId": "chat",
             "initialSessionId": "session", "runtimeCredential": "runtime-fixture",
             "runtimeGeneration": 1, "gatewayEpoch": 1,
             "runtimeCredentialExpiresAt": 9_999_999_999_999i64,
-            "gatewayUrl": format!("ws://{}/v1/cloud/workspaces/{WORKSPACE}/gateway", gateway.local_addr().unwrap()),
+            "gatewayUrl": format!("ws://{}/v1/cloud/workspaces/{workspace}/gateway", gateway.local_addr().unwrap()),
             "gatewayProtocol": RUST_PROTOCOL, "rpcProtocol": RUST_RPC,
             "sealedTranscriptKey": "unused",
         }))
         .unwrap();
         identity.set_bootstrap_for_test(boot.clone());
-        let (credentials, _updates) = tokio::sync::watch::channel(boot);
+        let (credentials, updates) = tokio::sync::watch::channel(boot);
+        Computer {
+            gateway,
+            authority,
+            identity,
+            credentials,
+            _held: (api, root, updates),
+        }
+    }
+
+    /// INF-22. Staging 2026-12-27: the relay and the socket each had a limit of
+    /// their own, 2 MB, below what the agent sends and the server takes. The
+    /// second photo of a chat failed that message and every later one.
+    #[tokio::test]
+    async fn the_largest_model_request_reaches_the_server_and_a_larger_one_is_refused() {
+        const WORKSPACE: &str = "workspace-largest-request";
+        let Computer {
+            gateway,
+            authority,
+            mut identity,
+            credentials,
+            _held,
+        } = computer(WORKSPACE).await;
+        let stop = CancellationToken::new();
+        let serving = serve(
+            &authority,
+            &mut identity,
+            Arc::new(NoRpc),
+            stop.clone(),
+            None,
+            credentials,
+            None,
+        );
+        let relay = crate::inference_relay::start(WORKSPACE.into(), stop.clone())
+            .await
+            .unwrap();
+        let around = serde_json::json!({"input": ""}).to_string().len();
+        let body = serde_json::json!({"input": "a".repeat(INFERENCE_LIMIT - around)}).to_string();
+        assert_eq!(body.len(), INFERENCE_LIMIT);
+        let ask = reqwest::Client::new()
+            .post(format!("{relay}/v1/inference/responses"))
+            .header("authorization", "Bearer grant")
+            .header("x-zuse-request-id", "request")
+            .body(body)
+            .send();
+        let server = async {
+            let mut socket = accept(&gateway).await;
+            let answered = tokio::spawn(ask);
+            let wire = loop {
+                match socket.next().await {
+                    Some(Ok(Message::Text(wire))) => break wire,
+                    Some(Ok(_)) => {}
+                    other => panic!("expected the relayed request, got {other:?}"),
+                }
+            };
+            // What the server's own socket takes.
+            assert!(wire.len() <= MAX_PAYLOAD, "{}", wire.len());
+            let wire: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(wire["type"], INFERENCE_REQUEST);
+            socket
+                .send(Message::Text(
+                    serde_json::json!({"type":INFERENCE_REPLY,"reply":{"id":wire["request"]["id"],"status":200,"data":[],"done":true}})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(answered.await.unwrap().unwrap().status(), 200);
+            let mut refused = zuse_rpc::cloud_inference::request(
+                WORKSPACE,
+                InferenceRequest {
+                    id: "too-large".into(),
+                    token: "grant".into(),
+                    operation: "responses".into(),
+                    headers: Default::default(),
+                    body: "a".repeat(MAX_PAYLOAD).into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(refused.recv().await.unwrap().status, Some(413));
+            stop.cancel();
+            while let Some(Ok(_)) = socket.next().await {}
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(serving, server)
+        })
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    }
+
+    // INF-12. Prod 2026-12-21: a new computer's first turn was relaying its
+    // model stream when preparation finished; ending the preparation cycle
+    // closed the gateway socket and the turn failed with
+    // managed_inference_stream_interrupted.
+    #[tokio::test]
+    async fn finishing_preparation_hands_the_live_socket_on_with_its_relay_request() {
+        const WORKSPACE: &str = "workspace-startup-handoff";
+        let Computer {
+            gateway,
+            authority,
+            mut identity,
+            credentials,
+            _held,
+        } = computer(WORKSPACE).await;
         let service: Arc<dyn zuse_rpc::RpcService> = Arc::new(NoRpc);
         let deadline = Duration::from_secs(10);
 
