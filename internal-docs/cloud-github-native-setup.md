@@ -50,14 +50,18 @@ Review these concrete endpoints before changing the **staging** App:
 - Webhook secret: private value from `/etc/zuse/cloud/staging/github-webhook-secret`.
 - Subscribe to installation/repository-selection and organization/membership changes with required App permissions. Existing repository permissions must include intended contents/pull-request capabilities and organization Members access for private membership checks.
 
-### `@zuse` on issues
+### `@zusehq` and `/zuse` on issues
 
 Issue mentions need two more App settings. Installations must approve the new permission before reactions and comments post:
 
 - Permission: **Issues: read and write** (reactions, status comments). Comments on a pull request's conversation use the existing Pull requests: write.
 - Events: **Issues** and **Issue comment** (Issue comment also carries pull request conversation comments).
 
-Mentions only reach the native webhook above; while the App still sends webhooks to the legacy callback (see the configuration evidence below), nothing here runs. Apply migration 0103 before enabling. A mention counts when GitHub reports the author as `OWNER`, `MEMBER` or `COLLABORATOR`, their GitHub account is connected to Zuse, and they can run tasks in a workspace (personal, or a team with an active App installation) that has a cloud project for the repository. Others are ignored without a reply. The first mention on an issue starts a cloud chat on a new computer; later mentions continue that chat. Pull request mentions no desktop picked up within 10 minutes also run in a cloud chat.
+Both Apps deliver to the native webhook (production through the Cloudflare Worker, which forwards to `/v1/cloud/github/webhook`); signed deliveries returned 204 on 2026-12-27. That day only the production App (`zusehq`) was subscribed to Issues and Issue comment; the staging App had Organization alone. Neither had Pull request, which the "Opened #N for this." comment needs. A 204 only means the signature matched: ignored mentions return it too. Apply migration 0103 before enabling.
+
+Zuse answers to `@zusehq` (the production App's name, the one to document), a line starting with `/zuse`, and `@zuse`. The last is another person's GitHub account, so tagging it can notify them; it stays only for people who already use it.
+
+A mention counts when the author's GitHub account is connected to Zuse, GitHub's [repository permission endpoint](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) says they have write or admin access, and they can run tasks in a workspace (personal, or a team with an active App installation) that has a cloud project for the repository. The payload's `author_association` is not used, because GitHub can show private organization members as `CONTRIBUTOR`. A member with no cloud project for the repository is told so on the issue; everyone else is ignored without a reply. The first mention on an issue starts a cloud chat on a new computer; later mentions continue that chat. Pull request mentions no desktop picked up within 10 minutes also run in a cloud chat.
 
 Keep any callback still required by the Worker during migration. If GitHub App setup redirects can target only one URL, keep the original setup redirect until native installation approval/setup handoff is live-verified; the native app currently starts user OAuth itself and presents an installation chooser after callback.
 
@@ -88,4 +92,4 @@ The guest Git suite passed3/3: sealed task/actor/key/generation/repository/expir
 
 The initial built API artifact `f474475d…` predates the browser-consent safeguard. It must keep `ZUSE_CLOUD_GITHUB_WRITE_ACCOUNTS` empty. The newer source adds a same-cookie, same-origin browser installation form, requires explicit browser consent before an app bearer can finalize, and pins `rustGithubUserId` on tasks. The native PostgreSQL/router suite passes5/5 including a real form POST, denied foreign Origin, no-store/CSP, prepared-storage encrypted Git grant and explicit account-switch rejection. A new API artifact must be built and deployed before any native canary. Before rolling back to an artifact predating this safeguard, disable the native cohort first. Migration0015 remains unchanged.
 
-Read-only `/app/hook/config` inspection found the staging App still sends its webhook to the legacy `https://api-staging.zuse.sh/v1/cloud/github/callback`, with JSON/SSL verification enabled and no configured webhook secret. The newly generated host secret has not thereby been installed in GitHub. Keep this distinction explicit; callback registration is separate from webhook configuration, and webhook cutover must preserve the transitional integration until approved. The App has Members:read and Contents/PullRequests:write permissions.
+The staging App's webhook was moved to the native endpoint with its secret; signed deliveries returned 204 on 2026-12-27. Callback registration is separate from webhook configuration. The App has Members:read and Contents/PullRequests:write permissions.

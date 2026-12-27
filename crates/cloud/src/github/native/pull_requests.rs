@@ -480,15 +480,16 @@ impl NativeGithub {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         event: &str,
         value: &Value,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         if !events::handles(event) || !self.pull_request_schema().await? {
-            return Ok(());
+            return Ok(false);
         }
         if event == "push" {
-            return self.route_push(tx, value).await;
+            self.route_push(tx, value).await?;
+            return Ok(false);
         }
         let Some(classified) = events::classify(event, value) else {
-            return Ok(());
+            return Ok(false);
         };
         let Classified {
             installation_id,
@@ -582,29 +583,31 @@ impl NativeGithub {
             )
             .await?;
         }
-        if let Some(draft) = draft.as_ref().filter(|d| {
-            d.kind.is_feedback()
-                && !d.bot
-                && events::mentions_zuse(&d.body)
-                && super::mentions::trusted(if event == "pull_request_review" {
-                    &value["review"]
-                } else {
-                    &value["comment"]
-                })
-        }) && let [number] = numbers.as_slice()
+        // What they wrote, without the verdict a review's draft starts with.
+        let written = if event == "pull_request_review" {
+            &value["review"]["body"]
+        } else {
+            &value["comment"]["body"]
+        };
+        if let Some(draft) = draft
+            .as_ref()
+            .filter(|d| d.kind.is_feedback() && !d.bot)
+            .filter(|_| written.as_str().is_some_and(events::mentions_zuse))
+            && let [number] = numbers.as_slice()
         {
-            self.record_mention(
-                tx,
-                installation_id,
-                repository_id,
-                *number,
-                &owned_accounts,
-                draft,
-                value,
-            )
-            .await?;
+            return self
+                .record_mention(
+                    tx,
+                    installation_id,
+                    repository_id,
+                    *number,
+                    &owned_accounts,
+                    draft,
+                    value,
+                )
+                .await;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Seal one event into an owner's inbox.
@@ -718,7 +721,7 @@ impl NativeGithub {
             .iter()
             .filter_map(|row| row.try_get("workspace_id").ok())
             .collect();
-        // A chat started from `@zuse` on an issue reports its pull request there.
+        // A chat started from a mention on an issue reports its pull request there.
         if !workspaces.is_empty() && self.mention_schema().await? {
             sqlx::query("INSERT INTO zuse_rust_github_replies(reply_id,installation_id,repository,number,kind,body,next_at,created_at) SELECT 'comment:opened:'||t.repository_id||':'||t.number||':'||$4,$3,$5,t.number,'comment',$6,$7,$7 FROM zuse_rust_github_threads t WHERE t.workspace_id=ANY($1) AND t.repository_id=$2 AND t.number<>$4 ON CONFLICT DO NOTHING")
                 .bind(&workspaces).bind(repository_id).bind(installation_id).bind(number)
@@ -728,8 +731,10 @@ impl NativeGithub {
         Ok(())
     }
 
-    /// `@zuse` from a connected Zuse user on a pull request none of their
-    /// chats owns: their engine starts a chat for it.
+    /// Zuse mentioned by a connected user on a pull request none of their
+    /// chats owns: queue it until the worker has checked with GitHub that they
+    /// can write to the repository. Their engine then starts a chat for it.
+    /// True when something was queued.
     #[allow(clippy::too_many_arguments)]
     async fn record_mention(
         &self,
@@ -740,15 +745,18 @@ impl NativeGithub {
         owned_accounts: &[String],
         draft: &Draft,
         value: &Value,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         let Some(author) = draft.author_id else {
-            return Ok(());
+            return Ok(false);
         };
+        if !self.mention_schema().await? {
+            return Ok(false);
+        }
         let Some(repository) = value["repository"]["full_name"]
             .as_str()
             .filter(|r| valid_repository(r))
         else {
-            return Ok(());
+            return Ok(false);
         };
         let pr = if value["pull_request"].is_object() {
             &value["pull_request"]
@@ -760,6 +768,7 @@ impl NativeGithub {
         let accounts: Vec<String> = sqlx::query_scalar("SELECT u.actor_id FROM zuse_rust_github_users u JOIN zuse_rust_github_installations i ON i.owner_id=u.actor_id AND i.installation_id=$1 AND i.state='active' WHERE u.github_user_id=$2 AND u.state='connected'")
             .bind(installation_id).bind(author)
             .fetch_all(&mut **tx).await?;
+        let mut queued = false;
         for account in accounts.into_iter().filter(|a| !owned_accounts.contains(a)) {
             let event_id = format!("{repository_id}:{number}:{}", draft.event_id);
             let mention = zuse_protocol::pull_request_links::PullRequestMention {
@@ -780,11 +789,45 @@ impl NativeGithub {
                 location: draft.location.clone(),
                 created_at: 0,
             };
-            let payload = self.seal(&mention_context(&account, &event_id), &mention)?;
-            sqlx::query("INSERT INTO zuse_rust_pull_request_mentions(account_id,actor_id,repository_id,number,installation_id,event_id,payload,created_at) VALUES($1,$1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
-                .bind(&account).bind(repository_id).bind(number).bind(installation_id).bind(&event_id).bind(payload).bind(now())
-                .execute(&mut **tx).await?;
+            let request = super::mentions::Mention {
+                installation_id,
+                repository_id,
+                repository: repository.to_owned(),
+                number,
+                pull_request: true,
+                title: mention.title.clone(),
+                url: mention.url.clone(),
+                comment_url: mention.comment_url.clone(),
+                comment_id: None,
+                author: draft.author.clone(),
+                author_id: Some(author),
+                body: String::new(),
+                context: String::new(),
+                head_ref: None,
+                account_id: Some(account.clone()),
+                actor_id: Some(account.clone()),
+                desktop: Some(mention),
+            };
+            queued |= self
+                .queue_mention(tx, &format!("pr-check:{account}:{event_id}"), &request)
+                .await?;
         }
+        Ok(queued)
+    }
+
+    /// Hand a confirmed pull request mention to the member's engine, unless
+    /// they disconnected GitHub or removed the App in the meantime.
+    pub(super) async fn offer_to_desktop(
+        &self,
+        request: &super::mentions::Mention,
+        account: &str,
+        mention: &zuse_protocol::pull_request_links::PullRequestMention,
+    ) -> Result<(), ApiError> {
+        let payload = self.seal(&mention_context(account, &mention.event_id), mention)?;
+        sqlx::query("INSERT INTO zuse_rust_pull_request_mentions(account_id,actor_id,repository_id,number,installation_id,event_id,payload,created_at) SELECT u.actor_id,u.actor_id,$2,$3,$4,$5,$6,$7 FROM zuse_rust_github_users u JOIN zuse_rust_github_installations i ON i.owner_id=u.actor_id AND i.installation_id=$4 AND i.state='active' WHERE u.actor_id=$1 AND u.github_user_id=$8 AND u.state='connected' ON CONFLICT DO NOTHING")
+            .bind(account).bind(request.repository_id).bind(request.number).bind(request.installation_id)
+            .bind(&mention.event_id).bind(payload).bind(now()).bind(request.author_id)
+            .execute(&self.pool).await?;
         Ok(())
     }
 

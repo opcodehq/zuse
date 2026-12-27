@@ -32,7 +32,7 @@ const fr: LandingCopy = {
 	delegateEyebrow: "Comment ça marche",
 	delegateTitle: "Confiez un ticket. Recevez une pull request.",
 	delegateBody:
-		"Taguez @zuse dans Slack, Linear ou GitHub comme vous briefez une nouvelle recrue. Un Intern lit le fil, choisit le bon agent et continue de travailler dans le cloud une fois votre ordinateur fermé.",
+		"Taguez @zuse dans Slack ou Linear, ou @zusehq sur GitHub, comme vous briefez une nouvelle recrue. Un Intern lit le fil, choisit le bon agent et continue de travailler dans le cloud une fois votre ordinateur fermé.",
 	delegateCards: [
 		{
 			title: "Briefez-les là où vous travaillez",
@@ -147,7 +147,7 @@ const de: LandingCopy = {
 	delegateEyebrow: "So funktioniert's",
 	delegateTitle: "Ticket abgeben. Pull Request zurückbekommen.",
 	delegateBody:
-		"Markieren Sie @zuse in Slack, Linear oder GitHub, so wie Sie eine neue Kollegin oder einen neuen Kollegen einweisen. Ein Intern liest den Thread, wählt den passenden Agenten und arbeitet in der Cloud weiter, wenn Sie den Laptop zuklappen.",
+		"Markieren Sie @zuse in Slack oder Linear oder @zusehq auf GitHub, so wie Sie eine neue Kollegin oder einen neuen Kollegen einweisen. Ein Intern liest den Thread, wählt den passenden Agenten und arbeitet in der Cloud weiter, wenn Sie den Laptop zuklappen.",
 	delegateCards: [
 		{
 			title: "Briefen Sie dort, wo Sie arbeiten",
@@ -262,7 +262,7 @@ const zhHans: LandingCopy = {
 	delegateEyebrow: "工作方式",
 	delegateTitle: "交出一个工单，收回一个拉取请求。",
 	delegateBody:
-		"像给新同事布置任务一样，在 Slack、Linear 或 GitHub 中 @zuse。Intern 会读完对话，选好合适的智能体，在你合上笔记本后继续在云端工作。",
+		"像给新同事布置任务一样，在 Slack 或 Linear 中 @zuse，在 GitHub 上 @zusehq。Intern 会读完对话，选好合适的智能体，在你合上笔记本后继续在云端工作。",
 	delegateCards: [
 		{
 			title: "在你工作的地方布置任务",
@@ -375,7 +375,7 @@ const zhHant: LandingCopy = {
 	delegateEyebrow: "運作方式",
 	delegateTitle: "交出一張工單，收回一個拉取要求。",
 	delegateBody:
-		"像交代新同事一樣，在 Slack、Linear 或 GitHub 中 @zuse。Intern 會讀完對話，選好合適的代理，在你闔上筆電後繼續在雲端工作。",
+		"像交代新同事一樣，在 Slack 或 Linear 中 @zuse，在 GitHub 上 @zusehq。Intern 會讀完對話，選好合適的代理，在你闔上筆電後繼續在雲端工作。",
 	delegateCards: [
 		{
 			title: "在你工作的地方交代任務",
@@ -490,7 +490,7 @@ const ja: LandingCopy = {
 	delegateEyebrow: "仕組み",
 	delegateTitle: "チケットを渡せば、プルリクエストが返ってくる。",
 	delegateBody:
-		"新しく入ったメンバーに頼むように、Slack、Linear、GitHub で @zuse をタグ付け。Intern がスレッドを読み、適切なエージェントを選び、ノートPCを閉じたあともクラウドで作業を続けます。",
+		"新しく入ったメンバーに頼むように、Slack や Linear では @zuse、GitHub では @zusehq をタグ付け。Intern がスレッドを読み、適切なエージェントを選び、ノートPCを閉じたあともクラウドで作業を続けます。",
 	delegateCards: [
 		{
 			title: "いつもの場所で依頼",
@@ -604,7 +604,7 @@ const ko: LandingCopy = {
 	delegateEyebrow: "작동 방식",
 	delegateTitle: "티켓을 넘기면, 풀 리퀘스트가 돌아옵니다.",
 	delegateBody:
-		"새로 온 팀원에게 설명하듯 Slack, Linear, GitHub에서 @zuse를 태그하세요. Intern이 스레드를 읽고, 알맞은 에이전트를 고르고, 노트북을 덮은 뒤에도 클라우드에서 계속 작업합니다.",
+		"새로 온 팀원에게 설명하듯 Slack과 Linear에서는 @zuse를, GitHub에서는 @zusehq를 태그하세요. Intern이 스레드를 읽고, 알맞은 에이전트를 고르고, 노트북을 덮은 뒤에도 클라우드에서 계속 작업합니다.",
 	delegateCards: [
 		{
 			title: "일하는 곳에서 맡기기",

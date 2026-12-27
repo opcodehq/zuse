@@ -351,13 +351,66 @@ fn bounded(text: &str) -> String {
     clip(text.trim(), BODY_LIMIT)
 }
 
-/// Whether someone wrote to the agent by name: their own comments still wake it.
+/// The names Zuse answers to on GitHub. `@zusehq` is the App's own name and
+/// the one to document; `@zuse` is another person's account, kept for people
+/// who already use it.
+const HANDLES: [&str; 2] = ["@zusehq", "@zuse"];
+/// Works only at the start of a line, so paths and URLs never match.
+const COMMAND: &str = "/zuse";
+
+/// Whether a comment asks Zuse for something: `@zusehq` or `@zuse` anywhere,
+/// or a line starting with `/zuse`.
 pub(crate) fn mentions_zuse(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
-    lower.match_indices("@zuse").any(|(at, _)| {
-        let before = lower[..at].chars().next_back();
-        let after = lower[at + 5..].chars().next();
-        before.is_none_or(|c| !c.is_ascii_alphanumeric())
-            && after.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-    })
+    let named = HANDLES.iter().any(|handle| {
+        lower.match_indices(handle).any(|(at, _)| {
+            let before = lower[..at].chars().next_back();
+            let after = lower[at + handle.len()..].chars().next();
+            before.is_none_or(|c| !c.is_ascii_alphanumeric())
+                // `@zuse/ui` is an npm package.
+                && after.is_none_or(|c| !(c.is_ascii_alphanumeric() || "-_/".contains(c)))
+        })
+    });
+    named
+        || lower.lines().any(|line| {
+            line.trim_start().strip_prefix(COMMAND).is_some_and(|rest| {
+                rest.chars()
+                    .next()
+                    .is_none_or(|c| c.is_whitespace() || ",:".contains(c))
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_to_its_handles_and_command_only() {
+        for body in [
+            "@zusehq can you take this?",
+            "cc @ZuseHQ.",
+            "@zusehq[bot] try again",
+            "@zuse fix this",
+            "/zuse fix this",
+            "Looks broken.\r\n  /Zuse fix it",
+            "/zuse",
+        ] {
+            assert!(mentions_zuse(body), "{body}");
+        }
+        for body in [
+            "thanks zuse",
+            "cc @zuse-bot",
+            "@zusehq-fan hello",
+            "mail hi@zuse.sh",
+            "bump @zuse/ui to 2.0",
+            "see https://github.com/opcodehq/zuse for more",
+            "run it from /zuse",
+            "/zuse/config.toml is missing",
+            "/zusehq fix",
+            "> /zuse fix this",
+        ] {
+            assert!(!mentions_zuse(body), "{body}");
+        }
+    }
 }

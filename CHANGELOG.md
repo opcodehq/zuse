@@ -16,11 +16,14 @@
 
 ### Changed
 
+- On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
 - On the web, lists, plans and Interns update the moment something changes instead of being asked for again every few seconds, and a page left open asks for nothing.
 - The desktop app's setup checklist, Intern list and computer panel update when something changes instead of asking every few seconds.
 
 ### Fixed
 
+- Mentioning Zuse on GitHub works when your organization membership is private. You now need write access to the repository.
+- Naming a package like @zuse/ui in a GitHub comment no longer counts as asking Zuse for something.
 - Saved turns no longer fill the disk. Each chat kept a full copy of its project for the "Latest turn" changes; now it keeps only what Git doesn't already have. Existing copies shrink in the background after you update, and deleting a chat frees its copy.
 - Restoring an archived chat brings back its own files. Zuse reused worktree names, so the next chat archived under the same name could replace the first one's archive. Names of archived chats are no longer reused, and older archives are matched to their chats again after you update. Where that isn't certain, the chat stays archived instead of opening on another chat's files.
 - Archiving a chat leaves out rebuildable folders such as `DerivedData` and `node_modules` inside `.context`. Archives you already have are trimmed once.

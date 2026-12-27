@@ -1,6 +1,6 @@
 //! Pull request work the cloud does itself: merge-conflict checks after a
 //! push, delivering events to chats hosted on cloud computers, and running
-//! `@zuse` requests from GitHub in cloud chats.
+//! `@zusehq` and `/zuse` requests from GitHub in cloud chats.
 //!
 //! Webhooks wake the worker at once; a short timer runs only while something
 //! recorded comes due later. GitHub is only asked about a pull request after a push that can

@@ -68,7 +68,7 @@ export const LANDING_EN: LandingCopy = {
 	delegateEyebrow: "How it works",
 	delegateTitle: "Hand off a ticket. Get back a pull request.",
 	delegateBody:
-		"Tag @zuse in Slack, Linear or GitHub the way you'd brief a new hire. An Intern reads the thread, picks the right agent, and keeps working in the cloud after you close your laptop.",
+		"Tag @zuse in Slack or Linear, or @zusehq on GitHub, the way you'd brief a new hire. An Intern reads the thread, picks the right agent, and keeps working in the cloud after you close your laptop.",
 	delegateCards: [
 		{
 			title: "Brief them where you work",

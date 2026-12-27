@@ -50,6 +50,12 @@ When everything is connected, the Overview page shows **Cloud is ready**. Your m
 
 Your first message appears at the top of the chat right away while the computer starts. Files you attach upload alongside, with progress; if an upload fails, choose **Retry** or **Remove**.
 
+### Start from a GitHub issue
+
+Comment on an issue with `@zusehq` and what you want done, or start a line with `/zuse`. You can also write it in a new issue's description. Zuse reacts with 👀, starts a cloud chat, and links the pull request on the issue. Mention it again on the same issue to continue that chat.
+
+You need write access to the repository, your GitHub account connected to Zuse, and the repository added in Zuse Cloud. Mentions from anyone else are ignored.
+
 ### Keep working on the same computer
 
 - The **+** button in the chat's tab bar opens another conversation on the same cloud computer, sharing its folder, branch, and files. A sleeping computer wakes on the first message.
@@ -76,6 +82,7 @@ Choose **Archive** on the chat's sidebar row. Its computer sleeps right away and
 - **A cloud chat fails to start:** the chat shows the reason with **Retry** and **Delete**. **Delete** keeps your message so you can send it again.
 - **Cloud computers are paused:** your plan's vCPU-hours or pay-as-you-go cap are used up. See [Choose a Cloud plan and manage billing](/how-to/cloud-plans-billing/).
 - **The agent asks you to sign in:** reconnect it in **Settings → Cloud computer → Agent accounts**, then retry the turn.
+- **Nothing happens after you mention `@zusehq`:** check that you can push to the repository and that GitHub is connected in **Settings → Cloud computer → Repositories**.
 - **Sign-in expired or the repository is missing:** check **Settings → Cloud computer → Repositories** and choose **Refresh repositories and access**.
 
 To let the cloud agent run commands on your own computer, see [Let cloud agents run commands on your computer](/how-to/cloud-agent-local-commands/). To start a cloud chat from Slack, see [Start a task from Slack](/how-to/slack-start-task/).

@@ -549,7 +549,7 @@ impl PullRequestLinks {
         Ok(plan.due)
     }
 
-    /// `@zuse` on a pull request no chat owns: start a chat for it in a
+    /// Zuse mentioned on a pull request no chat owns: start a chat for it in a
     /// project on this computer with that repository, link it, and hand it
     /// the request. Mentions with no matching project here stay for an
     /// engine that has one.

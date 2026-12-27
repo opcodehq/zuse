@@ -1,8 +1,9 @@
-//! Run `@zuse` requests from GitHub in cloud chats.
+//! Run `@zusehq` and `/zuse` requests from GitHub in cloud chats.
 //!
 //! Each issue gets one cloud chat per Zuse account: the first mention starts
 //! it on a new cloud computer, later mentions continue it. The commenter must
-//! be a connected Zuse member who can run tasks in the workspace that owns a
+//! be able to write to the repository on GitHub, and be a connected Zuse
+//! member who can run tasks in the workspace that owns a
 //! cloud project for the repository; anyone else is ignored without a reply.
 use super::*;
 use crate::github::native::mentions::{Mention, Reply};
@@ -37,10 +38,12 @@ enum Resolved {
 impl PullRequestWorker {
     /// One pass over mention jobs and replies; true when more may be due.
     pub(super) async fn work_mentions(&self) -> Result<bool, ApiError> {
-        if self.runtime.is_none() || !self.github.mention_schema().await? {
+        if !self.github.mention_schema().await? {
             return Ok(false);
         }
-        self.adopt_unclaimed_pull_request_mentions().await?;
+        if self.runtime.is_some() {
+            self.adopt_unclaimed_pull_request_mentions().await?;
+        }
         let ran = self.run_mention_job().await?;
         let replied = self.github.deliver_replies().await?;
         Ok(ran || replied)
@@ -79,6 +82,7 @@ impl PullRequestWorker {
                 head_ref: pending.head_ref,
                 account_id: Some(account.clone()),
                 actor_id: Some(row.try_get("actor_id")?),
+                desktop: None,
             };
             self.github
                 .queue_mention(&mut tx, &format!("pr:{account}:{event_id}"), &mention)
@@ -123,42 +127,7 @@ impl PullRequestWorker {
         let mention = self
             .github
             .open_mention(&job, &row.try_get::<String, _>("payload")?)?;
-        let outcome = match self.resolve(&mention).await {
-            Ok(Resolved::Ignored) => Ok(()),
-            Ok(Resolved::NoProject) => {
-                let text = format!(
-                    "{} I can't start on this: none of your Zuse workspaces has a cloud project for {}. Add it in Zuse, then mention me again.",
-                    mention
-                        .author
-                        .as_deref()
-                        .map(|a| format!("@{a}"))
-                        .unwrap_or_default(),
-                    mention.repository
-                );
-                self.github
-                    .queue_reply(
-                        &self.github.pool,
-                        &job,
-                        &mention,
-                        Reply::Comment(text.trim()),
-                    )
-                    .await
-            }
-            Ok(Resolved::Run(target)) => match self.dispatch(&job, &mention, &target).await {
-                Err(error) if error.status.is_client_error() => {
-                    tracing::warn!(code = error.code, "GitHub mention could not start");
-                    let text = format!(
-                        "I couldn't start on this ({}). Open Zuse to check your cloud setup, then mention me again.",
-                        error.code
-                    );
-                    self.github
-                        .queue_reply(&self.github.pool, &job, &mention, Reply::Comment(&text))
-                        .await
-                }
-                other => other,
-            },
-            Err(error) => Err(error),
-        };
+        let outcome = self.handle_mention(&job, &mention).await;
         match outcome {
             Ok(()) => {
                 sqlx::query(
@@ -177,6 +146,51 @@ impl PullRequestWorker {
             }
         }
         Ok(true)
+    }
+
+    /// Check who asked, then start the work or say why not.
+    async fn handle_mention(&self, job: &str, mention: &Mention) -> Result<(), ApiError> {
+        // Mentions without an author were checked before a desktop was offered them.
+        if mention.author_id.is_some() && !self.github.author_can_write(mention).await? {
+            tracing::info!("GitHub mention ignored: the author cannot write to the repository");
+            return Ok(());
+        }
+        if let (Some(desktop), Some(account)) = (&mention.desktop, &mention.account_id) {
+            return self
+                .github
+                .offer_to_desktop(mention, account, desktop)
+                .await;
+        }
+        match self.resolve(mention).await? {
+            Resolved::Ignored => Ok(()),
+            Resolved::NoProject => {
+                let text = format!(
+                    "{} I can't start on this: none of your Zuse workspaces has a cloud project for {}. Add it in Zuse, then mention me again.",
+                    mention
+                        .author
+                        .as_deref()
+                        .map(|a| format!("@{a}"))
+                        .unwrap_or_default(),
+                    mention.repository
+                );
+                self.github
+                    .queue_reply(&self.github.pool, job, mention, Reply::Comment(text.trim()))
+                    .await
+            }
+            Resolved::Run(target) => match self.dispatch(job, mention, &target).await {
+                Err(error) if error.status.is_client_error() => {
+                    tracing::warn!(code = error.code, "GitHub mention could not start");
+                    let text = format!(
+                        "I couldn't start on this ({}). Open Zuse to check your cloud setup, then mention me again.",
+                        error.code
+                    );
+                    self.github
+                        .queue_reply(&self.github.pool, job, mention, Reply::Comment(&text))
+                        .await
+                }
+                other => other,
+            },
+        }
     }
 
     /// The Zuse member behind the mention, and the workspace and project to run in.
