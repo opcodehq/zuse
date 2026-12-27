@@ -3072,6 +3072,19 @@ impl AppState {
                 .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(30))
     }
 
+    /// This state's Interns, archived ones left out, while its computer can run
+    /// them.
+    pub(crate) fn listed_interns(&self) -> impl Iterator<Item = &zuse_protocol::interns::Intern> {
+        use zuse_protocol::interns::{CAPABILITY, InternStatus};
+        let supported = self.replacing_foreground()
+            || self
+                .engine()
+                .is_some_and(|engine| engine.engine_info().supports(CAPABILITY));
+        self.interns
+            .iter()
+            .filter(move |intern| supported && intern.status != InternStatus::Archived)
+    }
+
     /// Whether this state's Intern list is complete, so an empty list means
     /// the account truly has no Interns here: every watched computer's list
     /// arrived (or its grace ran out), the account's cloud Intern computers

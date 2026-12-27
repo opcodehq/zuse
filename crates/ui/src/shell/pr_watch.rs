@@ -151,32 +151,24 @@ impl Shell {
             {
                 continue;
             }
-            let sound = crate::sound::Sound::Attention;
-            if self.settings.session_sound_enabled(sound)
-                && self
-                    .attention_sound_gate
-                    .should_play(std::time::Instant::now())
-            {
-                crate::sound::play(sound);
-            }
-            if self.settings.notifications_enabled
-                && !(self.settings.notifications_background_only && cx.active_window().is_some())
-            {
-                let title = self
-                    .state
-                    .read(cx)
-                    .chats
-                    .iter()
-                    .find(|c| c.id == status.chat_id)
-                    .and_then(|c| c.title.clone())
-                    .unwrap_or_else(|| "Pull request CI failed".into());
-                let body = if status.auto_fix {
-                    "CI failed. Auto-fix will investigate when the chat is idle."
-                } else {
-                    "CI failed. Open the pull request to inspect the checks."
-                };
-                crate::notify::post(&title, body, Some(&status.chat_id));
-            }
+            let chats = &self.state.read(cx).chats;
+            let title = chats
+                .iter()
+                .find(|c| c.id == status.chat_id)
+                .and_then(|c| c.title.as_deref())
+                .unwrap_or("Pull request CI failed");
+            let body = if status.auto_fix {
+                "CI failed. Auto-fix will investigate when the chat is idle."
+            } else {
+                "CI failed. Open the pull request to inspect the checks."
+            };
+            self.alerts.alert(
+                crate::sound::Sound::Attention,
+                (title, body),
+                Some(&status.chat_id),
+                &self.settings,
+                cx,
+            );
         }
     }
 }

@@ -125,7 +125,6 @@ pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
 mod discord_link;
 mod intern_avatar;
-pub(crate) use intern_avatar::intern_face_in as intern_face_in_state;
 mod intern_forms;
 mod intern_thread_strip;
 mod interns;
@@ -167,6 +166,8 @@ mod image_links_fixture;
 mod tabs;
 mod thread_actions;
 mod top_bar;
+mod tray_menu;
+pub(crate) use tray_menu::windowless_tray_menu;
 mod voice_stage;
 mod whats_new;
 use voice_stage::VOICE_STAGE_ORB_SCALE;
@@ -2856,16 +2857,8 @@ pub struct Shell {
     sidebar_pin_write_notice: Option<SharedString>,
     /// `settings.last_space_id` applied once after the first spaces frame.
     space_boot_applied: bool,
-    /// Last seen session status per chat — the chime trigger compares against
-    /// it (a row's FIRST appearance never chimes, so boot stays silent).
-    /// Per computer key: chat ids live on one computer's engine.
-    sound_prev:
-        std::collections::HashMap<String, zuse_protocol::notifications::NotificationBaselines>,
-    /// Startup-aware durable connectivity notification baseline.
-    connectivity_notifications: crate::sound::ConnectivityNotificationState,
-    /// Persistent across AppState observer callbacks so simultaneous session
-    /// failures and connectivity degradation produce one attention sound.
-    attention_sound_gate: crate::sound::AttentionSoundGate,
+    /// Chimes and banners for every listed computer's chats.
+    alerts: crate::session_alerts::SessionAlerts,
     /// `{device,harness,latest}` discoveries already delivered as a desktop
     /// banner during this viewport lifetime.
     harness_update_seen: std::collections::HashSet<String>,
@@ -3739,9 +3732,7 @@ impl Shell {
             sidebar_pin_write_generation: 0,
             sidebar_pin_write_notice: None,
             space_boot_applied: false,
-            sound_prev: Default::default(),
-            connectivity_notifications: Default::default(),
-            attention_sound_gate: Default::default(),
+            alerts: Default::default(),
             harness_update_seen: std::collections::HashSet::new(),
             harness_update_dismissed: std::collections::HashSet::new(),
             harness_update_banner_task: None,
@@ -4161,7 +4152,8 @@ impl Shell {
                 });
             }
         }
-        self.notify_sessions(crate::computers::LOCAL, state, cx);
+        self.alerts
+            .update(crate::computers::LOCAL, state.read(cx), &self.settings, cx);
         // Agent release discoveries finish independently (bounded provider
         // concurrency), so debounce the transition and deliver one aggregate
         // banner. Versioned releases deduplicate by version. Versionless
@@ -4322,132 +4314,6 @@ impl Shell {
     }
 
     // ---- layout state ----
-}
-
-impl Shell {
-    /// Chimes and banners for computer `key`'s sessions, and for this
-    /// computer, its connectivity.
-    fn notify_sessions(&mut self, key: &str, state: &Entity<AppState>, cx: &mut Context<Self>) {
-        // Banners and chimes share one session detector. Completion markers survive
-        // queue handoffs and never advance for interrupts or stale activity.
-        // A row's first appearance seeds the baseline silently (boot/replay).
-        // Pending sends consume completion changes silently, while questions
-        // still ring immediately. Output settings do not affect the baseline.
-        {
-            let now = Utc::now();
-            type Ping = (
-                String,
-                crate::sound::SessionNotificationState,
-                bool,
-                Option<String>,
-                zuse_protocol::notifications::AlertGate,
-            );
-            let (sessions, connectivity, connectivity_observed) = {
-                let state = state.read(cx);
-                let chats_by_id: std::collections::HashMap<&str, Option<&str>> =
-                    if state.sessions.is_empty() {
-                        std::collections::HashMap::new()
-                    } else {
-                        state
-                            .chats
-                            .iter()
-                            .map(|c| (c.id.as_str(), c.title.as_deref()))
-                            .collect()
-                    };
-                let sessions: Vec<Ping> = state
-                    .sessions
-                    .iter()
-                    .map(|s| {
-                        let status = crate::sound::SessionNotificationState::new(s, now);
-                        let send_pending = state.send_pending(&s.chat_id, now);
-                        let title = chats_by_id
-                            .get(s.chat_id.as_str())
-                            .and_then(|title| title.map(str::to_owned));
-                        let gate = state.attention_alert_gate(&s.chat_id, now);
-                        (s.chat_id.clone(), status, send_pending, title, gate)
-                    })
-                    .collect();
-                (
-                    sessions,
-                    state.connectivity.state,
-                    state.connectivity_observed,
-                )
-            };
-            // Background-only banners: `active_window()` is app-level (any
-            // Zuse window being key), so a ping for a *background chat* in a
-            // focused app still stays a chime — you're already looking at
-            // Zuse; the sidebar dot carries the rest.
-            let app_focused = cx.active_window().is_some();
-            // Index live session ids once: pruning otherwise rescans every
-            // session for every retained baseline (O(baselines × sessions)).
-            let live: std::collections::HashSet<&str> =
-                sessions.iter().map(|(id, ..)| id.as_str()).collect();
-            let baselines = self.sound_prev.entry(key.to_owned()).or_default();
-            baselines.retain(|chat| live.contains(chat));
-            for (chat_id, status, send_pending, title, gate) in sessions {
-                // Baselines advance for every row; suppressed rows (quiet,
-                // side chats) and gate changes reseed
-                // silently, so nothing replays when attention returns.
-                let observed = self.sound_prev.entry(key.to_owned()).or_default().observe(
-                    &chat_id,
-                    status,
-                    gate,
-                    send_pending,
-                    now,
-                );
-                if let Some(sound) = observed {
-                    if self.settings.session_sound_enabled(sound) {
-                        let should_play = sound != crate::sound::Sound::Attention
-                            || self
-                                .attention_sound_gate
-                                .should_play(std::time::Instant::now());
-                        if should_play {
-                            crate::sound::play_with_completion_preset(
-                                sound,
-                                self.settings.completion_sound_preset,
-                            );
-                        }
-                    }
-                    if self.settings.notifications_enabled
-                        && !(self.settings.notifications_background_only && app_focused)
-                    {
-                        let title = title.unwrap_or_else(|| "New session".into());
-                        let body = match sound {
-                            crate::sound::Sound::Done => "Run finished",
-                            crate::sound::Sound::Request => "Waiting on your input",
-                            crate::sound::Sound::Attention => "Run failed",
-                        };
-                        crate::notify::post(&title, body, Some(&chat_id));
-                    }
-                }
-            }
-            if key != crate::computers::LOCAL {
-                return;
-            }
-            if let Some(sound) = self.connectivity_notifications.update(
-                connectivity,
-                connectivity_observed,
-                std::time::Instant::now(),
-            ) {
-                if self.settings.session_sound_enabled(sound)
-                    && self
-                        .attention_sound_gate
-                        .should_play(std::time::Instant::now())
-                {
-                    crate::sound::play(sound);
-                }
-                if self.settings.notifications_enabled
-                    && !(self.settings.notifications_background_only && app_focused)
-                {
-                    let body = match connectivity {
-                        zuse_protocol::ConnectivityState::Offline => "Your device is offline",
-                        _ => "Zuse is trying to reconnect",
-                    };
-                    crate::notify::post("Connection unavailable", body, None);
-                }
-            }
-        }
-    }
 }
 
 impl Shell {
@@ -17324,84 +17190,6 @@ impl Shell {
     }
 }
 
-impl Shell {
-    /// Keep the macOS menu bar extra in sync with listed Interns, recent
-    /// Threads, the Appshot shortcut, and mascot style. `status_bar::sync` is a
-    /// no-op when unchanged.
-    fn sync_status_bar(&self, window: &Window, cx: &App) {
-        // Only the active window (or any window when Zuse is unfocused) publishes,
-        // preventing a background workspace window from clobbering the front one.
-        if !window.is_window_active() && cx.active_window().is_some() {
-            return;
-        }
-        let now = Utc::now();
-        let window_id = Some(window.window_handle().window_id());
-        let interns = if self.state.read(cx).interns_enabled(cx) {
-            let (listed, _) = self.interns_tab_lists(cx);
-            listed
-                .into_iter()
-                .map(|(computer_key, intern)| {
-                    let state = self
-                        .computers
-                        .client_of(&computer_key)
-                        .map(|client| client.read(cx))
-                        .unwrap_or_else(|| self.state.read(cx));
-                    let face = intern_avatar::intern_face_in(state, &intern);
-                    crate::status_bar::StatusIntern {
-                        avatar: face.avatar,
-                        avatar_image: intern.config.avatar_image.clone(),
-                        mood: face.mood,
-                        id: intern.id,
-                        window_id,
-                        computer_key,
-                        chat_id: intern.coordinator_chat_id,
-                        name: intern.config.name,
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // Collect recent & active non-intern top-level threads across computers,
-        // breaking status ties by global recency rather than computer order.
-        let mut threads: Vec<(chrono::DateTime<Utc>, crate::status_bar::StatusThread)> = Vec::new();
-        for on in self.row_computers(cx) {
-            let state = on.source.client(cx);
-            let state = state.read(cx);
-            for (status, chat) in self.computer_sidebar_chats(&on, state, now, None, cx) {
-                if state.is_intern_row(chat) {
-                    continue;
-                }
-                let recency = chat.last_message_at.unwrap_or(chat.created_at);
-                threads.push((
-                    recency,
-                    crate::status_bar::StatusThread {
-                        window_id,
-                        computer_key: on.key.clone(),
-                        chat_id: chat.id.clone(),
-                        title: crate::status_bar::format_thread_title(chat.title.as_deref()),
-                        status,
-                    },
-                ));
-            }
-        }
-        let threads = crate::status_bar::sort_and_limit_threads(threads);
-
-        let combo = self
-            .settings
-            .keymap
-            .get(crate::settings::ShortcutId::CaptureAppshot);
-        crate::status_bar::sync(crate::status_bar::StatusBarSnapshot {
-            interns,
-            threads,
-            appshot_shortcut: (!combo.is_empty()).then(|| combo.to_owned()),
-            appshots_enabled: self.settings.appshots_enabled,
-            mascot_style: zuse_viewport::intern_avatar::mascot_style(cx),
-        });
-    }
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_workspace_identity(window, cx);
@@ -17415,7 +17203,6 @@ impl Render for Shell {
         self.reconcile_intern_experiment(cx);
         // The chat area lays out against this frame's chrome.
         self.sync_chat_chrome(cx);
-        self.sync_status_bar(window, cx);
         #[cfg(debug_assertions)]
         one_shell_per_window::check(window.window_handle().window_id(), &cx.weak_entity());
         self.sync_cloud_tab_scope(cx);
