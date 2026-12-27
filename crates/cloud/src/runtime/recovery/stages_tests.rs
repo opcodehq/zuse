@@ -27,6 +27,50 @@ fn capture_stops_a_parked_runtime_before_launching_the_helper() {
     assert!(checked.success(), "the capture command is valid shell");
 }
 
+/// The runtime seals the agent CLIs it downloads (0555 directories). Unpacking
+/// a backup that records that mode cannot create anything inside them.
+#[test]
+fn capture_opens_read_only_directories_before_launching_the_helper() {
+    use std::os::unix::fs::PermissionsExt;
+    let plan = CapturePlan {
+        operation_id: "archive-original".into(),
+        workspace_id: "ws-bob".into(),
+        source_machine_id: "machine-bob".into(),
+        config: Zeroizing::new("{}".into()),
+    };
+    let (_, command) = capture_command(&plan);
+    let open = command
+        .find(OPEN_READ_ONLY_DIRECTORIES)
+        .expect("open step present");
+    assert!(command.find(STOP_PARKED_RUNTIME).unwrap() < open);
+    assert!(open < command.find("launch-rust-recovery").unwrap());
+
+    let home = tempfile::tempdir().unwrap();
+    let bundle = home.path().join("data/harnesses/bundles/one");
+    std::fs::create_dir_all(bundle.join("bin")).unwrap();
+    std::fs::write(bundle.join("bin/agent"), "agent").unwrap();
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for (path, sealed) in [
+        (bundle.join("bin/agent"), 0o555),
+        (bundle.join("bin"), 0o555),
+        (bundle.clone(), 0o555),
+    ] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(sealed)).unwrap();
+    }
+    let script = OPEN_READ_ONLY_DIRECTORIES
+        .replace("sudo -n -u zuse ", "")
+        .replace("/home/zuse", home.path().to_str().unwrap());
+    let ran = std::process::Command::new("sh")
+        .args(["-eu", "-c", &script])
+        .status()
+        .unwrap();
+    assert!(ran.success());
+    assert_eq!(mode(&bundle), 0o755);
+    assert_eq!(mode(&bundle.join("bin")), 0o755);
+    assert_eq!(mode(&bundle.join("bin/agent")), 0o555, "files keep theirs");
+}
+
 /// Run the stop step against a fake supervisor (`ping` is its Python
 /// source), without sudo. Returns (exit code, stderr).
 fn run_stop_step(dir: &std::path::Path, ping: &str) -> (i32, String) {
