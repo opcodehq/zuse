@@ -25,7 +25,7 @@ Status counts come from each file's Invariants table:
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 4 | 3 (SKEW-10, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 27 | 10 | 14 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 30 | 11 | 18 | 1 (UPD-15) |
-| Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 16 | 6 | 7 | 3 (ROLL-2, 3, 14) |
+| Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 17 | 6 | 8 | 3 (ROLL-2, 3, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 30 rows (SLACK-19 used three times) | 18 | 11 | 1 (SLACK-17); SLACK-25 Intern files; SLACK-26 anyone in the Slack workspace may message a team Intern |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 14 | 10 | 2 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |

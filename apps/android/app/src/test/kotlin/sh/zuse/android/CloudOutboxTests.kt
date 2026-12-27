@@ -801,6 +801,7 @@ class MemoryKeys : Provider("AndroidKeyStore", 1.0, "Keys in memory") {
     init {
         put("KeyStore.AndroidKeyStore", Store::class.java.name)
         put("KeyGenerator.AES", Generator::class.java.name)
+        put("KeyPairGenerator.EC", PairGenerator::class.java.name)
     }
 
     class Generator : KeyGeneratorSpi() {
@@ -817,6 +818,34 @@ class MemoryKeys : Provider("AndroidKeyStore", 1.0, "Keys in memory") {
                 .also { keys["zuse.native.storage"] = it }
     }
 
+    class PairGenerator : KeyPairGeneratorSpi() {
+        override fun initialize(size: Int, random: SecureRandom?) {}
+
+        override fun initialize(params: AlgorithmParameterSpec?, random: SecureRandom?) {}
+
+        override fun generateKeyPair(): KeyPair =
+            KeyPairGenerator.getInstance("EC", Security.getProviders("KeyPairGenerator.EC").first { it !is MemoryKeys })
+                .apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }
+                .generateKeyPair()
+                .also {
+                    keys["zuse.native.device"] = it.private
+                    certificate = Holder(it.public)
+                }
+    }
+
+    /** Only its public key is ever read. */
+    class Holder(private val key: PublicKey) : Certificate("X.509") {
+        override fun getEncoded() = ByteArray(0)
+
+        override fun verify(key: PublicKey?) {}
+
+        override fun verify(key: PublicKey?, provider: String?) {}
+
+        override fun toString() = "test"
+
+        override fun getPublicKey() = key
+    }
+
     class Store : KeyStoreSpi() {
         override fun engineGetKey(alias: String, password: CharArray?): Key? = keys[alias]
 
@@ -826,7 +855,7 @@ class MemoryKeys : Provider("AndroidKeyStore", 1.0, "Keys in memory") {
 
         override fun engineGetCertificateChain(alias: String?): Array<Certificate>? = null
 
-        override fun engineGetCertificate(alias: String?): Certificate? = null
+        override fun engineGetCertificate(alias: String?): Certificate? = certificate
 
         override fun engineGetCreationDate(alias: String?) = Date(0)
 
@@ -857,5 +886,6 @@ class MemoryKeys : Provider("AndroidKeyStore", 1.0, "Keys in memory") {
 
     private companion object {
         val keys = Hashtable<String, Key>()
+        var certificate: Certificate? = null
     }
 }

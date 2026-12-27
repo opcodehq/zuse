@@ -59,7 +59,7 @@ async function main(){
    await wait(()=>absent(id),Boolean,90000);
   }catch(error){if(error.name!=='NotFoundError')throw error;}
  }
- async function exec(id,command,timeout=15000){const result=await sdk.machines.exec(id,{command,timeout});if(!result.success){report.lastCommandExitCode=result.exitCode;report.lastCommandStderr=result.stderr?.slice(-4096);throw new Error('ProofCommandFailed');}return result.stdout;}
+ async function exec(id,command,timeout=15000){const result=await sdk.machines.exec(id,{command,timeout});if(!result.success){report.lastCommandExitCode=result.exitCode;report.lastCommandStderr=result.stderr?.slice(-4096);report.lastCommandStdout=result.stdout?.slice(-1024);throw new Error('ProofCommandFailed');}return result.stdout;}
  async function ready(id){await wait(async()=>{const vm=await sdk.machines.get(id);if(vm.status!=='running')return false;try{return(await sdk.machines.exec(id,{command:'true',timeout:5000})).success;}catch{return false;}},Boolean);}
  async function ping(id){const value=JSON.parse(await exec(id,['sudo','-n','-u','zuse','python3','/usr/local/lib/zuse/runtime-supervisor.py','ping']));
   if(value.version!==1||value.bound!==false||value.childAlive!==false||value.recoveryAlive!==false||typeof value.bootNonce!=='string')throw new Error('IdleResidentProofInvalid');

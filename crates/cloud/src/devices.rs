@@ -11,6 +11,15 @@ pub struct Authority {
     store: Store,
 }
 
+/// Ids go into tunnel names and proof URLs, so they hold no separators.
+fn valid_environment(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 impl Authority {
     /// Removes the tunnels of the account's own linked computers.
     pub async fn release_tunnels(&self, account: &str) -> Result<(), ApiError> {
@@ -35,6 +44,54 @@ impl Authority {
         }
         Ok(())
     }
+    /// Removes one computer from the account: its tunnel, its credential and its
+    /// listing. Repeating it succeeds, so a host whose link was already removed
+    /// can finish turning off.
+    pub async fn unlink(&self, account: &str, body: &Value) -> Result<Value, ApiError> {
+        let environment = body["environmentId"]
+            .as_str()
+            .filter(|id| valid_environment(id))
+            .ok_or_else(|| ApiError::bad_request("invalid_environment_id"))?;
+        // Never beside a link of the same computer.
+        let gate = self.environment_gate(environment).await?;
+        let linked: Option<(Option<String>, Option<String>)> = sqlx::query_as("SELECT tunnel_id,tunnel_hostname FROM api_environments WHERE environment_id=$1 AND account_id=$2 AND org_id IS NULL")
+            .bind(environment)
+            .bind(account)
+            .fetch_optional(&self.store.pool)
+            .await?;
+        if let Some(tunnel) = linked {
+            if let (Some(tunnel), Some(hostname)) = tunnel {
+                self.tunnels
+                    .as_ref()
+                    .ok_or_else(|| ApiError::unavailable("managed_tunnel_disabled"))?
+                    .release(&tunnel, &hostname)
+                    .await?;
+            }
+            // Its credential goes with it.
+            sqlx::query("DELETE FROM api_environments WHERE environment_id=$1 AND account_id=$2 AND org_id IS NULL")
+                .bind(environment)
+                .bind(account)
+                .execute(&self.store.pool)
+                .await?;
+        }
+        drop(gate);
+        Ok(json!({"ok":true}))
+    }
+    /// Serializes provision, finalize and removal across API processes for one
+    /// environment. A session lock: they call the tunnel provider, and no pool
+    /// connection may be held across that.
+    async fn environment_gate(
+        &self,
+        environment: &str,
+    ) -> Result<crate::db::session_lock::SessionLock, ApiError> {
+        crate::db::session_lock::SessionLocks::shared(&self.store.pool)
+            .lock(
+                crate::db::session_lock::LockKey::new(environment, 37011),
+                std::time::Duration::from_secs(15),
+                "host_link_unavailable",
+            )
+            .await
+    }
     pub async fn link(&self, account: &str, body: &Value) -> Result<Value, ApiError> {
         // One link at a time in this process; waiting requests hold nothing.
         let _permit = self
@@ -45,12 +102,7 @@ impl Authority {
         let invalid = || ApiError::bad_request("invalid_environment_link");
         let environment = body["environmentId"]
             .as_str()
-            .filter(|s| {
-                !s.is_empty()
-                    && s.len() <= 256
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            })
+            .filter(|id| valid_environment(id))
             .ok_or_else(invalid)?;
         let id = body["challengeId"]
             .as_str()
@@ -78,16 +130,7 @@ impl Authority {
             .tunnels
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("managed_tunnel_disabled"))?;
-        // Serialize provision/finalize across API processes for this
-        // environment. A session lock: provisioning calls the tunnel
-        // provider, and no pool connection may be held across that.
-        let gate = crate::db::session_lock::SessionLocks::shared(&self.store.pool)
-            .lock(
-                crate::db::session_lock::LockKey::new(environment, 37011),
-                std::time::Duration::from_secs(15),
-                "host_link_unavailable",
-            )
-            .await?;
+        let gate = self.environment_gate(environment).await?;
         let now = chrono::Utc::now().timestamp_millis();
         self.store
             .verify_pending_host_link(
@@ -160,12 +203,7 @@ impl Authority {
         let (account, key) = self.signer.verify_device_access(token, "connect", now)?;
         // Identifiers are encoded by clients; reject separators before constructing
         // the canonical proof URL so one grant cannot address another route.
-        if environment.is_empty()
-            || environment.len() > 256
-            || !environment
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
+        if !valid_environment(environment) {
             return Err(ApiError::bad_request("invalid_environment_id"));
         }
         let target = format!(
