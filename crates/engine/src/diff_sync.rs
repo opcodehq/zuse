@@ -592,6 +592,11 @@ impl CheckoutDiffSync {
                     if lock(&inner_bg.turn_gens).get(&chat_bg).copied() != Some(my_gen) {
                         return;
                     }
+                    // A turn admitted before its chat was deleted can start after.
+                    if inner_bg.workspace.chat_deleted(&chat_bg) {
+                        lock(&inner_bg.turn_trees).remove(&chat_bg);
+                        return;
+                    }
                     match tree
                         .persist_latest(inner_bg.repos.data_dir(), &chat_bg, &root, at)
                         .await

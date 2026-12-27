@@ -361,6 +361,9 @@ impl Shell {
             };
             state
         };
+        // A computer that was removed and added again has a new connection.
+        self.storage_pages
+            .retain(|key, page| *key != shown || page.read(cx).shows(&state));
         self.storage_pages
             .entry(shown)
             .or_insert_with(|| cx.new(|cx| settings::storage::StoragePage::new(state, cx)))
@@ -434,6 +437,9 @@ impl Shell {
         .on_select(move |this, index, _, cx| {
             if let Some(target) = targets.get(index) {
                 this.settings_target = target.clone();
+                if let Some(page) = this.storage_pages.get(&this.settings_states(cx).0) {
+                    page.update(cx, |page, cx| page.on_visit(cx));
+                }
                 cx.notify();
             }
         })

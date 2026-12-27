@@ -163,8 +163,14 @@ fn rebuildable_dir(path: &Path) -> bool {
                     | ".venv"
                     | ".gradle"
             )
-        ) || std::fs::read(path.join("CACHEDIR.TAG"))
-            .is_ok_and(|tag| tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55")))
+        ) || marked_cache(path))
+}
+fn marked_cache(dir: &Path) -> bool {
+    let tag = dir.join("CACHEDIR.TAG");
+    // Reading a pipe of that name would wait forever.
+    std::fs::symlink_metadata(&tag).is_ok_and(|metadata| metadata.is_file())
+        && std::fs::read(tag)
+            .is_ok_and(|tag| tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"))
 }
 /// A built application needs the dependencies inside it.
 fn app_bundle(path: &Path) -> bool {
@@ -176,7 +182,8 @@ fn kept_entries(dir: &Path, caches: Caches) -> std::io::Result<Vec<OsString>> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        if caches == Caches::Keep || !rebuildable_dir(&entry.path()) {
+        let path = entry.path();
+        if caches == Caches::Keep || app_bundle(&path) || !rebuildable_dir(&path) {
             names.push(entry.file_name());
         }
     }
@@ -543,12 +550,18 @@ impl Archives {
                 .into_iter()
                 .filter(|chat| chat.device_id == device)
                 .collect();
-            match archives.reconnect(&chats).await {
+            match archives
+                .reconnect(&chats, &|| sessions.archive_exclusive())
+                .await
+            {
                 Ok(0) => {}
                 Ok(claimed) => tracing::info!(claimed, "archives: chats matched to their files"),
                 Err(err) => tracing::debug!(error = %err, "archives: matching will retry"),
             }
-            if let Err(err) = archives.record_unclaimed().await {
+            if let Err(err) = archives
+                .record_unclaimed(&|| sessions.archive_exclusive())
+                .await
+            {
                 tracing::debug!(error = %err, "archives: listing will retry");
             }
             archives.trim_old_caches();
@@ -1142,73 +1155,86 @@ impl Archives {
             }
             // Any chat that used this folder may be asking; its newest archive
             // is tried first.
-            let mut archives = self.archives_of(&record)?;
-            archives.reverse();
-            let kept = archives.iter().find_map(|record| {
-                let root = self.retained_root(record);
-                let file = root.join(relative);
-                file.is_file().then_some((root, file))
-            });
-            if let Some((retained_root, retained)) = kept {
-                let root = std::fs::canonicalize(&retained_root)?;
-                let resolved = std::fs::canonicalize(&retained)?;
-                if !resolved.starts_with(&root) {
-                    return Err(error(
-                        "Archived attachment resolves outside its saved checkout.",
-                    ));
-                }
-                return Ok(Some((resolved, root)));
-            }
-            let cache_root = self
-                .root
-                .join(key(checkout))
-                .join(&record.generation)
-                .join("materialized");
-            private_dir(&cache_root)?;
-            let destination = cache_root.join(relative);
-            if !destination.exists() {
-                if let Some(parent) = destination.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                let file = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
-                let mut object = OsString::from(format!("{}:", record.checkpoint));
-                #[cfg(unix)]
-                object.push(relative.as_os_str());
-                #[cfg(not(unix))]
-                object.push(relative.to_string_lossy().replace('\\', "/"));
-                let mut command = tokio::process::Command::new("git");
-                command
-                    .current_dir(&record.repo)
-                    .arg("show")
-                    .arg(object)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::from(file.as_file().try_clone()?))
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true);
-                let output = tokio::time::timeout(
-                    Duration::from_secs(120),
-                    command.spawn()?.wait_with_output(),
-                )
-                .await
-                .map_err(|_| error("Archived attachment read timed out."))??;
-                if !output.status.success() {
-                    return Err(error("This file is not in the saved checkout."));
-                }
-                file.as_file().sync_all()?;
-                if let Err(err) = file.persist_noclobber(&destination) {
-                    if err.error.kind() != std::io::ErrorKind::AlreadyExists {
-                        return Err(err.error.into());
-                    }
-                }
-            }
-            let root = std::fs::canonicalize(cache_root)?;
-            let resolved = std::fs::canonicalize(destination)?;
-            if !resolved.starts_with(&root) {
-                return Err(error("Archived attachment cache path is invalid."));
-            }
-            return Ok(Some((resolved, root)));
+            let archives = self.archives_of(&record)?;
+            let owner = archives
+                .iter()
+                .rev()
+                .find(|record| self.retained_root(record).join(relative).is_file())
+                .unwrap_or(&record);
+            return self.saved_file(owner, relative).await.map(Some);
         }
         Ok(None)
+    }
+    /// One file as this archive holds it: its path, and the folder it may not
+    /// leave. A file only in the checkpoint is written to a private cache.
+    pub(crate) async fn saved_file(
+        &self,
+        record: &CheckoutArchive,
+        relative: &Path,
+    ) -> Result<(PathBuf, PathBuf), EngineError> {
+        if !safe_relative(relative) {
+            return Err(error("Invalid archived attachment path."));
+        }
+        let retained_root = self.retained_root(record);
+        let retained = retained_root.join(relative);
+        if retained.is_file() {
+            let root = std::fs::canonicalize(&retained_root)?;
+            let resolved = std::fs::canonicalize(&retained)?;
+            if !resolved.starts_with(&root) {
+                return Err(error(
+                    "Archived attachment resolves outside its saved checkout.",
+                ));
+            }
+            return Ok((resolved, root));
+        }
+        let cache_root = self
+            .root
+            .join(key(&record.checkout))
+            .join(&record.generation)
+            .join("materialized");
+        private_dir(&cache_root)?;
+        let destination = cache_root.join(relative);
+        if !destination.exists() {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
+            let mut object = OsString::from(format!("{}:", record.checkpoint));
+            #[cfg(unix)]
+            object.push(relative.as_os_str());
+            #[cfg(not(unix))]
+            object.push(relative.to_string_lossy().replace('\\', "/"));
+            let mut command = tokio::process::Command::new("git");
+            command
+                .current_dir(&record.repo)
+                .arg("show")
+                .arg(object)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(file.as_file().try_clone()?))
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(
+                Duration::from_secs(120),
+                command.spawn()?.wait_with_output(),
+            )
+            .await
+            .map_err(|_| error("Archived attachment read timed out."))??;
+            if !output.status.success() {
+                return Err(error("This file is not in the saved checkout."));
+            }
+            file.as_file().sync_all()?;
+            if let Err(err) = file.persist_noclobber(&destination) {
+                if err.error.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(err.error.into());
+                }
+            }
+        }
+        let root = std::fs::canonicalize(cache_root)?;
+        let resolved = std::fs::canonicalize(destination)?;
+        if !resolved.starts_with(&root) {
+            return Err(error("Archived attachment cache path is invalid."));
+        }
+        Ok((resolved, root))
     }
 }
 
@@ -1478,15 +1504,21 @@ mod tests {
         // Both chats started from the same commit, so a chat still active
         // after the first archive is not its owner.
         lost.last_message_at = Some(chrono::Utc::now() + chrono::Duration::hours(1));
-        assert_eq!(f.archives.reconnect(&[lost.clone()]).await.unwrap(), 0);
+        assert_eq!(
+            f.archives
+                .reconnect(&[lost.clone()], &|| async {})
+                .await
+                .unwrap(),
+            0
+        );
         assert_eq!(found(&lost), None);
         lost.last_message_at = None;
         let newer = chat("second", "zuse/second", &f.checkout);
         let chats = [lost.clone(), newer.clone()];
-        assert_eq!(f.archives.reconnect(&chats).await.unwrap(), 2);
+        assert_eq!(f.archives.reconnect(&chats, &|| async {}).await.unwrap(), 2);
         assert_eq!(found(&lost), Some(first.generation.clone()));
         assert_eq!(found(&newer), Some(second.generation.clone()));
-        assert_eq!(f.archives.reconnect(&chats).await.unwrap(), 0);
+        assert_eq!(f.archives.reconnect(&chats, &|| async {}).await.unwrap(), 0);
         let mut record = f.archives.record_for(&f.checkout, &lost).unwrap().unwrap();
         f.archives.restore(&mut record).await.unwrap();
         assert_eq!(
@@ -1521,6 +1553,10 @@ mod tests {
         large(&kept.join("Demo.app/Contents/MacOS/Demo"));
         large(&kept.join("setup.dmg"));
         large(&kept.join("clone/.git/objects/pack/one.pack"));
+        large(&kept.join("backup.git/objects/pack/one.pack"));
+        std::fs::create_dir(kept.join("backup.git/refs")).unwrap();
+        std::fs::write(kept.join("backup.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        large(&kept.join("Holder.app/work/.git/objects/pack/one.pack"));
         large(&kept.join("notes.sqlite"));
     }
     #[tokio::test]
@@ -1538,12 +1574,14 @@ mod tests {
             listed,
             [
                 ".context/Demo.app",
+                ".context/Holder.app",
+                ".context/backup.git",
                 ".context/clone",
                 ".context/notes.sqlite",
                 ".context/setup.dmg"
             ]
         );
-        assert!(stored[0].bytes >= 24_000_000);
+        assert!(stored[0].bytes >= 36_000_000);
 
         let id = &stored[0].id;
         for outside in ["../archive.json", "/etc/hosts", ""] {
@@ -1563,7 +1601,7 @@ mod tests {
                 .count(),
             0
         );
-        assert_eq!(f.archives.stored(&chats).unwrap()[0].items.len(), 2);
+        assert_eq!(f.archives.stored(&chats).unwrap()[0].items.len(), 4);
 
         let mut record = f
             .archives
@@ -1619,6 +1657,12 @@ mod tests {
         f.archives.set_storage_settings(&limit(Some(7))).unwrap();
         assert_eq!(f.archives.storage_settings(), limit(Some(7)));
         assert_eq!(clear(chrono::Utc::now()).await, 0);
+        // A longer limit chosen while the cleanup waits for its turn counts.
+        let longer = || async {
+            f.archives.set_storage_settings(&limit(Some(90))).unwrap();
+        };
+        assert_eq!(f.archives.clear_expired(later, longer).await.unwrap(), 0);
+        f.archives.set_storage_settings(&limit(Some(7))).unwrap();
         assert_eq!(clear(later).await, 1);
         assert_eq!(clear(later).await, 0);
         let left: Vec<_> = f.archives.stored(&[]).unwrap()[0]
@@ -1626,9 +1670,10 @@ mod tests {
             .iter()
             .map(|item| item.path.clone())
             .collect();
-        assert_eq!(left.len(), 2);
-        assert!(left.contains(&".context/clone".into()));
-        assert!(left.contains(&".context/notes.sqlite".into()));
+        assert_eq!(left.len(), 4);
+        for kept in ["clone", "backup.git", "Holder.app", "notes.sqlite"] {
+            assert!(left.contains(&format!(".context/{kept}")), "{kept}");
+        }
     }
     #[tokio::test]
     async fn archives_without_a_record_are_listed_but_claim_no_chat() {
@@ -1653,7 +1698,7 @@ mod tests {
         let _ = std::fs::remove_file(old.join("archive.json"));
         assert_eq!(f.archives.stored(&[]).unwrap().len(), 1);
 
-        f.archives.record_unclaimed().await.unwrap();
+        f.archives.record_unclaimed(&|| async {}).await.unwrap();
         let stored = f.archives.stored(&[]).unwrap();
         assert_eq!(stored.len(), 2);
         assert!(stored.iter().all(|archive| archive.archived_at.is_some()));
@@ -1666,6 +1711,64 @@ mod tests {
         f.archives.discard_owned(&f.checkout, &gone).await.unwrap();
         let current = f.archives.record(&f.checkout).unwrap().unwrap();
         assert_eq!(current.generation, new.generation);
+    }
+    #[tokio::test]
+    async fn an_archive_shared_by_two_chats_goes_with_the_last_one() {
+        let (f, first, _) = Fixture::two_chats().await;
+        let mut shared = first.clone();
+        shared.chats.push("beside".into());
+        shared.phase = Phase::Removed;
+        f.archives.save_now(&shared).unwrap();
+        for (id, kept) in [("first", true), ("beside", false)] {
+            let gone = std::collections::HashSet::from([id.to_owned()]);
+            f.archives.discard_owned(&f.checkout, &gone).await.unwrap();
+            assert_eq!(f.archives.retained_root(&first).exists(), kept);
+        }
+    }
+    #[tokio::test]
+    async fn saved_files_come_from_the_asking_chats_own_archive() {
+        let (f, first, second) = Fixture::two_chats().await;
+        for (record, content) in [(&first, "first\n"), (&second, "second\n")] {
+            let kept = f.archives.retained_root(record).join(".context/both.md");
+            std::fs::write(kept, content).unwrap();
+        }
+        for (record, content) in [(&first, "first\n"), (&second, "second\n")] {
+            for path in [".context/both.md", "tracked.txt"] {
+                let (file, _) = f
+                    .archives
+                    .saved_file(record, Path::new(path))
+                    .await
+                    .unwrap();
+                assert_eq!(std::fs::read_to_string(file).unwrap(), content);
+            }
+        }
+    }
+    #[test]
+    fn a_marked_cache_is_left_out_but_never_an_application() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["cache", "Demo.app", "notes"] {
+            std::fs::create_dir(temp.path().join(name)).unwrap();
+        }
+        for name in ["cache", "Demo.app"] {
+            std::fs::write(
+                temp.path().join(name).join("CACHEDIR.TAG"),
+                "Signature: 8a477f597d28d172789f06886806bc55\n",
+            )
+            .unwrap();
+        }
+        // Reading a pipe without a writer would never return.
+        #[cfg(unix)]
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(temp.path().join("notes/CACHEDIR.TAG"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            kept_entries(temp.path(), Caches::LeaveOut).unwrap(),
+            ["Demo.app", "notes"]
+        );
     }
     #[tokio::test]
     async fn a_new_worktree_never_takes_an_archived_chats_folder_name() {

@@ -7690,7 +7690,7 @@ impl Shell {
         // Sizes change while the page is away.
         if section == SettingsSection::Storage && self.route != Route::Settings(section) {
             for page in self.storage_pages.values() {
-                page.update(cx, |page, cx| page.refresh(cx));
+                page.update(cx, |page, cx| page.on_visit(cx));
             }
         }
         if !matches!(self.route, Route::Settings(_)) {
@@ -7763,8 +7763,8 @@ impl Shell {
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             SettingsSection::Storage => self
                 .storage_pages
-                .values()
-                .any(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
+                .get(&self.settings_states(cx).0)
+                .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             SettingsSection::PullRequests => self
                 .pr_settings_page
                 .as_ref()

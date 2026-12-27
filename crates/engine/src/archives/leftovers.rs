@@ -37,6 +37,19 @@ pub(crate) fn folder_size(path: &Path) -> u64 {
         })
         .sum()
 }
+/// A checkout, or a bare copy, which has Git's own files at its top.
+fn is_repository(dir: &Path) -> bool {
+    dir.join(".git").exists()
+        || (dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir())
+}
+fn holds_repository(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .any(|entry| is_repository(&entry.path()) || holds_repository(&entry.path()))
+}
 fn kind_of(path: &Path, is_dir: bool) -> Option<LeftoverKind> {
     let extension = path
         .extension()
@@ -44,7 +57,7 @@ fn kind_of(path: &Path, is_dir: bool) -> Option<LeftoverKind> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match (is_dir, extension.as_str()) {
-        (true, _) if path.join(".git").exists() => Some(LeftoverKind::Repository),
+        (true, _) if is_repository(path) => Some(LeftoverKind::Repository),
         (true, "app") => Some(LeftoverKind::App),
         (true, "xcresult") => Some(LeftoverKind::TestResults),
         (true, "framework" | "xcframework" | "dsym") => Some(LeftoverKind::Framework),
@@ -90,11 +103,31 @@ fn collect(root: &Path, dir: &Path, items: &mut Vec<StoredItem>) -> u64 {
             items.push(StoredItem {
                 path: relative.to_owned(),
                 bytes,
-                kind,
+                // Someone's repository inside a bundle is still theirs.
+                // Databases there are part of what was built.
+                kind: if is_dir && holds_repository(&path) {
+                    LeftoverKind::Repository
+                } else {
+                    kind
+                },
             });
         }
     }
     total
+}
+
+/// An archive past the age limit, and what goes from it.
+struct Expired {
+    id: String,
+    at: chrono::DateTime<chrono::Utc>,
+    paths: Vec<String>,
+}
+fn old_enough(
+    at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+    days: u32,
+) -> bool {
+    now - at >= chrono::Duration::days(days.into())
 }
 
 impl Archives {
@@ -263,21 +296,17 @@ impl Archives {
         }
     }
     /// What the age limit clears now: archive and paths. Blocking.
-    fn expired(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Vec<(String, Vec<String>)>, EngineError> {
+    fn expired(&self, now: chrono::DateTime<chrono::Utc>) -> Result<Vec<Expired>, EngineError> {
         let Some(days) = self.storage_settings().clear_archives_after_days else {
             return Ok(vec![]);
         };
         let mut found = Vec::new();
         for record in self.all_archives()? {
             // Without a date there is no age to go by.
-            if record.phase != Phase::Removed
-                || record
-                    .archived_at
-                    .is_none_or(|at| now - at < chrono::Duration::days(days.into()))
-            {
+            let Some(at) = record.archived_at.filter(|at| old_enough(*at, now, days)) else {
+                continue;
+            };
+            if record.phase != Phase::Removed {
                 continue;
             }
             let root = self.retained_root(&record);
@@ -289,7 +318,11 @@ impl Archives {
                 .map(|item| item.path)
                 .collect();
             if !paths.is_empty() {
-                found.push((Self::stored_id(&record), paths));
+                found.push(Expired {
+                    id: Self::stored_id(&record),
+                    at,
+                    paths,
+                });
             }
         }
         Ok(found)
@@ -302,6 +335,7 @@ impl Archives {
         exclusive: impl Fn() -> Wait,
     ) -> Result<usize, EngineError>
     where
+        Guard: Send + 'static,
         Wait: Future<Output = Guard>,
     {
         let archives = self.clone();
@@ -309,21 +343,24 @@ impl Archives {
             .await
             .map_err(|err| error(err.to_string()))??;
         let mut cleared = 0;
-        for (id, paths) in expired {
+        for Expired { id, at, paths } in expired {
             let guard = exclusive().await;
             let archives = self.clone();
-            // The limit may have been turned off while this waited.
-            if archives
-                .storage_settings()
-                .clear_archives_after_days
-                .is_none()
-            {
-                break;
-            }
-            let moved = tokio::task::spawn_blocking(move || archives.set_aside(&id, &paths))
-                .await
-                .map_err(|err| error(err.to_string()))?;
-            drop(guard);
+            let moved = tokio::task::spawn_blocking(move || {
+                // Held until the files are moved, also when the caller goes away.
+                let _guard = guard;
+                // The limit may have changed while this waited.
+                archives
+                    .storage_settings()
+                    .clear_archives_after_days
+                    .filter(|days| old_enough(at, now, *days))
+                    .map(|_| archives.set_aside(&id, &paths))
+            })
+            .await
+            .map_err(|err| error(err.to_string()))?;
+            let Some(moved) = moved else {
+                continue;
+            };
             match moved {
                 Ok(()) => cleared += 1,
                 Err(err) => tracing::debug!(error = %err, "archives: large files stay"),

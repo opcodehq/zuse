@@ -138,6 +138,17 @@ impl StoragePage {
         page
     }
 
+    /// Whether this page reads from `state`'s computer.
+    pub(crate) fn shows(&self, state: &Entity<AppState>) -> bool {
+        self.state == *state
+    }
+
+    /// Shown again: sizes changed meanwhile, and a dialog left open is over.
+    pub(crate) fn on_visit(&mut self, cx: &mut Context<Self>) {
+        self.confirm = None;
+        self.refresh(cx);
+    }
+
     /// Measure again, keeping the sizes on screen until the new ones arrive.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.working {

@@ -47,9 +47,13 @@ impl EngineRpc {
         settings: StorageSettings,
     ) -> Result<StorageUsage, RpcError> {
         let failed = |error: crate::EngineError| RpcError::Failed(error.to_string());
-        self.archives
-            .set_storage_settings(&settings)
-            .map_err(failed)?;
+        {
+            // A cleanup under way finishes its archive by the old limit first.
+            let _exclusive = self.sessions.archive_exclusive().await;
+            self.archives
+                .set_storage_settings(&settings)
+                .map_err(failed)?;
+        }
         let sessions = self.sessions.clone();
         self.archives
             .clear_expired(chrono::Utc::now(), || sessions.archive_exclusive())
