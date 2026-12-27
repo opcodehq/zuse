@@ -759,7 +759,7 @@ impl PullRequestWork {
     /// Why the branch of `pr` must never be rewritten from here: only the
     /// branch of an open pull request is, in this repository, that nothing
     /// else lands on. A fork's branch can have the name of one of ours.
-    async fn not_ours(
+    pub(super) async fn not_ours(
         &self,
         repository: &str,
         pr: &PullRequestStackEntry,

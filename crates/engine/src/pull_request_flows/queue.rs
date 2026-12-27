@@ -251,7 +251,14 @@ impl PullRequestWork {
                 draft.number
             )));
         }
-        let bottom = stack.entries.last().expect("checked above");
+        let (bottom, above) = stack.entries.split_last().expect("checked above");
+        // Each of these is rebased once the one below it merged. Refuse before
+        // anything merges, not halfway up.
+        for pr in above.iter().rev() {
+            if let Some(reason) = self.not_ours(&stack.repository, pr).await? {
+                return Err(other(reason));
+            }
+        }
         let below = self
             .below(&stack.repository, bottom, &stack.entries)
             .await?;

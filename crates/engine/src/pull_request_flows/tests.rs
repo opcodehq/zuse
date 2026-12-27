@@ -1584,6 +1584,32 @@ async fn one_on_the_trunk_stays_measured_from_there_when_its_queue_is_not_read()
 }
 
 #[tokio::test]
+async fn a_stack_with_a_branch_that_is_not_rebased_is_not_queued_at_all() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "b.txt", "b\n");
+    let merged = Pr {
+        number: 3,
+        head: "old-work".into(),
+        base: "change-2".into(),
+        state: "MERGED",
+        draft: false,
+        review: "",
+        kept: Some(world.head("change-2")),
+        fork: false,
+    };
+    world.github().prs.push(merged);
+    let work = world.work();
+    assert_eq!(
+        merge_stack(&work, 2).await.unwrap_err().to_string(),
+        "Other work lands on change-2, so #2 can't be rebased."
+    );
+    settle(&work).await;
+    assert!(work.subscribe().borrow().queue.is_empty());
+    assert!(world.merges().is_empty());
+}
+
+#[tokio::test]
 async fn a_request_githubs_queue_never_got_is_sent_again() {
     let world = World::new();
     world.open(1, "main", "a.txt", "a\n");
