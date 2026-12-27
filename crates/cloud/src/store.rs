@@ -433,11 +433,28 @@ impl Store {
         let managed = self.connections.is_some();
         let mut managed_slack = false;
         if managed {
-            for base in self.bases.read(&self.pool).await?.iter().filter(|base| base.provider == "boxd") {
-                let release: crate::managed_bases::ManagedBaseRelease = serde_json::from_value(base.record.clone()).map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
-                release.validate().map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
-                if release.manifest.rust_slack_version.unwrap_or(0) >= if owner.starts_with("organization:") { 2 } else { 1 }
-                    && (!owner.starts_with("organization:") || release.manifest.rust_organization_execution_version == Some(1)) {
+            for base in self
+                .bases
+                .read(&self.pool)
+                .await?
+                .iter()
+                .filter(|base| base.provider == "boxd")
+            {
+                let release: crate::managed_bases::ManagedBaseRelease =
+                    serde_json::from_value(base.record.clone())
+                        .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
+                release
+                    .validate()
+                    .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
+                if release.manifest.rust_slack_version.unwrap_or(0)
+                    >= if owner.starts_with("organization:") {
+                        2
+                    } else {
+                        1
+                    }
+                    && (!owner.starts_with("organization:")
+                        || release.manifest.rust_organization_execution_version == Some(1))
+                {
                     managed_slack = true;
                 }
             }
@@ -490,10 +507,11 @@ impl Store {
         access: &Access,
         project: Option<&str>,
         knows_intern_rows: bool,
+        which: computers::Which,
     ) -> Result<Vec<Value>, ApiError> {
         let mut rows = self
             .account_computers
-            .rows(&self.pool, &access.owner_id)
+            .rows(&self.pool, &access.owner_id, which)
             .await?;
         let now = chrono::Utc::now().timestamp_millis();
         rows.retain(|row| {
@@ -582,7 +600,7 @@ impl Store {
     pub async fn intern_computers(&self, access: &Access) -> Result<Vec<Value>, ApiError> {
         let rows = self
             .account_computers
-            .rows(&self.pool, &access.owner_id)
+            .rows(&self.pool, &access.owner_id, computers::Which::Open)
             .await?;
         Ok(rows
             .into_iter()

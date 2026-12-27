@@ -1,6 +1,7 @@
 //! An Intern's computer belongs to its Intern: chat lists leave it out, the
 //! people who may talk to the Intern find it by Intern, and its row says
 //! whose it is.
+use super::computers::Which;
 use super::*;
 use crate::auth::{Membership, MembershipRole, Principal};
 
@@ -165,11 +166,17 @@ async fn chat_lists_leave_intern_computers_out() {
             .collect()
     };
     assert_eq!(
-        ids(store.workspaces(&alice, None, true).await.unwrap()),
+        ids(store
+            .workspaces(&alice, None, true, Which::Open)
+            .await
+            .unwrap()),
         ["chat", "thread"]
     );
     assert_eq!(
-        ids(store.workspaces(&alice, None, false).await.unwrap()),
+        ids(store
+            .workspaces(&alice, None, false, Which::Open)
+            .await
+            .unwrap()),
         ["chat"]
     );
     let computers = store.intern_computers(&alice).await.unwrap();
@@ -214,7 +221,7 @@ pub(crate) async fn fixture() -> (Store, PgPool, String) {
         .query_pairs_mut()
         .append_pair("options", &format!("-csearch_path={schema}"));
     let pool = PgPool::connect(scoped.as_str()).await.unwrap();
-    sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text NOT NULL,project_id text,chat_id text,state text NOT NULL,desired_state text,created_at bigint NOT NULL DEFAULT 0,idempotency_key text,request_config jsonb NOT NULL DEFAULT '{}')")
+    sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text NOT NULL,project_id text,chat_id text,state text NOT NULL,desired_state text,created_at bigint NOT NULL DEFAULT 0,idempotency_key text,deletion_tombstone_expires_at bigint,request_config jsonb NOT NULL DEFAULT '{}')")
         .execute(&pool)
         .await
         .unwrap();

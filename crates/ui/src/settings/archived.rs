@@ -267,7 +267,7 @@ impl ArchivedPage {
                     .client()
                     .call(
                         zuse_engine::cloud::LIST,
-                        cloud_params(&owner, serde_json::json!({})),
+                        cloud_params(&owner, serde_json::json!({"archived": true})),
                     )
                     .await;
                 let again = this

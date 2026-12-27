@@ -37,7 +37,7 @@ use crate::{
     error::ApiError,
     gateway::Hub,
     runtime::{BootstrapAck, BootstrapRequest, RenewRequest, RuntimeControl},
-    store::Store,
+    store::{Store, computers::Which},
 };
 use axum::{
     Json, Router,
@@ -1118,7 +1118,13 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
 const CHECKED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
 async fn ready(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let checked = || state.store.checked.lock().unwrap_or_else(|e| e.into_inner());
+    let checked = || {
+        state
+            .store
+            .checked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
     let known = checked().is_some_and(|at| at.elapsed() < CHECKED_FOR);
     if known {
         sqlx::query("SELECT 1").execute(&state.store.pool).await?;
@@ -2144,6 +2150,8 @@ struct WorkspaceQuery {
     /// an Intern computer; an Intern thread computer is listed only to these.
     #[serde(default)]
     chats: bool,
+    /// [`zuse_protocol::interns::ARCHIVED_QUERY`].
+    archived: Option<bool>,
 }
 async fn native_link(
     State(state): State<AppState>,
@@ -2315,7 +2323,12 @@ async fn workspaces(
     Query(query): Query<WorkspaceQuery>,
 ) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    let payload = json!({"workspaces":state.store.workspaces(&access, query.project_id.as_deref(), query.chats).await?});
+    let which = if query.archived == Some(false) {
+        Which::Open
+    } else {
+        Which::All
+    };
+    let payload = json!({"workspaces":state.store.workspaces(&access, query.project_id.as_deref(), query.chats, which).await?});
     conditional_json_response(&headers, &payload)
 }
 async fn workspace_rename(
@@ -2446,7 +2459,7 @@ async fn agent_usage(
         let store = &state.store;
         let computers = store
             .account_computers
-            .rows(&store.pool, &access.owner_id)
+            .rows(&store.pool, &access.owner_id, Which::All)
             .await?;
         runtime(&state)?
             .agent_usage(&access, &query, &computers)

@@ -117,17 +117,28 @@ fn withdraws_access(failure: &CloudHttpFailure) -> bool {
 fn is_catalog_list(path: &[&str]) -> bool {
     matches!(path, ["v1", "cloud", "projects" | "workspaces"])
 }
-/// The chat list asks for chats only: Intern computers belong to their
-/// Interns (`CloudInternComputers`), never to the chat list.
-fn catalog_query(path: &[&str]) -> Vec<(String, String)> {
-    if path == ["v1", "cloud", "workspaces"] {
-        vec![(
+/// What the answer to a chat list is remembered under.
+const OPEN_CHATS: &str = "workspaces";
+const ALL_CHATS: &str = "workspaces-archived";
+/// A chat list asks for chats only: Intern computers belong to their Interns
+/// (`CloudInternComputers`), never to a chat list. It leaves the archived ones
+/// out unless it is for a page that shows them.
+fn catalog_query(route_key: &str) -> Vec<(String, String)> {
+    let archived = match route_key {
+        OPEN_CHATS => "false",
+        ALL_CHATS => "true",
+        _ => return vec![],
+    };
+    vec![
+        (
             zuse_protocol::interns::CHATS_ONLY_QUERY.into(),
             "true".into(),
-        )]
-    } else {
-        vec![]
-    }
+        ),
+        (
+            zuse_protocol::interns::ARCHIVED_QUERY.into(),
+            archived.into(),
+        ),
+    ]
 }
 /// Prefix of a conflict the app can't explain; the server's code follows.
 pub(crate) const CLOUD_CONFLICT_PREFIX: &str = "Cloud couldn't do this right now";
@@ -637,6 +648,44 @@ impl CloudApi {
             let _ = (account, row, retry, admitted);
         }
     }
+    /// The list of open chats says nothing of one archived or deleted
+    /// elsewhere. A chat that left it while it still has a folder, a sync or a
+    /// terminal on this computer is looked up, once, and cleaned up here.
+    #[cfg(unix)]
+    async fn clean_up_left_chats(&self, token: &str, account: &str, open: &[String]) {
+        let mut here = self.syncs.workspaces(account);
+        here.extend(self.local_terminals.workspaces(account));
+        let left = self.mirrors.left(account, here, open).await;
+        if left.is_empty() {
+            return;
+        }
+        let listed = self
+            .request_conditional_json(
+                token,
+                account,
+                None,
+                ALL_CHATS,
+                &["v1", "cloud", "workspaces"],
+            )
+            .await;
+        let listed = match listed {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::debug!(%error, "chats that left the list were not looked up");
+                return;
+            }
+        };
+        self.mirrors.looked_up(account, &left);
+        for row in listed["workspaces"].as_array().into_iter().flatten() {
+            if row["workspaceId"]
+                .as_str()
+                .is_some_and(|id| left.contains(id))
+                && let Ok(mut row) = serde_json::from_value::<Workspace>(row.clone())
+            {
+                self.local_cleanup(account, &mut row, false);
+            }
+        }
+    }
     async fn request(&self, token: &str, path: &[&str], body: Option<Value>) -> Result<Value> {
         self.request_scoped(token, path, body, None, &[]).await
     }
@@ -804,7 +853,7 @@ impl CloudApi {
         let scope = self.cache_scope(account, organization);
         let revision = scope.revision();
         let cached = self.etag_cached(scope, revision, route_key);
-        let query = catalog_query(path);
+        let query = catalog_query(route_key);
         let (mut status, mut etag, mut bytes) = self
             .exchange_conditional(
                 token,
@@ -2849,12 +2898,13 @@ impl CloudApi {
                 json!({"accountId":account,"organizationId":organization,"workspace":value})
             }
             LIST => {
+                let archived = params["archived"] == true;
                 let value = self
                     .request_conditional_json(
                         &token,
                         &account,
                         organization.as_deref(),
-                        "workspaces",
+                        if archived { ALL_CHATS } else { OPEN_CHATS },
                         &["v1", "cloud", "workspaces"],
                     )
                     .await?;
@@ -2887,6 +2937,14 @@ impl CloudApi {
                     {
                         listed.push(row);
                     }
+                }
+                #[cfg(unix)]
+                if !archived && !self.hosted && organization.is_none() {
+                    let open: Vec<String> = rows
+                        .iter()
+                        .filter_map(|row| row["workspaceId"].as_str().map(str::to_owned))
+                        .collect();
+                    self.clean_up_left_chats(&token, &account, &open).await;
                 }
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":listed})
             }
@@ -5184,6 +5242,73 @@ mod etag_cache_tests {
         assert!(late.is_err());
         query().await.unwrap();
         task.abort();
+    }
+
+    /// EGRESS-23: the chat list leaves archived chats out, and a chat archived
+    /// elsewhere still has its folder here cleaned up, for one more request.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn archived_chats_are_asked_for_only_when_one_left_something_here() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap().join("mirrors");
+        let folder = base.join("repo/gone");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(".zuse-sync.json"),
+            json!({"version":1,"workspaceId":"gone","files":[],"pending":[]}).to_string(),
+        )
+        .unwrap();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            get(move |uri: axum::http::Uri| async move {
+                let query = uri.query().unwrap_or_default().to_owned();
+                let mut rows = vec![json!({"workspaceId":"open","state":"ready","revision":1})];
+                if query.contains("archived=true") {
+                    rows.push(json!({"workspaceId":"gone","state":"archived","revision":2}));
+                }
+                seen.lock().unwrap().push(query);
+                axum::Json(json!({"workspaces": rows}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut api = CloudApi::new(&origin).unwrap();
+        api.mirrors = mirror::Manager::new(base);
+        let list = |key| {
+            api.request_conditional_json(
+                "token",
+                "owner",
+                None,
+                key,
+                &["v1", "cloud", "workspaces"],
+            )
+        };
+        list(OPEN_CHATS).await.unwrap();
+        list(ALL_CHATS).await.unwrap();
+        assert_eq!(
+            std::mem::take(&mut *asked.lock().unwrap()),
+            ["chats=true&archived=false", "chats=true&archived=true"]
+        );
+        let count = || asked.lock().unwrap().len();
+        // While the chat is open nothing more is asked.
+        let open = ["open".to_owned(), "gone".to_owned()];
+        api.clean_up_left_chats("token", "owner", &open).await;
+        assert_eq!(count(), 0);
+        for _ in 0..3 {
+            api.clean_up_left_chats("token", "owner", &open[..1]).await;
+            assert_eq!(count(), 1);
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while folder.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the archived chat's folder is cleaned up");
+        server.abort();
     }
 
     #[tokio::test]

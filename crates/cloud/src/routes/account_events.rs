@@ -257,7 +257,7 @@ async fn still_visible(
     let store = &state.store;
     let rows = store
         .account_computers
-        .rows(&store.pool, &access.owner_id)
+        .rows(&store.pool, &access.owner_id, Which::All)
         .await?;
     let mut permitted = permitted(access, &rows);
     permitted.retain(|id| known.contains(id));
@@ -296,8 +296,17 @@ async fn baseline(
         None
     };
     tx.commit().await?;
+    // Only a team needs them: which of its chats this viewer may see changes
+    // without an event. A personal account's are its own until an event says
+    // one is gone.
+    if access.scope == Scope::Personal {
+        return Ok((latest, personal, HashSet::new()));
+    }
     let store = &state.store;
-    let rows = store.account_computers.rows(&store.pool, &p.owner).await?;
+    let rows = store
+        .account_computers
+        .rows(&store.pool, &p.owner, Which::All)
+        .await?;
     if rows.len() > 4096 {
         return Err(ApiError::conflict("account_event_scope_resync_required"));
     }
@@ -456,7 +465,7 @@ async fn serve(
                         }
                         if let Some(id) = &event.workspace_id {
                             if !allowed.contains(id) {
-                                if known.remove(id) {
+                                if known.remove(id) || access.scope == Scope::Personal {
                                     revoked.push(id.clone());
                                 }
                                 continue;

@@ -260,27 +260,18 @@ impl Store {
                     Some(caps)
                 })
                 .filter(|c| c.id == id);
-            providers.push(
-                capability.unwrap_or(ProviderCapabilities {
-                    id,
-                    configured: false,
-                    managed_base_ready: false,
-                    command_admission_version: None,
-                    preserves_disk: false,
-                    preserves_memory: false,
-                    supports_snapshots: false,
-                    supports_docker: false,
-                    sizes: vec![],
-                    unavailable_reason: Some(
-                        if schema {
-                            "managed_base_unavailable"
-                        } else {
-                            "cloud_computer_schema_not_ready"
-                        }
-                        .into(),
-                    ),
-                }),
-            );
+            providers.push(capability.unwrap_or(ProviderCapabilities {
+                id,
+                configured: false,
+                managed_base_ready: false,
+                command_admission_version: None,
+                preserves_disk: false,
+                preserves_memory: false,
+                supports_snapshots: false,
+                supports_docker: false,
+                sizes: vec![],
+                unavailable_reason: Some("managed_base_unavailable".into()),
+            }));
         }
         let (candidate, candidate_unavailable) =
             self.staging_base_candidate_availability(owner, now).await?;
