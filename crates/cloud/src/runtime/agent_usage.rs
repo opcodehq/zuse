@@ -2,16 +2,78 @@ use super::*;
 use crate::access::{Access, ChatOperation, WorkspaceChat};
 use sqlx::Row;
 use zuse_protocol::usage::{
-    CHECKPOINT_RECORD_LIMIT, CheckpointUsage, MachineMinutes, MeteredRecord, ScopedSummary,
-    SummaryRequest,
+    CHECKPOINT_RECORD_LIMIT, CheckpointUsage, CostStatus, FundingSource, MachineMinutes,
+    ScopedSummary, Summary, SummaryRequest, TokenCounts,
 };
-use zuse_usage::aggregate::{AttributedRecord, scoped_summary};
+use zuse_usage::aggregate::{AttributedUsage, usage_summary};
 
 fn title_context(owner: &str, workspace: &str, chat: &str) -> String {
     format!("agent-usage-title:{owner}:{workspace}:{chat}")
 }
 
 const PRESENT: &str = "SELECT to_regclass('zuse_cloud_agent_usage_records') IS NOT NULL";
+
+/// The usage of computers `$1`, added up by the database: a chat keeps a
+/// record per model request, thousands of them, and its cost is asked for
+/// after every turn (EGRESS-16). One row per chat, model, funding and day,
+/// the most detail any report shows.
+const TOTALS: &str = "SELECT workspace_id,session_id,record->>'model' AS model,record->>'funding' AS funding,
+       MIN(started_at) AS started_at,MAX(ended_at) AS ended_at,
+       bool_or(COALESCE((record->>'partial')::boolean,false)) AS partial,
+       COUNT(*) AS records,COUNT(cost) AS priced,SUM(cost) AS cost,
+       COALESCE(SUM((record#>>'{tokens,inputTokens}')::bigint),0)::bigint AS input,
+       COALESCE(SUM((record#>>'{tokens,outputTokens}')::bigint),0)::bigint AS output,
+       COALESCE(SUM((record#>>'{tokens,cacheReadTokens}')::bigint),0)::bigint AS cache_read,
+       COALESCE(SUM((record#>>'{tokens,cacheCreationTokens}')::bigint),0)::bigint AS cache_creation,
+       COALESCE(SUM((record#>>'{tokens,reasoningTokens}')::bigint),0)::bigint AS reasoning
+     FROM (SELECT *,CASE WHEN (record->>'costUsd')::float8>=0 THEN (record->>'costUsd')::float8 END AS cost
+       FROM zuse_cloud_agent_usage_records
+       WHERE workspace_id=ANY($1) AND ($2::text IS NULL OR session_id=$2)
+         AND ($3::bigint IS NULL OR ended_at>=$3) AND ($4::bigint IS NULL OR started_at<$4)) r
+     GROUP BY 1,2,3,4,ended_at/86400000";
+
+fn invalid() -> ApiError {
+    ApiError::unavailable("agent_usage_invalid")
+}
+
+/// One row of [`TOTALS`], not labelled yet.
+fn total(row: &sqlx::postgres::PgRow) -> Result<AttributedUsage, ApiError> {
+    let time = |column: &str| -> Result<_, ApiError> {
+        chrono::DateTime::from_timestamp_millis(row.try_get(column)?).ok_or_else(invalid)
+    };
+    let count = |column: &str| -> Result<u64, ApiError> {
+        u64::try_from(row.try_get::<i64, _>(column)?).map_err(|_| invalid())
+    };
+    let records = count("records")? as usize;
+    Ok(AttributedUsage {
+        machine_id: row.try_get("workspace_id")?,
+        machine_label: String::new(),
+        chat_id: row.try_get("session_id")?,
+        chat_label: String::new(),
+        model: row.try_get::<Option<_>, _>("model")?.ok_or_else(invalid)?,
+        funding: row
+            .try_get::<Option<String>, _>("funding")?
+            .map(|funding| serde_json::from_value::<FundingSource>(funding.into()))
+            .transpose()
+            .map_err(|_| invalid())?,
+        started_at: time("started_at")?,
+        ended_at: time("ended_at")?,
+        partial: row.try_get("partial")?,
+        summary: Summary {
+            tokens: TokenCounts {
+                input_tokens: count("input")?,
+                output_tokens: count("output")?,
+                cache_read_tokens: count("cache_read")?,
+                cache_creation_tokens: count("cache_creation")?,
+                reasoning_tokens: count("reasoning")?,
+            },
+            cost_usd: row.try_get("cost")?,
+            cost_status: CostStatus::of(count("priced")? as usize, records),
+            record_count: records,
+            possible_duplicate_count: 0,
+        },
+    })
+}
 
 impl RuntimeControl {
     pub(super) async fn save_agent_usage(
@@ -65,10 +127,13 @@ impl RuntimeControl {
         Ok(())
     }
 
+    /// `computers` are the rows of all the owner's computers, as
+    /// `AccountComputers::rows` holds them.
     pub async fn agent_usage(
         &self,
         access: &Access,
         request: &SummaryRequest,
+        computers: &[Value],
     ) -> Result<ScopedSummary, ApiError> {
         if request
             .since
@@ -88,10 +153,15 @@ impl RuntimeControl {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
             .await?;
-        let workspaces: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND state<>'deleted' AND ($2::text IS NULL OR workspace_id=$2)")
-            .bind(&access.owner_id).bind(&request.machine_id).fetch_all(&mut *tx).await?;
-        let workspace_labels = workspaces
+        let workspace_labels = computers
             .iter()
+            .filter(|row| {
+                row["state"] != "deleted"
+                    && request
+                        .machine_id
+                        .as_deref()
+                        .is_none_or(|id| row["workspace_id"] == id)
+            })
             .filter_map(|row| {
                 WorkspaceChat::from_row(row)
                     .ok()?
@@ -119,56 +189,52 @@ impl RuntimeControl {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
         let ids: Vec<_> = workspace_labels.keys().cloned().collect();
-        let rows = sqlx::query("SELECT r.workspace_id,r.session_id,r.record,s.encrypted_title FROM zuse_cloud_agent_usage_records r JOIN zuse_cloud_agent_usage_sessions s USING(workspace_id,session_id) WHERE r.workspace_id=ANY($1) AND ($2::text IS NULL OR r.session_id=$2) AND ($3::bigint IS NULL OR r.ended_at >= $3) AND ($4::bigint IS NULL OR r.started_at < $4)")
-            .bind(&ids).bind(&request.chat_id)
+        let rows = sqlx::query(TOTALS)
+            .bind(&ids)
+            .bind(&request.chat_id)
             .bind(request.since.map(|time| time.timestamp_millis()))
             .bind(request.until.map(|time| time.timestamp_millis()))
-            .fetch_all(&mut *tx).await?;
-        let mut records = Vec::with_capacity(rows.len());
-        let mut chat_labels = std::collections::HashMap::new();
-        for row in rows {
-            let machine_id: String = row.try_get("workspace_id")?;
-            let chat_id: String = row.try_get("session_id")?;
-            let usage = serde_json::from_value::<MeteredRecord>(row.try_get("record")?)
-                .map_err(|_| ApiError::unavailable("agent_usage_invalid"))?;
-            let encrypted: Option<String> = row.try_get("encrypted_title")?;
-            let chat_label = chat_labels
-                .entry((machine_id.clone(), chat_id.clone()))
-                .or_insert_with(|| {
-                    encrypted
-                        .and_then(|title| {
-                            let bytes = self
-                                .master
-                                .open_api(
-                                    &title_context(&access.owner_id, &machine_id, &chat_id),
-                                    &title,
-                                )
-                                .ok()?;
-                            std::str::from_utf8(&bytes).ok().map(str::to_owned)
-                        })
-                        .unwrap_or_else(|| "Untitled chat".into())
-                })
-                .clone();
-            records.push(AttributedRecord {
-                machine_label: workspace_labels[&machine_id].clone(),
-                machine_id,
-                chat_label,
-                chat_id,
-                usage,
-            });
-        }
-        let covered: Vec<(String, bool)> = sqlx::query_as("SELECT workspace_id,bool_or(partial) FROM (
-    SELECT workspace_id,session_id,partial FROM zuse_cloud_agent_usage_sessions
+            .fetch_all(&mut *tx)
+            .await?;
+        // Every chat with usage or a saved history, and its title.
+        let chats: Vec<(String, String, bool, Option<String>)> = sqlx::query_as("SELECT workspace_id,session_id,partial,encrypted_title FROM zuse_cloud_agent_usage_sessions
+    WHERE workspace_id=ANY($1) AND ($2::text IS NULL OR session_id=$2)
     UNION ALL
-    SELECT h.workspace_id,h.session_id,true FROM zuse_rust_task_history_sessions h
-    WHERE NOT EXISTS (
+    SELECT h.workspace_id,h.session_id,true,NULL FROM zuse_rust_task_history_sessions h
+    WHERE h.workspace_id=ANY($1) AND ($2::text IS NULL OR h.session_id=$2) AND NOT EXISTS (
         SELECT 1 FROM zuse_cloud_agent_usage_sessions s
         WHERE s.workspace_id=h.workspace_id AND s.session_id=h.session_id
-    )
-) coverage WHERE workspace_id=ANY($1) AND ($2::text IS NULL OR session_id=$2) GROUP BY workspace_id")
+    )")
             .bind(&ids).bind(&request.chat_id).fetch_all(&mut *tx).await?;
-        let partial = covered.len() != ids.len() || covered.iter().any(|(_, partial)| *partial);
-        let mut report = scoped_summary(&records, request, partial, now);
+        let covered = chats
+            .iter()
+            .map(|(machine, ..)| machine)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let partial = covered != ids.len() || chats.iter().any(|(_, _, partial, _)| *partial);
+        let chat_labels = chats
+            .iter()
+            .filter_map(|(machine, chat, _, title)| {
+                let title = self
+                    .master
+                    .open_api(
+                        &title_context(&access.owner_id, machine, chat),
+                        title.as_deref()?,
+                    )
+                    .ok()?;
+                let title = std::str::from_utf8(&title).ok()?.to_owned();
+                Some(((machine.as_str(), chat.as_str()), title))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut usage = rows.iter().map(total).collect::<Result<Vec<_>, _>>()?;
+        for row in &mut usage {
+            row.machine_label = workspace_labels[&row.machine_id].clone();
+            row.chat_label = chat_labels
+                .get(&(row.machine_id.as_str(), row.chat_id.as_str()))
+                .cloned()
+                .unwrap_or_else(|| "Untitled chat".into());
+        }
+        let mut report = usage_summary(&usage, request, partial, now);
         if request.chat_id.is_none() {
             let reported = report
                 .by_machine

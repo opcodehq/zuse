@@ -22,6 +22,7 @@ changed, never how long apps stay open or how many computers an account has.
 | 2026-12-26 | The billing worker sent about 3,700 questions in every hourly pass, about 1.2 MB, to settle nothing. | It asked about each machine and day of the last 41 days on its own. | One statement per day; a machine that is not ours is looked up once per pass. |
 | 2026-12-27 | An idle server read 77 KB in 50 s, 4 GB a month, with no app open. | Fixed timers beside the wake-up signal every other loop uses: Slack and Discord delivery took a lock and asked for work every 2 s, the pull request loop asked nine questions every 10 s, and a check for Intern thread reports every second kept the whole runtime worker, with its big due-time query, running every second. | They sleep until their next known due time and are told of new work (`db::wake::Sleeper`, migration 0124). |
 | 2026-12-27 | Every open app cost about 12 statements every 10 s with nothing happening. | After each check of its viewer's access, the event connection read the event log of the team and of the person again, each in a transaction of its own, although it is told of every event. | It reads the log when told (EGRESS-15). |
+| 2026-12-27 | One person using one chat cost 1.5 MB in 50 s with no computer awake. | A chat shows what it cost, and asks again when it is opened and after every turn. The server read every usage record of that chat to add them up, one per model request: up to 5,900 records, 3.8 MB. The usage page read all of the account's, 14 MB, and every computer's whole settings, 6 MB. | The database adds them up and sends one row per chat, model, funding and day; the computers come from memory. |
 
 ## Invariants
 
@@ -41,6 +42,7 @@ changed, never how long apps stay open or how many computers an account has.
 | EGRESS-13 | A loop with nothing due asks nothing until a notification or its next due time: at most once in 5 minutes. | `db::wake::tests::a_loop_without_work_sleeps_until_told_of_some` | ADDED |
 | EGRESS-14 | Every Slack or Discord step and thread report that appears or becomes due earlier wakes its loop, and one that is put off does not. | `infra/cloud/tests/database.py`, `test_message_work_wakes_its_loop_once_and_never_by_being_put_off` | ADDED |
 | EGRESS-15 | An open app's event connection reads the event log when something was added to it, and asks once a minute whether one passed it by; the check of its viewer's access every 10 s reads no log. | `routes::account_events_test` covers delivery and revocation (Postgres, ignored by default); the number of statements is not asserted | ADDED |
+| EGRESS-16 | What a chat or an account cost is added up by the database; no usage record is sent to be summed. | `runtime::task_history::tests::task_history_is_durable_scoped_paginated_and_bound_to_real_projection_cursors` compares the totals with those of 400 records (Postgres, ignored by default); the bytes are not asserted | ADDED |
 | EGRESS-3 | An idle open app costs the database almost nothing. Spec: hold two event connections open for a minute on an account with 200 computers and assert the bytes the server's connections received stay under 100 KB. | none | MISSING |
 
 ## Before you write a query, read this
@@ -48,4 +50,5 @@ changed, never how long apps stay open or how many computers an account has.
 1. Never select `to_jsonb(w)` or `request_config` for more than one computer. Lists and checks over an account's computers use `AccountComputers::rows`; permission checks in SQL use `access::PERMISSION_CONFIG`. One chat's row is read with `db::chat_row`.
 2. Whether a table exists is asked with `db::schema::present`, never with a statement of its own on a pool.
 3. A loop over a table of work sleeps with `db::wake::Sleeper` or is a source of `runtime::due`, never on a fixed timer. Anything else on a timer or per open connection: ask what it costs per app per day. 5 MB every 10 s is 45 GB a day.
-4. Measure on the server, not by guessing: `ss -ti` inside the API container shows `bytes_received` per database connection; two samples a minute apart name the busy one.
+4. Never send rows to add them up: sum in the database. What grows with every model request or message is read by page or as a total.
+5. Measure on the server, not by guessing: `ss -ti` inside the API container shows `bytes_received` per database connection; two samples a minute apart name the busy one.
