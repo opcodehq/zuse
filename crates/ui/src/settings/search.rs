@@ -387,6 +387,21 @@ pub const ENTRIES: &[SettingEntry] = &[
         description: "Browse, search, restore, or permanently delete saved conversations and cloud archives.",
         keywords: &["archive", "history", "saved", "restore", "delete", "chats"],
     },
+    // ---- Storage ----
+    SettingEntry {
+        section: SettingsSection::Storage,
+        group: "Storage",
+        title: "Storage used by Zuse",
+        description: "See the disk space worktrees, archives and chats take, and remove large files.",
+        keywords: &["disk", "space", "size", "clean", "free", "gb", "files"],
+    },
+    SettingEntry {
+        section: SettingsSection::Storage,
+        group: "Storage",
+        title: "Remove large files from archived chats",
+        description: "Clear large files automatically some days after a chat is archived.",
+        keywords: &["archive", "cleanup", "automatic", "days", "age", "disk"],
+    },
     // ---- Workspace ----
     SettingEntry {
         section: SettingsSection::Workspace,

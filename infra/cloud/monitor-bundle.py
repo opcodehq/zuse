@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Package the cloud Desktop (zuse-monitor) for managed bases.
 
-`build` compiles the two native programs from infra/cloud/monitor with Docker
-(the same `streamer` stage as monitor/Dockerfile, Debian bookworm glibc) and
-writes one deterministic archive with `archive`. `verify` checks an archive
+`build` compiles the native programs and the desktop service with Docker (the
+`streamer` and `computer` stages of monitor/Dockerfile, Debian bookworm glibc)
+and writes one deterministic archive with `archive`. `verify` checks an archive
 against its fixed member list and digests. `install` runs on a fresh base
 builder as root and places each file at its fixed path; it never extracts a
 path from the archive. The X11 packages and the browser are installed by
@@ -24,16 +24,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 MONITOR = ROOT / 'monitor'
 VERSION = 1
+# Where `build` finds what the Dockerfile's stages made.
+STAGES = {
+    'streamer': {'bin/zuse-capture': '/usr/local/bin/zuse-capture',
+                 'bin/zuse-display': '/src/target/release/zuse-display'},
+    'computer': {'bin/cu-x11': '/out/cu-x11', 'lib/computer.mjs': '/out/computer.mjs'},
+}
 # Archive member -> (installed path, mode, source in the checkout or None
-# for a compiled program).
+# for something `build` makes).
 MEMBERS = {
     'bin/zuse-capture': ('/usr/local/bin/zuse-capture', 0o755, None),
     'bin/zuse-display': ('/usr/local/bin/zuse-display', 0o755, None),
     'bin/zuse-monitor': ('/usr/local/bin/zuse-monitor', 0o755, 'guest/zuse-monitor'),
     'bin/zuse-apps': ('/usr/local/bin/zuse-apps', 0o755, 'guest/zuse-apps'),
+    'bin/zuse-computer': ('/usr/local/bin/zuse-computer', 0o755, 'guest/zuse-computer'),
+    'bin/cu-x11': ('/usr/local/bin/cu-x11', 0o755, None),
+    'lib/computer.mjs': ('/usr/local/lib/poof/computer.mjs', 0o644, None),
     'lib/control.py': ('/usr/local/lib/poof/control.py', 0o644, 'demo/control.py'),
     'lib/control.js': ('/usr/local/lib/poof/control.js', 0o644, 'demo/control.js'),
     'lib/desktop_style.py': ('/usr/local/lib/poof/desktop_style.py', 0o644, 'guest/desktop_style.py'),
+    'lib/walkthrough_frame.py': ('/usr/local/lib/poof/walkthrough_frame.py', 0o644, 'guest/walkthrough_frame.py'),
     'lib/desktop/Xresources': ('/usr/local/lib/poof/desktop/Xresources', 0o644, 'guest/desktop/Xresources'),
     'lib/desktop/close.xbm': ('/usr/local/lib/poof/desktop/close.xbm', 0o644, 'guest/desktop/close.xbm'),
     'lib/desktop/editor.xml': ('/usr/local/lib/poof/desktop/editor.xml', 0o644, 'guest/desktop/editor.xml'),
@@ -55,15 +65,19 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def archive(capture, display, output):
+def native(name):
+    """A compiled program, as opposed to a script or an asset."""
+    return MEMBERS[name][2] is None and name.startswith('bin/')
+
+
+def archive(built, output):
     """Write the archive: fixed members, root-owned, zero mtimes."""
     if output.exists():
         raise ValueError('new_archive_path_required')
     contents = {}
     for name, (_, _, source) in MEMBERS.items():
-        path = MONITOR / source if source else (capture if name == 'bin/zuse-capture' else display)
-        data = Path(path).read_bytes()
-        if source is None and not data.startswith(ELF):
+        data = (MONITOR / source if source else Path(built) / Path(name).name).read_bytes()
+        if native(name) and not data.startswith(ELF):
             raise ValueError('native_monitor_program_required')
         contents[name] = data
     manifest = dict(schema=1, monitorVersion=VERSION,
@@ -105,7 +119,7 @@ def read(path):
     for name, data in found.items():
         if manifest['files'][name] != dict(sha256=sha(data), bytes=len(data)):
             raise ValueError('monitor_archive_digest_mismatch')
-        if MEMBERS[name][2] is None and not data.startswith(ELF):
+        if native(name) and not data.startswith(ELF):
             raise ValueError('native_monitor_program_required')
     return found
 
@@ -146,24 +160,24 @@ def install(path, root):
 
 
 def build(output, docker):
-    """Compile zuse-capture and zuse-display in Docker, then archive them."""
+    """Make every member without a source in Docker, then archive them."""
     if output.exists():
         raise ValueError('new_archive_path_required')
-    tag = 'zuse-monitor-streamer:bundle-' + os.urandom(6).hex()
     with tempfile.TemporaryDirectory(prefix='zuse-monitor-bundle-') as work:
         work = Path(work)
-        subprocess.run([docker, 'build', '--target', 'streamer', '--tag', tag,
-                        '--file', str(MONITOR / 'Dockerfile'), str(MONITOR)], check=True)
-        container = subprocess.run([docker, 'create', tag], check=True, capture_output=True,
-                                   text=True).stdout.strip()
-        try:
-            for source, name in (('/usr/local/bin/zuse-capture', 'zuse-capture'),
-                                 ('/src/target/release/zuse-display', 'zuse-display')):
-                subprocess.run([docker, 'cp', f'{container}:{source}', str(work / name)], check=True)
-        finally:
-            subprocess.run([docker, 'rm', container], check=False, capture_output=True)
-            subprocess.run([docker, 'image', 'rm', tag], check=False, capture_output=True)
-        return archive(work / 'zuse-capture', work / 'zuse-display', output)
+        for stage, files in STAGES.items():
+            tag = f'zuse-monitor-{stage}:bundle-' + os.urandom(6).hex()
+            subprocess.run([docker, 'build', '--target', stage, '--tag', tag,
+                            '--file', str(MONITOR / 'Dockerfile'), str(MONITOR)], check=True)
+            container = subprocess.run([docker, 'create', tag], check=True, capture_output=True,
+                                       text=True).stdout.strip()
+            try:
+                for name, source in files.items():
+                    subprocess.run([docker, 'cp', f'{container}:{source}', str(work / Path(name).name)], check=True)
+            finally:
+                subprocess.run([docker, 'rm', container], check=False, capture_output=True)
+                subprocess.run([docker, 'image', 'rm', tag], check=False, capture_output=True)
+        return archive(work, output)
 
 
 def main():
@@ -173,8 +187,8 @@ def main():
     command.add_argument('--output', required=True, type=Path)
     command.add_argument('--docker', default=shutil.which('docker') or 'docker')
     command = commands.add_parser('archive')
-    command.add_argument('--capture', required=True, type=Path)
-    command.add_argument('--display', required=True, type=Path)
+    command.add_argument('--built', required=True, type=Path,
+                         help='folder with ' + ', '.join(Path(name).name for files in STAGES.values() for name in files))
     command.add_argument('--output', required=True, type=Path)
     command = commands.add_parser('verify')
     command.add_argument('--archive', required=True, type=Path)
@@ -186,7 +200,7 @@ def main():
         if args.action == 'build':
             result = build(args.output, args.docker)
         elif args.action == 'archive':
-            result = archive(args.capture, args.display, args.output)
+            result = archive(args.built, args.output)
         elif args.action == 'verify':
             result = verify(args.archive)
         else:

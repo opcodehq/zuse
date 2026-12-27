@@ -275,8 +275,14 @@ fn apply_machine_delivery(
         tracing::warn!("Machine delivery skipped: no home directory");
         return;
     };
-    let result = machine::from_bootstrap(&bootstrap.extra)
-        .and_then(|delivery| machine::apply(directory, &layout, delivery.as_ref()));
+    let result = machine::from_bootstrap(&bootstrap.extra).and_then(|delivery| {
+        machine::apply(
+            directory,
+            &layout,
+            delivery.as_ref(),
+            &machine::built_in_skills(),
+        )
+    });
     match result {
         Ok(applied) => tracing::info!(
             written = applied.written.len(),

@@ -394,6 +394,7 @@ private fun MoreHome(
                     value = waiting.takeIf { it > 0 }?.let { "$it waiting" },
                 )
                 GroupedRow("Computers", ZuseIcons.Monitor, chevron = true, onClick = computers)
+                GroupedRow("Usage", ZuseIcons.Analytics, chevron = true, onClick = { settings("usage") })
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(

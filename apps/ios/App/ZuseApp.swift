@@ -383,7 +383,7 @@ struct WorkspaceView: View {
         internPath.append(.document(intern: first.id, path: "NOTES.md"))
       }
     }
-    /// `--more=<issues|archived|computers|appearance|account|privacy|help>` opens a More page,
+    /// `--more=<issues|archived|computers|usage|appearance|account|privacy|help>` opens a More page,
     /// `--issue-detail-preview` the issue waiting on you and `--search=<text>` a search.
     private func openMorePreview(_ arguments: [String]) {
       if let value = arguments.first(where: { $0.hasPrefix("--more=") })?.dropFirst(7) {
@@ -392,6 +392,7 @@ struct WorkspaceView: View {
         case "issues": morePath.append(MoreRoute.issues)
         case "archived": morePath.append(MoreRoute.archived)
         case "computers": morePath.append(MoreRoute.computers)
+        case "usage": morePath.append(MoreRoute.usage)
         case "tailscale": morePath.append(MoreRoute.tailscale)
         case "appearance": morePath.append(MoreRoute.appearance)
         case "account": morePath.append(MoreRoute.account)
@@ -403,6 +404,7 @@ struct WorkspaceView: View {
         switch value {
         case "issues": section = .issues
         case "computers": section = .computers
+        case "usage": settingsPage = .usage
         case "tailscale": settingsPage = .tailscale
         case "account": settingsPage = .account
         case "workspace": settingsPage = .workspace
@@ -945,6 +947,7 @@ struct WorkspaceView: View {
         case .account: AccountSettingsView(workspace: workspace)
         case .issues: IssuesListView(workspace: workspace) { morePath.append($0) }
         case .computers: ComputersView(workspace: workspace)
+        case .usage: UsageView(workspace: workspace)
         case .tailscale: TailscaleSettingsView()
         case .workspace: WorkspaceSettingsView(workspace: workspace)
         case .appearance: AppearanceSettingsView()

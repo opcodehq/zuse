@@ -216,10 +216,12 @@ as a trait. Prized home bases record the trait without requiring Node.
 
 ## Cloud Desktop
 
-The Desktop pane (`infra/cloud/monitor`) needs `zuse-monitor`, its two native
+The Desktop pane (`infra/cloud/monitor`) needs `zuse-monitor`, its native
 programs and an X11 stack on the base. Build the archive once per monitor change
-on a host with Docker (it compiles `zuse-capture` and `zuse-display` in the
-monitor Dockerfile's `streamer` stage), then pass it to `bundle`:
+on an x86-64 host with Docker, then pass it to `bundle`. The monitor Dockerfile's
+`streamer` stage compiles `zuse-capture` and `zuse-display`. Its `computer` stage
+builds `cu-x11` and `computer.mjs` from the `opcodehq/computer-use` commit pinned
+in `COMPUTER_USE_REVISION`:
 
 ```sh
 python3 infra/cloud/monitor-bundle.py build --output /build/monitor.tar
@@ -246,6 +248,14 @@ and the Desktop's apps, plus a browser: Debian's `chromium`, or on Ubuntu
 repository, with the signing key checked against its pinned fingerprint. It
 starts and stops the display once in a throwaway HOME before capture. Nothing
 runs at boot; the display starts when a viewer attaches.
+
+`zuse-computer` lets an agent see, use and film that desktop, and post the video
+on a pull request. Where it is installed, the cloud runtime gives agents the
+`test-video` skill (`crates/cloud-runtime/src/test_video_skill.md`); an account's
+own skill of that name replaces it. Posting uses `gh pr comment --attach`, so the
+installer puts one pinned GitHub CLI release over the distribution's. To update
+it, change `gh_version` and `gh_sha256` in `managed-base-install.sh` together,
+taking the digest from that release's checksums file.
 
 Certification runs `zuse-monitor start` and `zuse-monitor stop` headlessly in a
 throwaway HOME. `desktopStarts` is required for Boxd; every report records the

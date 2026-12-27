@@ -116,6 +116,7 @@ val buildPairingNative by
         inputs.files(
             fileTree(rootProject.file("../../crates/mobile-bridge")),
             fileTree(rootProject.file("../../crates/remote")),
+            fileTree(rootProject.file("../../crates/protocol/src")),
             rootProject.file("../../Cargo.toml"),
             rootProject.file("../../Cargo.lock"),
             rootProject.file("native/pairing-jni.c"),

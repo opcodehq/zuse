@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
+
 ## 0.30.1 - 2026-12-27
 
 ### Added
@@ -9,8 +13,10 @@
 - Pull requests can be stacked from Zuse: start one on top, restack when a lower one changes or merges, and merge the whole stack in order. “Merge when ready” queues pull requests to merge one by one, or uses GitHub's merge queue where the repository has it.
 - The palette also finds chats by what was said in them. Choose a message to open its chat at that place. It covers chats on this computer and on connected ones, archived chats too.
 - Usage adds up all your connected computers, on desktop and the web. Pick one from the menu, or compare them under Breakdown → Computers. Computers that are offline are left out and named.
+- iPhone, iPad and Android have a Usage page. It adds up tokens and estimated cost from every connected computer for 7, 30 or 90 days, with the agents, models and projects behind them. Pick a computer to see it alone.
 - Open another computer's localhost pages here. In a chat on a connected computer, click a localhost link, pick a running server in the Browser tab, or type its address. It opens in Zuse or your own browser, live reload included. The Browser tab also forwards any port to the one you choose. Both computers need this version.
 - On iPhone and Android, remove any computer, also one that's only linked to your account, and merge an old entry of a computer into its current one.
+- Settings → Storage: see how much disk space worktrees, archived files and chats take, on this or a connected computer. Remove the large files archived chats left behind, such as apps, installers and test results, or have that done 7 to 90 days after a chat is archived. The automatic removal is off until you choose it. Chats, their code and small files always stay.
 
 ### Changed
 
@@ -22,6 +28,9 @@
 
 ### Fixed
 
+- Saved turns no longer fill the disk. Each chat kept a full copy of its project for the "Latest turn" changes; now it keeps only what Git doesn't already have. Existing copies shrink in the background after you update, and deleting a chat frees its copy.
+- Restoring an archived chat brings back its own files. Zuse reused worktree names, so the next chat archived under the same name could replace the first one's archive. Names of archived chats are no longer reused, and older archives are matched to their chats again after you update. Where that isn't certain, the chat stays archived instead of opening on another chat's files.
+- Archiving a chat leaves out rebuildable folders such as `DerivedData` and `node_modules` inside `.context`. Archives you already have are trimmed once.
 - On iPhone and Android, a computer that's both paired and linked to your account shows once, and goes through your account when its own address doesn't answer.
 - Removing a computer from your account, or turning off remote access on it, takes it off the list on all your devices.
 - A repository checked out on several computers shows once in the sidebar, matched by its remote URL, even when one of the clones is shallow.

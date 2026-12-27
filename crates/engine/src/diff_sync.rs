@@ -401,6 +401,7 @@ impl CheckoutDiffSync {
             sync.inner.cancel.clone(),
         ));
         *lock(&sync.inner.supervisor) = Some(task);
+        sync.start_upkeep();
         sync
     }
 
@@ -408,6 +409,11 @@ impl CheckoutDiffSync {
     /// tasks observe the same token, so an in-flight `sync_entry` drops its
     /// sidecar POST instead of finishing it under a replaced runtime.
     /// Idempotent.
+    /// Ends when the engine shuts down.
+    pub(crate) fn stopped(&self) -> CancellationToken {
+        self.inner.cancel.clone()
+    }
+
     pub async fn shutdown(&self) {
         self.inner.cancel.cancel();
         let task = lock(&self.inner.supervisor).take();
@@ -584,6 +590,11 @@ impl CheckoutDiffSync {
                 tokio::spawn(async move {
                     let _persist = persist_gate.lock().await;
                     if lock(&inner_bg.turn_gens).get(&chat_bg).copied() != Some(my_gen) {
+                        return;
+                    }
+                    // A turn admitted before its chat was deleted can start after.
+                    if inner_bg.workspace.chat_deleted(&chat_bg) {
+                        lock(&inner_bg.turn_trees).remove(&chat_bg);
                         return;
                     }
                     match tree

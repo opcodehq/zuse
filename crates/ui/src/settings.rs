@@ -41,6 +41,7 @@ pub mod pull_requests;
 pub mod search;
 pub mod shortcuts;
 pub(crate) mod skills;
+pub mod storage;
 mod theme_community;
 pub mod thread_naming;
 pub mod wallpaper;

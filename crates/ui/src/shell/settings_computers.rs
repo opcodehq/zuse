@@ -143,6 +143,7 @@ impl Shell {
                 | SettingsSection::Plugins
                 | SettingsSection::Agents
                 | SettingsSection::Archived
+                | SettingsSection::Storage
         )
     }
 
@@ -349,6 +350,27 @@ impl Shell {
         page.into_any_element()
     }
 
+    /// What Zuse keeps on the picked computer's disk.
+    pub(super) fn computer_storage_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (shown, _) = self.settings_states(cx);
+        let state = if shown == LOCAL {
+            self.state.clone()
+        } else {
+            let Some(state) = self.computer_state(&shown) else {
+                return Empty.into_any_element();
+            };
+            state
+        };
+        // A computer that was removed and added again has a new connection.
+        self.storage_pages
+            .retain(|key, page| *key != shown || page.read(cx).shows(&state));
+        self.storage_pages
+            .entry(shown)
+            .or_insert_with(|| cx.new(|cx| settings::storage::StoragePage::new(state, cx)))
+            .clone()
+            .into_any_element()
+    }
+
     /// The plugins card for the picked computer ("All computers" shows the
     /// first connected one).
     pub(super) fn computer_plugins_card(
@@ -415,6 +437,9 @@ impl Shell {
         .on_select(move |this, index, _, cx| {
             if let Some(target) = targets.get(index) {
                 this.settings_target = target.clone();
+                if let Some(page) = this.storage_pages.get(&this.settings_states(cx).0) {
+                    page.update(cx, |page, cx| page.on_visit(cx));
+                }
                 cx.notify();
             }
         })
@@ -579,6 +604,7 @@ mod tests {
             SettingsSection::Plugins,
             SettingsSection::Agents,
             SettingsSection::Archived,
+            SettingsSection::Storage,
         ] {
             assert!(Shell::settings_live_on_computer(section), "{section:?}");
         }

@@ -20,9 +20,9 @@
 				"body": "The palette searches your messages too, and opens the chat at that place."
 			},
 			{
-				"icon": "bolt",
-				"title": "Quieter in the background",
-				"body": "Interns and computers update when something changes instead of asking every few seconds."
+				"icon": "folder",
+				"title": "See what fills your disk",
+				"body": "Settings → Storage shows the space chats take and removes large files archived ones left behind."
 			}
 		]
 	},

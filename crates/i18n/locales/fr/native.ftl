@@ -1300,3 +1300,118 @@ native-background_work_open_agent = Ouvrir l’agent
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = Contexte pour ce message
+
+# Context: Settings, Storage: line under the page title.
+native-storage_description = Voyez ce que Zuse conserve sur cet ordinateur et supprimez ce qui est inutile.
+
+# Context: Settings, Storage: heading over what Zuse keeps on disk. $size (string): total, e.g. 9.2 GB.
+native-storage_used = Zuse utilise { $size }
+
+# Context: Settings, Storage: under the heading. $size (string): free space on the disk.
+native-storage_free = { $size } libres sur ce disque
+
+# Context: Settings, Storage: under the Worktrees row.
+native-storage_worktrees_detail = Dossiers des chats non archivés
+
+# Context: Settings, Storage: row for files saved from archived chats.
+native-storage_archives = Fichiers archivés
+
+# Context: Settings, Storage: under that row.
+native-storage_archives_detail = Fichiers hors de Git, conservés depuis les chats archivés
+
+# Context: Settings, Storage: row for the saved starting point of each chat's latest turn.
+native-storage_turns = Dernières modifications
+
+# Context: Settings, Storage: under that row.
+native-storage_turns_detail = État avant le dernier tour de chaque chat, pour la vue des modifications
+
+# Context: Settings, Storage: row for the conversations themselves.
+native-storage_chats = Chats
+
+# Context: Settings, Storage: under that row.
+native-storage_chats_detail = Messages et historique
+
+# Context: Settings, Storage: heading of the automatic cleanup card.
+native-storage_cleanup = Nettoyage automatique
+
+# Context: Settings, Storage: label of the age menu.
+native-storage_limit = Supprimer les gros fichiers des chats archivés
+
+# Context: Settings, Storage: under the age menu's label.
+native-storage_limit_detail = Le chat, son code et les petits fichiers restent. Vous seul supprimez les copies de dépôts et les bases de données.
+
+# Context: Settings, Storage: age menu, off.
+native-storage_never = Jamais
+
+# Context: Settings, Storage: age menu. $count (number): days after the chat was archived.
+native-storage_days_plural =
+    { $count ->
+        [one] Après 1 jour
+       *[other] Après { $count } jours
+    }
+
+# Context: Settings, Storage: heading over the list of archives with large files.
+native-storage_large = Gros fichiers des chats archivés
+
+# Context: Settings, Storage: under that heading.
+native-storage_large_detail = Ils reviennent quand vous restaurez le chat, sauf si vous les supprimez.
+
+# Context: Settings, Storage: shown instead of the list.
+native-storage_empty = Aucun gros fichier dans les chats archivés.
+
+# Context: Settings, Storage: title of an archive whose chat is not known.
+native-storage_unknown = Chat inconnu
+
+# Context: Settings, Storage: button removing every listed large file.
+native-storage_remove_all = Tout supprimer
+
+# Context: Settings, Storage: button removing one file, or an archive's files.
+native-storage_remove = Supprimer
+
+# Context: Settings, Storage: button showing more archives.
+native-storage_show_more = Afficher plus
+
+# Context: Settings, Storage: dialog title. $size (string): what will be freed.
+native-storage_confirm = Supprimer { $size } de fichiers ?
+
+# Context: Settings, Storage: dialog text.
+native-storage_confirm_body = Ils ne pourront pas être récupérés. Le chat, son code et les petits fichiers restent.
+
+# Context: Settings, Storage: dialog warning for repository copies and databases.
+native-storage_confirm_work = Il peut s'y trouver du travail qui n'est enregistré nulle part ailleurs.
+
+# Context: Settings, Storage: dialog title when choosing an age limit.
+native-storage_confirm_limit = Supprimer automatiquement les gros fichiers ?
+
+# Context: Settings, Storage: dialog text. $size (string): what is removed right away.
+native-storage_confirm_limit_now = { $size } seront supprimés maintenant, puis d'autres quand les archives atteindront cet âge. Les fichiers supprimés ne pourront pas être récupérés. Le chat, son code et les petits fichiers restent.
+
+# Context: Settings, Storage: kind of file, an application.
+native-storage_app = Application
+
+# Context: Settings, Storage: kind of file.
+native-storage_installer = Programme d'installation
+
+# Context: Settings, Storage: kind of file.
+native-storage_test_results = Résultats de tests
+
+# Context: Settings, Storage: kind of file, a code library bundle.
+native-storage_framework = Framework
+
+# Context: Settings, Storage: kind of file, such as a zip.
+native-storage_compressed = Fichier compressé
+
+# Context: Settings, Storage: kind of folder, a Git repository.
+native-storage_repository = Copie de dépôt
+
+# Context: Settings, Storage: kind of file.
+native-storage_database = Base de données
+
+# Context: Settings, Storage: kind of file, anything else.
+native-storage_file = Fichier
+
+# Context: Settings, Storage: while sizes are read.
+native-storage_measuring = Mesure en cours…
+
+# Context: Settings, Storage: the selected computer runs an older version.
+native-storage_outdated = Mettez à jour Zuse sur cet ordinateur pour voir son stockage.

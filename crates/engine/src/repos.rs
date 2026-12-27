@@ -125,6 +125,14 @@ const NOUNS: &[&str] = &[
     "onyx", "quartz", "raven", "summit", "willow", "aspen",
 ];
 
+/// Every name a worktree can get before numbers are added.
+#[cfg(test)]
+pub(crate) fn generated_worktree_names() -> impl Iterator<Item = String> {
+    ADJECTIVES
+        .iter()
+        .flat_map(|adjective| NOUNS.iter().map(move |noun| format!("{adjective}-{noun}")))
+}
+
 /// Canonical identity shared by every chat operating in this exact worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckoutIdentity {
@@ -2111,19 +2119,28 @@ impl Repos {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        // An archived chat keeps its folder name: its files come back there.
+        let archives = crate::archives::Archives::new(self.data_dir());
         let mut name = None;
-        for attempt in 0..50u64 {
+        for attempt in 0..200u64 {
             let seed = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.subsec_nanos() as u64)
                 .unwrap_or(attempt)
                 .wrapping_add(attempt.wrapping_mul(0x9E37_79B9));
-            let candidate = format!(
+            let mut candidate = format!(
                 "{}-{}",
                 ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
                 NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
             );
-            if !base.join(&candidate).exists() && !existing.contains(&format!("zuse/{candidate}")) {
+            // Most pairs may be taken in a project with many archived chats.
+            if attempt >= 25 {
+                candidate = format!("{candidate}-{}", 2 + (seed / 7) % 9998);
+            }
+            if !base.join(&candidate).exists()
+                && !existing.contains(&format!("zuse/{candidate}"))
+                && !archives.holds(&base.join(&candidate))
+            {
                 name = Some(candidate);
                 break;
             }
