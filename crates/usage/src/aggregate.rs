@@ -275,6 +275,49 @@ pub struct AttributedRecord {
     pub usage: MeteredRecord,
 }
 
+/// Usage of one chat with one model on one day, paid one way: every report
+/// is a sum over these, so a store can add its records up itself.
+pub struct AttributedUsage {
+    pub machine_id: String,
+    pub machine_label: String,
+    pub chat_id: String,
+    pub chat_label: String,
+    pub model: String,
+    pub funding: Option<FundingSource>,
+    pub started_at: DateTime<Utc>,
+    /// The day it counts for is this one's.
+    pub ended_at: DateTime<Utc>,
+    pub partial: bool,
+    pub summary: Summary,
+}
+
+impl From<&AttributedRecord> for AttributedUsage {
+    fn from(row: &AttributedRecord) -> Self {
+        let cost_usd = row
+            .usage
+            .cost_usd
+            .filter(|cost| cost.is_finite() && *cost >= 0.);
+        Self {
+            machine_id: row.machine_id.clone(),
+            machine_label: row.machine_label.clone(),
+            chat_id: row.chat_id.clone(),
+            chat_label: row.chat_label.clone(),
+            model: row.usage.model.clone(),
+            funding: row.usage.funding,
+            started_at: row.usage.started_at,
+            ended_at: row.usage.ended_at,
+            partial: row.usage.partial,
+            summary: Summary {
+                tokens: row.usage.tokens.clone(),
+                cost_usd,
+                cost_status: CostStatus::of(usize::from(cost_usd.is_some()), 1),
+                record_count: 1,
+                possible_duplicate_count: 0,
+            },
+        }
+    }
+}
+
 pub fn scoped_summary(
     records: &[AttributedRecord],
     request: &SummaryRequest,
@@ -298,32 +341,28 @@ pub fn scoped_summary(
                     .is_none_or(|until| row.usage.started_at < until)
                 && seen.insert((&row.machine_id, &row.chat_id, &row.usage.id))
         })
+        .map(AttributedUsage::from)
         .collect();
-    let summarize = |rows: &[&AttributedRecord]| {
+    usage_summary(&rows, request, partial, now)
+}
+
+/// The report over `rows`, which are the usage `request` asks about.
+pub fn usage_summary(
+    rows: &[AttributedUsage],
+    request: &SummaryRequest,
+    partial: bool,
+    now: DateTime<Utc>,
+) -> ScopedSummary {
+    let summarize = |rows: &[&AttributedUsage]| {
         let mut summary = Summary::default();
-        let mut priced = 0;
         for row in rows {
-            summary.tokens.add(&row.usage.tokens);
-            summary.record_count += 1;
-            if let Some(cost) = row
-                .usage
-                .cost_usd
-                .filter(|cost| cost.is_finite() && *cost >= 0.)
-            {
-                *summary.cost_usd.get_or_insert(0.) += cost;
-                priced += 1;
-            }
+            summary.add(&row.summary);
         }
-        summary.cost_status = match priced {
-            0 => CostStatus::Unknown,
-            count if count == rows.len() => CostStatus::Known,
-            _ => CostStatus::Partial,
-        };
         summary
     };
-    let group = |key: fn(&AttributedRecord) -> Option<(String, String)>| {
+    let group = |key: fn(&AttributedUsage) -> Option<(String, String)>| {
         let mut buckets = BTreeMap::<_, Vec<_>>::new();
-        for &row in &rows {
+        for row in rows {
             if let Some(key) = key(row) {
                 buckets.entry(key).or_default().push(row);
             }
@@ -333,8 +372,8 @@ pub fn scoped_summary(
             .map(|((key, label), rows)| Group {
                 key,
                 label,
-                started_at: rows.iter().map(|r| r.usage.started_at).min(),
-                ended_at: rows.iter().map(|r| r.usage.ended_at).max(),
+                started_at: rows.iter().map(|r| r.started_at).min(),
+                ended_at: rows.iter().map(|r| r.ended_at).max(),
                 source_ids: Vec::new(),
                 summary: summarize(&rows),
             })
@@ -349,7 +388,7 @@ pub fn scoped_summary(
             .then_with(|| a.key.cmp(&b.key))
     });
     let mut by_day = group(|row| {
-        let day = row.usage.ended_at.date_naive().to_string();
+        let day = row.ended_at.date_naive().to_string();
         Some((day.clone(), day))
     });
     if let Some(since) = request.since
@@ -393,13 +432,12 @@ pub fn scoped_summary(
     }
     ScopedSummary {
         generated_at: now,
-        summary: summarize(&rows),
-        partial: partial || rows.iter().any(|row| row.usage.partial),
+        summary: summarize(&rows.iter().collect::<Vec<_>>()),
+        partial: partial || rows.iter().any(|row| row.partial),
         by_day,
-        by_model: group(|r| Some((r.usage.model.clone(), r.usage.model.clone()))),
+        by_model: group(|r| Some((r.model.clone(), r.model.clone()))),
         by_funding: group(|r| {
-            r.usage
-                .funding
+            r.funding
                 .map(|source| (source.label().into(), source.label().into()))
         }),
         by_machine: group(|r| Some((r.machine_id.clone(), r.machine_label.clone()))),
@@ -437,7 +475,7 @@ pub fn merge_scoped(
         merged.into_values().collect()
     }
 
-    let mut combined = scoped_summary(&[], &SummaryRequest::default(), partial, now);
+    let mut combined = usage_summary(&[], &SummaryRequest::default(), partial, now);
     for report in &reports {
         combined.summary.add(&report.summary);
         combined.partial |= report.partial;

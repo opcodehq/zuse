@@ -2407,7 +2407,14 @@ async fn agent_usage(
         zuse_usage::aggregate::scoped_summary(&[], &query, false, chrono::Utc::now())
     } else {
         let access = state.access(&headers, AccessKind::Content).await?;
-        runtime(&state)?.agent_usage(&access, &query).await?
+        let store = &state.store;
+        let computers = store
+            .account_computers
+            .rows(&store.pool, &access.owner_id)
+            .await?;
+        runtime(&state)?
+            .agent_usage(&access, &query, &computers)
+            .await?
     };
     if team {
         report.team_minutes = Some(workspace_members::team_usage(&state, &access).await?);

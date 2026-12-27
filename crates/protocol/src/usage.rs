@@ -42,6 +42,16 @@ pub enum CostStatus {
     #[default]
     Unknown,
 }
+impl CostStatus {
+    /// Of `count` records, `priced` have a known cost.
+    pub fn of(priced: usize, count: usize) -> Self {
+        match priced {
+            0 => Self::Unknown,
+            priced if priced == count => Self::Known,
+            _ => Self::Partial,
+        }
+    }
+}
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
