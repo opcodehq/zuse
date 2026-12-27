@@ -23,7 +23,7 @@ use std::{
 };
 use store::{State, Store};
 use tokio::sync::{Notify, watch};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use zuse_protocol::{
     methods,
     pull_request_flows::{
@@ -31,6 +31,8 @@ use zuse_protocol::{
         StartStackedPullRequest,
     },
 };
+
+const STARTING_GRACE: Duration = Duration::from_secs(5);
 
 fn other(error: impl std::fmt::Display) -> EngineError {
     EngineError::Other(error.to_string())
@@ -46,6 +48,8 @@ struct Inner {
     rebasing: tokio::sync::Mutex<()>,
     wake: Notify,
     shutdown: CancellationToken,
+    /// Pull requests being started, which end by creating a chat.
+    starting: TaskTracker,
 }
 
 #[derive(Clone)]
@@ -99,6 +103,7 @@ impl PullRequestWork {
                 rebasing: Default::default(),
                 wake: Notify::new(),
                 shutdown: CancellationToken::new(),
+                starting: TaskTracker::new(),
             }),
         })
     }
@@ -155,6 +160,16 @@ impl PullRequestWork {
         self.inner.shutdown.cancel();
     }
 
+    /// After [`Self::shutdown`]: let a pull request being started get its chat,
+    /// for as long as closing can wait.
+    pub async fn finish_starting(&self) {
+        self.inner.starting.close();
+        let started = self.inner.starting.wait();
+        if tokio::time::timeout(STARTING_GRACE, started).await.is_err() {
+            tracing::warn!("closing while a stacked pull request is still being started");
+        }
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<PullRequestFlows> {
         self.inner.updates.subscribe()
     }
@@ -176,7 +191,9 @@ impl PullRequestWork {
                 // A lost caller must not leave a branch without its chat.
                 let work = self.clone();
                 reply(
-                    tokio::spawn(async move { work.start_on_top(request).await })
+                    self.inner
+                        .starting
+                        .spawn(async move { work.start_on_top(request).await })
                         .await
                         .map_err(other)??,
                 )

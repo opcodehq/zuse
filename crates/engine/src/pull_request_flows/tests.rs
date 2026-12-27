@@ -2366,3 +2366,22 @@ async fn a_restack_under_way_outlasts_finished_ones() {
         ("0", "12")
     );
 }
+
+#[tokio::test]
+async fn closing_waits_for_a_pull_request_being_started() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    let work = world.work();
+    let request = json!({ "url": url(1), "title": "The next step" });
+    // Whoever asked for it is gone right away.
+    tokio::select! {
+        biased;
+        _ = work.handle(methods::START_STACKED_PULL_REQUEST, request) => {}
+        _ = tokio::task::yield_now() => {}
+    }
+    assert!(world.host.chats.lock().unwrap().is_empty());
+    work.shutdown();
+    work.finish_starting().await;
+    assert_eq!(world.host.chats.lock().unwrap().len(), 1);
+    assert_eq!(world.host.followed.lock().unwrap().len(), 1);
+}

@@ -1204,6 +1204,7 @@ impl EngineCore {
             self.relay_access.close(),
             self.direct_access.close(),
             self.tailscale_access.close(),
+            self.pull_request_work.finish_starting(),
         );
         self.chat_runtime.stop_runs().await;
         self.harness_models.shutdown().await;
