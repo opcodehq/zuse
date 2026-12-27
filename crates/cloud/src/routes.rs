@@ -1112,10 +1112,22 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         json!({"status":"ok","service":"zuse-cloud-api","version":env!("CARGO_PKG_VERSION"),"mode":mode(&state)}),
     )
 }
+/// How long a passed check of every table and tool stands. Tables don't go
+/// away under a running server, and the check is some twenty-five statements,
+/// asked for every 30 seconds.
+const CHECKED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
 async fn ready(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    state.store.ready().await?;
-    if let Some(runtime) = &state.runtime {
-        runtime.ready().await?;
+    let checked = || state.store.checked.lock().unwrap_or_else(|e| e.into_inner());
+    let known = checked().is_some_and(|at| at.elapsed() < CHECKED_FOR);
+    if known {
+        sqlx::query("SELECT 1").execute(&state.store.pool).await?;
+    } else {
+        state.store.ready().await?;
+        if let Some(runtime) = &state.runtime {
+            runtime.ready().await?;
+        }
+        *checked() = Some(std::time::Instant::now());
     }
     Ok(Json(json!({"status":"ready","mode":mode(&state)})))
 }
@@ -4786,6 +4798,8 @@ mod http_compression_and_etag_tests {
         let store = Store {
             machines: std::sync::Arc::new(crate::db::held::Held::new(1 << 20)),
             account_computers: Default::default(),
+            bases: Default::default(),
+            checked: Default::default(),
             account_deletions: None,
             staging_candidate: None,
             events: None,
