@@ -279,6 +279,11 @@ to claim it automatically when the chat pushed that branch.
     accounts) on a pull request none of their chats owns is recorded for
     their engine, once the worker has checked with GitHub that they can
     write to the repository.
+  - **Who starts a turn.** Feedback from the owner's own GitHub user is
+    recorded at once. Anyone else's waits for the worker to ask GitHub
+    whether they can write to the repository: if so it wakes the chat, if
+    not it is context. Bots are heard only when listed in the settings, and
+    a review bot's own status comment never is.
   - **Echo handling.** Comments written by the owner's own GitHub user are
     usually the agent posting with their token. They are delivered as
     context unless they mention Zuse.

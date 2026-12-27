@@ -25,6 +25,8 @@
 
 ### Fixed
 
+- Comments on a chat's pull request start a turn only when their author can write to the repository. Other people's comments wait for the next turn.
+- Only bots on your bot list reach a chat. An empty list used to let every bot in, deploy notices included. A review bot's status comment no longer starts a turn.
 - Mentioning Zuse on GitHub works when your organization membership is private. You now need write access to the repository.
 - Naming a package like @zuse/ui in a GitHub comment no longer counts as asking Zuse for something.
 - Saved turns no longer fill the disk. Each chat kept a full copy of its project for the "Latest turn" changes; now it keeps only what Git doesn't already have. Existing copies shrink in the background after you update, and deleting a chat frees its copy.

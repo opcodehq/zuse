@@ -1,4 +1,5 @@
 //! Pull request webhook payloads → what to record. Pure; no database.
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zuse_protocol::pull_request_links::PullRequestEventKind;
 
@@ -29,7 +30,8 @@ pub(crate) struct Update {
 }
 
 /// Something to tell the owning chat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Draft {
     pub kind: PullRequestEventKind,
     /// Unique per event across deliveries (GitHub's comment, review or check id).
@@ -357,6 +359,15 @@ pub(crate) fn bounded(text: &str) -> String {
 const HANDLES: [&str; 2] = ["@zusehq", "@zuse"];
 /// Works only at the start of a line, so paths and URLs never match.
 const COMMAND: &str = "/zuse";
+
+/// Marks a review bot's own status comment. It is posted as a placeholder and
+/// edited in place; the findings arrive as reviews and review comments.
+const STATUS_COMMENT: &str = "auto-generated comment: summarize by";
+
+/// Whether a bot's conversation comment only reports its own progress.
+pub(crate) fn status_comment(draft: &Draft) -> bool {
+    draft.bot && draft.kind == PullRequestEventKind::Comment && draft.body.contains(STATUS_COMMENT)
+}
 
 /// Whether a comment asks Zuse for something: `@zusehq` or `@zuse` anywhere,
 /// or a line starting with `/zuse`.
