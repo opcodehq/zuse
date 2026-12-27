@@ -371,6 +371,9 @@ impl zuse_cloud::runtime::allocation::AllocationProvider for DeleteDuringAllocat
         *self.machine.lock().unwrap() = Some(machine.clone());
         Ok(machine)
     }
+    async fn remove(&self, _: &str) -> Result<(), ProviderError> {
+        panic!("only Deletion removes this computer")
+    }
     async fn launch(
         &self,
         _: &str,
