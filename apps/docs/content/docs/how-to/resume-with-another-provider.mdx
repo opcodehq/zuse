@@ -25,7 +25,7 @@ A Zuse thread owns its checkout, and each conversation in it keeps a saved trans
 
 - Works in local worktree threads in the desktop app and in **Cloud** threads.
 - Works between any two [built-in agents](/providers/), including Claude Code, Codex, Cursor, OpenCode, and ACP agents such as Gemini CLI. Each one still needs to be installed and signed in ([provider setup](/providers/setup/)).
-- Cloud chats sign in with a Codex, Claude, or Grok account, so connect the account you are switching to first, under **Settings → Cloud computer → Agent accounts** ([start a cloud chat](/how-to/cloud-start-chat/)).
+- Cloud chats sign in with a Codex, Claude, or Grok account, so connect the account you are switching to first, under **Settings → Agent accounts** ([start a cloud chat](/how-to/cloud-start-chat/)).
 
 ## What happens when Claude Code hits its usage limit
 
@@ -80,7 +80,7 @@ git log -3 --oneline
 
 - **The new agent seems to have missed early details:** the earlier conversation may have been shortened. If the agent has access to conversation-history tools, ask it to read the earlier conversation; otherwise, restate the key constraints in your message.
 - **The new agent repeats finished work:** point it at the current **Diff** and ask it to continue from the first failing check.
-- **The agent is not listed:** install it and sign in first ([provider setup](/providers/setup/)). In a cloud thread, connect its account under **Settings → Cloud computer → Agent accounts**.
+- **The agent is not listed:** install it and sign in first ([provider setup](/providers/setup/)). In a cloud thread, connect its account under **Settings → Agent accounts**.
 - **You want a clean branch of the old conversation:** fork it before switching, as described above.
 
 For other failures, see [recover or continue a local task](/how-to/local-recover-task/). For how threads, conversations, and forks fit together, see [projects, threads, and conversations](/concepts/project-chat-session/).
