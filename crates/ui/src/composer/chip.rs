@@ -494,7 +494,7 @@ pub(crate) fn chip_text(
     theme: &Theme,
 ) -> gpui::AnyElement {
     if spans.is_empty() {
-        return text.into_any_element();
+        return SensitiveText::new(text).into_any_element();
     }
     // Split runs at the padding (a default highlight changes nothing else),
     // so the family override lands on whole runs over the inherited style.
@@ -520,7 +520,7 @@ pub(crate) fn chip_text(
         }
     }
     highlights.sort_by_key(|(range, _)| range.start);
-    let styled = gpui::StyledText::new(text)
+    let styled = SensitiveText::new(text)
         .with_highlights(highlights)
         .with_font_family_overrides(
             pads.into_iter()

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, Pixels, ScrollHandle, SharedString, Window, div, prelude::*, px};
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::popover::{self, MenuScrollbarMetrics, MenuScrollbarState, ScrollRailHost};
 use crate::theme::Theme;
@@ -716,7 +717,7 @@ pub fn details_text(
                 .line_height(crate::typography::ui_rems(16.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text_strong)
-                .child(title.into()),
+                .child(SensitiveText::new(title)),
         )
         .child(
             div()
@@ -724,7 +725,7 @@ pub fn details_text(
                 .text_size(crate::typography::text_xs())
                 .line_height(crate::typography::ui_rems(14.0))
                 .text_color(theme.text_muted)
-                .child(description.into()),
+                .child(SensitiveText::new(description)),
         )
 }
 
@@ -862,7 +863,7 @@ pub fn row_title(theme: &Theme, title: impl Into<SharedString>) -> gpui::Div {
                     .rounded(px(5.))
                     .bg(theme.accent.opacity(0.16))
             })
-            .child(title),
+            .child(SensitiveText::new(title)),
     )
 }
 
@@ -882,7 +883,7 @@ pub fn row_copy(theme: &Theme, title: &str, description: &str) -> gpui::Div {
                     .text_size(crate::typography::ui_rems(ROW_DESCRIPTION_SIZE))
                     .line_height(crate::typography::ui_rems(16.))
                     .text_color(theme.text_muted)
-                    .child(description.to_owned()),
+                    .child(SensitiveText::new(description.to_owned())),
             )
         })
 }
@@ -1233,7 +1234,11 @@ pub fn select_trigger(
 
 /// The trigger's current value, truncating before the chevron.
 pub fn select_value(label: impl Into<SharedString>) -> gpui::Div {
-    div().flex_1().min_w_0().truncate().child(label.into())
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(SensitiveText::new(label))
 }
 
 pub fn select_chevron(theme: &Theme, open: bool) -> gpui::Svg {
@@ -1647,18 +1652,18 @@ impl<V: 'static> Select<V> {
                     }))
                     .children(option.leading.map(|leading| leading()))
                     .child(match option.note {
-                        None => div().flex_1().min_w_0().truncate().child(option.label),
+                        None => select_value(option.label),
                         Some(note) => div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().child(option.label))
+                            .child(div().truncate().child(SensitiveText::new(option.label)))
                             .child(
                                 div()
                                     .text_size(crate::typography::text_xs())
                                     .text_color(theme.text_muted)
-                                    .child(note),
+                                    .child(SensitiveText::new(note)),
                             ),
                     })
                     .when_some(option.detail, |row, detail| {
@@ -1667,7 +1672,7 @@ impl<V: 'static> Select<V> {
                                 .flex_none()
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_muted)
-                                .child(detail),
+                                .child(SensitiveText::new(detail)),
                         )
                     })
                     .child(select_check(&theme, ix == selected))
@@ -1793,7 +1798,7 @@ fn inline_notice(
                 .mt(px(2.0))
                 .text_color(icon_color),
         )
-        .child(div().flex_1().min_w_0().child(message.into()))
+        .child(div().flex_1().min_w_0().child(SensitiveText::new(message)))
 }
 
 /// A one-line red error. See [`inline_notice`].

@@ -192,6 +192,7 @@ pub fn truncate(
             .map(|(r, url)| (shown(r), url.clone()))
             .collect(),
         code_ranges: flat.code_ranges.iter().map(shown).collect(),
+        sensitive: flat.sensitive.iter().map(shown).collect(),
         file_glyphs: flat
             .file_glyphs
             .iter()
@@ -375,6 +376,7 @@ fn with_file_link_glyphs(flat: &FlatText, opts: &RenderOptions) -> FlatText {
             .map(|(range, url)| (map_range(range), url.clone()))
             .collect(),
         code_ranges: flat.code_ranges.iter().map(&map_range).collect(),
+        sensitive: flat.sensitive.iter().map(&map_range).collect(),
         file_glyphs: glyphs,
         favicons,
         original: Some(OriginalText {

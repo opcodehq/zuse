@@ -3,6 +3,7 @@
 
 use super::layout::{js_number, snap_slider};
 use super::{UiBlockPalette, UiBlockView, eid, heading, icon, tabular, width_probe};
+use crate::privacy;
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputEvent, InputState, TextareaState};
 use std::cell::Cell;
@@ -63,8 +64,8 @@ impl TextField {
 
     fn element(&self) -> AnyElement {
         match &self.editor {
-            Editor::Single(state) => state.clone().into_any_element(),
-            Editor::Multi(state) => state.clone().into_any_element(),
+            Editor::Single(state) => privacy::editor(state).into_any_element(),
+            Editor::Multi(state) => privacy::editor(state).into_any_element(),
         }
     }
 }

@@ -45,7 +45,13 @@ pub(super) fn summary_row(theme: &Theme) -> gpui::Div {
 fn info_row(theme: &Theme, glyph: AnyElement, label: SharedString) -> gpui::Div {
     summary_row(theme)
         .child(popover::picker_icon_slot(glyph))
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(label)),
+        )
 }
 
 /// A clickable card row, washed on hover.
@@ -1178,14 +1184,14 @@ impl ChatSurface {
                             .flex()
                             .flex_col()
                             .py(px(if command.is_some() { 4.0 } else { 0.0 }))
-                            .child(div().truncate().child(label))
+                            .child(div().truncate().child(SensitiveText::new(label)))
                             .children(command.map(|command| {
                                 div()
                                     .truncate()
                                     .font_family(theme.font_mono.clone())
                                     .text_size(px(10.0))
                                     .text_color(theme.text_muted)
-                                    .child(command)
+                                    .child(SensitiveText::new(command))
                             })),
                     )
                     .child(row_meta(theme).child(elapsed(task)).child(control))
@@ -1362,7 +1368,13 @@ impl ChatSurface {
                         }
                         None => row_glyph(icons::TOOL_AGENT, theme),
                     }))
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SensitiveText::new(title)),
+                    )
                     .child(row_meta(theme).child(agent_status_glyph(agent.status, theme)))
                     .into_any_element(),
             );

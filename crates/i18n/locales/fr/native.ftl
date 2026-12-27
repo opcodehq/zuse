@@ -1186,6 +1186,7 @@ native-shortcut_delete_line_end = Supprimer jusqu’à la fin de la ligne
 native-shortcut_delete_word = Supprimer le mot précédent
 native-shortcut_stop_agent = Arrêter l’agent (appuyer deux fois)
 native-shortcut_show_shortcuts = Raccourcis clavier
+native-shortcut_sensitive_text = Afficher ou masquer le texte sensible
 native-shortcut_find_in_chat = Rechercher dans le chat
 native-shortcut_model_picker = Ouvrir le sélecteur de modèle
 native-shortcut_reasoning = Changer le niveau de raisonnement
@@ -1415,3 +1416,12 @@ native-storage_measuring = Mesure en cours…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Mettez à jour Zuse sur cet ordinateur pour voir son stockage.
+
+# Context: Settings, General: switch that covers sensitive text on screen.
+native-hide_sensitive_text = Masquer le texte sensible
+
+# Context: Settings, General: under that switch.
+native-hide_sensitive_text_detail = Masque les clés, les mots de passe, les adresses e-mail et IP ainsi que les montants pendant que vous partagez ou enregistrez votre écran. La copie et l’envoi utilisent toujours le vrai texte.
+
+# Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
+native-show_sensitive_text = Afficher le texte sensible

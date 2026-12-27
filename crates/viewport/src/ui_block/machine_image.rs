@@ -10,6 +10,7 @@
 //! the cloud.
 
 use super::{UiBlockView, eid, icon};
+use crate::privacy::SensitiveText;
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
 use zuse_protocol::machine_setup::ProposalView;
@@ -591,7 +592,7 @@ impl UiBlockView {
                     .text_color(color)
                     .child(div().w(px(8.)).flex_none().child(mark))
                     // Long commands wrap rather than hide their end.
-                    .child(div().flex_1().min_w_0().child(text)),
+                    .child(div().flex_1().min_w_0().child(SensitiveText::new(text))),
             );
         }
         let hidden = shown.len().saturating_sub(limit);

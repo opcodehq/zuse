@@ -1,7 +1,9 @@
 //! Sidebar account and provider limits, shared by both hosts.
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
-use crate::{assets::icon, creation_style as ui, palette, settings_style as s};
+use crate::{
+    assets::icon, creation_style as ui, palette, privacy::SensitiveText, settings_style as s,
+};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
@@ -493,7 +495,7 @@ impl SidebarControls {
                                 .text_size(px(13.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(name.to_owned()),
+                                .child(SensitiveText::new(name.to_owned())),
                         )
                         .child(
                             usage_meta(
@@ -660,7 +662,13 @@ impl SidebarControls {
                 .cursor_pointer()
                 .hover(|v| v.bg(usage_hover()))
                 .child(icon(glyph).size(px(14.)).mx(px(-2.)))
-                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SensitiveText::new(name.clone())),
+                )
                 .when(self.active == i, |v| v.bg(usage_active()))
                 .when_some(summary, |v, label| {
                     v.child(usage_meta(label).text_size(px(11.)))

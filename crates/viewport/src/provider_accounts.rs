@@ -4,6 +4,7 @@ use crate::{
     acp_catalog::popup_bg,
     assets::icon,
     palette::rgb,
+    privacy::SensitiveText,
     settings_style as s,
     shell::{MUTED, TEXT},
 };
@@ -500,7 +501,7 @@ impl AccountRows {
                             .text_size(px(12.))
                             .line_height(px(20.))
                             .text_color(rgb(MUTED))
-                            .child(description),
+                            .child(SensitiveText::new(description)),
                     ),
             )
             .when_some(self.error.clone(), |v, error| {
@@ -692,7 +693,7 @@ impl Render for AccountRows {
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(rgb(TEXT))
-                                    .child(name.clone()),
+                                    .child(SensitiveText::new(name.clone())),
                             )
                             .when(account.active, |v| {
                                 v.child(
@@ -824,7 +825,11 @@ impl Render for AccountRows {
                         .gap(px(4.))
                         .text_size(px(11.))
                         .text_color(rgb(MUTED))
-                        .child(div().text_color(rgb(TEXT)).child(label(account)));
+                        .child(
+                            div()
+                                .text_color(rgb(TEXT))
+                                .child(SensitiveText::new(label(account))),
+                        );
                     for usage in &account.usage_windows {
                         let fraction = usage.used_fraction.clamp(0., 1.);
                         let color = if fraction >= 0.95 {

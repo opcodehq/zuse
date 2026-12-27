@@ -236,6 +236,7 @@ fn diff_line(row: &CodeRow) -> crate::changes::DiffLine {
         old_no: row.old,
         new_no: row.new,
         text: row.text.to_string(),
+        sensitive: row.sensitive.clone(),
     }
 }
 

@@ -54,6 +54,7 @@ use zuse_protocol::{
     capabilities,
 };
 use zuse_rpc::{RpcError, methods};
+use zuse_viewport::privacy::{self, SensitiveText};
 
 use crate::appshots::{self, CapturedAppshot};
 use crate::attachments::{self, StagedAttachment};
@@ -72,6 +73,7 @@ pub(crate) mod computers;
 pub(crate) mod draft_disk;
 pub(crate) mod draft_store;
 mod editing;
+mod hidden_text;
 mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
@@ -2159,6 +2161,8 @@ struct InputLayoutKey {
     active_line: Option<Range<usize>>,
     /// The link shown raw because the caret is inside it.
     caret_link: Option<Range<usize>>,
+    /// Whether sensitive text is hidden.
+    hidden: bool,
 }
 
 /// A soft-wrap boundary is both the previous row's end and the next row's
@@ -2226,6 +2230,7 @@ pub struct ComposerInput {
     /// Typed text in the muted foreground, for secondary fields such as a
     /// description under a title.
     muted_text: bool,
+    secret_text: bool,
     single_line: bool,
     enter_inserts_newline: bool,
     overflow_fade: bool,
@@ -2239,6 +2244,8 @@ pub struct ComposerInput {
     content_height: f32,
     max_line_width: f32,
     last_width: f32,
+    /// The parts of the displayed text that are hidden.
+    hidden: Vec<Range<usize>>,
     /// Raw Markdown → chip display projection from the last layout pass.
     projection: TextProjection,
     syntax_source: std::sync::Arc<str>,
@@ -2354,6 +2361,7 @@ impl ComposerInput {
             text_size: INPUT_TEXT_SIZE,
             configured_line_height: INPUT_LINE_HEIGHT,
             muted_text: false,
+            secret_text: false,
             single_line: false,
             enter_inserts_newline: false,
             overflow_fade: true,
@@ -2366,6 +2374,7 @@ impl ComposerInput {
             content_height: INPUT_LINE_HEIGHT,
             max_line_width: 0.0,
             last_width: 0.0,
+            hidden: Vec::new(),
             projection: TextProjection::default(),
             syntax_source: std::sync::Arc::from(""),
             syntax_completed_source: None,
@@ -4764,6 +4773,7 @@ impl ComposerInput {
                 .mentions_enabled
                 .then(|| self.link_under_caret())
                 .flatten(),
+            hidden: privacy::is_hidden(cx),
         };
         // Height-only animation, scrolling, selection and caret blinking do
         // not change shaping. Reuse the entity's single retained layout,
@@ -4952,6 +4962,12 @@ impl ComposerInput {
                 run
             })
             .collect();
+        self.hidden = if key.hidden {
+            self.sensitive_parts(&display)
+        } else {
+            Vec::new()
+        };
+        let runs = privacy::clear(runs, &self.hidden);
         #[cfg(test)]
         {
             self.last_runs = runs.clone();
@@ -5436,6 +5452,8 @@ impl Render for MentionPathTooltip {
 
 type MentionChip = (Bounds<Pixels>, ChipKind, Option<ChipIcon>, Option<f32>);
 struct ComposerTextPrepaint {
+    /// The visual rows to cover.
+    hidden: Vec<Bounds<Pixels>>,
     cursor: Option<PaintQuad>,
     /// Each chip row's bounds; the first row of a chip also carries its icon
     /// and, while its file uploads ahead of Send, how much is up.
@@ -5734,6 +5752,7 @@ impl gpui::Element for ComposerTextElement {
             .map(|hit| window.insert_hitbox(hit.bounds, gpui::HitboxBehavior::Normal))
             .collect();
         ComposerTextPrepaint {
+            hidden: input.hidden_rows(origin),
             cursor,
             mention_chips,
             mention_hits,
@@ -5840,6 +5859,11 @@ impl gpui::Element for ComposerTextElement {
                         );
                     }
                     y += height;
+                }
+                let font_size = window.text_style().font_size;
+                let font_size = font_size.to_pixels(window.rem_size());
+                for row in prepaint.hidden.drain(..) {
+                    privacy::cover(window, row, font_size);
                 }
                 if let Some((ghost_origin, ghost)) = prepaint.ghost.take() {
                     let style = window.text_style();
@@ -12960,7 +12984,7 @@ impl Composer {
                 }
             }
         }
-        gpui::StyledText::new(text)
+        SensitiveText::new(text)
             .with_highlights(highlights)
             .into_any_element()
     }
@@ -13103,7 +13127,7 @@ impl Composer {
                             ix,
                             ix == active,
                             None,
-                            editing::one_line(&prompt.text).into_any_element(),
+                            SensitiveText::new(editing::one_line(&prompt.text)).into_any_element(),
                             None,
                         )
                         .group(format!("stash-row-{ix}"))
@@ -15929,8 +15953,7 @@ mod tests {
                         )
                         .child(crate::markdown::render::selectable_text_element(
                             "hidden".into(),
-                            text,
-                            vec![run],
+                            SensitiveText::new(text).with_runs(vec![run]),
                             gpui::red(),
                         )),
                 )

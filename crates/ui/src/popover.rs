@@ -26,6 +26,7 @@ use gpui::{
     MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use std::time::{Duration, Instant};
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::motion::{self, ZUSE_PULSE};
 use crate::theme::{Theme, hairline, ink};
@@ -2451,10 +2452,8 @@ pub(crate) fn search_highlight(
     query: Option<&str>,
     theme: &Theme,
 ) -> AnyElement {
-    let Some(query) = query.filter(|query| !query.trim().is_empty()) else {
-        return text.into_any_element();
-    };
-    let ranges = search_match_ranges(&text, query);
+    let query = query.filter(|query| !query.trim().is_empty());
+    let ranges = query.map_or_else(Vec::new, |query| search_match_ranges(&text, query));
     search_highlight_ranges(text, ranges, theme)
 }
 
@@ -2468,9 +2467,9 @@ pub(crate) fn search_highlight_ranges(
 ) -> AnyElement {
     let badges = valid_highlight_ranges(&text, ranges);
     if badges.is_empty() {
-        return text.into_any_element();
+        return SensitiveText::new(text).into_any_element();
     }
-    let styled = gpui::StyledText::new(text).with_highlights(badges.iter().cloned().map(|range| {
+    let styled = SensitiveText::new(text).with_highlights(badges.iter().cloned().map(|range| {
         (
             range,
             gpui::HighlightStyle {

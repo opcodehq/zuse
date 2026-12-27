@@ -1,6 +1,12 @@
 //! Shared account presentation. Hosts own identity requests and preference storage.
 use crate::localization::message as tr;
-use crate::{assets::icon, input::edit_menu, palette, settings_style as s};
+use crate::{
+    assets::icon,
+    input::edit_menu,
+    palette,
+    privacy::{self, SensitiveText},
+    settings_style as s,
+};
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputEvent, InputState};
 use serde_json::Value;
@@ -186,7 +192,7 @@ impl AccountCard {
             .text_size(px(11.))
             .line_height(px(14.85))
             .text_color(self.properties.colors.text)
-            .child(div().truncate().child(email))
+            .child(div().truncate().child(SensitiveText::new(email)))
             .when(!revealed, |view| {
                 view.child(
                     canvas(
@@ -295,7 +301,7 @@ impl Render for AccountCard {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(self.name.clone()),
+                        .child(privacy::editor(&self.name)),
                 );
             } else {
                 let email_name = email.as_ref().is_some_and(|email| email == &name);

@@ -1,6 +1,7 @@
 //! The diff lines an inline review comment is anchored to.
 use crate::theme::Theme;
 use gpui::{AnyElement, div, prelude::*, px};
+use zuse_viewport::privacy::SensitiveText;
 
 /// The most lines a comment shows; a hunk can run to hundreds.
 const MAX_VISIBLE: usize = 8;
@@ -123,7 +124,7 @@ pub(crate) fn review_hunk(hunk: &str, commented: usize, theme: &Theme) -> Option
                             .min_w_0()
                             .truncate()
                             .text_color(theme.text)
-                            .child(row.text),
+                            .child(SensitiveText::new(row.text)),
                     )
             }))
             .into_any_element(),

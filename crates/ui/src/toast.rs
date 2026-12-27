@@ -26,6 +26,7 @@ use gpui::prelude::FluentBuilder;
 use crate::motion::CubicBezier;
 use crate::theme::Theme;
 use crate::tooltip::TooltipExt as _;
+use zuse_viewport::privacy::SensitiveText;
 
 const DURATION: Duration = Duration::from_millis(4000);
 const VISIBLE: usize = 3;
@@ -701,7 +702,7 @@ pub fn render_toaster_at(
                                 .line_height(px(20.0))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(theme.text_strong)
-                                .child(title),
+                                .child(SensitiveText::new(title)),
                         )
                     })
                     .child(
@@ -724,7 +725,7 @@ pub fn render_toaster_at(
                                     .line_height(px(17.0))
                                     .text_color(theme.text_muted)
                             })
-                            .child(message.clone()),
+                            .child(SensitiveText::new(message.clone())),
                     )
                     .when(compact, |view| {
                         view.children(

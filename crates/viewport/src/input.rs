@@ -1,5 +1,6 @@
 //! Zuse presentation over Zkit's mature shared text-editing engine.
 use crate::palette::rgb;
+use crate::privacy;
 use gpui::{prelude::*, *};
 use gpui_base::input::{EditorState, InputEditorStyle, InputEvent, InputState, TextareaState};
 pub(crate) mod edit_menu;
@@ -384,9 +385,9 @@ impl Render for TextInput {
                     .map_or_else(|| rgb(crate::shell::TEXT).into(), |(text, _)| text),
             )
             .child(match &self.editor {
-                Editor::Single(state) => state.clone().into_any_element(),
-                Editor::Multi(state) => state.clone().into_any_element(),
-                Editor::Code(state) => state.clone().into_any_element(),
+                Editor::Single(state) => privacy::editor(state).into_any_element(),
+                Editor::Multi(state) => privacy::editor(state).into_any_element(),
+                Editor::Code(state) => privacy::editor(state).into_any_element(),
             })
             .when_some(self.clipboard_error, |d, error| {
                 d.child(

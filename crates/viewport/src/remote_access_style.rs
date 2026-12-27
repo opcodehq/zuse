@@ -4,6 +4,7 @@ use crate::tooltip::TooltipExt as _;
 use crate::{
     assets::icon,
     palette::rgb,
+    privacy::SensitiveText,
     settings_style as s,
     shell::{MUTED, TEXT},
 };
@@ -113,7 +114,7 @@ pub fn details(title: impl Into<SharedString>, description: impl Into<SharedStri
                 .line_height(px(16.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(TEXT))
-                .child(title.into()),
+                .child(SensitiveText::new(title)),
         )
         .child(
             div()
@@ -121,7 +122,7 @@ pub fn details(title: impl Into<SharedString>, description: impl Into<SharedStri
                 .text_size(px(11.))
                 .line_height(px(16.))
                 .text_color(rgb(MUTED))
-                .child(description.into()),
+                .child(SensitiveText::new(description)),
         )
 }
 

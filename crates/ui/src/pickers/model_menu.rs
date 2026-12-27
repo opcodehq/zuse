@@ -669,11 +669,17 @@ impl Pickers {
                             theme.text_muted,
                         ))
                 })
-                .child(div().flex_1().min_w_0().truncate().child(self.way_heading(
-                    *provider,
-                    name.clone(),
-                    cx,
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SensitiveText::new(self.way_heading(
+                            *provider,
+                            name.clone(),
+                            cx,
+                        ))),
+                )
                 .child(count.to_string())
                 .into_any_element(),
             Item::Row(index) => self.reference_row(&cache.rows[*index], *index, cx),
@@ -833,7 +839,7 @@ impl Pickers {
                                 .truncate()
                                 .text_size(px(10.))
                                 .text_color(theme.text_muted)
-                                .child(account),
+                                .child(SensitiveText::new(account)),
                         )
                     })
                     .when_some(super::payment_badge(&row.model), |el, (badge, tip)| {
@@ -1077,7 +1083,7 @@ impl Pickers {
                             .flex()
                             .flex_col()
                             .line_height(px(14.))
-                            .child(div().truncate().child(title.to_owned()))
+                            .child(div().truncate().child(SensitiveText::new(title.to_owned())))
                             .when_some(provider, |el, provider| {
                                 el.child(
                                     div()

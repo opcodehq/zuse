@@ -210,7 +210,7 @@ impl TeamCard {
                                         .line_height(px(16.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(look::text())
-                                        .child(identity),
+                                        .child(SensitiveText::new(identity)),
                                 )
                                 .when_some(email, |stack, email| {
                                     stack.child(
@@ -219,7 +219,7 @@ impl TeamCard {
                                             .text_size(px(11.))
                                             .line_height(px(15.))
                                             .text_color(look::muted())
-                                            .child(email),
+                                            .child(SensitiveText::new(email)),
                                     )
                                 }),
                         ),
@@ -296,7 +296,7 @@ impl TeamCard {
                                     .line_height(px(15.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(look::text())
-                                    .child(name),
+                                    .child(SensitiveText::new(name)),
                             )
                             .child(
                                 div()

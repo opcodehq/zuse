@@ -592,11 +592,11 @@ fn veiled_caption(
     spans: &[zuse_veil::VeilSpan],
     theme: &Theme,
     window: &Window,
-) -> gpui::StyledText {
+) -> SensitiveText {
     let mut run = window.text_style().to_run(text.len());
     run.color = theme.text_muted;
     let runs = crate::markdown::veil::apply_veil(vec![run], spans);
-    gpui::StyledText::new(text).with_runs(runs)
+    SensitiveText::new(text).with_runs(runs)
 }
 
 fn stage_tooltip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {

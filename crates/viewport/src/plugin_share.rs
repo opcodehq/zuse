@@ -2,6 +2,7 @@
 //! badges, the per-row sharing actions and the "Share with workspace" dialog.
 //! The host sends the requests and reconciles them through `PluginState`.
 use crate::plugin_setup::SetupColors;
+use crate::privacy;
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputEvent, InputState};
 use serde_json::{Value, json};
@@ -576,7 +577,7 @@ impl Render for PluginShare {
                                     .bg(st::card_bg())
                                     .flex()
                                     .items_center()
-                                    .child(self.name.clone()),
+                                    .child(privacy::editor(&self.name)),
                             )
                             .child(match message {
                                 Some(error) => div()

@@ -8,7 +8,7 @@ use gpui::{
     MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, Render, RenderImage, Role, SharedString,
     Stateful, Subscription, Task, Window, canvas, div, img, prelude::*, px,
 };
-use gpui_base::input::{Input as TextInput, InputEditorStyle, InputEvent, InputState};
+use gpui_base::input::{InputEditorStyle, InputEvent, InputState};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use zuse_i18n::messages as msg;
@@ -16,6 +16,7 @@ use zuse_protocol::simulators::{
     AgentStatus, Device, Frame, FrameEvent, Input, Platform, Setup, SetupStatus, State,
 };
 use zuse_rpc::methods;
+use zuse_viewport::privacy;
 
 pub struct SimulatorPane {
     #[cfg(feature = "simulator-fixture")]
@@ -1345,7 +1346,7 @@ impl Render for SimulatorPane {
                                         this.input.update(cx, |input, cx| input.focus(window, cx));
                                     }),
                                 )
-                                .child(TextInput::new(&self.input)),
+                                .child(privacy::editor(&self.input)),
                         )
                         .child(self.icon_button(
                             "simulator-type",

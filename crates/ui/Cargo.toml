@@ -109,6 +109,10 @@ name = "subagent-pane-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
+name = "sensitive-text-fixture"
+required-features = ["appshots-fixture", "browser-fixture"]
+
+[[example]]
 name = "intern-turn-fixture"
 required-features = ["appshots-fixture"]
 

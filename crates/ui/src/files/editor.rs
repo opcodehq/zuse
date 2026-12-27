@@ -103,7 +103,7 @@ pub(super) fn dispatch_context_action(
 }
 
 pub(super) fn editor_element(editor: &Entity<FileEditorState>) -> AnyElement {
-    gpui_base::input::Editor::new(editor).into_any_element()
+    zuse_viewport::privacy::editor(editor).into_any_element()
 }
 
 /// Applies a clean disk update without discarding the user's editor context.

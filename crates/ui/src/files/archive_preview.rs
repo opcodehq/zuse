@@ -21,6 +21,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
+use zuse_viewport::privacy::SensitiveText;
 
 const MAX_ENTRIES: usize = 10_000;
 const MAX_MEDIA: u64 = 32 << 20;
@@ -907,7 +908,7 @@ fn render_text(
                     .flex_1()
                     .min_w_0()
                     .text_color(text)
-                    .child(lines[index].clone()),
+                    .child(SensitiveText::new(lines[index].clone())),
             )
             .into_any_element()
     })

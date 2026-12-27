@@ -15,6 +15,7 @@ use zuse_engine::account::AccountStatus;
 use zuse_i18n::messages as msg;
 use zuse_rpc::methods;
 use zuse_viewport::plugin_setup::{PluginSetup, SetupColors, SetupEvent, SetupTarget};
+use zuse_viewport::privacy::SensitiveText;
 
 #[path = "catalog_ui.rs"]
 pub(crate) mod catalog_ui;
@@ -642,7 +643,7 @@ impl PluginsCard {
                 div()
                     .text_xs()
                     .text_color(theme.danger)
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         stack.into_any_element()
@@ -1557,7 +1558,10 @@ impl PluginsCard {
                 let on = import.selected.contains(&index);
                 let mut meta = vec![
                     div().child(server.source.clone()).into_any_element(),
-                    div().truncate().child(server.summary()).into_any_element(),
+                    div()
+                        .truncate()
+                        .child(SensitiveText::new(server.summary()))
+                        .into_any_element(),
                 ];
                 if !server.env.is_empty() {
                     meta.push(

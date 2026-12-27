@@ -18,6 +18,7 @@ use zuse_protocol::{
     ReadWorkspaceFileRequest, WorkspaceReadOnlyReason, WriteWorkspaceFileOutcome,
     WriteWorkspaceFileRequest,
 };
+use zuse_viewport::privacy::{Lines, SensitiveText};
 
 use super::{
     FileColumn, FilesCloseDisposition, FilesEvent, FilesSurface, chrome,
@@ -3876,6 +3877,7 @@ impl FilesSurface {
             &theme,
         );
         let row_height = self.preview.line_height();
+        let above = Lines::below(document.lines[..index].iter().rev());
         div()
             .min_h(row_height)
             .flex_none()
@@ -3913,7 +3915,11 @@ impl FilesSurface {
                     // the code size could drift from the geometry the glyphs
                     // are measured against.
                     .text_size(px(self.preview.preview_text_size()))
-                    .child(gpui::StyledText::new(line.clone()).with_runs(runs)),
+                    .child(
+                        SensitiveText::new(line.clone())
+                            .with_runs(runs)
+                            .below(above),
+                    ),
             )
             .into_any_element()
     }

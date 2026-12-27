@@ -122,6 +122,27 @@ pub const ENTRIES: &[SettingEntry] = &[
     SettingEntry {
         section: SettingsSection::General,
         group: "Privacy",
+        title: "Hide sensitive text",
+        description: "Cover keys, passwords, email and IP addresses, and amounts of money on this screen.",
+        keywords: &[
+            "screen share",
+            "sharing",
+            "stream",
+            "record",
+            "demo",
+            "presentation",
+            "mask",
+            "blur",
+            "redact",
+            "secrets",
+            "credentials",
+            "tokens",
+            "costs",
+        ],
+    },
+    SettingEntry {
+        section: SettingsSection::General,
+        group: "Privacy",
         title: "Share usage analytics",
         description: "Share pseudonymous product usage. Prompts, code, paths, and credentials are excluded.",
         keywords: &["telemetry", "analytics", "privacy", "tracking", "opt-out"],
@@ -725,6 +746,11 @@ mod tests {
 
         let hits = search("git worktree", CloudAccess::SignedOut);
         assert_eq!(hits[0].entry.title, "Custom worktree location");
+
+        for query in ["screen share", "stream", "record", "hide", "mask"] {
+            let hits = search(query, CloudAccess::SignedOut);
+            assert_eq!(hits[0].entry.title, "Hide sensitive text", "{query}");
+        }
     }
 
     #[test]

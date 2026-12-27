@@ -4,6 +4,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use std::sync::Arc;
+use zuse_viewport::privacy::SensitiveText;
 
 use super::Composer;
 use crate::{attachments, icons, theme::Theme};
@@ -266,7 +267,7 @@ impl Composer {
                                         .p(px(16.0))
                                         .text_color(theme.text)
                                         .text_size(px(13.0))
-                                        .child(SharedString::from(preview.text)),
+                                        .child(SensitiveText::new(preview.text)),
                                 ),
                         ),
                 ),

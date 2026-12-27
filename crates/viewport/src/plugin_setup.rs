@@ -2,6 +2,7 @@
 use crate::connect_dialog::{self as dialog, Kind};
 use crate::localization::message as tr;
 use crate::onboarding::look;
+use crate::privacy;
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputEvent, InputState, TextareaState};
 use zuse_i18n::messages as msg;
@@ -344,7 +345,7 @@ impl PluginSetup {
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 window.focus(&focus, cx)
                             })
-                            .child(self.secret.clone()),
+                            .child(privacy::editor(&self.secret)),
                     )
                     .child(
                         div()
@@ -533,7 +534,7 @@ impl Render for PluginSetup {
                         .flex()
                         .items_center()
                         .text_size(px(13.))
-                        .child(input),
+                        .child(privacy::editor(&input)),
                 )
         };
         let area = |title: &'static str, input: Entity<TextareaState>| {
@@ -559,7 +560,7 @@ impl Render for PluginSetup {
                         .py(px(8.))
                         .font_family("Geist Mono")
                         .text_size(px(12.))
-                        .child(input),
+                        .child(privacy::editor(&input)),
                 )
         };
         let mut body = dialog::body().gap(px(16.));

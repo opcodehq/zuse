@@ -567,7 +567,7 @@ fn plan_card(
                                 .line_height(px(30.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette::rgb(TEXT))
-                                .child(price.amount),
+                                .child(SensitiveText::value(price.amount)),
                         )
                         .child(s::description_text(price.unit))
                         .when_some(price.was, |v, was| {
@@ -576,7 +576,7 @@ fn plan_card(
                                     .text_size(px(11.))
                                     .line_through()
                                     .text_color(palette::rgb(MUTED))
-                                    .child(was),
+                                    .child(SensitiveText::value(was)),
                             )
                         }),
                 )

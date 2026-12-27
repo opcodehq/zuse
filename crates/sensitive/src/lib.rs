@@ -40,21 +40,11 @@ pub struct Match {
 /// Every sensitive part of `text`, in order. Ranges never overlap and never
 /// cross a line break: a private key is one range per line.
 pub fn find(text: &str) -> Vec<Match> {
-    let mut lines = Lines::default();
-    let mut found = Vec::new();
-    let mut start = 0;
-    for line in text.split('\n') {
-        found.extend(lines.read(line).into_iter().map(|part| Match {
-            range: start + part.range.start..start + part.range.end,
-            kind: part.kind,
-        }));
-        start += line.len() + 1;
-    }
-    found
+    Lines::default().read(text)
 }
 
-/// Reads consecutive lines of one text, for views that draw it line by line.
-/// Only a private key goes on from one line to the next.
+/// Reads a text piece by piece, for views that draw it line by line. Only a
+/// private key goes on from one line to the next.
 #[derive(Debug, Clone, Default)]
 pub struct Lines {
     key: private_key::Block,
@@ -64,14 +54,50 @@ impl Lines {
     /// Start below `above`, given nearest line first. A list that draws only
     /// the rows on screen passes the rows over its first one. Reading stops
     /// at the first line that cannot be inside a private key.
-    pub fn below<'a>(above: impl IntoIterator<Item = &'a str>) -> Self {
+    pub fn below<S: AsRef<str>>(above: impl IntoIterator<Item = S>) -> Self {
         Self {
             key: private_key::Block::below(above),
         }
     }
 
-    /// The sensitive parts of the next line.
-    pub fn read(&mut self, line: &str) -> Vec<Match> {
+    /// The sensitive parts of what comes next: one whole line or more.
+    pub fn read(&mut self, text: &str) -> Vec<Match> {
+        let mut found = Vec::new();
+        let mut start = 0;
+        for line in text.split('\n') {
+            found.extend(self.read_line(line).into_iter().map(|part| Match {
+                range: start + part.range.start..start + part.range.end,
+                kind: part.kind,
+            }));
+            start += line.len() + 1;
+        }
+        found
+    }
+
+    /// The sensitive parts of each row of one line that is cut into rows,
+    /// where a row alone may show only the middle of a key.
+    pub fn read_rows<S: AsRef<str>>(&mut self, rows: &[S]) -> Vec<Vec<Match>> {
+        let line: String = rows.iter().map(AsRef::as_ref).collect();
+        let found = self.read_line(&line);
+        let mut end = 0;
+        rows.iter()
+            .map(|row| {
+                let start = end;
+                end += row.as_ref().len();
+                let in_row = found.iter().filter_map(|part| {
+                    let from = part.range.start.max(start);
+                    let to = part.range.end.min(end);
+                    (from < to).then(|| Match {
+                        range: from - start..to - start,
+                        kind: part.kind,
+                    })
+                });
+                in_row.collect()
+            })
+            .collect()
+    }
+
+    fn read_line(&mut self, line: &str) -> Vec<Match> {
         let mut found = Vec::new();
         let key = self.key.read(line).unwrap_or(line.len()..line.len());
         scan(line, 0..key.start, &mut found);

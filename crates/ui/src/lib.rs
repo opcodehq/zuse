@@ -96,6 +96,7 @@ pub mod rail;
 mod recovery;
 mod roll_text;
 pub mod rounded_clip;
+pub mod sensitive_text;
 pub mod settings;
 pub mod shell;
 pub(crate) mod site_links;
@@ -296,6 +297,7 @@ pub fn run_app(config: UiConfig) {
             cx,
         );
         zuse_viewport::intern_avatar::set_mascot_style(ui_settings.mascot_style, cx);
+        zuse_viewport::privacy::set_hidden(ui_settings.hide_sensitive_text, cx);
         motion::init(
             ui_settings.reduce_motion,
             ui_settings.pause_animations_in_background,

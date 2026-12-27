@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use gpui::{AnyElement, App, Hsla, SharedString, Window, div, prelude::*, px};
 use zuse_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
 use zuse_protocol::{WorkflowAgentProgress, WorkflowAgentState, WorkflowProgress};
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::theme::Theme;
 
@@ -564,7 +565,7 @@ fn agent_line(
                 } else {
                     theme.text.opacity(0.9)
                 })
-                .child(SharedString::from(agent.label.clone())),
+                .child(SensitiveText::new(agent.label.clone())),
         )
         .child(
             div()
@@ -576,7 +577,7 @@ fn agent_line(
                 } else {
                     theme.text_muted
                 })
-                .children(agent_tail(agent).map(SharedString::from)),
+                .children(agent_tail(agent).map(SensitiveText::new)),
         )
         .when_some(agent_timing(agent, props.now_ms), |row, timing| {
             row.child(
@@ -813,7 +814,7 @@ fn header_line(
                 .truncate()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .child(props.name.clone()),
+                .child(SensitiveText::new(props.name.clone())),
         )
         .child(div().min_w_0().truncate().child(summary))
         .child(chevron(open, theme))

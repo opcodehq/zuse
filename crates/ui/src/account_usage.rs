@@ -14,6 +14,7 @@ use gpui::{
 };
 use zuse_protocol::{AgentAccount, AgentAccountsSnapshot, HarnessId};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::popover;
 use crate::settings::accounts::{
@@ -584,7 +585,7 @@ impl AccountUsage {
                 section = section.child(
                     div()
                         .text_color(theme.text_muted.opacity(0.7))
-                        .child(SharedString::from(note)),
+                        .child(SensitiveText::new(note)),
                 );
             }
             if multi && !is_selected && account.switchable {
@@ -615,7 +616,7 @@ impl AccountUsage {
                 .pb(px(10.0))
                 .text_size(px(12.0))
                 .text_color(theme.danger)
-                .child(error)
+                .child(SensitiveText::new(error))
         })))
     }
 

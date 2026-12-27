@@ -44,11 +44,15 @@ pub(super) fn conversation_tab_chip(
 
 /// A [`conversation_tab_chip`]'s title, sized to its text rather than
 /// stretched, so the chip ends with its name and fades only at the cap.
-pub(super) fn fitted_tab_title(id: impl Into<SharedString>, title: impl IntoElement) -> gpui::Div {
-    div()
-        .min_w_0()
-        .flex()
-        .child(super::sidebar_faded_label(id.into(), false, title))
+pub(super) fn fitted_tab_title(
+    id: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+) -> gpui::Div {
+    div().min_w_0().flex().child(super::sidebar_faded_label(
+        id.into(),
+        false,
+        SensitiveText::new(title),
+    ))
 }
 
 /// The × every closable tab shares, revealing its space on hover.
@@ -695,7 +699,7 @@ impl Shell {
         };
         let row_gap = 8.0;
         let files_width = self.files_visible_width(cx);
-        let right_pad = self.titlebar_right_pad(TITLEBAR_ACTION_EDGE_INSET);
+        let right_pad = self.titlebar_right_pad(TITLEBAR_ACTION_EDGE_INSET, cx);
         // The title row's gaps are outside the fixed-width panel controls.
         let gap_budget = if takeover { row_gap } else { row_gap * 3.0 };
         // Match the surface's visible width, including its resize bounce,

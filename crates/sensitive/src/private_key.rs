@@ -22,9 +22,10 @@ pub(crate) enum Block {
 
 impl Block {
     /// The state below `above`, given nearest line first.
-    pub(crate) fn below<'a>(above: impl IntoIterator<Item = &'a str>) -> Self {
+    pub(crate) fn below<S: AsRef<str>>(above: impl IntoIterator<Item = S>) -> Self {
         let mut longest = 0;
         for line in above.into_iter().take(LONGEST) {
+            let line = line.as_ref();
             if marker(line, "BEGIN").is_some() {
                 let mut block = Self::Outside;
                 block.read(line);
@@ -114,5 +115,7 @@ fn key(line: &str) -> Option<Range<usize>> {
     if header {
         return Some(start..start);
     }
-    text.bytes().all(base64).then_some(start..start + text.len())
+    text.bytes()
+        .all(base64)
+        .then_some(start..start + text.len())
 }

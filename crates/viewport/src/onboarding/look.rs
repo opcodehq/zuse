@@ -4,7 +4,9 @@
 //! sections with these pieces too, so every step reads as one page.
 use crate::{
     assets::icon,
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     shell::{MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
@@ -290,7 +292,7 @@ pub fn list_row(
                         .line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(text())
-                        .child(title.into()),
+                        .child(SensitiveText::new(title)),
                 )
                 .when(!description.is_empty(), |v| {
                     v.child(
@@ -299,7 +301,7 @@ pub fn list_row(
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(muted())
-                            .child(description),
+                            .child(SensitiveText::new(description)),
                     )
                 }),
         )

@@ -15778,6 +15778,7 @@ dependencies = [
  "zuse-orb",
  "zuse-protocol",
  "zuse-remote",
+ "zuse-sensitive",
  "zuse-ui-block",
  "zuse-voice-session",
 ]

@@ -6,6 +6,7 @@
 //! [`incoming`] (invitations to me), [`invite`] (inviting people),
 //! [`view`] (the settings page), [`switcher`] and [`dialogs`].
 use crate::input::TextInput;
+use crate::privacy::SensitiveText;
 use crate::settings_style as s;
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};

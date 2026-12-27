@@ -823,7 +823,7 @@ impl HarnessesPage {
             div()
                 .text_size(px(12.))
                 .text_color(theme.text_muted)
-                .child(SharedString::from(text))
+                .child(SensitiveText::new(text))
         };
         let code = |text: String| {
             div()
@@ -833,7 +833,7 @@ impl HarnessesPage {
                 .py(px(6.))
                 .font_family(theme.font_mono.clone())
                 .text_size(px(11.5))
-                .child(SharedString::from(text))
+                .child(SensitiveText::new(text))
         };
         let install: Option<AnyElement> = match source {
             Source::Package { runner, package } => Some(
@@ -1053,7 +1053,7 @@ impl HarnessesPage {
                                         .font_family(theme.font_mono.clone())
                                         .text_size(px(12.))
                                         .text_color(theme.text)
-                                        .child(SharedString::from(command_line)),
+                                        .child(SensitiveText::new(command_line)),
                                 )
                                 .when(!env_keys.is_empty(), |el| {
                                     el.child(

@@ -22,9 +22,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EventEmitter, FontStyle, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement, PathBuilder,
-    Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, StyledText, Task,
-    TextAlign, TextRun, Window, canvas, div, point, px,
+    Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign,
+    TextRun, Window, canvas, div, point, px,
 };
+use zuse_viewport::privacy::{self, SensitiveText};
 use zuse_visual::{
     Align, ChartKind, DrawCmd, HandlerArg, HandlerId, Justify, Node, NodeKind, Token,
 };
@@ -893,7 +894,7 @@ impl VisualFrame {
                     .text_center()
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_muted)
-                    .child(label),
+                    .child(SensitiveText::new(label)),
             )
             .into_any_element()
     }
@@ -1041,7 +1042,7 @@ impl VisualFrame {
                 .id(self.element_id(path))
                 .role(gpui::Role::Button)
                 .aria_label(SharedString::from(label.clone()))
-                .child(label.clone())
+                .child(SensitiveText::new(label.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.dispatch(handler, HandlerArg::None, cx);
@@ -1076,7 +1077,7 @@ impl VisualFrame {
                         .cursor_pointer()
                         .role(gpui::Role::Tab)
                         .aria_label(SharedString::from(option.clone()))
-                        .child(option.clone())
+                        .child(SensitiveText::new(option.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.dispatch(handler, HandlerArg::Text(option_value.clone()), cx);
@@ -1110,7 +1111,7 @@ impl VisualFrame {
                             .text_size(crate::typography::text_md())
                             .line_height(crate::typography::ui_rems(22.0))
                             .text_color(theme.text)
-                            .child(label.clone()),
+                            .child(SensitiveText::new(label.clone())),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -1150,7 +1151,7 @@ impl VisualFrame {
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .role(gpui::Role::Link)
-                    .child(label.clone())
+                    .child(SensitiveText::new(label.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.open_link(&url, window, cx);
@@ -1403,7 +1404,7 @@ fn text_element(text: &zuse_visual::Text, theme: &Theme, palette: &Palette) -> A
         Align::Center => el.text_center(),
         Align::End => el.text_right(),
     };
-    el.child(StyledText::new(content).with_runs(runs))
+    el.child(SensitiveText::new(content).with_runs(runs))
         .into_any_element()
 }
 
@@ -1437,14 +1438,16 @@ fn stat(
                         .text_size(size)
                         .line_height(line_height)
                         .text_color(value_color)
-                        .child(StyledText::new(value.to_owned()).with_runs(vec![TextRun {
-                            len: value.len(),
-                            font: ui_font(theme, false, FontWeight::MEDIUM, false),
-                            color: value_color,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        }])),
+                        .child(
+                            SensitiveText::new(value.to_owned()).with_runs(vec![TextRun {
+                                len: value.len(),
+                                font: ui_font(theme, false, FontWeight::MEDIUM, false),
+                                color: value_color,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            }]),
+                        ),
                 )
                 .when_some(delta.filter(|d| !d.is_empty()), |el, delta| {
                     el.child(
@@ -1452,7 +1455,7 @@ fn stat(
                             .text_size(crate::typography::text_xs())
                             .line_height(crate::typography::ui_rems(18.0))
                             .text_color(tone.unwrap_or(theme.text_muted))
-                            .child(delta.to_owned()),
+                            .child(SensitiveText::new(delta.to_owned())),
                     )
                 }),
         )
@@ -1462,7 +1465,7 @@ fn stat(
                     .text_size(crate::typography::text_xs())
                     .line_height(crate::typography::ui_rems(18.0))
                     .text_color(theme.text_muted)
-                    .child(label.to_owned()),
+                    .child(SensitiveText::new(label.to_owned())),
             )
         })
         .into_any_element()
@@ -1551,9 +1554,13 @@ impl VisualFrame {
                     .child(
                         div()
                             .text_color(theme.text_muted)
-                            .child(spec.label.clone().unwrap_or_default()),
+                            .child(SensitiveText::new(spec.label.clone().unwrap_or_default())),
                     )
-                    .child(div().text_color(theme.text).child(spec.shown.clone())),
+                    .child(
+                        div()
+                            .text_color(theme.text)
+                            .child(SensitiveText::new(spec.shown.clone())),
+                    ),
             )
             .child(
                 div()
@@ -1851,10 +1858,11 @@ fn paint_text(
         underline: None,
         strikethrough: None,
     };
+    let hidden = privacy::hidden_in(text, cx);
     let line = window.text_system().shape_line(
         SharedString::from(text.to_owned()),
         font_size,
-        &[run],
+        &privacy::clear(vec![run], &hidden),
         None,
     );
     let width = line.width();
@@ -1869,6 +1877,11 @@ fn paint_text(
         Align::End => at.y - line_height,
     };
     let _ = line.paint(point(x, y), line_height, TextAlign::Left, None, window, cx);
+    for part in hidden {
+        let (from, to) = (line.x_for_index(part.start), line.x_for_index(part.end));
+        let row = Bounds::new(point(x + from, y), gpui::size(to - from, line_height));
+        privacy::cover(window, row, font_size);
+    }
     width
 }
 
@@ -2698,16 +2711,20 @@ impl VisualFrame {
                 div()
                     .text_color(theme.text_strong)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(label.clone()),
+                    .child(SensitiveText::new(label.clone())),
             );
         }
         if let Some((s, p)) = hover_point {
             let (x, y) = chart.series[s].points[p];
-            legend = legend.child(div().text_color(theme.text).child(format!(
-                "{} · {}",
-                chart.x_format.format(x),
-                chart.format.format(y)
-            )));
+            legend = legend.child(
+                div()
+                    .text_color(theme.text)
+                    .child(SensitiveText::new(format!(
+                        "{} · {}",
+                        chart.x_format.format(x),
+                        chart.format.format(y)
+                    ))),
+            );
         }
         let show_legend = chart.legend
             && (chart.series.len() > 1 || hover.is_some())
@@ -2727,12 +2744,12 @@ impl VisualFrame {
                             .rounded(px(2.0))
                             .bg(palette.color(series.color)),
                     )
-                    .child(series.name.clone());
+                    .child(SensitiveText::new(series.name.clone()));
                 if let Some(value) = value {
                     entry = entry.child(
                         div()
                             .text_color(theme.text)
-                            .child(chart.format.format(value)),
+                            .child(SensitiveText::new(chart.format.format(value))),
                     );
                 }
                 legend = legend.child(entry);

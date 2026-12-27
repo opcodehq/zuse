@@ -43,6 +43,7 @@ use gpui::{
 use zuse_doc::SessionMessageEntry;
 use zuse_protocol::view::single_line;
 use zuse_protocol::{UserInputAnswer, UserInputQuestion};
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::motion::{self, MotionSpec};
 use crate::theme::Theme;
@@ -394,7 +395,7 @@ pub(crate) fn option_row(look: &Look, badge: Div, label: SharedString, label_col
                 .text_size(px(look.label_size))
                 .line_height(px(look.label_line))
                 .text_color(label_color)
-                .child(label),
+                .child(SensitiveText::new(label)),
         )
 }
 
@@ -407,7 +408,7 @@ pub(crate) fn prompt(look: &Look, text: SharedString) -> Div {
         .line_height(px(look.question_line))
         .text_color(look.question_color)
         .font_weight(look.question_weight)
-        .child(text)
+        .child(SensitiveText::new(text))
 }
 
 /// The tray's quiet line above a question: its label and, across pages, step

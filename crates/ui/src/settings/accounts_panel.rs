@@ -47,7 +47,7 @@ pub(super) struct AccountsState {
 
 impl AccountsState {
     pub fn new(cx: &mut Context<HarnessesPage>) -> Self {
-        let code = cx.new(|cx| ComposerInput::new("Paste the code here", cx));
+        let code = cx.new(|cx| ComposerInput::new("Paste the code here", cx).with_secret_text());
         let label_input = cx.new(|cx| ComposerInput::new("Work, Personal…", cx));
         let subscriptions = vec![
             cx.subscribe(&code, |page: &mut HarnessesPage, _, event, cx| {
@@ -581,7 +581,7 @@ impl HarnessesPage {
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.danger_muted)
-                        .child(SharedString::from(error)),
+                        .child(SensitiveText::new(error)),
                 )
             })
             .when_some(login_command(harness), |el, command| {
@@ -880,7 +880,7 @@ impl HarnessesPage {
                                     .truncate()
                                     .text_size(px(11.))
                                     .text_color(theme.danger_muted)
-                                    .child(SharedString::from(error)),
+                                    .child(SensitiveText::new(error)),
                             )
                         }),
                 )
@@ -906,7 +906,7 @@ impl HarnessesPage {
                                     .text_size(px(11.5))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(theme.text_strong)
-                                    .child(SharedString::from(label)),
+                                    .child(SensitiveText::new(label)),
                             )
                         })
                         .child(widgets::row_title(theme, title).flex_none())
@@ -920,7 +920,7 @@ impl HarnessesPage {
                                     .truncate()
                                     .text_size(px(11.5))
                                     .text_color(theme.text_muted)
-                                    .child(SharedString::from(detail)),
+                                    .child(SensitiveText::new(detail)),
                             )
                         }),
                 )
@@ -934,7 +934,7 @@ impl HarnessesPage {
                         .truncate()
                         .text_size(px(11.))
                         .text_color(theme.text_muted)
-                        .child(SharedString::from(note)),
+                        .child(SensitiveText::new(note)),
                 )
             })
             .child(actions)
@@ -1052,7 +1052,7 @@ impl HarnessesPage {
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.danger_muted)
-                        .child(SharedString::from(error)),
+                        .child(SensitiveText::new(error)),
                 )
             })
             .into_any_element()
@@ -1137,7 +1137,7 @@ impl HarnessesPage {
                     } else {
                         theme.text
                     })
-                    .child(SharedString::from(text)),
+                    .child(SensitiveText::new(text)),
             )
             .when(paste, |el| {
                 el.child(

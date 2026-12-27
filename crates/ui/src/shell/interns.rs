@@ -151,13 +151,19 @@ fn list_row(
         .text_color(theme.text)
         .hover(|d| d.bg(theme.element_hover))
         .child(icon(glyph).size(px(13.0)).flex_none().text_color(tint))
-        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(title)),
+        )
         .when_some(trailing, |d, t| {
             d.child(
                 div()
                     .text_size(crate::typography::ui_rems(11.0))
                     .text_color(theme.text_faint)
-                    .child(t),
+                    .child(SensitiveText::new(t)),
             )
         })
         .on_click(cx.listener(callback))
@@ -2881,7 +2887,7 @@ impl Shell {
                             .pr(px(18.))
                             .text_size(px(11.))
                             .text_color(theme.text_muted)
-                            .child(cost)
+                            .child(SensitiveText::new(cost))
                     }))
                     .child(actions)
                     .on_click(cx.listener(move |this, _, _, cx| {

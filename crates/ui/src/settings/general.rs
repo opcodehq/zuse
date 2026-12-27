@@ -236,7 +236,47 @@ impl ShortcutsPage {
             .child(notifications)
             .child(pull_request_preferences(theme, preferences.pr_auto_fix, cx))
             .child(tour_preferences(theme, cx))
-            .child(self.analytics.clone())
+            .child(self.privacy_preferences(theme, cx))
+    }
+
+    fn privacy_preferences(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let hidden = zuse_viewport::privacy::is_hidden(cx);
+        let title = tr(cx, msg::native::hide_sensitive_text);
+        let switch = widgets::toggle_switch(theme, hidden, "general-hide-sensitive-text")
+            .id("general-hide-sensitive-text")
+            .debug_selector(|| "general-hide-sensitive-text".into())
+            .role(gpui::Role::Switch)
+            .tab_index(0)
+            .on_key_down(contain_activation)
+            .aria_label(title.clone())
+            .aria_toggled(if hidden {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .cursor_pointer()
+            .on_click(|_, _, cx| crate::sensitive_text::toggle(cx));
+        let row = widgets::card_row(theme, true)
+            .items_start()
+            .child(general_details(
+                theme,
+                &title,
+                &tr(cx, msg::native::hide_sensitive_text_detail),
+            ))
+            .child(
+                div()
+                    .h(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(switch),
+            );
+        widgets::group(theme, "Privacy", "").child(
+            widgets::section_card(theme)
+                .mt_0()
+                .child(row)
+                .child(self.analytics.clone()),
+        )
     }
 
     fn language_preferences(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {

@@ -109,12 +109,42 @@ fn a_view_that_draws_only_some_lines_still_knows_it_is_inside_a_key() {
         "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj",
     ];
     let below = |row: usize| {
-        let mut lines_below = Lines::below(lines[..row].iter().rev().copied());
+        let mut lines_below = Lines::below(lines[..row].iter().rev());
         mark(lines[row], &lines_below.read(lines[row]))
     };
     assert_eq!(below(2), format!("«{}»", lines[2]));
     assert_eq!(below(3), lines[3]);
     assert_eq!(below(4), lines[4]);
+}
+
+#[test]
+fn a_text_read_in_pieces_keeps_its_place_in_a_key() {
+    let mut lines = Lines::default();
+    let mut read = |text: &str| mark(text, &lines.read(text));
+    let key = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC";
+    assert_eq!(
+        read(&format!("one\n-----BEGIN PRIVATE KEY-----\n{key}")),
+        format!("one\n-----BEGIN PRIVATE KEY-----\n«{key}»"),
+    );
+    assert_eq!(
+        read("short+\n-----END PRIVATE KEY-----\nshort+"),
+        "«short+»\n-----END PRIVATE KEY-----\nshort+",
+    );
+}
+
+#[test]
+fn a_line_cut_into_rows_is_read_as_one_line() {
+    let rows = ["API_KEY=a1B2c3D4", "e5F6 jane@exam", "ple.com, ok"];
+    let found = Lines::default().read_rows(&rows);
+    let marked: Vec<_> = rows
+        .iter()
+        .zip(&found)
+        .map(|(row, f)| mark(row, f))
+        .collect();
+    assert_eq!(
+        marked,
+        ["API_KEY=«a1B2c3D4»", "«e5F6» «jane@exam»", "«ple.com», ok"],
+    );
 }
 
 #[test]
@@ -148,7 +178,12 @@ fn values_a_name_calls_secret() {
 #[test]
 fn a_hidden_value_leaves_no_character_behind() {
     expect("password=«pässwörd1»");
-    expect("password: \"«a \\\" b»\"".replace(" b", "b2").replace("a ", "a1").as_str());
+    expect(
+        "password: \"«a \\\" b»\""
+            .replace(" b", "b2")
+            .replace("a ", "a1")
+            .as_str(),
+    );
 }
 
 #[test]
@@ -195,12 +230,7 @@ fn matches_are_ordered_and_say_what_they_are() {
     let kinds: Vec<_> = find(text).into_iter().map(|part| part.kind).collect();
     assert_eq!(
         kinds,
-        [
-            Kind::Email,
-            Kind::Money,
-            Kind::IpAddress,
-            Kind::Credential
-        ]
+        [Kind::Email, Kind::Money, Kind::IpAddress, Kind::Credential]
     );
 }
 

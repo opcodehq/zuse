@@ -175,7 +175,7 @@ impl Shell {
                 } else {
                     "CI failed. Open the pull request to inspect the checks."
                 };
-                crate::notify::post(&title, body, Some(&status.chat_id));
+                crate::notify::post(&title, body, Some(&status.chat_id), cx);
             }
         }
     }

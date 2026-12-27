@@ -18,11 +18,15 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, BorderStyle, Bounds, Context, CursorStyle, Div, FontStyle, FontWeight, Hsla,
-    Render, SharedString, StyledText, TextRun, UnderlineStyle, Window, canvas, div, font, point,
-    prelude::*, px, quad, size,
+    Render, SharedString, TextRun, UnderlineStyle, Window, canvas, div, font, point, prelude::*,
+    px, quad, size,
 };
 use gpui_base::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow};
 use zuse_syntax::{HighlightKind, HighlightSpan, HighlightedDocument};
+use zuse_viewport::{
+    privacy::{self, SensitiveText},
+    text_paint,
+};
 
 use crate::theme::Theme;
 
@@ -468,7 +472,14 @@ pub struct CachedCode {
     code_len: usize,
     /// Slice-pointer identity + len of the highlight Arc that produced this.
     hl_key: (usize, usize),
-    lines: Vec<(SharedString, Vec<TextRun>)>,
+    lines: Vec<CodeLine>,
+}
+
+struct CodeLine {
+    text: SharedString,
+    runs: Vec<TextRun>,
+    /// What to hide of it while sensitive text is hidden.
+    sensitive: Vec<Range<usize>>,
 }
 
 impl RenderCache {
@@ -1288,6 +1299,9 @@ pub struct FlatText {
     /// Reserved slots before web links, with each link's URL — displayed-
     /// text coordinates. Each slot paints the site's favicon.
     pub favicons: Vec<(Range<usize>, String)>,
+    /// What to hide while sensitive text is hidden — displayed-text
+    /// coordinates.
+    pub sensitive: Vec<Range<usize>>,
 }
 
 /// An `http(s)` destination: a web link, which gets a favicon and the link
@@ -1551,6 +1565,7 @@ fn flatten_runs_weighted(
                 prior: None,
             },
         }),
+        sensitive: privacy::ranges(privacy::find(&text)),
         text: text.into(),
         runs: out,
         links,
@@ -1650,11 +1665,13 @@ pub(super) fn flat_text_presented_element(
         }
         None => flat.runs.clone(),
     };
-    let styled = StyledText::new(flat.text.clone()).with_runs(text_runs);
+    let styled = SensitiveText::new(flat.text.clone())
+        .with_runs(text_runs)
+        .hiding(flat.sensitive.clone());
     let layout = styled.layout().clone();
+    let active_match = active_match_overlay(&styled);
     let text_el = styled.into_any_element();
     let link_layout = layout.clone();
-    let active_match = active_match_overlay(&layout);
     // Underlay canvas: inline-code washes + the selection wash, painted
     // BEFORE the text (earlier sibling ⇒ underneath), reading glyph geometry
     // from the text's own layout handle. Pure paint — never in layout. The
@@ -1895,7 +1912,7 @@ fn paint_find_matches(
         let range = offsets.map_or_else(|| range.clone(), |map| map.displayed_range(range.clone()));
         if Some(ix) == active {
             let mut first = None;
-            match_rows(window, layout, &range, |_, row| {
+            text_paint::each_row(window, layout, &range, |_, row| {
                 first.get_or_insert(row.bounds);
             });
             if let Some(first) = first {
@@ -1908,7 +1925,7 @@ fn paint_find_matches(
             }));
             continue;
         }
-        match_rows(window, layout, &range, |window, row| {
+        text_paint::each_row(window, layout, &range, |window, row| {
             fill_match(window, row.bounds, find.wash)
         });
     }
@@ -1917,14 +1934,14 @@ fn paint_find_matches(
 /// The active match, over its text: text colors are fixed when a line is
 /// shaped, so the fill covers the match and its glyphs are painted again on
 /// top. A sibling right after the text; `None` while nothing is searched.
-pub(crate) fn active_match_overlay(layout: &gpui::TextLayout) -> Option<impl IntoElement + use<>> {
-    let layout = layout.clone();
+pub(crate) fn active_match_overlay(text: &SensitiveText) -> Option<impl IntoElement + use<>> {
+    let (layout, hidden) = (text.layout().clone(), text.hidden().clone());
     crate::chat_find::highlighting().then(|| {
         canvas(
             |_, _, _| (),
             move |_, _, window, _| {
                 if let Some(found) = crate::chat_find::take_active_match() {
-                    paint_active_match(window, &layout, &found);
+                    paint_active_match(window, &layout, &hidden, &found);
                 }
             },
         )
@@ -1947,10 +1964,15 @@ fn fill_match(window: &mut Window, bounds: Bounds<gpui::Pixels>, fill: gpui::Hsl
 fn paint_active_match(
     window: &mut Window,
     layout: &gpui::TextLayout,
+    hidden: &privacy::HiddenParts,
     found: &crate::chat_find::ActiveMatch,
 ) {
-    match_rows(window, layout, &found.range, |window, row| {
+    let hidden = hidden.overlap(&found.range);
+    text_paint::each_row(window, layout, &found.range, |window, row| {
         fill_match(window, row.bounds, found.fill);
+        if hidden {
+            return;
+        }
         let text = row.text;
         for run in &text.runs {
             for glyph in run.glyphs.iter().filter(|g| row.range.contains(&g.index)) {
@@ -1968,69 +1990,6 @@ fn paint_active_match(
     });
 }
 
-/// The part of a match on one visual row.
-struct MatchRow<'a> {
-    bounds: Bounds<gpui::Pixels>,
-    text: &'a gpui::LineLayout,
-    /// Bytes of `text` in the match.
-    range: Range<usize>,
-    /// Where the baseline of `text` would start, were it not wrapped.
-    origin: gpui::Point<gpui::Pixels>,
-}
-
-/// Every visual row of a match. Unlike [`range_rects`] it follows the text's
-/// alignment, as in the centered and right-aligned columns of a table.
-fn match_rows(
-    window: &mut Window,
-    layout: &gpui::TextLayout,
-    range: &Range<usize>,
-    mut paint: impl FnMut(&mut Window, MatchRow),
-) {
-    let bounds = layout.bounds();
-    let line_height = layout.line_height();
-    let align = window.text_style().text_align;
-    let mut top = bounds.top();
-    let mut line_start = 0;
-    for line in layout.line_layouts() {
-        let text = &line.unwrapped_layout;
-        let baseline = (line_height - text.ascent - text.descent) / 2. + text.ascent;
-        let wraps = line
-            .wrap_boundaries
-            .iter()
-            .map(|wrap| text.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
-        let mut row_start = 0;
-        for row_end in wraps.chain([text.len]) {
-            let start = range.start.saturating_sub(line_start).max(row_start);
-            let end = range.end.saturating_sub(line_start).min(row_end);
-            if start < end {
-                // Where this visual row begins, in the unwrapped line.
-                let row_x = text.x_for_index(row_start);
-                let spare = bounds.size.width - (text.x_for_index(row_end) - row_x);
-                let left = bounds.left() - row_x
-                    + match align {
-                        gpui::TextAlign::Left => px(0.0),
-                        gpui::TextAlign::Center => spare / 2.,
-                        gpui::TextAlign::Right => spare,
-                    };
-                let from = text.x_for_index(start);
-                let row = MatchRow {
-                    bounds: Bounds::new(
-                        point(left + from, top),
-                        size(text.x_for_index(end) - from, line_height),
-                    ),
-                    text,
-                    range: start..end,
-                    origin: point(left, top + baseline),
-                };
-                paint(window, row);
-            }
-            row_start = row_end;
-            top += line_height;
-        }
-        line_start += text.len + 1;
-    }
-}
-
 /// The wrapping div shared by every selectable text region: markdown
 /// paragraphs (and their table/list/quote kin), code lines, and the
 /// transcript's user bubbles. `relative` so the selection underlay can
@@ -2044,13 +2003,11 @@ pub(crate) fn selectable_text_wrap() -> Div {
 
 pub(crate) fn selectable_text_element(
     key: std::sync::Arc<str>,
-    text: SharedString,
-    runs: Vec<TextRun>,
+    styled: SensitiveText,
     wash: Hsla,
 ) -> AnyElement {
-    let styled = StyledText::new(text.clone()).with_runs(runs);
-    let layout = styled.layout().clone();
-    let active_match = active_match_overlay(&layout);
+    let (text, layout) = (styled.text().clone(), styled.layout().clone());
+    let active_match = active_match_overlay(&styled);
     let underlay = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
@@ -2376,80 +2333,19 @@ pub(crate) fn range_rects(
     pad_x: f32,
     inset_y: f32,
 ) -> Vec<Bounds<gpui::Pixels>> {
-    range_rects_with_positions(
-        layout.bounds(),
-        layout.line_height(),
-        range,
-        pad_x,
-        inset_y,
-        |ix| layout.position_for_index(ix),
-    )
-}
-
-fn range_rects_with_positions(
-    bounds: Bounds<gpui::Pixels>,
-    line_height: gpui::Pixels,
-    range: &Range<usize>,
-    pad_x: f32,
-    inset_y: f32,
-    position_for_index: impl Fn(usize) -> Option<gpui::Point<gpui::Pixels>>,
-) -> Vec<Bounds<gpui::Pixels>> {
-    let mut rects = Vec::new();
-    let mut cur = range.start;
-    // Walk the range one visual row at a time: find the furthest index that
-    // still sits on the current row (binary search over glyph positions).
-    let mut guard = 0;
-    while cur < range.end && guard < 256 {
-        guard += 1;
-        let Some(mut p1) = position_for_index(cur) else {
-            break;
-        };
-        // GPUI gives a soft-wrap boundary upstream affinity: the boundary
-        // index is reported at the end of the preceding visual row. When the
-        // following byte advances to a lower row, `cur` is also the start of
-        // that row; use its downstream position for the range start.
-        if let Some(after) = position_for_index(cur.saturating_add(1))
-            && after.y > p1.y
-        {
-            p1 = point(bounds.left(), after.y);
-        }
-        // `seg_end` closes the wash on this row; `next` is the first index on
-        // the following row. A soft-wrap boundary belongs to both rows, so it
-        // closes this rectangle with upstream affinity and starts the next
-        // rectangle with the downstream correction above.
-        let (seg_end, next) = match position_for_index(range.end) {
-            Some(pe) if pe.y == p1.y => (range.end, range.end),
-            _ => {
-                // Largest ix on this row (probes stay on char boundaries only
-                // at the ends; intermediate probes just need a y).
-                let (mut lo, mut hi) = (cur, range.end);
-                while hi - lo > 1 {
-                    let mid = lo + (hi - lo) / 2;
-                    match position_for_index(mid) {
-                        Some(pm) if pm.y == p1.y => lo = mid,
-                        _ => hi = mid,
-                    }
-                }
-                (lo, lo)
-            }
-        };
-        if let Some(p2) = position_for_index(seg_end)
-            && p2.x > p1.x
-        {
-            rects.push(Bounds::new(
-                point(p1.x - px(pad_x), p1.y + px(inset_y)),
-                size(
-                    p2.x - p1.x + px(2.0 * pad_x),
-                    line_height - px(2.0 * inset_y),
-                ),
-            ));
-        }
-        if next <= cur {
-            break;
-        }
-        cur = next;
-    }
-    rects
+    let rows = text_paint::row_bounds(layout.bounds(), layout.line_height(), range, |ix| {
+        layout.position_for_index(ix)
+    });
+    let padded = |row: Bounds<gpui::Pixels>| {
+        Bounds::new(
+            point(row.left() - px(pad_x), row.top() + px(inset_y)),
+            size(
+                row.size.width + px(2.0 * pad_x),
+                row.size.height - px(2.0 * inset_y),
+            ),
+        )
+    };
+    rows.into_iter().map(padded).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3003,7 +2899,8 @@ fn render_code_block_source_with_actions(
     // length + highlight slice identity — a fresh highlight Arc re-derives).
     let hl_key = highlight.map_or((0, 0), |h| (h.as_ptr() as usize, h.len()));
     let build = || {
-        let lines: Vec<(SharedString, Vec<TextRun>)> = code
+        let mut reader = privacy::Lines::default();
+        let lines = code
             .split('\n')
             .enumerate()
             .map(|(li, line)| {
@@ -3011,10 +2908,11 @@ fn render_code_block_source_with_actions(
                     .and_then(|h| h.get(li))
                     .map(|t| &t[..])
                     .unwrap_or(&[]);
-                (
-                    SharedString::from(line.to_string()),
-                    runs_for_syntax_line(line, spans, &mono, theme),
-                )
+                CodeLine {
+                    text: line.to_string().into(),
+                    runs: runs_for_syntax_line(line, spans, &mono, theme),
+                    sensitive: privacy::ranges(reader.read(line)),
+                }
             })
             .collect();
         Rc::new(CachedCode {
@@ -3119,11 +3017,11 @@ fn render_code_block_source_with_actions(
         .flex()
         .flex_col()
         .children((0..cached.lines.len()).scan(0usize, move |off, li| {
-            let (line, runs) = &cached.lines[li];
+            let line = &cached.lines[li];
             let start = *off;
-            *off = start + line.len() + 1; // +1 for the '\n'
-            let local = slice_spans(&veil_spans, start, start + line.len());
-            let runs = apply_veil(runs.clone(), &local);
+            *off = start + line.text.len() + 1; // +1 for the '\n'
+            let local = slice_spans(&veil_spans, start, start + line.text.len());
+            let runs = apply_veil(line.runs.clone(), &local);
             let key = code_line_selection_key(&opts.row_key, ix, li);
             Some(
                 div()
@@ -3137,7 +3035,13 @@ fn render_code_block_source_with_actions(
                                 .flex_none()
                         }
                     })
-                    .child(selectable_text_element(key, line.clone(), runs, sel_wash)),
+                    .child(selectable_text_element(
+                        key,
+                        SensitiveText::new(line.text.clone())
+                            .with_runs(runs)
+                            .hiding(line.sensitive.clone()),
+                        sel_wash,
+                    )),
             )
         }));
 
