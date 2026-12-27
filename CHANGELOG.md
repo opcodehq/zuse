@@ -10,6 +10,10 @@
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
 
+### Fixed
+
+- Antigravity in a cloud chat says when its quota is used up or a request failed, and shows its background agents. A turn that stopped on an error used to look finished.
+
 ## 0.30.1 - 2026-12-27
 
 ### Added

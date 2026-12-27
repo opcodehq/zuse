@@ -1272,7 +1272,10 @@ fn antigravity_launch_args(
     };
     // Cloud machines use the CLI's default sign-in; local sessions share Zuse's ACP credentials.
     if !default_app_data {
-        args.extend(["--app-data-dir".into(), "antigravity-acp".into()]);
+        args.extend([
+            "--app-data-dir".into(),
+            antigravity_paths::app_data_dir(false).into(),
+        ]);
     }
     args
 }
@@ -1612,6 +1615,10 @@ impl AcpHarness {
         self
     }
 
+    fn antigravity_app_data_dir(&self) -> &'static str {
+        antigravity_paths::app_data_dir(self.antigravity_default_app_data)
+    }
+
     /// Supply host-owned execution credentials outside serialized requests/history.
     pub fn with_credentials(
         mut self,
@@ -1774,7 +1781,8 @@ impl AcpHarness {
         let configured_method = gemini_home
             .as_ref()
             .map(|home| {
-                configured_auth_method_in(&home.join("antigravity-acp").join("settings.json"))
+                let app_data = home.join(self.antigravity_app_data_dir());
+                configured_auth_method_in(&app_data.join("settings.json"))
             })
             .transpose()?
             .flatten();
@@ -2742,7 +2750,7 @@ impl Harness for AcpHarness {
             Launch::Archive { entry, .. } => entry,
         };
         let extra = if self.id() == HarnessId::Antigravity {
-            let root = antigravity_paths::home()?.join("antigravity-acp");
+            let root = antigravity_paths::home()?.join(self.antigravity_app_data_dir());
             vec![
                 root.join("settings.json"),
                 root.join("acp_token.json"),
@@ -2973,6 +2981,10 @@ impl Harness for AcpHarness {
             auth_method: self.spec.auth_method,
             external_auth,
             sessions_root: self.sessions_root.clone(),
+            antigravity_app_data: (self.spec.id == HarnessId::Antigravity)
+                .then(|| antigravity_paths::home().ok())
+                .flatten()
+                .map(|home| home.join(self.antigravity_app_data_dir())),
             interrupt_grace: self.interrupt_grace,
             kill_grace: self.kill_grace,
             handshake_timeout: self.handshake_timeout,
@@ -3023,6 +3035,8 @@ struct Session {
     external_auth: bool,
     /// Sessions-root override for the subagent transcript tail (tests).
     sessions_root: Option<PathBuf>,
+    /// Where this run's Antigravity keeps its conversations; `None` for others.
+    antigravity_app_data: Option<PathBuf>,
     prompt_transform: fn(Option<ReasoningLevel>, &str) -> String,
     effort_values: fn(Option<ReasoningLevel>, Option<&str>) -> Vec<&'static str>,
     interrupt_grace: Duration,
@@ -4731,7 +4745,11 @@ fn build_elicitation_content(
 /// Wait briefly (up to 2.5s, abortable on interrupt) for Antigravity's configured
 /// MCP servers to materialize their schemas on cold start before sending the
 /// first prompt.
-async fn wait_for_antigravity_mcp_servers(session_id: &str, interrupt: &CancellationToken) {
+async fn wait_for_antigravity_mcp_servers(
+    app_data: &Path,
+    session_id: &str,
+    interrupt: &CancellationToken,
+) {
     let Ok(home) = antigravity_paths::home() else {
         return;
     };
@@ -4753,11 +4771,7 @@ async fn wait_for_antigravity_mcp_servers(session_id: &str, interrupt: &Cancella
     if expected.is_empty() {
         return;
     }
-    let mcp_dir = home
-        .join("antigravity-acp")
-        .join("brain")
-        .join(session_id)
-        .join("mcp");
+    let mcp_dir = app_data.join("brain").join(session_id).join("mcp");
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
     loop {
         if expected.iter().all(|name| mcp_dir.join(name).exists()) {
@@ -5718,6 +5732,7 @@ async fn run_session(session: Session) {
         auth_method,
         external_auth,
         sessions_root,
+        antigravity_app_data,
         prompt_transform,
         effort_values,
         interrupt_grace,
@@ -6011,14 +6026,16 @@ async fn run_session(session: Session) {
 
     // Subagent correlation + transcript tails: Devin carries nested updates
     // on ACP itself; Antigravity polls child transcripts in
-    // `~/.gemini/antigravity-acp/brain/`; everything else gets the Grok
+    // `<app data>/brain/`; everything else gets the Grok
     // tracker (inert without Grok's subagent lifecycle extension).
     let mut subagents = match harness {
         HarnessId::Devin => SubagentObserver::Devin(DevinTracker::default()),
         HarnessId::Antigravity => SubagentObserver::Antigravity(AntigravityTracker::new(
             session_id.clone(),
             event_tx.clone(),
-            None,
+            antigravity_app_data
+                .as_ref()
+                .map(|app_data| app_data.join("brain")),
         )),
         _ => SubagentObserver::Grok(SubagentTracker::new(
             session_id.clone(),
@@ -6028,8 +6045,8 @@ async fn run_session(session: Session) {
     };
     let mut normalizer = UpdateNormalizer::default();
 
-    if harness == HarnessId::Antigravity {
-        wait_for_antigravity_mcp_servers(&session_id, &interrupt).await;
+    if let Some(app_data) = &antigravity_app_data {
+        wait_for_antigravity_mcp_servers(app_data, &session_id, &interrupt).await;
         if interrupt.is_cancelled() {
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
@@ -6043,9 +6060,9 @@ async fn run_session(session: Session) {
             return;
         }
     }
-    let antigravity_db_path = (harness == HarnessId::Antigravity)
-        .then(|| antigravity_outcome::conversation_db_path(&session_id))
-        .flatten();
+    let antigravity_db_path = antigravity_app_data
+        .as_ref()
+        .and_then(|app_data| antigravity_outcome::conversation_db_path(app_data, &session_id));
     let mut antigravity_step_cursor = snapshot_antigravity_step_cursor(&antigravity_db_path).await;
 
     // ---- main loop --------------------------------------------------------
@@ -7903,6 +7920,25 @@ for line in sys.stdin:
                 false
             ),
             vec!["--uid="]
+        );
+        // What a run reads back (errors, quota, background agents) is in the
+        // folder its launch uses: a cloud computer's never named one, and
+        // Zuse looked in the desktop's.
+        let cloud = AcpHarness::antigravity().with_antigravity_default_app_data();
+        assert_eq!(
+            cloud.antigravity_app_data_dir(),
+            zuse_protocol::cloud_auth::antigravity::APP_DATA_DIR
+        );
+        assert_eq!(
+            antigravity_outcome::conversation_db_path(
+                &Path::new("/home/zuse/.gemini").join(cloud.antigravity_app_data_dir()),
+                "c1"
+            ),
+            Some("/home/zuse/.gemini/antigravity-cli/conversations/c1.db".into())
+        );
+        assert_eq!(
+            AcpHarness::antigravity().antigravity_app_data_dir(),
+            "antigravity-acp"
         );
         // Cloud machines: agy's default folder, where its --login writes.
         assert_eq!(
