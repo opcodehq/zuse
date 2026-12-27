@@ -18,6 +18,7 @@
 //!
 //! One rule here is about computers instead: [`another_joined`].
 use super::*;
+use crate::db::message_rows::{List, columns};
 use std::borrow::Cow;
 use zuse_protocol::cloud_task_commands::Input;
 use zuse_protocol::failure_class::FailureClass;
