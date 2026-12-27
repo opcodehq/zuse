@@ -121,6 +121,25 @@ pub(super) async fn upgrade(
         .max_frame_size(4096)
         .on_upgrade(move |socket| serve(state, hub, pending, socket, (lease, permit))))
 }
+/// How often an open connection asks whether an event passed it by. Its room
+/// tells it of every event this process dispatched, so this only finds one
+/// that another process did.
+const MISSED: Duration = Duration::from_secs(60);
+/// Whether an event came after these positions (EGRESS-15).
+async fn missed(
+    hub: &EventHub,
+    p: &Pending,
+    position: i64,
+    personal: Option<i64>,
+) -> Result<bool, ApiError> {
+    if hub.events.latest(&p.owner).await? != position {
+        return Ok(true);
+    }
+    Ok(match personal {
+        Some(position) => hub.events.latest(&p.actor).await? != position,
+        None => false,
+    })
+}
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -336,8 +355,36 @@ async fn serve(
         acknowledge(&mut socket, &cursor).await?;
         let mut recheck = tokio::time::interval(Duration::from_secs(10));
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut looked = tokio::time::Instant::now();
+        // The log is read when something was added to it, not on each check of
+        // the viewer's access.
+        let mut look = true;
         hub.wake();
         loop {
+            if !look {
+                look = tokio::select! {
+                    _=changed.changed()=>true,
+                    _=async{if let Some(changed)=&mut personal_changed{let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>true,
+                    _=replaced.changed()=>return Err(ApiError::conflict("account_event_device_replaced")),
+                    _=recheck.tick()=>{
+                        let access=authorize(&state,&p).await?;
+                        if let Some(allowed)=still_visible(&state,&access,&known).await?{
+                            let revoked:Vec<_>=known.difference(&allowed).cloned().collect();
+                            if !revoked.is_empty(){
+                                let cursor=checkpoint(&hub,&p,position,personal)?;
+                                send(&mut socket,json!({"type":"events","events":[],"revokedWorkspaceIds":revoked,"cursor":cursor,"hasMore":false})).await?;
+                                acknowledge(&mut socket,&cursor).await?;known=allowed;
+                            }
+                        }
+                        if looked.elapsed()>=MISSED{
+                            looked=tokio::time::Instant::now();
+                            missed(&hub,&p,position,personal).await?
+                        }else{false}
+                    },
+                    incoming=socket.recv()=>match incoming{Some(Ok(Message::Ping(_)|Message::Pong(_)))=>false,_=>return Err(ApiError::unavailable("account_event_disconnected")),}
+                };
+                continue;
+            }
             let _ = *changed.borrow_and_update();
             if let Some(changed) = &mut personal_changed {
                 let _ = *changed.borrow_and_update();
@@ -437,21 +484,7 @@ async fn serve(
                     continue;
                 }
             }
-            tokio::select! {
-                _=changed.changed()=>{},
-                _=async{if let Some(changed)=&mut personal_changed{let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>{},
-                _=replaced.changed()=>return Err(ApiError::conflict("account_event_device_replaced")),
-                _=recheck.tick()=>{
-                    let access=authorize(&state,&p).await?;let Some(allowed)=still_visible(&state,&access,&known).await? else {continue};
-                    let revoked:Vec<_>=known.difference(&allowed).cloned().collect();
-                    if !revoked.is_empty(){
-                        let cursor=checkpoint(&hub,&p,position,personal)?;
-                        send(&mut socket,json!({"type":"events","events":[],"revokedWorkspaceIds":revoked,"cursor":cursor,"hasMore":false})).await?;
-                        acknowledge(&mut socket,&cursor).await?;known=allowed;
-                    }
-                },
-                incoming=socket.recv()=>match incoming{Some(Ok(Message::Ping(_)|Message::Pong(_)))=>{},_=>return Err(ApiError::unavailable("account_event_disconnected")),}
-            }
+            look = false;
         }
     };
     let result: Result<(), ApiError> = tokio::select! {
