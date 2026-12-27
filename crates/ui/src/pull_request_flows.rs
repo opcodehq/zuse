@@ -14,7 +14,7 @@ use zuse_protocol::{
         PullRequestStack, RestackState, RestackStep, StartedPullRequest,
     },
 };
-use zuse_rpc::methods;
+use zuse_rpc::{RpcError, methods};
 
 const METHODS: [(&str, Method); 3] = [
     ("Squash and merge", Method::Squash),
@@ -471,6 +471,8 @@ pub(crate) struct PullRequestFlowControl {
     starting: Option<(u64, String)>,
     /// GitHub didn't open it: what to say, and the chat its branch has.
     refused: Option<(String, String)>,
+    /// The connection dropped during a request, so it may have gone through.
+    uncertain: bool,
     /// One was just started on top; the page takes note.
     pub(crate) started_on_top: bool,
     /// Where the dialog is, so the new chat opens there.
@@ -533,6 +535,7 @@ impl PullRequestFlowControl {
             title,
             starting: None,
             refused: None,
+            uncertain: false,
             started_on_top: false,
             window: None,
             merge_open: false,
@@ -683,6 +686,7 @@ impl PullRequestFlowControl {
         let params = self.params(extra);
         self.busy = true;
         self.error = None;
+        self.uncertain = false;
         self.merge_open = false;
         self.action = Some(cx.spawn(async move |this, cx| {
             let result = engine.client().call(method, params).await;
@@ -690,7 +694,11 @@ impl PullRequestFlowControl {
                 control.busy = false;
                 match result {
                     Ok(value) => done(control, value, cx),
-                    Err(error) => control.error = Some(error.to_string()),
+                    Err(error) => {
+                        control.uncertain =
+                            matches!(error, RpcError::Transport(_) | RpcError::Closed);
+                        control.error = Some(error.to_string());
+                    }
                 }
                 cx.notify();
             });
@@ -805,6 +813,7 @@ impl PullRequestFlowControl {
     ) {
         self.starting = Some((number, branch));
         self.refused = None;
+        self.uncertain = false;
         self.window = Some(window.window_handle());
         self.error = None;
         window.focus(&gpui::Focusable::focus_handle(self.title.read(cx), cx), cx);
@@ -813,7 +822,7 @@ impl PullRequestFlowControl {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         let title = self.title.read(cx).text().trim().to_owned();
-        if title.is_empty() || self.starting.is_none() || self.refused.is_some() {
+        if title.is_empty() || self.starting.is_none() || self.refused.is_some() || self.uncertain {
             return;
         }
         self.send(
@@ -1174,7 +1183,8 @@ impl PullRequestFlowControl {
         let control = entity.read(cx);
         let (number, branch) = control.starting.as_ref()?;
         let theme = Theme::of(cx).for_popup();
-        let ready = !control.busy && !control.title.read(cx).text().trim().is_empty();
+        let ready =
+            !control.busy && !control.uncertain && !control.title.read(cx).text().trim().is_empty();
         let (for_key, for_cancel, for_start) = (entity.clone(), entity.clone(), entity.clone());
         let problem = |text: String| {
             div()
@@ -1207,7 +1217,14 @@ impl PullRequestFlowControl {
                         ),
                     ))
                     .child(popover::dialog_field(control.title.clone().into_any_element()))
-                    .children(control.error.clone().map(problem)),
+                    .children(control.error.clone().map(|error| {
+                        // Starting again could make a second one.
+                        problem(if control.uncertain {
+                            "The connection dropped, so this may have started. Look for its chat before starting it again.".into()
+                        } else {
+                            error
+                        })
+                    })),
             })
             .child(
                 popover::dialog_footer(&theme)

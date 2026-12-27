@@ -12,7 +12,7 @@ import { timeAgo } from "@/features/sidebar/util";
 import { PageBar } from "@/features/workspace/PageBar";
 import { Banner, DiffStat, PrStateIcon } from "@/features/workspace/parts";
 import { Avatar, CiLabel, PullRequestDetail } from "@/features/workspace/PullRequest";
-import { removal, repositoryQueue } from "@/features/workspace/pull-request-flows";
+import { queued, removal, repositoryQueue } from "@/features/workspace/pull-request-flows";
 import { createFlows, QueueList } from "@/features/workspace/PullRequestFlows";
 import { readErrorText, sameTarget, targetForChat, targetMemoOptions, workspace, type Target } from "@/features/workspace/store";
 import type { ChangeRequestListItem, ChangeRequestPage } from "@/features/workspace/types";
@@ -104,13 +104,15 @@ function Board(props: {
   const flows = createFlows(() => props.target);
   /** What waits to merge leads the open requests, as on desktop. A search looks through every row instead. */
   const waiting = createMemo(() => { const value = flows(), repo = repository(); return value && repo && loaded() && filter() === "all" && !query().trim() ? repositoryQueue(value, repo) : []; });
-  const rest = createMemo(() => { const urls = new Set(waiting().map(entry => entry.url)); return items().filter(item => !urls.has(item.url)); });
+  /** Merged from the queue since the open ones were read. */
+  const landed = createMemo(() => { const value = flows(); return value && filter() === "all" ? items().filter(item => queued(value, item.url)?.state === "merged").map(item => item.url) : []; });
+  const rest = createMemo(() => { const urls = new Set([...waiting().map(entry => entry.url), ...landed()]); return items().filter(item => !urls.has(item.url)); });
   const left = (item: ChangeRequestListItem) => { const value = flows(); return value ? removal(value, item.url, item.headRefOid) : null; };
   const groups = createMemo(() => board(rest(), query().trim(), sort()));
   const shown = () => groups().reduce((sum, entry) => sum + entry.items.length, 0);
   const count = () => {
     if (query().trim()) return `${shown()} of ${items().length} pull requests`;
-    const all = total() ?? items().length;
+    const all = (total() ?? items().length) - landed().length;
     return `${all} pull request${all === 1 ? "" : "s"}`;
   };
 
@@ -160,6 +162,7 @@ function Board(props: {
   };
 
   createEffect(() => [connected(), state.epoch] as const, ([live]) => { if (live) refresh(); });
+  createEffect(() => landed().join(), urls => { if (urls) page(false); });
   createEffect(filter, () => { setItems([]); setNext(null); setTotal(null); setLoaded(false); page(false); }, { defer: true });
 
   const toggleGroup = (group: Group) => setClosed(now => now.includes(group) ? now.filter(entry => entry !== group) : [...now, group]);
