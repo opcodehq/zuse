@@ -128,6 +128,8 @@ struct Board {
     footer: bool,
     /// What is waiting to merge, listed first and not again below.
     queue: Vec<MergeQueueEntry>,
+    /// Merged from the queue since `sorted` was read, so not listed.
+    landed: Vec<String>,
     /// The pull requests shown after the personal view's filter.
     items: Rc<Vec<ChangeRequestListItem>>,
     rows: Vec<BoardRow>,
@@ -471,6 +473,11 @@ impl PullRequestsPage {
         collapsed.sort_by_key(|group| group.key());
         let footer = self.paging.next_cursor.is_some();
         let queue = self.waiting(cx);
+        let landed: Vec<_> = sorted
+            .iter()
+            .filter(|item| self.landed(item, cx))
+            .map(|item| item.url.clone())
+            .collect();
         if let Some(board) = &self.board
             && Rc::ptr_eq(&board.sorted, &sorted)
             && board.personal_view == self.personal_view
@@ -478,6 +485,7 @@ impl PullRequestsPage {
             && board.collapsed == collapsed
             && board.footer == footer
             && board.queue == queue
+            && board.landed == landed
         {
             return board.clone();
         }
@@ -489,7 +497,7 @@ impl PullRequestsPage {
                 PersonalView::Starred => stars.contains(&star_key(&item.url)),
             })
             .filter(|item| queue.iter().all(|entry| entry.url != item.url))
-            .filter(|item| !self.landed(item, cx))
+            .filter(|item| !landed.contains(&item.url))
             .cloned()
             .collect();
         let groups: Vec<_> = items.iter().map(request_group).collect();
@@ -548,6 +556,7 @@ impl PullRequestsPage {
             collapsed,
             footer,
             queue,
+            landed,
             items: Rc::new(items),
             rows,
         });
