@@ -259,21 +259,27 @@ async fn still_visible(
         .account_computers
         .rows(&store.pool, &access.owner_id)
         .await?;
-    Ok(Some(
-        rows.iter()
-            .filter(|row| {
-                access
-                    .workspace_permission(&access.owner_id, &row["request_config"])
-                    .is_ok()
-            })
-            .filter_map(|row| row["workspace_id"].as_str())
-            .filter(|id| known.contains(*id))
-            .map(str::to_owned)
-            .collect(),
-    ))
+    let mut permitted = permitted(access, &rows);
+    permitted.retain(|id| known.contains(id));
+    Ok(Some(permitted))
 }
-// Cursor and visible-resource baseline share one database snapshot. Otherwise a
-// create/delete between separate reads could be skipped by a fresh-device cursor.
+/// The computers of `rows` the viewer may see.
+fn permitted(access: &Access, rows: &[Value]) -> HashSet<String> {
+    rows.iter()
+        .filter(|row| {
+            access
+                .workspace_permission(&access.owner_id, &row["request_config"])
+                .is_ok()
+        })
+        .filter_map(|row| row["workspace_id"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+// The cursor is read before the computers: one created or deleted in between is
+// in the events after it. An app fetches its lists again once told `ready` or
+// `reset`, so it needs no word of one that went before then. The computers are
+// those held in memory (EGRESS-1): every open app connects again each time its
+// sign-in is renewed.
 async fn baseline(
     state: &AppState,
     access: &Access,
@@ -289,20 +295,13 @@ async fn baseline(
     } else {
         None
     };
-    let rows:Vec<(String,Value)>=sqlx::query_as(&format!("SELECT workspace_id,{} FROM api_cloud_workspaces WHERE account_id=$1 ORDER BY workspace_id LIMIT 4097",crate::access::PERMISSION_CONFIG)).bind(&p.owner).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let store = &state.store;
+    let rows = store.account_computers.rows(&store.pool, &p.owner).await?;
     if rows.len() > 4096 {
         return Err(ApiError::conflict("account_event_scope_resync_required"));
     }
-    let known = rows
-        .into_iter()
-        .filter_map(|(id, config)| {
-            access
-                .workspace_permission(&access.owner_id, &config)
-                .is_ok()
-                .then_some(id)
-        })
-        .collect();
-    tx.commit().await?;
+    let known = permitted(access, &rows);
     Ok((latest, personal, known))
 }
 fn checkpoint(

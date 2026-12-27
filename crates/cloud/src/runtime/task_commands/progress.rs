@@ -106,7 +106,7 @@ impl RuntimeControl {
             )
             .await?;
         }
-        let existing:Value=sqlx::query_scalar("SELECT to_jsonb(e) FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND command_id=$2 FOR UPDATE").bind(id).bind(&report.command_id).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_task_command_not_found"))?;
+        let existing:Value=sqlx::query_scalar("SELECT to_jsonb(e)-'presentation_ciphertext' FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND command_id=$2 FOR UPDATE").bind(id).bind(&report.command_id).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_task_command_not_found"))?;
         let ended = matches!(
             existing["state"].as_str(),
             Some("completed" | "cancelled" | "failed" | "outcome-unknown")

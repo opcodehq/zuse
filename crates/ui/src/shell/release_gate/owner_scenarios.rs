@@ -422,6 +422,51 @@ fn saved_model(
     gate.chip_shows(picked, when)
 }
 
+/// The chat's sidebar row is clicked, once it is listed, and the chat is in
+/// front.
+pub(super) fn open_from_sidebar(
+    gate: &mut Gate,
+    workspace: &str,
+    conversation: &str,
+) -> Result<Entity<CloudConversation>, String> {
+    let shell = gate.shell.clone();
+    let front = |gate: &mut Gate| {
+        gate.cx
+            .update(|_, cx| shell.read(cx).chat(cx).front.cloud().cloned())
+    };
+    let mut opened = Instant::now() - Duration::from_secs(60);
+    gate.wait_clean(
+        "the chat opens again from its sidebar row",
+        Duration::from_secs(120),
+        |gate| {
+            if let Some(view) = front(gate) {
+                let session = gate
+                    .cx
+                    .update(|_, cx| view.read(cx).target.initial_session.clone());
+                return if session == conversation {
+                    Ok(view)
+                } else {
+                    Err(format!(
+                        "the row opened conversation {session}, not {conversation}"
+                    ))
+                };
+            }
+            let listed = gate
+                .cx
+                .update(|_, cx| shell.read(cx).cloud_sidebar_row(workspace, cx).is_some());
+            if listed && opened.elapsed() > Duration::from_secs(10) {
+                opened = Instant::now();
+                shell.update(gate.cx, |shell, cx| {
+                    shell.open_cloud_workspace(workspace, cx)
+                });
+            }
+            Err(format!(
+                "the chat is not in front; its sidebar row is listed: {listed}"
+            ))
+        },
+    )
+}
+
 /// Leave the chat and come back, as a person does: its tab's close button,
 /// then its sidebar row. The view is let go with the tab, so the chat opens
 /// in a new one, seeded only from what is saved.
@@ -462,41 +507,7 @@ pub(super) fn reopen(
     )?;
     drop(view);
     gate.tick();
-    let mut opened = Instant::now() - Duration::from_secs(60);
-    let reopened = gate.wait_clean(
-        "the chat opens again from its sidebar row",
-        Duration::from_secs(120),
-        |gate| {
-            if let Some(view) = front(gate) {
-                let session = gate
-                    .cx
-                    .update(|_, cx| view.read(cx).target.initial_session.clone());
-                return if session == target.initial_session {
-                    Ok(view)
-                } else {
-                    Err(format!(
-                        "the row opened conversation {session}, not {}",
-                        target.initial_session
-                    ))
-                };
-            }
-            let listed = gate.cx.update(|_, cx| {
-                shell
-                    .read(cx)
-                    .cloud_sidebar_row(&target.workspace, cx)
-                    .is_some()
-            });
-            if listed && opened.elapsed() > Duration::from_secs(10) {
-                opened = Instant::now();
-                shell.update(gate.cx, |shell, cx| {
-                    shell.open_cloud_workspace(&target.workspace, cx)
-                });
-            }
-            Err(format!(
-                "the chat is not in front; its sidebar row is listed: {listed}"
-            ))
-        },
-    )?;
+    let reopened = open_from_sidebar(gate, &target.workspace, &target.initial_session)?;
     let new_view = reopened.entity_id() != closed_view;
     gate.note(format!(
         "reopened conversation {} in a new view: {new_view}",

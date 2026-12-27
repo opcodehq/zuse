@@ -4284,6 +4284,13 @@ impl Inner {
             self.observe_execution(chat, &steer.message_id, None, state);
         }
     }
+    /// This runtime is being stopped, and its agents with it. However a turn
+    /// ends now, unless it was done or a person had stopped it, the restart cut
+    /// it off.
+    fn stopping(&self) -> bool {
+        self.shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
     fn turn_over(&self, chat: &str) {
         lock(&self.turns).remove(chat);
     }
@@ -6325,6 +6332,8 @@ async fn drive_run(
     // stream (its token was cancelled); past it, a terminal Done is synthesized.
     let mut interrupt_deadline: Option<tokio::time::Instant> = None;
     let mut interrupted = false;
+    // What ended it was a Stop, not this runtime's own end.
+    let mut by_person = false;
     // What was read from the agent's stream and waits: for the Stop that came
     // first, or for the card that comes before the end (see where it is read).
     let mut early = std::collections::VecDeque::new();
@@ -6534,6 +6543,7 @@ async fn drive_run(
                         break SessionStatus::AwaitingInput;
                     }
                     interrupted = true;
+                    by_person = !inner.stopping();
                     interrupt_deadline = Some(
                         tokio::time::Instant::now() + std::time::Duration::from_secs(3),
                     );
@@ -8002,9 +8012,18 @@ async fn drive_run(
                     }
                 };
                 // Every message of the turn ends with it, the same way.
+                let lost = inner.stopping() && !by_person;
+                // On purpose: the computer is replaced or its chat archived.
+                let replaced = inner
+                    .questions_end
+                    .load(std::sync::atomic::Ordering::Acquire);
                 last_end = match status {
-                    DoneStatus::Interrupted => State::Cancelled,
                     DoneStatus::Completed => State::Completed,
+                    DoneStatus::Interrupted if lost && !replaced => {
+                        State::OutcomeUnknown(FailureClass::RuntimeLost)
+                    }
+                    DoneStatus::Interrupted => State::Cancelled,
+                    DoneStatus::Errored if lost => State::OutcomeUnknown(FailureClass::RuntimeLost),
                     DoneStatus::Errored => State::Failed(class()),
                 };
                 let reported =
@@ -8245,6 +8264,8 @@ async fn drive_run(
         inner.observe_turn(&chat_id, &message, Some(entry_id.clone()), |_| {
             State::OutcomeUnknown(if stalled {
                 FailureClass::Stalled
+            } else if inner.stopping() && !by_person {
+                FailureClass::RuntimeLost
             } else if interrupted {
                 FailureClass::Unknown
             } else {
@@ -9299,6 +9320,103 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(next(&mut said).await, "run other-model: third");
         core.sessions.shutdown().await;
+    }
+
+    /// An agent that ends its turn with an error, or without a word, when its
+    /// computer stops it.
+    struct CutOffFixture {
+        last: Option<&'static str>,
+    }
+    #[async_trait::async_trait]
+    impl Harness for CutOffFixture {
+        fn id(&self) -> HarnessId {
+            HarnessId::Codex
+        }
+        fn display_name(&self) -> &str {
+            "Cut off fixture"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            controls: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            let start = futures::stream::iter([Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Codex,
+                model: request.model.unwrap_or_default(),
+                tools: vec![],
+                cwd: request.cwd,
+                session_id: "cut-off".into(),
+                assistant_message_id: "assistant".into(),
+            })]);
+            let last = self.last;
+            let end = futures::stream::once(async move {
+                controls.interrupt.cancelled().await;
+                last.map(|error| {
+                    Ok(AgentEvent::Done {
+                        status: DoneStatus::Errored,
+                        result: None,
+                        error: Some(error.into()),
+                        session_id: None,
+                    })
+                })
+            });
+            Ok(start.chain(end.filter_map(futures::future::ready)).boxed())
+        }
+    }
+
+    /// 2026-12-27: a package install restarted a computer's runtime under a
+    /// working agent, and its turn read as failed for no known reason.
+    #[tokio::test]
+    async fn a_turn_cut_off_by_a_stopping_runtime_says_the_computer_restarted() {
+        use crate::execution_progress::{FailureClass, State};
+        for last in [Some("the request ended"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let registry = HarnessRegistry::new();
+            registry.register(Arc::new(CutOffFixture { last }));
+            let core =
+                crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Codex, None)
+                    .unwrap();
+            let states = Arc::new(Mutex::new(vec![]));
+            let seen = states.clone();
+            core.sessions
+                .set_execution_observer(Arc::new(move |fact| {
+                    lock(&seen).push(fact.state);
+                    Ok(())
+                }))
+                .unwrap();
+            core.sessions
+                .dispatch("cut", HarnessId::Codex, request(), Some("work".into()))
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                while !lock(&states).contains(&State::Running) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the turn never started");
+            core.sessions.shutdown().await;
+            assert_eq!(
+                lock(&states).last(),
+                Some(&State::OutcomeUnknown(FailureClass::RuntimeLost)),
+                "{last:?}"
+            );
+        }
     }
 
     struct ContinuityFixture {

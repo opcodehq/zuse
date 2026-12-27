@@ -397,13 +397,7 @@ impl RuntimeControl {
             if !enabled(&mut tx).await? {
                 return Err(ApiError::unavailable("cloud_task_history_schema_not_ready"));
             }
-            let metadata = sqlx::query(
-                "SELECT ciphertext,message_count FROM zuse_rust_task_history_sessions WHERE workspace_id=$1 AND session_id=$2",
-            )
-            .bind(id)
-            .bind(session)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let metadata = crate::db::sealed::history_head(&mut *tx, id, session).await?;
             // A runtime may publish its genuine empty head before checkout/auth are
             // ready. Keep the durable first user entry as a separate presentation
             // overlay; never alter that head's cursor, baseline or certificate.
@@ -416,7 +410,7 @@ impl RuntimeControl {
                 && row["initial_session_id"] == session
                 && metadata
                     .as_ref()
-                    .is_some_and(|entry| entry.get::<i64, _>("message_count") == 0)
+                    .is_some_and(|(_, messages)| *messages == 0)
             {
                 if let Some(entry) = sqlx::query(
                     "SELECT ciphertext,created_at FROM zuse_rust_task_admissions WHERE workspace_id=$1 AND session_id=$2",
@@ -462,8 +456,7 @@ impl RuntimeControl {
             let queue_paused = registered.as_ref().and_then(|v| v["queuePaused"].as_bool());
 
             let orig_before = before;
-            let body = if let Some(metadata) = metadata {
-                let total: i64 = metadata.get("message_count");
+            let body = if let Some((sealed, total)) = metadata {
                 let before = orig_before.unwrap_or(total + 1);
                 if before < 1 || before > total + 1 {
                     return Err(ApiError::bad_request("invalid_history_cursor"));
@@ -472,7 +465,7 @@ impl RuntimeControl {
                     .master
                     .open_api(
                         &history_context(&access.owner_id, id, session, None),
-                        metadata.get("ciphertext"),
+                        &sealed,
                     )
                     .map_err(|_| invalid())?;
                 let mut head: Value = serde_json::from_slice(&plain).map_err(|_| invalid())?;
