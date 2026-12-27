@@ -123,7 +123,7 @@ fn failure(distro: &str, output: &str) -> Error {
         .any(|sign| output.contains(sign))
     {
         return Error::Unsupported(format!(
-            "{distro} can't run Zuse. Use Ubuntu 22.04, Debian 12 or something newer."
+            "{distro} can't run Zuse. Use Ubuntu 20.04, Debian 12 or something newer."
         ));
     }
     Error::Unreachable(if output.is_empty() {
