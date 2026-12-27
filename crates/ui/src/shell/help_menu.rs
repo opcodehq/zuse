@@ -11,7 +11,7 @@ struct Contact {
     url: &'static str,
 }
 
-const EMAIL: &str = "hi@zuse.sh";
+const EMAIL: &str = "support@zuse.sh";
 const DOCS_URL: &str = "https://docs.zuse.sh/start";
 
 const CONTACTS: [Contact; 4] = [
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn an_email_names_the_version_and_the_system_only() {
         let url = email_url();
-        assert!(url.starts_with("mailto:hi@zuse.sh?subject=Zuse%20feedback&body="));
+        assert!(url.starts_with("mailto:support@zuse.sh?subject=Zuse%20feedback&body="));
         assert!(url.ends_with(&format!(
             "Zuse%20{}%20on%20{}",
             env!("CARGO_PKG_VERSION"),
