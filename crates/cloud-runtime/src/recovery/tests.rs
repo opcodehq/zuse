@@ -161,6 +161,13 @@ fn seed(layout: &Layout) -> rusqlite::Connection {
         &layout.home.join(".codex/auth.json"),
         b"REUSABLE_PROVIDER_CREDENTIAL",
     );
+    let agy = layout.home.join(".gemini/antigravity-cli");
+    put(&agy.join("conversations/thread.db"), b"original agy steps");
+    put(&agy.join("brain/thread/task.md"), b"original agy plan");
+    put(
+        &agy.join("antigravity-oauth-token"),
+        b"REUSABLE_PROVIDER_CREDENTIAL",
+    );
     std::fs::create_dir_all(layout.data.join(".runtime-memory")).unwrap();
     let socket =
         std::os::unix::net::UnixListener::bind(layout.data.join(".runtime-memory/wake.sock"))
@@ -287,6 +294,7 @@ async fn full_native_wal_round_trip_retains_history_journals_work_and_fresh_iden
         || p.contains("cloud-runtime-identity")
         || p.contains("model-accounts")
         || p == "codex/auth.json"
+        || p.contains("oauth-token")
         || p.contains("/managed-access/")
         || p.contains("/pairing/")
         || p.contains("account/session.json")
@@ -315,6 +323,16 @@ async fn full_native_wal_round_trip_retains_history_journals_work_and_fresh_iden
     );
     assert!(!target.data.join("model-accounts").exists());
     assert!(!target.home.join(".codex/auth.json").exists());
+    let agy = target.home.join(".gemini/antigravity-cli");
+    assert_eq!(
+        std::fs::read(agy.join("conversations/thread.db")).unwrap(),
+        b"original agy steps"
+    );
+    assert_eq!(
+        std::fs::read(agy.join("brain/thread/task.md")).unwrap(),
+        b"original agy plan"
+    );
+    assert!(!agy.join("antigravity-oauth-token").exists());
     assert_eq!(
         std::fs::read(target.repositories.join("project/random.bin")).unwrap(),
         random
