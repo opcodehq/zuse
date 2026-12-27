@@ -9,7 +9,7 @@ use axum::{
     response::IntoResponse,
     routing::any,
 };
-use zuse_protocol::cloud_gateway::InferenceRequest;
+use zuse_protocol::cloud_gateway::{INFERENCE_LIMIT, InferenceRequest};
 
 pub async fn start(
     computer: String,
@@ -20,7 +20,7 @@ pub async fn start(
     let router = Router::new()
         .route("/v1/inference/{operation}", any(forward))
         .with_state(computer)
-        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024));
+        .layer(axum::extract::DefaultBodyLimit::max(INFERENCE_LIMIT));
     tokio::spawn(async move {
         let _ = axum::serve(listener, router)
             .with_graceful_shutdown(cancel.cancelled_owned())
@@ -73,7 +73,7 @@ async fn forward(
         .status
         .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(StatusCode::BAD_GATEWAY);
-    let stream = futures::stream::unfold((replies, false), |(mut replies, done)| async move {
+    let stream = futures::stream::unfold((replies, first.done), |(mut replies, done)| async move {
         if done {
             return None;
         }

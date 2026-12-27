@@ -1047,7 +1047,10 @@ pub async fn serve_guest_connected(
                 if inference_pending.lock().unwrap().len() >= 4 {continue;}
                 let id = pending.request.id.clone();
                 let text = serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REQUEST,"request":pending.request}).to_string();
-                if text.len() > 2 * 1024 * 1024 {continue;}
+                if text.len() > zuse_protocol::cloud_gateway::MAX_PAYLOAD {
+                    let _ = pending.replies.try_send(zuse_protocol::cloud_gateway::InferenceReply {id, status:Some(413), data:vec![], done:true});
+                    continue;
+                }
                 inference_pending.lock().unwrap().insert(id, pending.replies);
                 tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Text(text.into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
             }
