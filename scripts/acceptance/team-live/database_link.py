@@ -148,7 +148,8 @@ def sent(state):
 
 
 def between(before, after, most=8):
-    """The bytes sent between two readings, and the statements most of them went to."""
+    """The bytes sent between two readings, the statements most of them went to
+    and those asked most often."""
     rows = []
     for text, (answers, size) in after["statements"].items():
         earlier = before["statements"].get(text, [0, 0])
@@ -156,7 +157,8 @@ def between(before, after, most=8):
             rows.append({"bytes": size - earlier[1], "answers": answers - earlier[0], "statement": text[:160]})
     rows.sort(key=lambda row: -row["bytes"])
     return {"bytes": after["bytes"] - before["bytes"],
-            "answers": sum(row["answers"] for row in rows), "most": rows[:most]}
+            "answers": sum(row["answers"] for row in rows), "most": rows[:most],
+            "often": sorted(rows, key=lambda row: -row["answers"])[:3 * most]}
 
 
 async def main(port, database, state):
