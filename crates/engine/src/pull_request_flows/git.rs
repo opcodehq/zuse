@@ -288,7 +288,7 @@ impl Repository {
         head: &str,
         was: &[String],
     ) -> Result<Option<String>, Blocked> {
-        let Some(local) = self.local(branch).await else {
+        let Some(mut local) = self.local(branch).await else {
             return Ok(None);
         };
         if !self.contains(head, &local).await {
@@ -298,6 +298,9 @@ impl Repository {
             }
             if !pushed {
                 return Err(Blocked::Unpushed);
+            }
+            if self.finish_move(branch, &local, head).await {
+                local = head.to_owned();
             }
         }
         let settled = match self.owner(branch).await {
@@ -318,6 +321,18 @@ impl Repository {
             return Err(Blocked::Unpushed);
         }
         Ok(Some(local))
+    }
+
+    /// Move `branch` as well when [`move_checkout`] was stopped after its files
+    /// had moved: exactly what `new` has is then staged on `seen`.
+    async fn finish_move(&self, branch: &str, seen: &str, new: &str) -> bool {
+        let Some(owner) = self.owner(branch).await else {
+            return false;
+        };
+        let staged = ["diff-index", "--cached", "--quiet", new, "--"];
+        let name = format!("refs/heads/{branch}");
+        let ahead = ["update-ref", "-m", "restack", &name, new, seen];
+        git(&owner, &staged, &[]).await.is_ok() && git(&owner, &ahead, &[]).await.is_ok()
     }
 
     /// Bring the local branch from `seen`, where [`Self::check_owner`] found

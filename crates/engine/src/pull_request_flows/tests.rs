@@ -1504,6 +1504,45 @@ async fn a_failure_after_the_push_leaves_the_checkout_where_github_is() {
 }
 
 #[tokio::test]
+async fn a_checkout_stopped_halfway_through_its_move_is_finished() {
+    let world = World::new();
+    world.stack();
+    let chat = world.second_chat();
+    let work = world.work();
+    let before = world.head("change-2");
+    // Rewritten and pushed; its files moved, its branch didn't.
+    write(&chat, "b.txt", "rebased\n");
+    sh(&chat, &["commit", "--quiet", "--amend", "-m", "Change 2"]);
+    sh(&chat, &["push", "--quiet", "--force", "origin", "change-2"]);
+    let pushed = world.head("change-2");
+    sh(&chat, &["reset", "--quiet", "--hard", &before]);
+    sh(&chat, &["read-tree", "-m", "-u", &before, &pushed]);
+    let checkout = work.checkout("acme/app", None).await.unwrap();
+    let staged = || sh(&chat, &["status", "--porcelain"]);
+    assert_eq!(staged(), "M  b.txt");
+
+    // Without a rewrite from here, what is staged is someone's work.
+    let seen = checkout.check_owner("change-2", &pushed, &[]).await;
+    assert!(seen.is_err());
+    assert_eq!(sh(&chat, &["rev-parse", "HEAD"]), before);
+    // So is anything else that is staged.
+    let was = [before.clone()];
+    write(&chat, "mine.txt", "mine\n");
+    let seen = checkout.check_owner("change-2", &pushed, &was).await;
+    assert!(seen.is_err());
+    assert_eq!(sh(&chat, &["rev-parse", "HEAD"]), before);
+    sh(&chat, &["rm", "--quiet", "--force", "mine.txt"]);
+
+    let seen = checkout.check_owner("change-2", &pushed, &was).await;
+    assert_eq!(seen.ok().flatten().as_deref(), Some(pushed.as_str()));
+    assert_eq!(
+        sh(&chat, &["rev-parse", "change-2", "HEAD"]),
+        format!("{pushed}\n{pushed}")
+    );
+    assert_eq!(staged(), "");
+}
+
+#[tokio::test]
 async fn a_request_githubs_queue_never_got_is_sent_again() {
     let world = World::new();
     world.open(1, "main", "a.txt", "a\n");
