@@ -19,7 +19,12 @@ data class PairedRouteStatus(
     val kind: String? = null,
     /** Every address the link knows for the computer, and whether each answers here. */
     val routes: List<ComputerRoute> = emptyList(),
-)
+) {
+    companion object {
+        /** A paired computer reached through the account, its own addresses not answering. */
+        val account = PairedRouteStatus("connected", "Zuse account", null, resumable = false)
+    }
+}
 
 /** Lets the app tell live paired connections that the network may have changed. */
 object PairedNetwork {

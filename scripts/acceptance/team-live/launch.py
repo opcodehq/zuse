@@ -31,6 +31,8 @@ API = f"http://127.0.0.1:{PORT}"
 # On Linux the API listens behind link.py, which can cut a connection to it.
 API_PORT = PORT + 2 if sys.platform == "linux" else PORT
 DIRECTORY = f"http://127.0.0.1:{PORT + 1}"
+# The API alone reads the database through a link that counts (database_link.py).
+DATABASE_LINK = PORT + 3
 DB = database_url(DATABASE) + f"&options=-csearch_path%3D{SCHEMA}"
 # The cargo profile the stack is built with (CI builds with `ci`).
 PROFILE = os.environ.get("ZUSE_TEAM_LIVE_PROFILE", "dev")
@@ -270,6 +272,8 @@ def settle():
 
 def stack(run_clients, closure_workspaces=()):
     env = local_environment(closure_workspaces)
+    counted = {name: value.replace(":55439/", f":{DATABASE_LINK}/") if value == DB else value
+               for name, value in env.items()}
     prepare_database()
     processes = {}
 
@@ -295,7 +299,7 @@ def stack(run_clients, closure_workspaces=()):
             os.killpg(api.pid, signal.SIGKILL)
             api.wait()
         with (STATE / "api.log").open("a") as log:
-            processes["api"] = subprocess.Popen([CLOUD, "serve"], cwd=ROOT, env=env,
+            processes["api"] = subprocess.Popen([CLOUD, "serve"], cwd=ROOT, env=counted,
                                                 stdin=subprocess.DEVNULL, stdout=log,
                                                 stderr=subprocess.STDOUT, start_new_session=True)
         wait_http(f"{API}/readyz")
@@ -315,7 +319,8 @@ def stack(run_clients, closure_workspaces=()):
                            env=env, check=True)
         if API_PORT != PORT:
             start("link", sys.executable, HERE / "link.py", str(PORT), str(API_PORT), STATE)
-        start("api", CLOUD, "serve")
+        start("database-link", sys.executable, HERE / "database_link.py", str(DATABASE_LINK), "55439", STATE)
+        start("api", CLOUD, "serve", child_env=counted)
         wait_http(f"{API}/readyz")
         start("worker", CLOUD, "worker", "--poll-interval-ms", "250")
         start("authority", CLOUD, "auth-worker")

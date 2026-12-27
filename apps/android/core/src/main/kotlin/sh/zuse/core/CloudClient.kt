@@ -160,6 +160,14 @@ class CloudClient(
         request("/v1/environments").field("environments").decode()
 
     /**
+     * Removes a linked computer from the account, for every device. Removing one that is already
+     * gone succeeds.
+     */
+    suspend fun unlinkEnvironment(id: String) {
+        request("/v1/client/environment-unlink", "POST", obj("environmentId" to id.json()))
+    }
+
+    /**
      * Opens the workspace's gateway once it can take one. A paused workspace is woken only when
      * [wakeIfPaused]; [progress] hears each runtime state while it starts, so a caller can tell a
      * slow wake from a stalled one.

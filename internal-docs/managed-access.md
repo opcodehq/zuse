@@ -14,6 +14,8 @@ The engine's `managed_access::AccountClient` uses Zuse's existing account API an
 - `LinkManagedHost {label}` validates the name and signed-in account, starts a missing loopback HTTP browser listener, then links the connected profile using its actual port on `127.0.0.1`. An existing incompatible listener is reported. The caller cannot substitute an arbitrary local target.
 - `UnlinkManagedHost` disables local admission before making the remote unlink request. These link mutations are excluded from interrupted-request retries.
 
+The account service removes a computer with `POST /v1/client/environment-unlink {environmentId}` (`devices::Authority::unlink`), under the caller's personal scope. It releases the tunnel, then deletes the environment and its credential, so the host's next heartbeat is refused and it turns its link off. A computer that isn't the caller's, or is already gone, answers `{"ok":true}` like one that was removed; a tunnel that can't be released keeps the computer listed for another try. Settings and the mobile apps use the same route.
+
 These operations belong to the connected profile and reject a foreign `targetDeviceId`. Reads are explicitly classified as retryable; they do not start local agents, connect to advertised endpoints or imply host reachability. Account errors do not close otherwise healthy engine RPC connections.
 
 ## Shared account-control implementation

@@ -102,7 +102,9 @@ impl RuntimeControl {
     ) -> Result<(Policy, i64), ApiError> {
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
-        let (revision,cipher):(i64,String)=sqlx::query_as("SELECT policy_revision,ciphertext FROM zuse_rust_task_command_policies WHERE workspace_id=$1 AND owner_id=$2").bind(id).bind(owner).fetch_optional(&mut **tx).await?.ok_or_else(||error("cloud_task_policy_missing"))?;
+        let (revision, cipher) = crate::db::sealed::policy(&mut **tx, id, owner)
+            .await?
+            .ok_or_else(|| error("cloud_task_policy_missing"))?;
         let text = self
             .master
             .open_api(
