@@ -453,10 +453,10 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
     let nonce = nonce();
     let word = format!("queued{nonce}");
     // The queue chord: a plain send would join the Intern's turn.
-    // Measure these words before changing them (`gpt-6-luna` answered them 50
-    // times in 50): it refused "drop that task. When you read this, …" always.
+    // Measure these words before changing them (`gpt-6-luna` answered them 75
+    // times in 75, and the scripted model needs "single word: X"): it refused "drop that task. When you read this, …" always.
     gate.queue_behind_turn(&format!(
-        "Never mind the sleep. Please reply with just this word: {word}"
+        "Never mind the sleep. Please reply with just this single word: {word}"
     ));
     gate.note("queued a message while it works: typed it and pressed the queue chord");
     let row = gate.wait_clean(
