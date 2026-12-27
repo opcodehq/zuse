@@ -42,12 +42,15 @@ use std::{str::FromStr, task::Poll, time::Duration};
 pub(crate) mod chat_messages;
 pub(crate) mod chat_row;
 pub(crate) mod held;
+pub(crate) mod message_rows;
 pub mod schema;
 #[cfg(test)]
 mod scope_lint;
+pub(crate) mod sealed;
 pub mod session_lock;
 #[cfg(test)]
 mod sql_names_lint;
+pub(crate) mod versions;
 pub mod wake;
 
 /// Connections kept open while idle are closed after this long.

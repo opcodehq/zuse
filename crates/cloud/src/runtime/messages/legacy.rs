@@ -216,10 +216,14 @@ impl RuntimeControl {
         }
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e) FROM ((SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL ORDER BY created_at DESC,command_id DESC LIMIT 64) UNION (SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND (notice_open OR NOT unknown_reviewed) ORDER BY created_at,command_id LIMIT 128))e ORDER BY created_at,command_id")
-            .bind(id).bind(session).fetch_all(&mut **tx).await?;
+        let mut list = List::of(id, session);
+        let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(concat!("WITH shown AS ((SELECT command_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL ORDER BY created_at DESC,command_id DESC LIMIT 64) UNION (SELECT command_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND (notice_open OR NOT unknown_reviewed) ORDER BY created_at,command_id LIMIT 128)) SELECT ", columns!("e", "$3"), " FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.command_id IN (SELECT command_id FROM shown) ORDER BY e.created_at,e.command_id"))
+            .bind(id).bind(session).bind(list.versions()).fetch_all(&mut **tx).await?;
         let mut result = Vec::with_capacity(rows.len());
-        for item in rows {
+        for (version, item) in rows {
+            let Some(item) = list.row(version, item)? else {
+                continue;
+            };
             let cid = required(&item, "command_id")?;
             let text = self
                 .master
@@ -252,6 +256,7 @@ impl RuntimeControl {
             }
             result.push(value);
         }
+        list.keep();
         // Those apps read an attempt its computer has not taken yet, behind
         // an interrupted message that shows its notice, as held until a
         // person reviews that message. Nothing is held for that: it reads as

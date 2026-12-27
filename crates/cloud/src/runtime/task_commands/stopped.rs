@@ -188,6 +188,8 @@ impl RuntimeControl {
         let command = required(attempt, "command_id")?;
         // It let go of its message when it was asked for again; its own text
         // still names it, by the id the computer knows.
+        let sealed: String = sqlx::query_scalar("SELECT presentation_ciphertext FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2")
+            .bind(id).bind(command).fetch_one(&mut **tx).await?;
         let shown: Value = self
             .master
             .open_api(
@@ -198,7 +200,7 @@ impl RuntimeControl {
                     "presentation",
                     command,
                 ),
-                required(attempt, "presentation_ciphertext")?,
+                &sealed,
             )
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())

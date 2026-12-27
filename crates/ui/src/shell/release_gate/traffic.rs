@@ -6,6 +6,7 @@
 use super::cloud_chat;
 use super::owner_scenarios::open_from_sidebar;
 use super::*;
+use crate::state::CloudTarget;
 
 const KB: u64 = 1024;
 /// The app open, nothing happening, for [`IDLE`].
@@ -20,17 +21,18 @@ const MESSAGE_BUDGET: u64 = 300 * KB;
 const SETTLE: Duration = Duration::from_secs(15);
 
 pub(super) fn stays_small(gate: &mut Gate) -> Result<(), String> {
-    let chat = cloud_chat::start_cloud_chat(gate)?;
-    let checked = measured(gate, &chat);
-    let deleted = cloud_chat::delete_cloud_chat(gate, &chat);
+    // Not the chat's view: the app is opened again below, and it goes with the
+    // first one.
+    let target = {
+        let chat = cloud_chat::start_cloud_chat(gate)?;
+        gate.cx.update(|_, cx| chat.read(cx).target.clone())
+    };
+    let checked = measured(gate, &target);
+    let deleted = cloud_chat::delete_computer(gate, &target.workspace);
     checked.and(deleted)
 }
 
-fn measured(
-    gate: &mut Gate,
-    chat: &Entity<crate::shell::cloud_conversation::CloudConversation>,
-) -> Result<(), String> {
-    let target = gate.cx.update(|_, cx| chat.read(cx).target.clone());
+fn measured(gate: &mut Gate, target: &CloudTarget) -> Result<(), String> {
     gate.fault("heavy-account", &[&target.workspace])?;
     // The server reads the new chats once. What it holds is not sent again.
     gate.rest(SETTLE * 2);
