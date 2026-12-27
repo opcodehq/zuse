@@ -12,6 +12,8 @@ import { timeAgo } from "@/features/sidebar/util";
 import { PageBar } from "@/features/workspace/PageBar";
 import { Banner, DiffStat, PrStateIcon } from "@/features/workspace/parts";
 import { Avatar, CiLabel, PullRequestDetail } from "@/features/workspace/PullRequest";
+import { queued, removal, repositoryQueue } from "@/features/workspace/pull-request-flows";
+import { createFlows, QueueList } from "@/features/workspace/PullRequestFlows";
 import { readErrorText, sameTarget, targetForChat, targetMemoOptions, workspace, type Target } from "@/features/workspace/store";
 import type { ChangeRequestListItem, ChangeRequestPage } from "@/features/workspace/types";
 import { Icon } from "@/ui/Icon";
@@ -99,11 +101,18 @@ function Board(props: {
   let seq = 0;
   const connected = () => state.connection.kind === "connected";
   const cwd = () => (props.target.archived ? props.target.space?.path ?? props.target.cwd : props.target.cwd);
-  const groups = createMemo(() => board(items(), query().trim(), sort()));
+  const flows = createFlows(() => props.target);
+  /** What waits to merge leads the open requests, as on desktop. A search looks through every row instead. */
+  const waiting = createMemo(() => { const value = flows(), repo = repository(); return value && repo && loaded() && filter() === "all" && !query().trim() ? repositoryQueue(value, repo) : []; });
+  /** Merged from the queue since the open ones were read. */
+  const landed = createMemo(() => { const value = flows(); return value && filter() === "all" ? items().filter(item => queued(value, item.url)?.state === "merged").map(item => item.url) : []; });
+  const rest = createMemo(() => { const urls = new Set([...waiting().map(entry => entry.url), ...landed()]); return items().filter(item => !urls.has(item.url)); });
+  const left = (item: ChangeRequestListItem) => { const value = flows(); return value ? removal(value, item.url, item.headRefOid) : null; };
+  const groups = createMemo(() => board(rest(), query().trim(), sort()));
   const shown = () => groups().reduce((sum, entry) => sum + entry.items.length, 0);
   const count = () => {
     if (query().trim()) return `${shown()} of ${items().length} pull requests`;
-    const all = total() ?? items().length;
+    const all = (total() ?? items().length) - landed().length;
     return `${all} pull request${all === 1 ? "" : "s"}`;
   };
 
@@ -153,6 +162,7 @@ function Board(props: {
   };
 
   createEffect(() => [connected(), state.epoch] as const, ([live]) => { if (live) refresh(); });
+  createEffect(() => landed().join(), urls => { if (urls) page(false); });
   createEffect(filter, () => { setItems([]); setNext(null); setTotal(null); setLoaded(false); page(false); }, { defer: true });
 
   const toggleGroup = (group: Group) => setClosed(now => now.includes(group) ? now.filter(entry => entry !== group) : [...now, group]);
@@ -219,9 +229,10 @@ function Board(props: {
             </Message>
           </Show>
         </Show>
-        <Show when={items().length && !shown()}>
+        <Show when={rest().length && !shown()}>
           <div class="pr-none"><span>No matching pull requests</span><Button variant="outline" onClick={() => setQuery("")}>Clear search</Button></div>
         </Show>
+        <QueueList target={props.target} rows={waiting()} onOpen={props.onOpen} />
         <For each={groups()} keyed={entry => entry.group}>
           {entry => {
             const isOpen = () => !closed().includes(entry().group);
@@ -232,7 +243,7 @@ function Board(props: {
                 </button>
                 <Show when={isOpen()}>
                   <div class="pr-card" role="list" aria-label={`${entry().group} pull requests`}>
-                    <For each={entry().items}>{item => <div role="listitem"><BoardRow item={item} own={item.url === props.own} opened={sort() === "opened"} onOpen={() => props.onOpen(item.url)} /></div>}</For>
+                    <For each={entry().items}>{item => <div role="listitem"><BoardRow item={item} own={item.url === props.own} opened={sort() === "opened"} left={left(item)} onOpen={() => props.onOpen(item.url)} /></div>}</For>
                   </div>
                 </Show>
               </section>
@@ -247,7 +258,7 @@ function Board(props: {
   );
 }
 
-function BoardRow(props: { item: ChangeRequestListItem; own: boolean; opened: boolean; onOpen: () => void }) {
+function BoardRow(props: { item: ChangeRequestListItem; own: boolean; opened: boolean; left: string | null; onOpen: () => void }) {
   const at = () => (props.opened ? props.item.createdAt : null) ?? props.item.updatedAt;
   const status = () => statusText(props.item);
   return (
@@ -263,7 +274,9 @@ function BoardRow(props: { item: ChangeRequestListItem; own: boolean; opened: bo
         <span class="pr-row-author">{props.item.author.login || "Unknown author"}</span>
         <span>#{props.item.number}</span>
         <Show when={props.item.ci && props.item.ci.state !== "unknown"}><CiLabel state={props.item.ci!.state} /></Show>
-        <Show when={status()}><span class="pr-row-status">· {status()}</span></Show>
+        <Show when={props.left} fallback={<Show when={status()}><span class="pr-row-status">· {status()}</span></Show>}>
+          {text => <span class="pr-row-status ws-danger" title={`Left the queue: ${text()}`}>· {text()}</span>}
+        </Show>
         <span class="ws-grow" />
         <DiffStat additions={props.item.additions} deletions={props.item.deletions} />
       </span>

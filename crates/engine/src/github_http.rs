@@ -934,10 +934,19 @@ impl GitHubHttpClient {
             .unwrap_or_else(|_| reqwest::Client::new());
         let app = GitHubAppSignIn::new(http.clone(), data_dir);
         let credentials = GitHubCredentials::new(app);
+        // A development build can read a fixture server in end-to-end checks.
+        #[cfg(debug_assertions)]
+        let fixture = std::env::var("ZUSE_GITHUB_API_URL").ok();
+        #[cfg(not(debug_assertions))]
+        let fixture = None::<String>;
+        let (api_base, graphql_url) = match fixture {
+            Some(base) => (base.clone(), format!("{base}/graphql")),
+            None => (GITHUB_API_BASE.to_owned(), GITHUB_GRAPHQL_URL.to_owned()),
+        };
         Self {
             http,
-            api_base: GITHUB_API_BASE.to_owned(),
-            graphql_url: GITHUB_GRAPHQL_URL.to_owned(),
+            api_base,
+            graphql_url,
             credentials,
             quota: GitHubQuota::new(),
             slots: Arc::new(Semaphore::new(MAX_CONCURRENCY)),
