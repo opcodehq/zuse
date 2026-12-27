@@ -8,6 +8,8 @@ const MAX_ENTRY_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskHistoryOptions {
+    /// Asked for by the desktop and web apps when they open a chat. They load
+    /// older messages by themselves, so they are sent a short first page.
     pub include_workspace: bool,
     pub projection_only: bool,
     pub known_generation: Option<i64>,
@@ -476,6 +478,11 @@ impl RuntimeControl {
                     .to_owned();
                 let version = head["cursor"]["version"].as_i64().ok_or_else(invalid)?;
                 let cursor = format!("{generation}:{epoch}:{version}");
+                let limit = match orig_before {
+                    Some(_) => crate::db::chat_messages::OLDER_PAGE,
+                    None if options.include_workspace => crate::db::chat_messages::NEWEST_PAGE,
+                    None => crate::db::chat_messages::ONLY_PAGE,
+                };
                 // `not-modified` must describe what a full read would serve. A gap in
                 // the opening page sends that read to the object checkpoint, which can
                 // be newer than this row, so only answer from the validator when the
@@ -483,7 +490,7 @@ impl RuntimeControl {
                 let known_page_complete = if orig_before.is_none()
                     && known_cursor_matches(&options, generation, &epoch, version)
                 {
-                    let expected = (before - 1).min(crate::db::chat_messages::PAGE);
+                    let expected = (before - 1).min(limit);
                     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence>=$3 AND message_sequence<$4 AND projection_cursor=$5")
                         .bind(id).bind(session).bind(before - expected).bind(before).bind(&cursor).fetch_one(&mut *tx).await?;
                     stored == expected
@@ -503,9 +510,15 @@ impl RuntimeControl {
                     if let Some(config) = &saved_config {
                         overlay_saved_config(&mut head, session, config);
                     }
-                    let records =
-                        crate::db::chat_messages::page(&mut *tx, id, session, before - 1, &cursor)
-                            .await?;
+                    let records = crate::db::chat_messages::page(
+                        &mut *tx,
+                        id,
+                        session,
+                        before - 1,
+                        &cursor,
+                        limit,
+                    )
+                    .await?;
                     let mut next = before - 1;
                     let mut entries = Vec::new();
                     let mut missing_page = false;
@@ -1069,6 +1082,28 @@ mod tests {
             64
         );
         assert_eq!(latest["olderMessageSequence"], 6);
+        // EGRESS-20: an app that loads older messages as its reader scrolls is
+        // sent a screen of them.
+        let opened = control
+            .task_history_with_options(
+                &access,
+                "computer",
+                "session",
+                None,
+                false,
+                TaskHistoryOptions {
+                    include_workspace: true,
+                    ..TaskHistoryOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(opened["olderMessageSequence"], 60);
+        let scrolled = control
+            .task_history(&access, "computer", "session", Some(61))
+            .await
+            .unwrap();
+        assert_eq!(scrolled["olderMessageSequence"], 30);
         let cached = control
             .task_history_cached(&access, "computer", "session", None, true)
             .await

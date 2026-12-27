@@ -48,7 +48,9 @@ Agents, terminals, git and files for that project then run inside Linux, with th
 
 If all your work is in Linux, also turn on **WSL only**. Zuse restarts and runs nothing on Windows but its window. Your Windows projects and chats stay where they are and come back when you turn it off. The `zuse` command on Windows then talks to Zuse in WSL. Zuse in WSL has its own sign-in, so sign in again there if you use an account. If WSL can't start, Zuse opens on Windows and tells you why.
 
-Agents running in WSL stop when you quit Zuse. WSL support needs an x64 distribution with glibc 2.35 or newer, such as Ubuntu 22.04 or Debian 12, and works with WSL 1 and WSL 2.
+Agents running in WSL stop when you quit Zuse. WSL support needs an x64 distribution with glibc 2.31 or newer, such as Ubuntu 20.04 or Debian 12, and works with WSL 1 and WSL 2.
+
+For Git projects, use Git 2.31 or newer inside WSL. Ubuntu 20.04 ships with an older version that can't report the absolute paths Zuse needs for worktrees.
 
 ### Linux
 
