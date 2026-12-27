@@ -64,6 +64,8 @@ actor PairedTransport {
   private var handle: JSONValue = .null
   private var sockets: [Int: URLSessionWebSocketTask] = [:]
   private var socketEndpoints: [Int: String] = [:]
+  /// Dials waiting for the embedded Tailscale node to be usable.
+  private var held: [Int: Task<Void, Never>] = [:]
   private var lastAttemptDetail: String?
   private var readers: [Int: Task<Void, Never>] = [:]
   private var writeTails: [Int: Task<Void, Error>] = [:]
@@ -207,6 +209,21 @@ actor PairedTransport {
       request("linkSocketClosed", fields: ["socket": .number(Double(id))])
       return
     }
+    guard TailnetManager.shared.holds(rawURL) else {
+      dial(id, rawURL)
+      return
+    }
+    held[id] = Task { [weak self] in
+      await TailnetManager.shared.ready(for: rawURL)
+      await self?.release(id, rawURL)
+    }
+  }
+  private func release(_ id: Int, _ url: URL) {
+    // Gone if the link gave up on this socket meanwhile.
+    guard !closed, held.removeValue(forKey: id) != nil else { return }
+    dial(id, url)
+  }
+  private func dial(_ id: Int, _ rawURL: URL) {
     let endpoint = Self.formatEndpoint(rawURL)
     let (url, activeSession) = TailnetManager.shared.webSocketSession(
       for: rawURL, fallback: session)
@@ -295,6 +312,7 @@ actor PairedTransport {
     return error.localizedDescription
   }
   private func discard(_ id: Int) {
+    held.removeValue(forKey: id)?.cancel()
     readers.removeValue(forKey: id)?.cancel()
     writeTails.removeValue(forKey: id)?.cancel()
     socketEndpoints.removeValue(forKey: id)
@@ -336,7 +354,7 @@ actor PairedTransport {
     if let observer { PairedNetwork.remove(observer) }
     observer = nil
     wake?.cancel()
-    for id in Array(sockets.keys) { discard(id) }
+    for id in Array(sockets.keys) + Array(held.keys) { discard(id) }
     // No route answered: the computer is off, asleep or on another network, not a bad invitation.
     let unreachableMessage =
       lastAttemptDetail.map { "No answer on any saved route (tried \($0))." }

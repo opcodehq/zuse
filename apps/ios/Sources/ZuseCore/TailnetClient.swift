@@ -121,6 +121,10 @@ public final class TailnetManager: @unchecked Sendable {
   private let lifecycleLock = NSLock()
   private var enabledFlag: Bool
   private var stateDir: String?
+  /// The node is being created; its state isn't known yet.
+  private var startingUp = false
+  /// Sockets are being repaired after the app was suspended.
+  private var wakes = 0
   private var loginWatcher: Task<Void, Never>?
   #if !os(Linux)
     private var cachedProxyKey: String?
@@ -151,15 +155,125 @@ public final class TailnetManager: @unchecked Sendable {
   /// Restores the embedded Tailscale node on app launch if it was previously enabled.
   public func restoreIfEnabled(stateDirectory: String) {
     setStateDirectory(stateDirectory)
-    guard enabled && Self.isSupported else { return }
-    Task.detached(priority: .utility) { [self] in
-      try? self.start()
+    restore()
+  }
+
+  private func restore() {
+    let begin = lock.withLock { () -> Bool in
+      guard Self.isSupported, enabledFlag, !startingUp else { return false }
+      startingUp = true
+      return true
+    }
+    guard begin else { return }
+    Task.detached(priority: .userInitiated) { [self] in
+      defer { lock.withLock { startingUp = false } }
+      // A passing failure must not turn Tailscale off: that is the user's choice. Returning to
+      // the app tries again after these.
+      for attempt in 1...3 {
+        do {
+          try bringUp(restoring: true)
+          return
+        } catch {
+          ZuseTrace.log("tailnet", "start attempt \(attempt) failed: \(error)")
+          if attempt < 3 { try? await Task.sleep(for: .seconds(1)) }
+        }
+      }
     }
   }
 
+  /// Call when the app returns to the screen. iOS suspends the node with the app and may take its
+  /// sockets, so they are repaired before live connections are told to look again.
+  public func wake() {
+    #if canImport(ZuseTailnet)
+      let current = lock.withLock { () -> ZusetailnetNode? in
+        guard enabledFlag, let node else { return nil }
+        wakes += 1
+        return node
+      }
+      if let current {
+        Task.detached(priority: .userInitiated) { [self] in
+          let started = ContinuousClock.now
+          let repaired = current.wake()
+          lock.withLock { wakes -= 1 }
+          ZuseTrace.log(
+            "tailnet", "wake repaired=\(repaired) took \(started.duration(to: .now))")
+          PairedNetwork.changed()
+        }
+        return
+      }
+      restore()
+    #endif
+    PairedNetwork.changed()
+  }
+
+  /// Tells the node which interface the device now routes through, such as `en0` or `pdp_ip0`, so
+  /// it moves its sockets there after a switch between Wi‑Fi and cellular.
+  public func networkChanged(interface: String?) {
+    #if canImport(ZuseTailnet)
+      // Kept process-wide, so a node that starts later knows it too.
+      ZusetailnetSetDefaultInterface(interface ?? "")
+      let current = lock.withLock { enabledFlag ? node : nil }
+      current?.networkChanged()
+    #endif
+  }
+
+  /// Why the last connection through the embedded node failed, if it did.
+  func lastDialError() -> String? {
+    #if canImport(ZuseTailnet)
+      let reason = lock.withLock { node }?.lastDialError() ?? ""
+      return reason.isEmpty ? nil : reason
+    #else
+      return nil
+    #endif
+  }
+
+  static let holdLimit = Duration.seconds(8)
+
+  /// Whether a tailnet dial made now would miss the node, which is about to be usable.
+  static func shouldHold(active: Bool, startingUp: Bool, waking: Bool, state: String) -> Bool {
+    guard active else { return false }
+    return startingUp || waking || state == "starting"
+  }
+
+  /// Whether a dial to `url` should wait in `ready(for:)` first.
+  func holds(_ url: URL, includeShortNames: Bool = false) -> Bool {
+    guard Self.isSupported, let host = url.host else { return false }
+    let isShortName = includeShortNames && !host.contains(".") && !host.contains(":")
+    guard TailnetRouting.isTailnetHost(host) || isShortName else { return false }
+    let (active, startingUp, waking) = lock.withLock {
+      (enabledFlag, startingUp, wakes > 0)
+    }
+    guard active else { return false }
+    return Self.shouldHold(
+      active: active, startingUp: startingUp, waking: waking, state: status().state)
+      // Another Tailscale on this device can carry it meanwhile.
+      && (waking || !TailnetPresence.isActive)
+  }
+
+  /// Returns once the embedded node can carry a dial to `url`, or won't soon. Without this the
+  /// dial leaves on the ordinary network, where nothing answers, and has to time out.
+  func ready(for url: URL, includeShortNames: Bool = false) async {
+    guard holds(url, includeShortNames: includeShortNames) else { return }
+    let started = ContinuousClock.now
+    while holds(url, includeShortNames: includeShortNames), !Task.isCancelled,
+      started.duration(to: .now) < Self.holdLimit
+    {
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    ZuseTrace.log(
+      "tailnet", "dial held \(started.duration(to: .now)) state=\(status().state)")
+  }
+
   public func start(hostname: String = "", authKey: String = "") throws {
+    try bringUp(hostname: hostname, authKey: authKey, restoring: false)
+  }
+
+  /// `restoring` brings back a node the user already turned on: failing leaves it turned on, and
+  /// turning it off meanwhile wins.
+  private func bringUp(hostname: String = "", authKey: String = "", restoring: Bool) throws {
     try lifecycleLock.withLock {
       let dir = lock.withLock { () -> String? in
+        if restoring, !enabledFlag { return nil }
         enabledFlag = true
         UserDefaults.standard.set(true, forKey: Self.enabledKey)
         return stateDir
@@ -178,8 +292,10 @@ public final class TailnetManager: @unchecked Sendable {
         } catch {
           lock.withLock {
             if node === current { node = nil }
-            enabledFlag = false
-            UserDefaults.standard.set(false, forKey: Self.enabledKey)
+            if !restoring {
+              enabledFlag = false
+              UserDefaults.standard.set(false, forKey: Self.enabledKey)
+            }
           }
           try? current.stop()
           throw error
@@ -349,7 +465,8 @@ public final class TailnetManager: @unchecked Sendable {
         if cachedProxyKey == key, let existing = cachedProxySession {
           return existing
         }
-        cachedProxySession?.invalidateAndCancel()
+        // Connections made through the earlier proxy address may still be alive.
+        cachedProxySession?.finishTasksAndInvalidate()
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [
           "HTTPSEnable": 1,
@@ -380,15 +497,17 @@ public final class TailnetManager: @unchecked Sendable {
 
   private func startLoginWatcherLocked() {
     cancelLoginWatcherLocked()
+    let started = ContinuousClock.now
     let task = Task.detached(priority: .utility) { [weak self] in
       while !Task.isCancelled {
         guard let self else { return }
         if !self.enabled { return }
         if self.status().isRunning {
+          ZuseTrace.log("tailnet", "running after \(started.duration(to: .now))")
           PairedNetwork.changed()
           return
         }
-        try? await Task.sleep(for: .milliseconds(1500))
+        try? await Task.sleep(for: .milliseconds(250))
       }
     }
     lock.withLock { loginWatcher = task }
