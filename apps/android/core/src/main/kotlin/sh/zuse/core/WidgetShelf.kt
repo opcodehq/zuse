@@ -73,9 +73,12 @@ data class WidgetShelf(
     /** Puts a widget in one of Android's places. */
     fun place(place: Int, id: String): WidgetShelf = copy(placed = placed + (place to id))
 
-    /** New places start with the widget the person last chose, or the last saved. */
+    /** What a new place starts with: the widget the person last chose, or the last saved. */
+    val next: AgentWidget?
+        get() = chosen?.let(::widget) ?: all.firstOrNull()
+
     fun placeNew(places: Collection<Int>): WidgetShelf {
-        val first = chosen?.let(::widget) ?: all.firstOrNull() ?: return this
+        val first = next ?: return this
         return copy(placed = places.associateWith { first.id } + placed)
     }
 

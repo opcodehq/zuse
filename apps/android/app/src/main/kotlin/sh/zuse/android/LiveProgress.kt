@@ -121,6 +121,8 @@ class LiveProgress(private val app: ZuseApplication) {
     fun showNames(show: Boolean) {
         showsNames = show
         settings.edit().putBoolean("names", show).apply()
+        // At once, and offline too: the server hears of it when it can.
+        scope.launch { latest()?.let { keep(it) } }
         refresh()
     }
 
@@ -257,7 +259,8 @@ class LiveProgress(private val app: ZuseApplication) {
         keeping.withLock {
             val before = latest()
             if (before != null && before.at > update.at) return
-            val opened = savedKey()?.open(update.picture) ?: update.picture
+            val opened =
+                if (showsNames) savedKey()?.open(update.picture) ?: update.picture else update.picture.withoutNames()
             app.vault.write(LATEST, WireJson.encodeToString(update.copy(picture = opened)))
         }
         draw(alert = !foreground)

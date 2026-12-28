@@ -66,6 +66,7 @@ class ProgressTests {
             listOf("Fix the login page", "Chat", "Release notes", "Chat"),
             key.open(read.picture).chats.map { it.name },
         )
+        assertEquals(List(4) { "Chat" }, key.open(read.picture.withoutNames()).chats.map { it.name })
         assertEquals("Chat", ProgressKey.create().open(read.picture).chats[0].name)
         assertNull(ProgressKey.parse("short"))
         assertEquals(key.encoded, ProgressKey.parse(key.encoded)?.encoded)

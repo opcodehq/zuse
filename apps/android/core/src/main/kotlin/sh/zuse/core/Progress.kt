@@ -50,6 +50,8 @@ data class ProgressPicture(
     val more: Int
         get() = (running - chats.count { it.state.live }).coerceAtLeast(0)
 
+    fun withoutNames() = copy(chats = chats.map { it.copy(title = null, sealed = null) })
+
     /** "1 needs you, 2 working" */
     val summary: String
         get() =

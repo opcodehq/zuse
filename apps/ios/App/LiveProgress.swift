@@ -107,7 +107,12 @@ extension WorkspaceModel {
     private func settingsChanged() {
       settings.set(on, forKey: "progress.on")
       settings.set(showsNames, forKey: "progress.names")
-      if !on { Task { await clear() } }
+      if !on {
+        Task { await clear() }
+      } else if !showsNames, let kept = ProgressStore.shared?.load() {
+        // At once, and offline too: the server hears of it when it can.
+        Task { await show(kept) }
+      }
       refresh()
     }
 
@@ -189,6 +194,7 @@ extension WorkspaceModel {
 
     /// Puts an update in the widgets, and corrects a Live Activity that missed a push.
     private func show(_ update: ProgressUpdate) async {
+      let update = showsNames ? update : update.withoutNames
       if let store = ProgressStore.shared {
         guard (try? store.keep(update)) != false else { return }
         WidgetCenter.shared.reloadAllTimelines()

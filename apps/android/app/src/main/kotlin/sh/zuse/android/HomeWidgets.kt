@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import sh.zuse.core.*
+import sh.zuse.core.WidgetShelf.Shown
 
 /**
  * The widgets agents made that this phone can put on the Home Screen: those of the computers it
@@ -70,8 +72,12 @@ class HomeWidgets(private val app: ZuseApplication) {
     private fun pin(choose: (WidgetShelf) -> WidgetShelf) {
         scope.launch {
             change(change = choose)
+            val preview = Bundle()
+            shelf().next?.let {
+                preview.putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, AgentHomeWidget.views(app, 0, Shown.Widget(it)))
+            }
             AppWidgetManager.getInstance(app)
-                ?.requestPinAppWidget(ComponentName(app, AgentHomeWidget::class.java), null, null)
+                ?.requestPinAppWidget(ComponentName(app, AgentHomeWidget::class.java), preview, null)
         }
     }
 

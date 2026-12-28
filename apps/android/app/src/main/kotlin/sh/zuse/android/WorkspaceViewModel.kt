@@ -403,7 +403,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (uri.host == "fixture" && BuildConfig.DEBUG) {
             val address = uri.getQueryParameter("address") ?: return
             require(java.net.URI(address).host in listOf("127.0.0.1", "localhost"))
-            connect(Source.Device(SavedDevice(uuid(), "Local test fixture", address, "")))
+            connect(Source.Device(SavedDevice(uuid(), uri.getQueryParameter("name") ?: "Local test fixture", address, "")))
             return
         }
         if (uri.host == "preview" && BuildConfig.DEBUG) {

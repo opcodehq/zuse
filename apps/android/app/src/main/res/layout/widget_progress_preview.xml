@@ -28,7 +28,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="1 needs you, 1 working"
+            android:text="1 needs you, 2 working"
             android:textColor="@color/widget_text"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -104,6 +104,37 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="4:12"
+                android:textColor="@color/widget_quiet"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingVertical="7dp">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:src="@drawable/progress_working" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="10dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Update the release notes"
+                android:textColor="@color/widget_text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="12:40"
                 android:textColor="@color/widget_quiet"
                 android:textSize="13sp" />
         </LinearLayout>

@@ -101,6 +101,12 @@ public struct ProgressUpdate: Codable, Equatable, Sendable {
   }
   public var date: Date { Date(milliseconds: at) }
 
+  public var withoutNames: ProgressUpdate {
+    var picture = picture
+    picture.chats = picture.chats.map { ProgressChat(id: $0.id, state: $0.state, since: $0.began) }
+    return ProgressUpdate(picture: picture, at: date)
+  }
+
   public enum Shown: Equatable, Sendable {
     case nothing
     /// `asOf` is set once the news is too old to call anything running now.

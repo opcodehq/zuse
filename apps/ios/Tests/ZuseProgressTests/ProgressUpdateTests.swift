@@ -59,6 +59,9 @@ private func update(_ chats: ProgressChat...) -> ProgressUpdate {
   #expect(read.date == now)
   #expect(read.picture.chats[0].began == now)
   #expect(read.picture.chats[0].sealed == "x")
+  let nameless = read.withoutNames
+  #expect(nameless.date == now && nameless.picture.working == 1)
+  #expect(nameless.picture.chats == [chat("a", .working)])
 }
 
 @Test func anUpdateThatWasOvertakenIsNotKept() throws {

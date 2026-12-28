@@ -110,7 +110,6 @@ object ProgressNotifications {
                 if (single == null) setStyle(NotificationCompat.BigTextStyle().bigText((lines + more).joinToString("\n")))
                 if (single?.state == ProgressState.Working) setWhen(single.since).setUsesChronometer(true)
                 else setShowWhen(false).setShortCriticalText(chip(picture))
-                if (picture.waiting == 0) setProgress(0, 0, true)
             }
             // What the lock screen shows when it hides what is private.
             .setPublicVersion(builder(context, RUNNING, picture.summary, null).build())
