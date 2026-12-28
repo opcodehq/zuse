@@ -32,6 +32,7 @@
 - With several connected accounts for one agent, such as two Claude subscriptions, you can switch an open cloud chat or an Intern to another one in the model picker, as in a chat on this computer. The chat keeps its history, and new threads the Intern starts follow. Before, every open chat stayed on the first account.
 - "Include review bots" under Auto-fix works. The switch did nothing, and every bot was included.
 - Changing what reaches a chat in Settings also applies to pull requests that are already linked, unless you changed that one yourself.
+- On iPhone, built-in Tailscale connects as soon as it's ready instead of waiting out a failed first try, recovers when you return to the app or switch between Wi‑Fi and cellular, and no longer turns itself off after a failed start.
 - A pasted token or key is shown as connected only once it has been tried. The window said so before.
 - A cloud Intern shows as working while it or one of its threads runs, also when you haven't opened its chat.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
