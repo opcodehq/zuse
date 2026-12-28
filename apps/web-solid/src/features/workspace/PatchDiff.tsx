@@ -179,11 +179,16 @@ export function PatchDiff(props: PatchDiffProps) {
     },
   );
 
+  /** The + stays on selected lines, so heading for another line's number lets go of them. */
+  const freePlus = (event: PointerEvent) => {
+    if (!event.buttons && canComment() && event.composedPath().some((part) => part instanceof HTMLElement && part.dataset.columnNumber !== undefined)) view?.clearSelectedLines();
+  };
+
   onCleanup(() => view?.cleanUp());
 
   return (
     <Show when={!failed()} fallback={<DiffView files={parsePatch(props.patch)} label={props.label} cards={props.cards} renderCard={props.renderCard} focus={props.focus} viewed={(file) => props.viewed(file.path) === "viewed"} onViewed={(file) => props.onViewed(file.path, props.viewed(file.path) !== "viewed")} wrap words />}>
-      <div class="pd-scroll" ref={host} role="region" aria-label={props.label} data-loading={lib() ? undefined : ""} />
+      <div class="pd-scroll" ref={host} onPointerMove={freePlus} role="region" aria-label={props.label} data-loading={lib() ? undefined : ""} />
     </Show>
   );
 }

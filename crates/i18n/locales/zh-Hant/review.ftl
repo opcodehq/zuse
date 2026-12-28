@@ -22,11 +22,6 @@ review-verdict_request_changes = 要求變更
 
 review-send = 傳送審查
 
-review-comments_plural =
-    { $count ->
-       *[other] 將一併傳送 { $count } 則評論
-    }
-
 review-no_comments = 沒有程式碼評論
 
 review-nothing_yet = 撰寫摘要，或將游標移到某一行並按 + 來評論。

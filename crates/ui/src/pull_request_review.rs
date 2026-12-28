@@ -596,10 +596,10 @@ impl ReviewDesk {
             .filter(|draft| draft.misplaced)
     }
 
-    /// How many comments sending the review would post.
-    pub(crate) fn count(&self, cx: &App) -> usize {
+    /// The comments sending the review would post.
+    pub(crate) fn ready(&self, cx: &App) -> Vec<String> {
         let Some(review) = self.review() else {
-            return 0;
+            return Vec::new();
         };
         let written = |id: &str| !self.text(id, cx).trim().is_empty();
         let kept = review.drafts.iter().filter(|draft| !draft.misplaced);
@@ -610,7 +610,8 @@ impl ReviewDesk {
         kept.map(|draft| &draft.id)
             .chain(new.map(|editor| &editor.id))
             .filter(|id| written(id))
-            .count()
+            .cloned()
+            .collect()
     }
 
     /// The button of this comment, or of the review for `None`, was pressed

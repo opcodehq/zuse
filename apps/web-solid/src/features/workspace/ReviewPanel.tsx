@@ -2,16 +2,21 @@
 // and what stands in the way of it.
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
-import { Button } from "@/ui/primitives";
+import { Button, IconButton } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
 import { For, Show } from "solid-js";
 import { Banner } from "./parts";
 import { blockText, placeText, sentText, VERDICTS } from "./pull-request-review";
 import type { ReviewActions } from "./ReviewCards";
-import { copyText, plural } from "./util";
+import { basename, copyText, plural } from "./util";
 
-export function ReviewButton(props: ReviewActions & { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const waiting = () => props.desk().count + props.desk().misplaced.length;
+interface PanelProps extends ReviewActions {
+  /** Go to a comment in the diff. */
+  onShow: (id: string) => void;
+}
+
+export function ReviewButton(props: PanelProps & { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const waiting = () => props.desk().ready.length + props.desk().misplaced.length;
   return (
     <Popover open={props.open} onOpenChange={props.onOpenChange} placement="bottom-end" gutter={6} modal={false}>
       <Popover.Trigger class="btn" data-variant="default" data-size="sm">
@@ -19,7 +24,7 @@ export function ReviewButton(props: ReviewActions & { open: boolean; onOpenChang
         <Show when={waiting()}><span class="ws-review-count">{waiting()}</span></Show>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content class="ws-review-panel" aria-label="Your review"><ReviewPanel desk={props.desk} post={props.post} /></Popover.Content>
+        <Popover.Content class="ws-review-panel" aria-label="Your review"><ReviewPanel desk={props.desk} post={props.post} onShow={props.onShow} /></Popover.Content>
       </Popover.Portal>
     </Popover>
   );
@@ -29,18 +34,18 @@ export function ReviewButton(props: ReviewActions & { open: boolean; onOpenChang
 export function ReviewNotice(props: Pick<ReviewActions, "desk">) {
   return (
     <Show when={props.desk().problem}>
-      {(text) => <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={() => props.desk().dismiss()}>Close</Button>}>{text()}</Banner>}
+      {(text) => <Banner tone="danger" actions={<IconButton icon="close" label="Close" size="sm" onClick={() => props.desk().dismiss()} />}>{text()}</Banner>}
     </Show>
   );
 }
 
-function ReviewPanel(props: ReviewActions) {
+function ReviewPanel(props: PanelProps) {
   const desk = () => props.desk();
   const review = () => desk().review;
   const access = () => review()?.access;
   const verdictBlocked = () => access()?.verdictBlocked;
   const verdict = () => (verdictBlocked() ? "comment" : desk().verdict);
-  const sendable = () => verdict() === "approve" || !!desk().summary.trim() || desk().count > 0;
+  const sendable = () => verdict() === "approve" || !!desk().summary.trim() || desk().ready.length > 0;
   const started = () => review()?.startedOnGithub;
   const send = () => {
     if (verdict() !== desk().verdict) desk().pick(verdict());
@@ -48,10 +53,7 @@ function ReviewPanel(props: ReviewActions) {
   };
   return (
     <>
-      <header class="ws-review-head">
-        <strong class="ws-grow">Your review</strong>
-        <span class="ws-faint ws-small">{access() ? `Posts as ${access()!.login}` : "Checking your access…"}</span>
-      </header>
+      <h3 class="ws-review-title">Your review</h3>
       <Show when={review()?.sent}>
         {(sent) => (
           <div class="ws-review-sent">
@@ -64,8 +66,9 @@ function ReviewPanel(props: ReviewActions) {
       <ReviewNotice desk={props.desk} />
       <Show when={access()?.blocked}>{(block) => <Banner tone="warning">{blockText(block())}</Banner>}</Show>
       <Show when={started() !== undefined}>
-        <Banner tone="warning" actions={<Button size="sm" variant="ghost" onClick={() => desk().continueFromGithub()}>Continue it here</Button>}>
+        <Banner tone="warning">
           You started a review on GitHub with {plural(started()!, "comment")}. GitHub takes only one at a time.
+          <div class="ws-review-actions"><Button size="sm" onClick={() => desk().continueFromGithub()}>Continue it here</Button></div>
         </Banner>
       </Show>
       <Show when={desk().misplaced.length}>
@@ -87,22 +90,37 @@ function ReviewPanel(props: ReviewActions) {
         </For>
       </Show>
       <Show when={!access()?.blocked}>
+        <Show when={desk().ready.length} fallback={<Show when={!review()?.sent}><p class="ws-review-hint">{sendable() ? "No comments on the code" : "Write a summary, or point at a line and press + to comment on it."}</p></Show>}>
+          <div class="ws-review-list">
+            <For each={desk().ready}>
+              {(id) => {
+                const place = () => placeText(desk().place(id) ?? { kind: "reply", threadId: "" });
+                return (
+                  <button type="button" onClick={() => props.onShow(id)}>
+                    <span class="ws-truncate" title={desk().text(id)}>{desk().text(id)}</span>
+                    <span class="ws-mono ws-faint" title={place()}>{basename(place())}</span>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
         <textarea class="field ws-textarea" rows={3} aria-label="Summary" placeholder="Summary (optional)" value={desk().summary} disabled={desk().isSending(null)} onInput={(event) => desk().summarize(event.currentTarget.value)} />
         <div role="radiogroup" aria-label="Verdict" class="ws-review-verdicts">
           <For each={VERDICTS}>
             {(choice) => (
               <label data-disabled={verdictBlocked() && choice.value !== "comment" ? "" : undefined}>
                 <input type="radio" name="review-verdict" value={choice.value} checked={verdict() === choice.value} disabled={!!verdictBlocked() && choice.value !== "comment"} onChange={() => desk().pick(choice.value)} />
-                {choice.label}
+                <Icon name={choice.icon} size={15} />
+                <span class="ws-grow">{choice.label}</span>
+                <Show when={verdict() === choice.value}><Icon name="check" size={13} /></Show>
               </label>
             )}
           </For>
         </div>
         <Show when={verdictBlocked()}>{(block) => <p class="ws-review-why">{blockText(block())}</p>}</Show>
         <footer class="ws-review-foot">
-          <span class="ws-faint ws-small ws-grow">
-            {desk().count ? (desk().count === 1 ? "1 comment goes with it" : `${desk().count} comments go with it`) : sendable() ? "No comments on the code" : "Write a summary, or point at a line and press + to comment on it."}
-          </span>
+          <span class="ws-faint ws-small ws-grow">{access() ? `Posts as ${access()!.login}` : "Checking your access…"}</span>
           <Show when={!desk().isSending(null)} fallback={<><TerminalSpinner size={12} label="Posting" /><span class="ws-muted ws-small">Posting…</span></>}>
             <Button size="sm" variant="primary" disabled={!sendable() || desk().busy || started() !== undefined} onClick={send}>{verdict() === "comment" ? "Send review" : VERDICTS.find((choice) => choice.value === verdict())!.label}</Button>
           </Show>

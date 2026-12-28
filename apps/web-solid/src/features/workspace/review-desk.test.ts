@@ -50,7 +50,7 @@ describe("writing", () => {
     expect(calls).toEqual([]);
     desk.type(id, "Rou");
     desk.type(id, "Round this");
-    expect(desk.count).toBe(1);
+    expect(desk.ready).toEqual(["d1"]);
     await desk.flush();
     desk.type(id, "Round this up");
     await desk.flush();

@@ -140,10 +140,14 @@ try {
   await page.eval(`document.querySelector('${PANEL} textarea').focus()`);
   await page.type("Nice and small. Two things before this goes in.");
   await pressText("Request changes", `${PANEL} .ws-review-verdicts`);
-  await says("2 comments go with it", PANEL);
+  await page.waitFor(`document.querySelectorAll('${PANEL} .ws-review-list button').length === 2`);
   await shot("review-panel-light");
   await theme("dark");
   await shot("review-panel");
+  await pressText("Please leave the code out", `${PANEL} .ws-review-list`);
+  await page.waitFor(`!document.querySelector('${PANEL}')`);
+  await wait(500);
+  await shot("jumped-to-a-draft");
   assert.deepEqual(world.writes, [], "drafts stay in Zuse");
   assert.equal(others.reviews?.length ?? 0, 0, "GitHub has no review yet");
 

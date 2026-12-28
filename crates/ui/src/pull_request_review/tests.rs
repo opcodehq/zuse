@@ -255,7 +255,7 @@ fn a_comment_is_kept_as_it_is_typed_and_is_there_on_the_next_visit(cx: &mut Test
         let placed = &desk.placed()[0];
         assert_eq!((placed.line, placed.open), (4, false));
         assert_eq!(desk.text(&placed.id, cx), "Round this down");
-        assert_eq!(desk.count(cx), 1);
+        assert_eq!(desk.ready(cx).len(), 1);
     });
     assert!(host.posted.lock().unwrap().is_empty());
 }

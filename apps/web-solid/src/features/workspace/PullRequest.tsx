@@ -16,7 +16,6 @@ import { providerMarkdownHtml } from "@/ui/markdown";
 import { Button, IconButton, Menu, Tabs, toast, type MenuItem } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import { createAvatar } from "@/core/avatar";
 import { parsePatch } from "./diff";
 import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, fixPrompt, groupFeedback, sortChecks, statusLine, type CheckTone, type FeedbackItem } from "./feedback";
 import { threadCards, threadOf, type DiffFocus, type DiffThread } from "./placement";
@@ -24,7 +23,7 @@ import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
 import { createReviewDesk, DraftCard, ThreadActions, ThreadCard, type ReviewActions } from "./ReviewCards";
 import { ReviewButton, ReviewNotice } from "./ReviewPanel";
-import { Banner, DiffStat, Empty, Loading, PrStateIcon, SectionHead } from "./parts";
+import { Avatar, Banner, DiffStat, Empty, Loading, PrStateIcon, SectionHead } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueRow, queueItem, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
 import { canQueue, queued, stackShown } from "./pull-request-flows";
@@ -239,6 +238,16 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
   const desk = createReviewDesk(() => props.target, props.url, () => read());
   const review: ReviewActions = { desk, post: (id) => { const d = detail(); if (d) void desk().post(id, d.headRefOid); } };
 
+  /** Scroll the diff to a comment being written, or to the thread it answers. */
+  const showDraft = (id: string) => {
+    const place = desk().place(id);
+    const thread = place?.kind === "reply" ? detail()?.reviewThreads?.find((known) => known.id === place.threadId) : undefined;
+    const at = place?.kind === "lines" ? { ...place, line: place.startLine, end: place.line } : thread && threadCards([thread])[0];
+    if (!at) return;
+    setReviewOpen(false);
+    setDiffFocus({ path: at.path, side: at.side, line: at.line, end: "end" in at ? at.end : at.line, key: Date.now() });
+  };
+
   // A live watch keeps the detail current; a first read seeds it quickly.
   createEffect(() => [(connected)(), (() => state.epoch)()] as const, ([live]) => {
     const cleanups: (() => void)[] = [];
@@ -448,7 +457,7 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
                   { value: "files", label: `Files ${d().files.length}` },
                 ]}
               />
-              <Show when={tab() === "files" && desk().review}><div class="ws-grow" /><ReviewButton {...review} open={reviewOpen()} onOpenChange={setReviewOpen} /></Show>
+              <Show when={tab() === "files" && desk().review}><div class="ws-grow" /><ReviewButton {...review} open={reviewOpen()} onOpenChange={setReviewOpen} onShow={showDraft} /></Show>
             </div>
             <Show when={!reviewOpen()}><ReviewNotice desk={desk} /></Show>
             <Switch>
@@ -838,18 +847,6 @@ function FeedbackRow(props: { item: FeedbackItem; thread?: DiffThread; review: R
         </div>
       </Show>
     </article>
-  );
-}
-
-/** The login's avatar over its initial, which stays when there is no image. */
-export function Avatar(props: { login: string }) {
-  const owner = () => props.login.replace(/\[bot\]$/, "");
-  const src = createAvatar(() => (owner() ? { host: "github.com", login: props.login } : null));
-  return (
-    <span class="ws-avatar" aria-hidden="true">
-      {(owner()[0] ?? "?").toUpperCase()}
-      <Show when={src()}>{(url) => <img src={url()} alt="" />}</Show>
-    </span>
   );
 }
 

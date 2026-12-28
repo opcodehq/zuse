@@ -7,9 +7,10 @@ import { RpcError } from "@/core/rpc";
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
 import { providerMarkdownHtml } from "@/ui/markdown";
-import { Button } from "@/ui/primitives";
+import { Button, IconButton } from "@/ui/primitives";
 import { type Accessor, createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { cleanBody } from "./feedback";
+import { Avatar } from "./parts";
 import type { DiffThread } from "./placement";
 import { CAPABILITY, type PullRequestReview, type ReviewReply } from "./pull-request-review";
 import { ReviewDesk } from "./review-desk";
@@ -59,6 +60,7 @@ export function ThreadCard(props: { thread: DiffThread } & ReviewActions) {
           {(comment, index) => (
             <article class="ws-diff-comment">
               <header>
+                <Avatar login={comment.author.login} />
                 <strong>{comment.author.login}</strong>
                 <span class="ws-faint">{timeAgo(comment.createdAt)}</span>
                 <Show when={resolved() && index() === 0}>
@@ -115,17 +117,26 @@ export function DraftCard(props: { id: string } & ReviewActions) {
   const sending = () => desk().isSending(props.id);
   const open = () => desk().isOpen(props.id) && !sending();
   const text = () => desk().text(props.id);
-  const range = () => {
-    const lines = desk().lines(props.id);
-    return lines && lines.startLine < lines.line ? `Lines ${lines.startLine} to ${lines.line}` : null;
+  const lines = () => {
+    const place = desk().place(props.id);
+    return place?.kind === "lines" ? place : null;
   };
+  const author = () => desk().review?.access?.login;
+  const postNow = () => <Button size="sm" variant="ghost" title="Posts only this comment to GitHub" disabled={!text().trim() || desk().busy} onClick={() => props.post(props.id)}>Post now</Button>;
   return (
     <div class="ws-review-draft" data-draft={props.id}>
       <div class="ws-review-draft-head">
-        <Show when={!sending()} fallback={<><TerminalSpinner size={12} label="Posting" /><span class="ws-muted ws-small">Posting…</span></>}>
+        <Show when={author()}>{(login) => <><Avatar login={login()} /><strong>{login()}</strong></>}</Show>
+        <Show when={!sending()} fallback={<><TerminalSpinner size={12} label="Posting" /><span class="ws-muted">Posting…</span></>}>
           <DraftBadge label="Draft" />
         </Show>
-        <Show when={range()}><span class="ws-faint ws-small">{range()}</span></Show>
+        <Show when={lines()}>{(at) => <Show when={at().startLine < at().line}><span class="ws-faint">Lines {at().startLine} to {at().line}</span></Show>}</Show>
+        <Show when={!open() && !sending()}>
+          <span class="ws-grow" />
+          {postNow()}
+          <IconButton icon="pen" label="Edit" size="sm" iconSize={13} onClick={() => desk().change(props.id)} />
+          <IconButton icon="trash-bin-minimalistic" label="Delete" size="sm" iconSize={13} onClick={() => desk().discard(props.id)} />
+        </Show>
       </div>
       <Show
         when={open()}
@@ -136,7 +147,7 @@ export function DraftCard(props: { id: string } & ReviewActions) {
           class="field ws-textarea"
           rows={3}
           aria-label="Comment"
-          placeholder={range() === null && !desk().lines(props.id) ? "Write a reply" : "Comment on this code"}
+          placeholder={lines() ? "Comment on this code" : "Write a reply"}
           value={text()}
           ref={(field) => requestAnimationFrame(() => field.isConnected && field.focus())}
           onInput={(event) => desk().type(props.id, event.currentTarget.value)}
@@ -148,13 +159,12 @@ export function DraftCard(props: { id: string } & ReviewActions) {
           }}
         />
       </Show>
-      <Show when={!sending()}>
+      <Show when={open()}>
         <div class="ws-review-actions">
-          <Show when={!open()}><Button size="sm" variant="ghost" onClick={() => desk().change(props.id)}>Edit</Button></Show>
           <Button size="sm" variant="ghost" onClick={() => desk().discard(props.id)}>Delete</Button>
           <span class="ws-grow" />
-          <Button size="sm" variant="ghost" title="Posts only this comment to GitHub" disabled={!text().trim() || desk().busy} onClick={() => props.post(props.id)}>Post now</Button>
-          <Show when={open()}><Button size="sm" variant="primary" disabled={!text().trim()} onClick={() => desk().done(props.id)}>Add to review</Button></Show>
+          {postNow()}
+          <Button size="sm" variant="primary" disabled={!text().trim()} onClick={() => desk().done(props.id)}>Add to review</Button>
         </div>
       </Show>
     </div>

@@ -70,10 +70,10 @@ export type ReviewEdit =
   | { kind: "moveToSummary"; id: string }
   | { kind: "summary"; body: string };
 
-export const VERDICTS: { value: Verdict; label: string }[] = [
-  { value: "comment", label: "Comment" },
-  { value: "approve", label: "Approve" },
-  { value: "requestChanges", label: "Request changes" },
+export const VERDICTS: { value: Verdict; label: string; icon: string }[] = [
+  { value: "comment", label: "Comment", icon: "chat-round-line" },
+  { value: "approve", label: "Approve", icon: "check-circle" },
+  { value: "requestChanges", label: "Request changes", icon: "pen-new-square" },
 ];
 
 const BLOCKS: Record<Block, string> = {

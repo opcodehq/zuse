@@ -22,11 +22,6 @@ review-verdict_request_changes = 変更を依頼
 
 review-send = レビューを送信
 
-review-comments_plural =
-    { $count ->
-       *[other] { $count } 件のコメントを一緒に送信します
-    }
-
 review-no_comments = コードへのコメントはありません
 
 review-nothing_yet = 概要を書くか、行にカーソルを合わせて + を押すとコメントできます。

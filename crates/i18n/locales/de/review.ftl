@@ -22,12 +22,6 @@ review-verdict_request_changes = Änderungen anfordern
 
 review-send = Review senden
 
-review-comments_plural =
-    { $count ->
-        [one] 1 Kommentar wird mitgesendet
-       *[other] { $count } Kommentare werden mitgesendet
-    }
-
 review-no_comments = Keine Kommentare zum Code
 
 review-nothing_yet = Schreib eine Zusammenfassung, oder zeig auf eine Zeile und drück +, um sie zu kommentieren.

@@ -34,17 +34,10 @@ review-verdict_request_changes = Request changes
 # Context: Button that sends a review with the verdict Comment.
 review-send = Send review
 
-# Context: Review panel, beside the send button. $count (number): comments that go with the review.
-review-comments_plural =
-    { $count ->
-        [one] 1 comment goes with it
-       *[other] { $count } comments go with it
-    }
-
-# Context: Review panel, beside the send button, when no comment on the code goes with it.
+# Context: Review panel, where the comments that go with the review are listed, when there are none.
 review-no_comments = No comments on the code
 
-# Context: Review panel, beside the disabled send button of an empty review.
+# Context: Review panel, where the comments that go with the review are listed, when nothing is written yet.
 review-nothing_yet = Write a summary, or point at a line and press + to comment on it.
 
 # Context: Badge of a comment nobody else can see yet.

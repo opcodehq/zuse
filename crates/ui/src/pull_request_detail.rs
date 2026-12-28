@@ -2754,15 +2754,19 @@ impl PullRequestDetailPage {
     /// with the flagged lines highlighted on the finding's side (base or head)
     /// and the review comment under them.
     fn open_finding(&mut self, finding: &crate::code_reviews::OpenFinding, cx: &mut Context<Self>) {
+        let (path, side) = (finding.path.clone(), finding.side);
+        self.show_lines(
+            placement::Focus::new(path, side, finding.start, finding.end),
+            cx,
+        );
+    }
+
+    /// Scroll the pull request's full diff to these lines and light them up.
+    fn show_lines(&mut self, lines: placement::Focus, cx: &mut Context<Self>) {
         if self.selected_commit.is_some() {
             self.select_commit(None, cx);
         }
-        self.review.focus = Some(placement::Focus::new(
-            finding.path.clone(),
-            finding.side,
-            finding.start,
-            finding.end,
-        ));
+        self.review.focus = Some(lines);
         self.select_tab(Tab::Code, cx);
         // Until the patch loads there's nothing to scroll; installing it jumps.
         self.pending_finding = !self.jump_to_focus(cx) && self.diff.is_none();

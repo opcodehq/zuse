@@ -3,7 +3,7 @@
 // Mirrors crates/ui/src/pull_request_review.rs.
 import { M } from "@/core/methods";
 import type { LineCard, Side } from "./placement";
-import { DISCONNECTED, DISCONNECTED_SENDING, problemText, type PullRequestReview, type ReviewDraft, type ReviewEdit, type ReviewReply, type Verdict } from "./pull-request-review";
+import { DISCONNECTED, DISCONNECTED_SENDING, problemText, type DraftPlace, type PullRequestReview, type ReviewDraft, type ReviewEdit, type ReviewReply, type Verdict } from "./pull-request-review";
 
 /** Typing is saved this long after it pauses, or at once when it is sent. */
 const SAVE_AFTER = 300;
@@ -120,12 +120,12 @@ export class ReviewDesk {
     return this.fields.find((field) => field.id === id)?.text ?? this.draft(id)?.body ?? "";
   }
 
-  /** The lines a comment is on, when it has any. */
-  lines(id: string): { startLine: number; line: number } | null {
-    const place = this.draft(id)?.place;
-    if (place) return place.kind === "lines" ? place : null;
-    const field = this.fields.find((known) => known.id === id);
-    return field?.place.kind === "lines" ? field.place.lines : null;
+  /** What a comment is on: lines of the changes, or the thread it answers. */
+  place(id: string): DraftPlace | null {
+    const kept = this.draft(id)?.place;
+    const place = this.fields.find((known) => known.id === id)?.place;
+    if (kept || !place || place.kind === "kept") return kept ?? null;
+    return place.kind === "lines" ? { kind: "lines", ...place.lines } : place;
   }
 
   /** Comments on lines, including ones without any text yet. */
@@ -148,10 +148,10 @@ export class ReviewDesk {
     return this.review?.drafts.filter((draft) => draft.misplaced) ?? [];
   }
 
-  /** How many comments sending the review would post. */
-  get count() {
+  /** The comments sending the review would post. */
+  get ready(): string[] {
     const kept = this.review?.drafts.filter((draft) => !draft.misplaced) ?? [];
-    return [...kept, ...this.fresh()].filter((entry) => this.text(entry.id).trim()).length;
+    return [...kept, ...this.fresh()].map((entry) => entry.id).filter((id) => this.text(id).trim());
   }
 
   /** The button of this comment, or of the review for `null`, was pressed and hasn't been answered. */

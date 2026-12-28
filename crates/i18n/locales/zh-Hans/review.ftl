@@ -22,11 +22,6 @@ review-verdict_request_changes = 请求更改
 
 review-send = 发送审查
 
-review-comments_plural =
-    { $count ->
-       *[other] 将一并发送 { $count } 条评论
-    }
-
 review-no_comments = 没有代码评论
 
 review-nothing_yet = 写一段摘要，或将鼠标移到某一行并按 + 进行评论。

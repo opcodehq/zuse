@@ -22,11 +22,6 @@ review-verdict_request_changes = 변경 요청
 
 review-send = 리뷰 보내기
 
-review-comments_plural =
-    { $count ->
-       *[other] 댓글 { $count }개를 함께 보냅니다
-    }
-
 review-no_comments = 코드 댓글 없음
 
 review-nothing_yet = 요약을 쓰거나, 줄 위에 마우스를 올리고 +를 눌러 댓글을 다세요.
