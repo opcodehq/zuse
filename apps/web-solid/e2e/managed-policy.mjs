@@ -61,8 +61,9 @@ try {
   await says("usageData: Use true or false.");
   assert.equal(await page.eval(`document.querySelector('[aria-label="Share engine usage analytics"]').disabled`), true);
   await picture("general");
-  for (const [section, name] of [["Local agents", "agents"], ["Default models", "defaults"], ["Remote access", "remote-access"], ["Plugins", "plugins"]]) {
+  for (const [section, name, title = section] of [["Local agents", "agents", "Providers"], ["Default models", "defaults"], ["Remote access", "remote-access"], ["Plugins", "plugins"]]) {
     await open(section);
+    await page.waitFor(`document.querySelector("h1")?.textContent.trim() === ${JSON.stringify(title)}`);
     if (name !== "defaults") await says(LOCK);
     await page.waitFor(`!document.querySelector(".st-skeleton")`, 60_000);
     await picture(name);
