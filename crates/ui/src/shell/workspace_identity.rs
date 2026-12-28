@@ -288,6 +288,12 @@ impl Shell {
             let organization = owner.as_ref().and_then(|(_, org)| org.clone());
             if organization != self.foreground_organization {
                 self.foreground_organization = organization;
+                // It lists the computers of the workspace before.
+                self.t3_import.update(cx, |import, cx| {
+                    if import.is_open() {
+                        import.close(cx);
+                    }
+                });
                 self.clear_sidebar_resorts();
             }
         }

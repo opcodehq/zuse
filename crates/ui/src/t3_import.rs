@@ -37,6 +37,9 @@ pub(crate) struct T3Import {
     focus: FocusHandle,
     focus_pending: bool,
     rows: Vec<Row>,
+    /// In a team workspace, the connected computers left out because they
+    /// belong to the personal one. `None` when every computer is listed.
+    personal: Option<Vec<String>>,
 }
 
 fn count(n: usize, one: &str) -> String {
@@ -100,6 +103,23 @@ fn line(status: &Option<Result<Status, String>>) -> String {
     }
 }
 
+/// Why connected computers in the personal workspace are not listed here.
+fn left_out(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => {
+            format!("{one} belongs to your personal workspace. Switch to it to import from there.")
+        }
+        [one, two] => format!(
+            "{one} and {two} belong to your personal workspace. Switch to it to import from them."
+        ),
+        [rest @ .., last] => format!(
+            "{} and {last} belong to your personal workspace. Switch to it to import from them.",
+            rest.join(", ")
+        ),
+    }
+}
+
 /// Ask the computer once, or start its import.
 pub(crate) fn ask(
     computer: &Computer,
@@ -136,14 +156,21 @@ impl T3Import {
             focus: cx.focus_handle(),
             focus_pending: false,
             rows: Vec::new(),
+            personal: None,
         }
     }
     pub(crate) fn is_open(&self) -> bool {
         self.visible
     }
-    pub(crate) fn open(&mut self, computers: Vec<Computer>, cx: &mut Context<Self>) {
+    pub(crate) fn open(
+        &mut self,
+        computers: Vec<Computer>,
+        personal: Option<Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
         self.visible = true;
         self.focus_pending = true;
+        self.personal = personal;
         self.rows = computers
             .into_iter()
             .map(|computer| Row {
@@ -157,9 +184,10 @@ impl T3Import {
         }
         cx.notify();
     }
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
         self.rows.clear();
+        self.personal = None;
         cx.emit(Closed);
         cx.notify();
     }
@@ -213,6 +241,17 @@ impl T3Import {
             }
         }));
     }
+    #[cfg(test)]
+    pub(crate) fn shown_computers(&self) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .map(|row| (row.computer.device.clone(), row.computer.name.clone()))
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn personal_names(&self) -> Option<Vec<String>> {
+        self.personal.clone()
+    }
 }
 
 impl Render for T3Import {
@@ -261,6 +300,16 @@ impl Render for T3Import {
             matches!(&row.status, Some(Ok(Status { run: Run::Done { report }, .. }))
                 if report.settled + report.snoozed > 0)
         });
+        let personal_note = self
+            .personal
+            .as_deref()
+            .filter(|names| !names.is_empty())
+            .map(left_out);
+        let body = if self.personal.is_some() {
+            "Bring over your projects and threads. Settled, snoozed and archived threads stay that way, and nothing changes in T3 Code."
+        } else {
+            "Bring over your projects and threads. Settled, snoozed and archived threads stay that way, and nothing changes in T3 Code. Other computers show up here while they are connected."
+        };
         let mut footer = popover::dialog_footer(&theme).child(
             popover::btn_ghost(&theme, "Close", "t3-import-close")
                 .id("t3-import-close")
@@ -292,11 +341,11 @@ impl Render for T3Import {
                 }
             }))
             .child(popover::dialog_title(&theme, "Import from T3 Code"))
-            .child(div().mt_2().child(popover::dialog_body(
-                &theme,
-                "Bring over your projects and threads. Settled, snoozed and archived threads stay that way, and nothing changes in T3 Code. Other computers show up here while they are connected.",
-            )))
+            .child(div().mt_2().child(popover::dialog_body(&theme, body)))
             .child(list)
+            .when_some(personal_note, |card, note| {
+                card.child(div().mt_3().child(popover::dialog_body(&theme, note)))
+            })
             .when(put_away, |card| {
                 card.child(div().mt_3().child(popover::dialog_body(
                     &theme,
@@ -357,6 +406,22 @@ mod tests {
         assert_eq!(line(&status(8, 0, nothing)), "Everything is imported");
     }
 
+    #[test]
+    fn left_out_names_the_personal_workspace_computers_it_leaves_out() {
+        assert_eq!(
+            left_out(&["WSL (Ubuntu)".to_owned()]),
+            "WSL (Ubuntu) belongs to your personal workspace. Switch to it to import from there."
+        );
+        assert_eq!(
+            left_out(&["WSL (Ubuntu)".to_owned(), "Studio".to_owned()]),
+            "WSL (Ubuntu) and Studio belong to your personal workspace. Switch to it to import from them."
+        );
+        assert_eq!(
+            left_out(&["A".to_owned(), "B".to_owned(), "C".to_owned()]),
+            "A, B and C belong to your personal workspace. Switch to it to import from them."
+        );
+    }
+
     #[gpui::test]
     fn a_computer_without_a_connection_does_not_block_the_others(cx: &mut gpui::TestAppContext) {
         let import = cx.update(|cx| {
@@ -370,13 +435,14 @@ mod tests {
                     name: id.into(),
                     state: state.clone(),
                 });
-                import.open(computers.into(), cx);
+                import.open(computers.into(), Some(vec!["WSL (Ubuntu)".to_owned()]), cx);
             });
             import
         });
         cx.run_until_parked();
         import.update(cx, |import, cx| {
             assert_eq!(import.rows.len(), 2);
+            assert_eq!(import.personal, Some(vec!["WSL (Ubuntu)".to_owned()]));
             assert_eq!(line(&import.rows[0].status), "Not connected");
             import.rows[1].status = status(3, 3, Run::Idle);
             import.start_all(cx);
@@ -385,6 +451,7 @@ mod tests {
             assert!(!import.rows[1].importable(), "one import per computer");
             import.close(cx);
             assert!(!import.visible);
+            assert_eq!(import.personal, None);
         });
     }
 }
