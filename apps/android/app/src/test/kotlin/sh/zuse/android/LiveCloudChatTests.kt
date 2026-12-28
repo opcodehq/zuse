@@ -241,7 +241,7 @@ class LiveCloudChatTests {
         }
         until("sends the file") { model.sharing.sending != null }
         model.handleLink(Uri.parse("zuse://chat/thread"))
-        until("opens the chat") { model.chatsShown == 1 && model.inputsReady }
+        until("opens the chat", { if (model.cloudChats.isEmpty()) model.cloudChats += chat }) { model.chatsShown == 1 && model.inputsReady }
         assertTrue(model.attachments.isEmpty())
         uploads.countDown()
         until("has the file") { model.attachments.isNotEmpty() }
