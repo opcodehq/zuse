@@ -71,6 +71,16 @@ try {
   await page.waitFor(has("acme/unknown isn't connected to Cloud."));
   await page.waitFor(has("Cursor isn't available here, so the default is used."));
   await shot("not-here");
+  // The notices leave the message box free, on a phone's width too.
+  const clear = async () => {
+    const [notices, box, width] = await page.eval("[...['.toast-region', '.cmp-surface'].map(name => { const r = document.querySelector(name).getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom]; }), innerWidth]");
+    assert.ok(notices[0] >= 0 && notices[1] <= width && notices[3] < box[2], JSON.stringify({ notices, box, width }));
+  };
+  await clear();
+  await page.call("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: false });
+  await clear();
+  await shot("not-here-narrow");
+  await page.call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   console.log("ok  hidden characters are removed and counted, and what isn't here is named");
 
   // Refused links change nothing.
