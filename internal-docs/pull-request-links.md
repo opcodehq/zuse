@@ -281,8 +281,11 @@ to claim it automatically when the chat pushed that branch.
     write to the repository.
   - **Who starts a turn.** Feedback from the owner's own GitHub user is
     recorded at once. Anyone else's waits for the worker to ask GitHub
-    whether they can write to the repository: if so it wakes the chat, if
-    not it is context. Bots are heard only when listed in the settings, and
+    whether they can write to the repository, and is dropped if they can't.
+    Changing the settings also moves open linked pull requests that have no
+    choices of their own. Auto-fix reads GitHub itself for pull requests that
+    aren't linked, and hears the same bots, and people GitHub calls owner,
+    member or collaborator. Bots are heard only when listed in the settings, and
     a review bot's own status comment never is.
   - **Echo handling.** Comments written by the owner's own GitHub user are
     usually the agent posting with their token. They are delivered as

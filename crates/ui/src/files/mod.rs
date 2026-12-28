@@ -22,12 +22,14 @@ use crate::{
 };
 
 mod archive_preview;
+mod binary_preview;
 mod chrome;
 pub mod client;
 pub(crate) mod computer_wake;
 mod context_menu;
 mod create;
 pub mod document;
+mod document_preview;
 mod download;
 mod drag;
 pub mod editor;
@@ -42,6 +44,7 @@ mod open_in;
 pub mod preview;
 mod rename;
 pub mod search;
+mod sheet_grid;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tree;

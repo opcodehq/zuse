@@ -1,16 +1,16 @@
 //! One failure transition produces one attention notification, regardless of
 //! which chat is selected. Initial snapshots seed silently; repeated reconnect snapshots stay silent.
-//! Each host also gets the auto-fix default chosen in Settings.
+//! Each host also gets the auto-fix defaults chosen in Settings.
 use super::*;
-use zuse_protocol::pr_watch::{PrAutoFixScope, PrWatchDefaults, PrWatchStatus};
+use zuse_protocol::pr_watch::{PrWatchDefaults, PrWatchStatus};
 
 #[derive(Default)]
 pub(super) struct DeviceWatch {
     task: Option<Task<()>>,
     notifications: zuse_protocol::pr_watch::PrWatchNotificationState,
-    /// The default this host last confirmed, and the push in progress.
-    defaults: Option<PrAutoFixScope>,
-    defaults_task: Option<(PrAutoFixScope, Task<()>)>,
+    /// The defaults this host last confirmed, and the push in progress.
+    defaults: Option<PrWatchDefaults>,
+    defaults_task: Option<(PrWatchDefaults, Task<()>)>,
 }
 
 impl Shell {
@@ -40,20 +40,29 @@ impl Shell {
             })
             .cloned()
             .collect();
-        let scope = crate::settings::current(cx).pr_auto_fix;
+        let settings = crate::settings::current(cx);
+        let defaults = PrWatchDefaults {
+            auto_fix: settings.pr_auto_fix,
+            review_bots: settings.pull_requests.auto_fix_bots(),
+        };
         self.pr_watch_devices.retain(|id, _| devices.contains(id));
         for device in devices {
             let entry = self.pr_watch_devices.entry(device.clone()).or_default();
             if takes_defaults.contains(&device)
-                && entry.defaults != Some(scope)
+                && entry.defaults.as_ref() != Some(&defaults)
                 && entry
                     .defaults_task
                     .as_ref()
-                    .is_none_or(|(s, _)| *s != scope)
+                    .is_none_or(|(pushing, _)| *pushing != defaults)
             {
                 entry.defaults_task = Some((
-                    scope,
-                    Self::push_pr_watch_defaults(engine.clone(), device.clone(), scope, cx),
+                    defaults.clone(),
+                    Self::push_pr_watch_defaults(
+                        engine.clone(),
+                        device.clone(),
+                        defaults.clone(),
+                        cx,
+                    ),
                 ));
             }
             if entry.task.is_some() {
@@ -99,11 +108,11 @@ impl Shell {
     fn push_pr_watch_defaults(
         engine: crate::state::EngineHandle,
         device: String,
-        scope: PrAutoFixScope,
+        defaults: PrWatchDefaults,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            let mut params = serde_json::to_value(PrWatchDefaults { auto_fix: scope }).unwrap();
+            let mut params = serde_json::to_value(&defaults).unwrap();
             params["targetDeviceId"] = device.clone().into();
             let result = engine
                 .client()
@@ -119,12 +128,12 @@ impl Shell {
                 if entry
                     .defaults_task
                     .as_ref()
-                    .is_some_and(|(s, _)| *s == scope)
+                    .is_some_and(|(pushed, _)| *pushed == defaults)
                 {
                     // A failed push retries with the next refresh.
                     entry.defaults_task = None;
                     if result.is_ok() {
-                        entry.defaults = Some(scope);
+                        entry.defaults = Some(defaults);
                     }
                 }
             });

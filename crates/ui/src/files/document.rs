@@ -52,7 +52,7 @@ pub(super) struct FileDocument {
     /// A remote archive, legacy media file or HTML page beyond the editor limit.
     pub web_bytes: Option<Arc<Vec<u8>>>,
     pub download: Option<Entity<super::download::FileDownload>>,
-    pub image: Option<Entity<super::image_preview::ImagePreview>>,
+    pub binary: Option<super::binary_preview::BinaryPreview>,
     pub markdown: Option<Entity<super::markdown_preview::MarkdownPreview>>,
     pub show_markdown: bool,
     pub key: DocumentKey,
@@ -93,7 +93,7 @@ impl FileDocument {
             web_bytes: None,
             media: None,
             show_web: super::web_preview::supported(&key.path),
-            image: None,
+            binary: None,
             markdown: None,
             show_markdown: super::markdown_preview::is_markdown(&key.path),
             key,

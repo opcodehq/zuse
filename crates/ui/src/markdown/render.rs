@@ -30,7 +30,7 @@ use zuse_viewport::{
 
 use crate::theme::Theme;
 
-use super::parser::{Block, BlockTree, CalloutKind, InlineRun, TableAlign};
+use super::parser::{Block, BlockTree, CalloutKind, InlineRun, ListMarker, TableAlign};
 use super::veil::{RowVeil, apply_veil, slice_spans};
 
 /// Gap between markdown blocks inside one message (zuse mdBlockGap).
@@ -563,8 +563,14 @@ pub fn render_tree(
         .into_any_element()
 }
 
-fn quote_child_ix(ix: usize, child_ix: usize) -> usize {
-    ix * 100 + child_ix
+/// The discriminator of what is at `place` inside the block at `ix`. Hashed,
+/// so no two below one top-level block are the same. Sums of positions met as
+/// soon as a list had more than ten entries, and one drew the other's text.
+fn nested_ix(ix: usize, place: impl std::hash::Hash) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (ix, place).hash(&mut hasher);
+    hasher.finish() as usize
 }
 
 /// Where a collapsible section's open state lives: under the surface's row
@@ -580,17 +586,6 @@ fn details_key(row_key: &str, summary: &[InlineRun], ordinal: usize) -> SharedSt
     format!("{row_key}:details:{:x}:{ordinal}", hasher.finish()).into()
 }
 
-/// A collapsible section's children: never the section's own index, so a
-/// code block nested in a section differs from the section's siblings, the
-/// first child of the first block included.
-fn details_child_ix(ix: usize, child_ix: usize) -> usize {
-    ix.wrapping_mul(100).wrapping_add(child_ix + 1)
-}
-
-fn list_child_ix(ix: usize, item_ix: usize, child_ix: usize) -> usize {
-    ix * 100 + item_ix * 10 + child_ix
-}
-
 /// Element discriminators for every code block below `block`. Transcript rows
 /// use this to provision one independent scroll handle per nested fence before
 /// the renderer recursively reaches it.
@@ -598,20 +593,17 @@ pub(crate) fn code_block_indices(block: &Block, ix: usize) -> Vec<usize> {
     fn collect(block: &Block, ix: usize, out: &mut Vec<usize>) {
         match block {
             Block::CodeBlock { .. } => out.push(ix),
-            Block::BlockQuote { children } | Block::Callout { children, .. } => {
+            Block::BlockQuote { children }
+            | Block::Callout { children, .. }
+            | Block::Details { children, .. } => {
                 for (child_ix, child) in children.iter().enumerate() {
-                    collect(child, quote_child_ix(ix, child_ix), out);
-                }
-            }
-            Block::Details { children, .. } => {
-                for (child_ix, child) in children.iter().enumerate() {
-                    collect(child, details_child_ix(ix, child_ix), out);
+                    collect(child, nested_ix(ix, child_ix), out);
                 }
             }
             Block::List { items, .. } => {
                 for (item_ix, item) in items.iter().enumerate() {
                     for (child_ix, child) in item.iter().enumerate() {
-                        collect(child, list_child_ix(ix, item_ix, child_ix), out);
+                        collect(child, nested_ix(ix, (item_ix, child_ix)), out);
                     }
                 }
             }
@@ -696,15 +688,7 @@ pub fn render_block(
             .gap(px(8.0))
             .text_color(theme.text_muted)
             .children(children.iter().enumerate().map(|(ci, child)| {
-                render_block(
-                    child,
-                    top_ix,
-                    quote_child_ix(ix, ci),
-                    opts,
-                    theme,
-                    window,
-                    None,
-                )
+                render_block(child, top_ix, nested_ix(ix, ci), opts, theme, window, None)
             }))
             .into_any_element(),
         Block::Callout { kind, children } => {
@@ -741,15 +725,7 @@ pub fn render_block(
                         .child(kind.label()),
                 )
                 .children(children.iter().enumerate().map(|(ci, child)| {
-                    render_block(
-                        child,
-                        top_ix,
-                        quote_child_ix(ix, ci),
-                        opts,
-                        theme,
-                        window,
-                        None,
-                    )
+                    render_block(child, top_ix, nested_ix(ix, ci), opts, theme, window, None)
                 }))
                 .into_any_element()
         }
@@ -863,7 +839,7 @@ pub fn render_block(
                                 render_block(
                                     child,
                                     top_ix,
-                                    details_child_ix(ix, ci),
+                                    nested_ix(ix, ci),
                                     opts,
                                     theme,
                                     window,
@@ -875,14 +851,14 @@ pub fn render_block(
                 .into_any_element()
         }
         Block::List {
-            ordered_start,
+            marker: list_marker,
             items,
         } => div()
             .flex()
             .flex_col()
             .gap(px(4.0))
             .children(items.iter().enumerate().map(|(item_ix, item)| {
-                let marker_color = if opts.intern_reply && ordered_start.is_none() {
+                let marker_color = if opts.intern_reply && *list_marker == ListMarker::Bullet {
                     theme.text_faint
                 } else if opts.transcript {
                     theme.text_muted
@@ -960,8 +936,8 @@ pub fn render_block(
                         )
                         .into_any_element()
                 } else {
-                    match ordered_start {
-                        Some(start) => div()
+                    match list_marker.label(item_ix) {
+                        Some(label) => div()
                             .flex_none()
                             .min_w(px(if opts.intern_reply {
                                 INTERN_LIST_INDENT - 4.0
@@ -971,7 +947,7 @@ pub fn render_block(
                             .text_size(crate::typography::ui_rems(opts.prose_text_size()))
                             .line_height(line_height)
                             .text_color(marker_color)
-                            .child(SharedString::from(format!("{}.", start + item_ix as u64)))
+                            .child(SharedString::from(label))
                             .into_any_element(),
                         None => div()
                             .flex_none()
@@ -1023,7 +999,7 @@ pub fn render_block(
                                 render_block(
                                     child,
                                     top_ix,
-                                    list_child_ix(ix, item_ix, ci),
+                                    nested_ix(ix, (item_ix, ci)),
                                     opts,
                                     theme,
                                     window,
@@ -1094,11 +1070,6 @@ pub fn table_columns(content_widths: &[f32]) -> TableColumns {
     }
 }
 
-/// Element/cache discriminator for a table cell (row-major under the block ix).
-fn table_cell_ix(ix: usize, r: usize, c: usize) -> usize {
-    ix * 100_000 + r * 100 + c
-}
-
 /// Apply identical geometry to semantic header and data cells. All rows use
 /// the same measured column proportions and minimum widths.
 fn style_table_cell<E: Styled>(cell: E, natural: f32, minimum: f32, opts: &RenderOptions) -> E {
@@ -1158,7 +1129,7 @@ fn render_table(
                 out.push(None);
                 continue;
             };
-            let flat = flatten_cached(runs, weight, top_ix, table_cell_ix(ix, r, c), opts, theme);
+            let flat = flatten_cached(runs, weight, top_ix, nested_ix(ix, (r, c)), opts, theme);
             if !flat.text.is_empty() {
                 // Intrinsic table proportions use the same bounded link presentation;
                 // each cell then resolves its exact width during measured layout.
@@ -1242,17 +1213,12 @@ fn render_table(
                     MD_LINE_HEIGHT,
                     has_header && r == 0,
                     top_ix,
-                    table_cell_ix(ix, r, c),
+                    nested_ix(ix, (r, c)),
                     opts,
                     theme,
                 ));
             } else if let Some(flat) = cell_flat {
-                cell = cell.child(flat_text_element(
-                    flat,
-                    table_cell_ix(ix, r, c),
-                    opts,
-                    theme,
-                ));
+                cell = cell.child(flat_text_element(flat, nested_ix(ix, (r, c)), opts, theme));
             }
             let cell_id = part_id(&format!("cell-{r}-{c}"));
             row_el = if is_header {
@@ -1546,11 +1512,14 @@ fn flatten_runs_weighted(
             // underlay (`code_wash_underlay`) — a run background here could
             // only be a square box.
             background_color: None,
-            underline: is_link.then_some(UnderlineStyle {
-                color: Some(if web {
-                    crate::site_links::link_underline(theme)
-                } else {
-                    theme.text_muted
+            underline: (is_link || run.style.underline).then_some(UnderlineStyle {
+                // The author's own underline takes the color of its text.
+                color: is_link.then(|| {
+                    if web {
+                        crate::site_links::link_underline(theme)
+                    } else {
+                        theme.text_muted
+                    }
                 }),
                 thickness: px(1.0),
                 wavy: false,
@@ -3088,16 +3057,10 @@ fn render_code_block_source_with_actions(
         .flatten()
         .and_then(|ui| {
             let bar = ui.scrollbar.as_ref()?;
-            let metrics = bar.metrics;
             let hover = bar.hover.clone();
             let press = bar.press.clone();
             let release_up = bar.release.clone();
             let release_out = bar.release.clone();
-            let thumb_height = if bar.active {
-                crate::popover::MENU_SCROLLBAR_HOVER_THUMB_WIDTH
-            } else {
-                crate::popover::MENU_SCROLLBAR_THUMB_WIDTH
-            };
             Some(
                 div()
                     .id(SharedString::from(format!("{}-scrollbar", ui.key)))
@@ -3126,20 +3089,7 @@ fn render_code_block_source_with_actions(
                     .on_mouse_up_out(gpui::MouseButton::Left, move |_, window, cx| {
                         release_out(window, cx)
                     })
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(
-                                crate::popover::MENU_SCROLLBAR_TRACK_INSET + metrics.thumb_left
-                            ))
-                            .bottom(px(2.0))
-                            .w(px(metrics.thumb_width))
-                            .h(px(thumb_height))
-                            .rounded(px(thumb_height / 2.0))
-                            .bg(theme
-                                .text_faint
-                                .opacity(if bar.active { 0.68 } else { 0.5 })),
-                    ),
+                    .child(bar.metrics.thumb(bar.active, theme)),
             )
         });
 
@@ -3228,4 +3178,33 @@ pub fn runs_for_syntax_line_with_plain(
 #[cfg(feature = "browser-fixture")]
 pub fn fixture_link(target: &str) -> Option<(gpui::Point<gpui::Pixels>, gpui::FocusHandle)> {
     super::link_interaction::fixture_link(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_inside_one_another_never_share_an_index() {
+        let code = || Block::CodeBlock {
+            language: None,
+            code: String::new(),
+        };
+        let list = |items| Block::List {
+            marker: ListMarker::Bullet,
+            items,
+        };
+        let quote = Block::BlockQuote {
+            children: vec![code(), code()],
+        };
+        let mut items = vec![vec![code(), list(vec![vec![code()]; 12]), quote]];
+        items.extend(vec![vec![code(); 11]; 30]);
+        for top in [0, 1, 7] {
+            let indices = code_block_indices(&list(items.clone()), top);
+            let unique: std::collections::HashSet<_> = indices.iter().collect();
+            assert_eq!(indices.len(), 1 + 12 + 2 + 30 * 11);
+            assert_eq!(unique.len(), indices.len());
+            assert!(!unique.contains(&top));
+        }
+    }
 }

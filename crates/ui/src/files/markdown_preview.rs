@@ -1,4 +1,9 @@
-//! Native, virtualized preview of a file's current Markdown buffer.
+//! Native, virtualized preview of a file's current Markdown buffer, and of
+//! other documents read into the same blocks.
+mod images;
+
+pub(super) use images::ImageOrigin;
+
 use crate::image_media::release_media;
 use crate::localization::message as tr;
 use crate::{
@@ -23,47 +28,7 @@ use zuse_i18n::messages as msg;
 use zuse_viewport::privacy::SensitiveText;
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
-/// The variant of `image` the preview draws: a `<picture>`'s dark source
-/// in dark appearances once it has loaded, the default image otherwise.
-fn shown_media<'a>(
-    images: &'a HashMap<String, Result<crate::image_media::MediaImage, String>>,
-    image: &parser::InlineImage,
-    dark: bool,
-) -> Option<&'a Result<crate::image_media::MediaImage, String>> {
-    image
-        .dark_source
-        .as_ref()
-        .filter(|_| dark)
-        .and_then(|source| images.get(source))
-        .filter(|state| state.is_ok())
-        .or_else(|| images.get(&image.source))
-}
-
-/// Tallest image drawn inline at its natural size, like a badge or icon.
-const BADGE_MAX_HEIGHT: f32 = 48.0;
-
-/// A loaded image small enough to flow with text when it declares no size.
-fn is_badge(image: &crate::image_media::MediaImage) -> bool {
-    image.height <= BADGE_MAX_HEIGHT && image.width <= 8.0 * BADGE_MAX_HEIGHT
-}
-
-fn is_web(source: &str) -> bool {
-    source.starts_with("https://") || source.starts_with("http://")
-}
-
-/// Where a document image's bytes come from.
-enum ImageJob {
-    /// A path in the workspace, read through the files client.
-    Workspace {
-        client: super::client::WorkspaceFilesClient,
-        checkout: String,
-        path: String,
-    },
-    /// A public HTTPS address.
-    Web(String),
-}
-
-const MAX_MEDIA_ENTRIES: usize = 32;
+const MAX_DIAGRAMS: usize = 32;
 const MAX_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PREVIEW_CONTENT_WIDTH: f32 = 900.0;
 const PREVIEW_VERTICAL_PADDING: f32 = 16.0;
@@ -160,53 +125,25 @@ fn preview_link_outcome(activation: &render::LinkActivation) -> render::LinkOutc
     }
 }
 
-/// URL path resolution is independent of the UI host's filesystem.
-pub(super) fn relative_target(document: &str, target: &str) -> Option<(String, Option<String>)> {
-    if let Some(target) = target.strip_prefix("zuse-file:") {
-        return relative_target("", target);
+/// The file a link in `document` leads to. `zuse-file:` links start at the
+/// workspace root instead.
+fn relative_target(document: &str, target: &str) -> Option<(String, Option<String>)> {
+    match target.strip_prefix("zuse-file:") {
+        Some(target) => zuse_markdown::relative_target("", target),
+        None => zuse_markdown::relative_target(document, target),
     }
-    if target.starts_with('/') || target.contains(':') || target.contains('\\') {
-        return None;
-    }
-    let (path, anchor) = target
-        .split_once('#')
-        .map_or((target, None), |(p, a)| (p, Some(a.to_string())));
-    let decode = |s: &str| -> Option<String> {
-        let mut bytes = Vec::new();
-        let mut chars = s.as_bytes().iter().copied();
-        while let Some(c) = chars.next() {
-            if c == b'%' {
-                let a = (chars.next()? as char).to_digit(16)?;
-                let b = (chars.next()? as char).to_digit(16)?;
-                bytes.push((a * 16 + b) as u8);
-            } else {
-                bytes.push(c);
-            }
-        }
-        String::from_utf8(bytes).ok()
-    };
-    let path = decode(path)?;
-    if path.contains(['\\', ':', '\0']) || path.starts_with('/') {
-        return None;
-    }
-    if path.is_empty() {
-        return Some((document.into(), anchor.and_then(|a| decode(&a))));
-    }
-    let mut parts: Vec<&str> = document.split('/').collect();
-    parts.pop();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            _ => parts.push(part),
-        }
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some((parts.join("/"), anchor.and_then(|a| decode(&a))))
+}
+
+/// A tree, with what else is known about it.
+#[derive(Default)]
+struct Content {
+    tree: BlockTree,
+    /// The Markdown it was parsed from, where there is any.
+    source: Arc<str>,
+    block_lines: Vec<u32>,
+    highlights: HashMap<usize, Arc<zuse_syntax::HighlightedDocument>>,
+    /// The block each named place starts at.
+    anchors: HashMap<String, usize>,
 }
 
 pub(super) struct MarkdownPreview {
@@ -223,6 +160,10 @@ pub(super) struct MarkdownPreview {
     comment_draft: Option<(u32, gpui::Entity<crate::composer::ComposerInput>, bool)>,
     pub editor: Option<gpui::WeakEntity<super::editor::FileEditorState>>,
     list: ListState,
+    /// The width there is for text and images in this frame.
+    column_width: f32,
+    /// Space after the end for what floats over the bottom edge.
+    pub room_below: f32,
     cache: Rc<RefCell<RenderCache>>,
     highlights: HashMap<usize, Arc<zuse_syntax::HighlightedDocument>>,
     anchors: HashMap<String, usize>,
@@ -230,12 +171,13 @@ pub(super) struct MarkdownPreview {
     epoch: u64,
     loading: bool,
     truncated: bool,
-    pub media_client: Option<(super::client::WorkspaceFilesClient, String)>,
+    pub images_from: ImageOrigin,
     images: HashMap<String, Result<crate::image_media::MediaImage, String>>,
-    image_task: Option<Task<()>>,
-    image_generation: u64,
+    image_loads: HashMap<String, Task<()>>,
+    image_slots: Arc<tokio::sync::Semaphore>,
+    /// The images in the rows drawn last.
+    drawn_images: HashSet<String>,
     media_dirty: bool,
-    image_allowed: Rc<HashSet<String>>,
     diagram_allowed: Rc<HashSet<String>>,
     image_snapshot: Rc<HashMap<String, Result<crate::image_media::MediaImage, String>>>,
     diagram_snapshot: Rc<HashMap<String, Result<crate::image_media::MediaImage, String>>>,
@@ -256,10 +198,12 @@ pub(super) struct MarkdownPreview {
     zoom_source: Option<crate::image_media::MediaImage>,
     zoom_render: Option<crate::image_media::MediaImage>,
     preview_focus: FocusHandle,
-    open_file: Rc<dyn Fn(String, &mut gpui::App)>,
+    open_file: OpenFile,
     open_web_link: Option<WebLinkHandler>,
 }
 
+/// Opens the file a link leads to, at the place in it the link names.
+type OpenFile = Rc<dyn Fn(String, Option<String>, &mut gpui::App)>;
 pub(super) type WebLinkHandler = Rc<dyn Fn(&render::LinkActivation, &mut gpui::App)>;
 
 impl MarkdownPreview {
@@ -279,16 +223,12 @@ impl MarkdownPreview {
 
     fn resize_media(&mut self, window: &Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
-        let panel_width = self.list.viewport_bounds().size.width;
-        let target = (
-            (f32::from(if panel_width > px(0.0) {
-                panel_width
-            } else {
-                viewport.width
-            }) - 48.0)
-                .clamp(1.0, MAX_PREVIEW_CONTENT_WIDTH),
-            480.0,
-        );
+        // The list can't be asked while it draws its rows.
+        self.column_width = match f32::from(self.list.viewport_bounds().size.width) {
+            0.0 => MAX_PREVIEW_CONTENT_WIDTH,
+            panel => (panel - 48.0).clamp(1.0, MAX_PREVIEW_CONTENT_WIDTH),
+        };
+        let target = (self.column_width, 480.0);
         let mut retired = Vec::new();
         // Admission accounts current rasters, so a sharper one must still fit
         // the document budget.
@@ -440,11 +380,7 @@ impl MarkdownPreview {
         elements
     }
 
-    pub fn new(
-        path: String,
-        open_file: Rc<dyn Fn(String, &mut gpui::App)>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(path: String, open_file: OpenFile, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| {
             view.close_media_preview(cx);
             render::clear_selection_surface(&view.scope);
@@ -463,9 +399,7 @@ impl MarkdownPreview {
             comments: Vec::new(),
             comment_draft: None,
             editor: None,
-            image_generation: 0,
             media_dirty: true,
-            image_allowed: Rc::default(),
             diagram_allowed: Rc::default(),
             image_snapshot: Rc::default(),
             diagram_snapshot: Rc::default(),
@@ -486,9 +420,11 @@ impl MarkdownPreview {
             zoom_source: None,
             zoom_render: None,
             preview_focus: cx.focus_handle(),
-            media_client: None,
+            images_from: ImageOrigin::Workspace(None),
             images: HashMap::new(),
-            image_task: None,
+            image_loads: HashMap::new(),
+            image_slots: Arc::new(tokio::sync::Semaphore::new(images::MAX_LOADING)),
+            drawn_images: HashSet::new(),
             focus: cx.focus_handle(),
             version: None,
             path,
@@ -496,6 +432,8 @@ impl MarkdownPreview {
             scope: format!("md-preview-{}|", cx.entity_id()),
             tree: BlockTree::default(),
             list: ListState::new(0, ListAlignment::Top, px(400.0)),
+            column_width: MAX_PREVIEW_CONTENT_WIDTH,
+            room_below: 0.0,
             cache: Rc::new(RefCell::new(RenderCache::default())),
             highlights: HashMap::new(),
             anchors: HashMap::new(),
@@ -517,25 +455,15 @@ impl MarkdownPreview {
             }
             source.truncate(end);
         }
-        render::clear_selection_surface(&self.scope);
-        self.epoch = self.epoch.wrapping_add(1);
-        self.image_task = None;
-        self.diagram_task = None;
-        self.close_media_preview(cx);
-        self.source_visible.clear();
-        self.copied_clear = None;
-        self.copied_code = None;
-        let epoch = self.epoch;
+        let epoch = self.replace_content(truncated || clipped, cx);
         self.loading = self.tree.is_empty();
-        self.truncated = truncated || clipped;
-        let parsed_source: Arc<str> = Arc::from(source.as_str());
         // Outside documents render their local links as plain text.
         let outside = super::path_is_outside(&self.path);
         self.parse_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(120))
                 .await;
-            let (tree, highlights, anchors, block_lines) = cx
+            let content = cx
                 .background_executor()
                 .spawn(async move {
                     let mut tree = crate::markdown::html::parse(&source);
@@ -574,178 +502,114 @@ impl MarkdownPreview {
                             anchors.insert(unique, ix);
                         }
                     }
-                    (tree, highlights, anchors, block_lines)
+                    Content {
+                        tree,
+                        source: source.into(),
+                        block_lines,
+                        highlights,
+                        anchors,
+                    }
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.epoch != epoch {
-                    return;
+                if view.epoch == epoch {
+                    view.show(content, cx);
                 }
-                let offset = view.list.logical_scroll_top();
-                view.list.reset(tree.len());
-                if !tree.is_empty() {
-                    view.list.scroll_to(ListOffset {
-                        item_ix: offset.item_ix.min(tree.len() - 1),
-                        offset_in_item: offset.offset_in_item,
-                    });
-                }
-                view.tree = tree;
-                let scope = view.scope.clone();
-                let active_code_fences: HashSet<SharedString> = view
-                    .tree
-                    .blocks
-                    .iter()
-                    .enumerate()
-                    .flat_map(move |(top_ix, top)| {
-                        let scope = scope.clone();
-                        render::code_block_indices(&top.block, top_ix)
-                            .into_iter()
-                            .map(move |ix| SharedString::from(format!("{scope}{top_ix}#code{ix}")))
-                    })
-                    .collect();
-                view.code_fences
-                    .retain(|key, _| active_code_fences.contains(key));
-                view.parsed_source = parsed_source;
-                view.block_lines = block_lines;
-                view.highlights = highlights;
-                view.anchors = anchors;
-                view.cache.borrow_mut().clear();
-                view.loading = false;
-                view.load_images(cx);
-                view.load_diagrams(cx);
-                cx.notify();
             });
         }));
         cx.notify();
     }
 
-    fn load_images(&mut self, cx: &mut Context<Self>) {
-        self.media_dirty = true;
-        self.image_generation = self.image_generation.wrapping_add(1);
-        let generation = self.image_generation;
-        use futures::{StreamExt as _, stream};
-        let sources = super::markdown_media::image_sources(&self.tree);
-        self.image_allowed = Rc::new(sources.iter().take(MAX_MEDIA_ENTRIES).cloned().collect());
-        let removed: Vec<_> = self
-            .images
-            .keys()
-            .filter(|source| !sources.contains(source))
-            .cloned()
+    /// Shows part of a document that isn't Markdown. Links in it that lead to
+    /// another part go to the handler for opening files.
+    pub fn show_section(
+        &mut self,
+        section: zuse_document_reader::Section,
+        images: ImageOrigin,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_content(section.truncated, cx);
+        self.images_from = images;
+        self.suspended = false;
+        let content = Content {
+            tree: section.tree,
+            anchors: section.anchors,
+            ..Content::default()
+        };
+        self.show(content, cx);
+    }
+
+    /// Ends what goes on in the content on show, which is about to change.
+    fn replace_content(&mut self, truncated: bool, cx: &mut Context<Self>) -> u64 {
+        render::clear_selection_surface(&self.scope);
+        self.epoch = self.epoch.wrapping_add(1);
+        self.diagram_task = None;
+        self.close_media_preview(cx);
+        self.source_visible.clear();
+        self.copied_clear = None;
+        self.copied_code = None;
+        self.truncated = truncated;
+        self.epoch
+    }
+
+    /// Puts `content` on show at the place the last one was scrolled to.
+    fn show(&mut self, content: Content, cx: &mut Context<Self>) {
+        let offset = self.list.logical_scroll_top();
+        self.list.reset(content.tree.len());
+        if !content.tree.is_empty() {
+            self.list.scroll_to(ListOffset {
+                item_ix: offset.item_ix.min(content.tree.len() - 1),
+                offset_in_item: offset.offset_in_item,
+            });
+        }
+        self.tree = content.tree;
+        let scope = &self.scope;
+        let blocks = self.tree.blocks.iter().enumerate();
+        let active_code_fences: HashSet<SharedString> = blocks
+            .flat_map(|(top_ix, top)| {
+                render::code_block_indices(&top.block, top_ix)
+                    .into_iter()
+                    .map(move |ix| SharedString::from(format!("{scope}{top_ix}#code{ix}")))
+            })
             .collect();
-        release_media(
-            removed
-                .into_iter()
-                .filter_map(|source| self.images.remove(&source).and_then(Result::ok)),
-            cx,
-        );
-        let mut jobs = Vec::new();
-        for source in sources.into_iter().take(MAX_MEDIA_ENTRIES) {
-            if self.images.contains_key(&source) {
-                continue;
-            }
-            let job = if is_web(&source) {
-                // Fetched the way pull request images are: public HTTPS only.
-                match crate::pull_request_media::web_image_url(&source) {
-                    Some(url) => ImageJob::Web(url.into()),
-                    None => {
-                        self.images
-                            .insert(source, Err("Only public HTTPS images load here".into()));
-                        continue;
-                    }
-                }
-            } else if let Some((client, checkout)) = &self.media_client {
-                match relative_target(&self.path, &source) {
-                    Some((path, _)) => ImageJob::Workspace {
-                        client: client.clone(),
-                        checkout: checkout.clone(),
-                        path,
-                    },
-                    None => {
-                        self.images
-                            .insert(source, Err("Image path is outside the workspace".into()));
-                        continue;
-                    }
-                }
-            } else {
-                self.images
-                    .insert(source, Err("Workspace image connection unavailable".into()));
-                continue;
-            };
-            jobs.push((source, job));
+        self.code_fences
+            .retain(|key, _| active_code_fences.contains(key));
+        self.parsed_source = content.source;
+        self.block_lines = content.block_lines;
+        self.highlights = content.highlights;
+        self.anchors = content.anchors;
+        self.cache.borrow_mut().clear();
+        self.loading = false;
+        self.refresh_images(cx);
+        self.load_diagrams(cx);
+        cx.notify();
+    }
+
+    pub fn scroll_to_block(&mut self, block: usize, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset {
+            item_ix: block,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    }
+
+    /// Scrolls to the place called `anchor`, if there is one.
+    pub fn scroll_to_anchor(&mut self, anchor: &str, cx: &mut Context<Self>) {
+        if let Some(block) = self.anchors.get(anchor) {
+            self.scroll_to_block(*block, cx);
         }
-        if jobs.is_empty() {
-            return;
-        }
-        let http = cx.http_client();
-        let epoch = self.epoch;
-        self.image_task = Some(cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            let mut results = stream::iter(jobs)
-                .map(|(source, job)| {
-                    let http = http.clone();
-                    let executor = executor.clone();
-                    async move {
-                        let read = Box::pin(async move {
-                            match job {
-                                ImageJob::Workspace {
-                                    client,
-                                    checkout,
-                                    path,
-                                } => client
-                                    .read_image(path, checkout)
-                                    .await
-                                    .map_err(|error| error.to_string()),
-                                ImageJob::Web(url) => {
-                                    crate::pull_request_media::fetch_web_image(http, &url)
-                                        .await
-                                        .map(|(mime, bytes)| (mime.to_owned(), bytes))
-                                        .map_err(String::from)
-                                }
-                            }
-                        });
-                        let deadline = Box::pin(executor.timer(Duration::from_secs(30)));
-                        let response = match futures::future::select(read, deadline).await {
-                            futures::future::Either::Left((result, _)) => result,
-                            futures::future::Either::Right(_) => {
-                                Err("Image preview timed out".to_owned())
-                            }
-                        };
-                        let result = match response {
-                            Ok((mime, bytes)) => executor
-                                .spawn(
-                                    async move { crate::image_media::decode_image(&mime, bytes) },
-                                )
-                                .await,
-                            Err(error) => Err(error),
-                        };
-                        (source, result)
-                    }
-                })
-                .buffer_unordered(3);
-            while let Some((source, result)) = results.next().await {
-                if this
-                    .update(cx, |view, cx| {
-                        if view.epoch != epoch || view.image_generation != generation {
-                            return;
-                        }
-                        let result = view.admit_media(result);
-                        view.images.insert(source, result);
-                        view.media_dirty = true;
-                        view.list.remeasure_items(0..view.tree.len());
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        }));
+    }
+
+    /// The block at the top of the view.
+    #[cfg(test)]
+    pub fn first_block(&self) -> usize {
+        self.list.logical_scroll_top().item_ix
     }
 
     fn load_diagrams(&mut self, cx: &mut Context<Self>) {
         self.media_dirty = true;
         let sources = super::markdown_media::diagram_sources(&self.tree);
-        self.diagram_allowed = Rc::new(sources.iter().take(MAX_MEDIA_ENTRIES).cloned().collect());
+        self.diagram_allowed = Rc::new(sources.iter().take(MAX_DIAGRAMS).cloned().collect());
         let removed: Vec<_> = self
             .diagrams
             .keys()
@@ -770,7 +634,7 @@ impl MarkdownPreview {
         let palette = crate::markdown::mermaid::Palette::from_theme(Theme::of(cx));
         let jobs: Vec<_> = sources
             .into_iter()
-            .take(MAX_MEDIA_ENTRIES)
+            .take(MAX_DIAGRAMS)
             .filter(|code| !self.diagrams.contains_key(code))
             .collect();
         let epoch = self.epoch;
@@ -804,10 +668,7 @@ impl MarkdownPreview {
         }));
     }
 
-    fn admit_media(
-        &self,
-        result: Result<crate::image_media::MediaImage, String>,
-    ) -> Result<crate::image_media::MediaImage, String> {
+    fn has_room_for(&self, media: &crate::image_media::MediaImage) -> bool {
         let used: usize = self
             .images
             .values()
@@ -815,11 +676,18 @@ impl MarkdownPreview {
             .filter_map(|r| r.as_ref().ok())
             .map(|m| m.bytes)
             .sum();
+        used.saturating_add(media.bytes) <= MAX_MEDIA_BYTES
+    }
+
+    fn admit_media(
+        &self,
+        result: Result<crate::image_media::MediaImage, String>,
+    ) -> Result<crate::image_media::MediaImage, String> {
         result.and_then(|media| {
-            if used.saturating_add(media.bytes) > MAX_MEDIA_BYTES {
-                Err("Document media preview memory limit reached".into())
-            } else {
+            if self.has_room_for(&media) {
                 Ok(media)
+            } else {
+                Err("Document media preview memory limit reached".into())
             }
         })
     }
@@ -834,14 +702,9 @@ impl MarkdownPreview {
             self.path = path.to_string();
             self.media_location = Some(location.clone());
             self.version = None;
-            self.image_generation = self.image_generation.wrapping_add(1);
-            self.image_task = None;
+            self.image_loads.clear();
             self.close_media_preview(cx);
-            release_media(
-                self.images.drain().filter_map(|(_, result)| result.ok()),
-                cx,
-            );
-            self.media_dirty = true;
+            self.release_images(|_| true, cx);
         }
         if self.suspended {
             self.suspended = false;
@@ -858,16 +721,16 @@ impl MarkdownPreview {
         self.media_dirty = true;
         self.epoch = self.epoch.wrapping_add(1);
         self.parse_task = None;
-        self.image_task = None;
+        self.image_loads.clear();
         self.diagram_task = None;
         self.selection_task = None;
         self.copied_clear = None;
         self.copied_code = None;
         self.code_fences.clear();
         self.close_media_preview(cx);
+        self.images_from = ImageOrigin::Workspace(None);
         self.image_snapshot = Rc::default();
         self.diagram_snapshot = Rc::default();
-        self.image_allowed = Rc::default();
         self.diagram_allowed = Rc::default();
         self.version = None;
         self.tree = BlockTree::default();
@@ -888,46 +751,6 @@ impl MarkdownPreview {
                 .filter_map(|(_, result)| result.ok()),
             cx,
         );
-    }
-
-    pub fn invalidate_images(&mut self, changed: Option<&str>, cx: &mut Context<Self>) {
-        let removed: Vec<_> = self
-            .images
-            .keys()
-            .filter(|source| {
-                changed.is_none_or(|changed| {
-                    relative_target(&self.path, source).is_some_and(|(path, _)| {
-                        path == changed || path.starts_with(&format!("{changed}/"))
-                    })
-                })
-            })
-            .cloned()
-            .collect();
-        // Include pending loads in invalidation: a watcher can arrive before the first response.
-        let affected = changed.is_none_or(|changed| {
-            super::markdown_media::image_sources(&self.tree)
-                .iter()
-                .any(|source| {
-                    relative_target(&self.path, source).is_some_and(|(path, _)| {
-                        path == changed || path.starts_with(&format!("{changed}/"))
-                    })
-                })
-        });
-        if !affected {
-            return;
-        }
-        self.close_media_preview(cx);
-        release_media(
-            removed
-                .into_iter()
-                .filter_map(|source| self.images.remove(&source).and_then(Result::ok)),
-            cx,
-        );
-        if !self.suspended {
-            self.load_images(cx);
-        }
-        self.list.remeasure_items(0..self.tree.len());
-        cx.notify();
     }
 
     fn owns_selection(&self) -> bool {
@@ -1060,7 +883,7 @@ impl MarkdownPreview {
         weak: gpui::WeakEntity<Self>,
     ) -> AnyElement {
         let mut preview = crate::attachments::PreviewImage::new(name, loaded.image.clone());
-        preview.plate = plate;
+        preview.plate = plate.or(loaded.on_paper.then(gpui::white));
         let source = loaded.clone();
         let zoom = move |window: &mut Window, cx: &mut gpui::App| {
             let _ = weak.update(cx, |view, cx| {
@@ -1113,16 +936,10 @@ impl MarkdownPreview {
                     let Some((path, anchor)) = relative_target(&view.path, target) else {
                         return preview_link_outcome(activation);
                     };
-                    if path == view.path {
-                        if let Some(ix) = anchor.as_ref().and_then(|a| view.anchors.get(a)) {
-                            view.list.scroll_to(ListOffset {
-                                item_ix: *ix,
-                                offset_in_item: px(0.0),
-                            });
-                            cx.notify();
-                        }
-                    } else {
-                        (view.open_file)(path, cx);
+                    if path != view.path {
+                        (view.open_file)(path, anchor, cx);
+                    } else if let Some(anchor) = anchor {
+                        view.scroll_to_anchor(&anchor, cx);
                     }
                     render::LinkOutcome::Internal
                 })
@@ -1139,6 +956,7 @@ impl MarkdownPreview {
     ) -> Vec<AnyElement> {
         let theme = Theme::of(cx).clone();
         let link = self.link_ui(cx);
+        let images = self.image_ui(&link, theme.appearance.is_dark(), cx);
         range
             .filter_map(|ix| {
                 let top = self.tree.blocks.get(ix)?.clone();
@@ -1170,28 +988,17 @@ impl MarkdownPreview {
                 });
                 self.visible_rows.insert(opts.row_key.clone());
                 opts.cache = Some(self.cache.clone());
-                let images = self.image_snapshot.clone();
-                let image_owner = cx.weak_entity();
-                let image_link = link.clone();
+                let sources = super::markdown_media::block_images(&top.block);
+                self.drawn_images.extend(sources.iter().cloned());
+                self.load_images(sources, cx);
+                let images = images.clone();
+                let inline_images = images.clone();
                 let diagram_owner = cx.weak_entity();
                 let diagrams = self.diagram_snapshot.clone();
                 let source_visible = self.source_visible.clone();
-                let image_allowed = self.image_allowed.clone();
                 let diagram_allowed = self.diagram_allowed.clone();
-                let inline_images = self.image_snapshot.clone();
-                let dark = theme.appearance.is_dark();
                 opts.media = Some(render::MediaUi {
-                    // Badges flow like text: loaded ones at their natural
-                    // size, web ones still loading (or failed) as labels.
-                    // Judged on the variant the image callback draws.
-                    inline: Some(Rc::new(move |image| {
-                        match shown_media(&inline_images, image, dark) {
-                            Some(Ok(loaded)) => {
-                                image.width.is_none() && image.height.is_none() && is_badge(loaded)
-                            }
-                            _ => is_web(&image.source),
-                        }
-                    })),
+                    inline: Some(Rc::new(move |image| inline_images.flows_with_text(image))),
                     diagram: Some(Rc::new(move |code, id, theme| {
                         let state = diagrams.get(code);
                         let allowed = diagram_allowed.contains(code);
@@ -1238,170 +1045,7 @@ impl MarkdownPreview {
                         })
                     })),
                     image: Some(Rc::new(move |image, id, theme| {
-                        match shown_media(&images, image, theme.appearance.is_dark()) {
-                            Some(Ok(loaded)) => {
-                                // HTML `width`/`height` set the drawn size. The
-                                // box gets both sides explicitly: a percentage
-                                // width with an aspect ratio measured the row at
-                                // the picture's natural height, leaving a gap.
-                                let ratio = loaded.width / loaded.height.max(1.0);
-                                let declared = match (image.width, image.height) {
-                                    (Some(w), Some(h)) => Some((w as f32, h as f32)),
-                                    (Some(w), None) => Some((w as f32, w as f32 / ratio)),
-                                    (None, Some(h)) => Some((h as f32 * ratio, h as f32)),
-                                    (None, None) => {
-                                        is_badge(loaded).then_some((loaded.width, loaded.height))
-                                    }
-                                };
-                                let alt = if image.alt.is_empty() {
-                                    image.source.clone()
-                                } else {
-                                    image.alt.clone()
-                                };
-                                // A linked badge or icon is the link itself:
-                                // too small for a corner button or zooming.
-                                if let (Some((width, height)), Some(target)) =
-                                    (declared, image.link.clone())
-                                    && height <= BADGE_MAX_HEIGHT
-                                {
-                                    use gpui::StyledImage as _;
-                                    let link = image_link.clone();
-                                    return div()
-                                        .id(id)
-                                        .flex_none()
-                                        .w(px(width))
-                                        .h(px(height))
-                                        .max_w_full()
-                                        .cursor_pointer()
-                                        .role(gpui::Role::Link)
-                                        .aria_label(alt)
-                                        .child(
-                                            gpui::img(loaded.image.clone())
-                                                .size_full()
-                                                .object_fit(gpui::ObjectFit::Contain),
-                                        )
-                                        .on_click(move |_, window, cx| {
-                                            render::activate_link(
-                                                render::LinkTarget::new(&target, &target),
-                                                render::LinkAction::Primary,
-                                                Some(&link),
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                        .into_any_element();
-                                }
-                                let group: gpui::SharedString = format!("{id}-group").into();
-                                let mut el = div()
-                                    .relative()
-                                    .group(group.clone())
-                                    .when_some(declared, |el, (width, height)| {
-                                        el.flex_none().w(px(width)).h(px(height)).max_w_full()
-                                    })
-                                    .when(declared.is_none(), |el| el.w_full())
-                                    .child(Self::media_element(
-                                        loaded,
-                                        id,
-                                        alt,
-                                        None,
-                                        declared.is_some(),
-                                        image_owner.clone(),
-                                    ));
-                                if let Some(target) = image.link.clone() {
-                                    // A linked image keeps its click for the
-                                    // enlarged view; the link sits in its corner
-                                    // on hover instead of a row of its own.
-                                    let link = image_link.clone();
-                                    el = el.child(
-                                        super::toolbar_button(
-                                            "markdown-image-link",
-                                            "Open image link",
-                                        )
-                                        .absolute()
-                                        .top(px(4.0))
-                                        .right(px(4.0))
-                                        .bg(theme.surface_card)
-                                        .opacity(0.0)
-                                        .group_hover(group.clone(), |style| style.opacity(1.0))
-                                        .on_click(move |_, window, cx| {
-                                            render::activate_link(
-                                                render::LinkTarget::new(&target, &target),
-                                                render::LinkAction::Primary,
-                                                Some(&link),
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                        .child(
-                                            crate::icons::icon(crate::icons::ARROW_UP_RIGHT)
-                                                .size(px(crate::surface_chrome::ICON_SIZE))
-                                                .text_color(theme.text_muted),
-                                        ),
-                                    );
-                                }
-                                el.into_any_element()
-                            }
-                            state => {
-                                let target = image.source.clone();
-                                if is_web(&target) {
-                                    // A web image still loading, or one that
-                                    // can't: a compact label that opens the
-                                    // image's link, or the image.
-                                    let label = if image.alt.trim().is_empty() {
-                                        target.clone()
-                                    } else {
-                                        image.alt.clone()
-                                    };
-                                    let target = image.link.clone().unwrap_or(target);
-                                    let link = image_link.clone();
-                                    return div()
-                                        .id(id)
-                                        .flex_none()
-                                        .max_w_full()
-                                        .px(px(8.0))
-                                        .py(px(2.0))
-                                        .rounded(px(6.0))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .bg(theme.glass_hover())
-                                        .text_size(px(12.0))
-                                        .text_color(theme.text_muted)
-                                        .truncate()
-                                        .cursor_pointer()
-                                        .hover(|style| style.text_color(theme.text))
-                                        .role(gpui::Role::Link)
-                                        .aria_label(label.clone())
-                                        .child(SensitiveText::new(label))
-                                        .on_click(move |_, window, cx| {
-                                            render::activate_link(
-                                                render::LinkTarget::new(&target, &target),
-                                                render::LinkAction::Primary,
-                                                Some(&link),
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                        .into_any_element();
-                                }
-                                let text = format!(
-                                    "{} — {}",
-                                    image.alt,
-                                    state
-                                        .and_then(|s| s.as_ref().err())
-                                        .map(String::as_str)
-                                        .unwrap_or(if image_allowed.contains(&image.source) {
-                                            "Loading image…"
-                                        } else {
-                                            "Document image preview limit reached"
-                                        })
-                                );
-                                div()
-                                    .id(id)
-                                    .text_color(theme.text_muted)
-                                    .child(SensitiveText::new(text))
-                                    .into_any_element()
-                            }
-                        }
+                        images.element(image, id, theme)
                     })),
                 });
                 opts.link = Some(link.clone());
@@ -1497,6 +1141,7 @@ impl Render for MarkdownPreview {
         self.cache
             .borrow_mut()
             .retain_rows(&std::mem::take(&mut self.visible_rows));
+        self.drawn_images.clear();
         if self.diagram_style != crate::theme::style_generation() {
             self.load_diagrams(cx);
         }
@@ -1562,7 +1207,8 @@ impl Render for MarkdownPreview {
                     .min_h_0()
                     // Scroll the breathing room with the document so content
                     // clips at the viewport edge, directly below the toolbar.
-                    .py(px(PREVIEW_VERTICAL_PADDING))
+                    .pt(px(PREVIEW_VERTICAL_PADDING))
+                    .pb(px(PREVIEW_VERTICAL_PADDING.max(self.room_below)))
                     .with_sizing_behavior(ListSizingBehavior::Auto),
             );
         if let Some(preview) = &self.preview_image {

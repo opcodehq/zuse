@@ -1287,7 +1287,11 @@ impl Render for PullRequestsPage {
                 ))
                 .child(row(
                     false,
-                    copy(&theme, "Human feedback", "Reviews and comments from people"),
+                    copy(
+                        &theme,
+                        "Human feedback",
+                        "Reviews and comments from people who can write to the repository",
+                    ),
                     org_human.into_any_element(),
                     !can_edit_org,
                 ))
@@ -1775,7 +1779,11 @@ impl Render for PullRequestsPage {
                 ))
                 .child(row(
                     false,
-                    copy(&theme, "Human feedback", "Reviews and comments from people"),
+                    copy(
+                        &theme,
+                        "Human feedback",
+                        "Reviews and comments from people who can write to the repository",
+                    ),
                     human_feedback.into_any_element(),
                     false,
                 ))
@@ -1886,7 +1894,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Include review bots",
-                        "Act on comments from review bots too",
+                        "Act on reviews from the bots on your list too",
                     ),
                     switch(
                         "pr-bot-comments",
