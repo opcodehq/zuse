@@ -37,7 +37,7 @@ on:
         type: boolean
         default: false
       pictures:
-        description: UI tests to run in the iPhone simulator, keeping their pictures (like ShareTests)
+        description: UI tests to run in the iPhone simulator, keeping their pictures (like ShareTests NativeChatTests)
         type: string
         default: ''
       suite_repeats:
@@ -254,9 +254,11 @@ jobs:
       - name: Run the UI tests
         env:
           TESTS: ${{ inputs.pictures }}
-        run: >-
-          bash apps/ios/scripts/test-simulator.sh 'platform=iOS Simulator,name=iPhone 17 Pro'
-          "$RUNNER_TEMP/pictures.xcresult" "-only-testing:ZuseUITests/$TESTS"
+        run: |
+          only=()
+          for test in $TESTS; do only+=("-only-testing:ZuseUITests/$test"); done
+          bash apps/ios/scripts/test-simulator.sh 'platform=iOS Simulator,name=iPhone 17 Pro' \
+            "$RUNNER_TEMP/pictures.xcresult" "${only[@]}"
       - name: Take the pictures out of the result
         if: always()
         run: |
