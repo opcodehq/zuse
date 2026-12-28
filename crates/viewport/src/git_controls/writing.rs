@@ -17,7 +17,7 @@ pub(super) enum Field {
 /// What a field holds: the pull request's title and description, or the
 /// commit message as the title.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Draft {
+pub(super) struct Draft {
     title: String,
     body: String,
 }
