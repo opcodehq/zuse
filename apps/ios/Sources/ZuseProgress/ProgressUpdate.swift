@@ -36,7 +36,7 @@ public struct ProgressChat: Codable, Hashable, Identifiable, Sendable {
   }
   public var began: Date { Date(milliseconds: since) }
   /// Opens the chat in Zuse.
-  public var link: URL { ProgressLink.url(chat: id) }
+  public var link: URL { ChatLink.url(chat: id) }
 }
 
 /// The chats a phone shows: the first few, those that need you first, and how many there are.
@@ -131,7 +131,7 @@ public struct ProgressUpdate: Codable, Equatable, Sendable {
 }
 
 /// `zuse://chat/<id>` opens a chat from the lock screen or a widget.
-public enum ProgressLink {
+public enum ChatLink {
   public static func url(chat id: String) -> URL {
     var link = URLComponents()
     link.scheme = "zuse"

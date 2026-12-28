@@ -247,7 +247,7 @@ struct WorkspaceView: View {
       }
       .onOpenURL { url in
         if url == ShareInbox.link { return workspace.sharing.refresh() }
-        if let chat = ProgressLink.chat(in: url) { return linkedChat = chat }
+        if let chat = ChatLink.chat(in: url) { return linkedChat = chat }
         if let invitation = PairingDeepLink.invitation(from: url) { linkedInvitation = invitation }
       }
       .confirmationDialog(

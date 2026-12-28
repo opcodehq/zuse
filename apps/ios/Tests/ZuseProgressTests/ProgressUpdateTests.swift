@@ -78,9 +78,9 @@ private func update(_ chats: ProgressChat...) -> ProgressUpdate {
 }
 
 @Test func linksNameTheirChat() {
-  #expect(ProgressLink.chat(in: chat("s_1:a-b", .working).link) == "s_1:a-b")
-  #expect(ProgressLink.chat(in: URL(string: "zuse://share")!) == nil)
-  #expect(ProgressLink.chat(in: URL(string: "https://chat/a")!) == nil)
+  #expect(ChatLink.chat(in: chat("s_1:a-b", .working).link) == "s_1:a-b")
+  #expect(ChatLink.chat(in: URL(string: "zuse://share")!) == nil)
+  #expect(ChatLink.chat(in: URL(string: "https://chat/a")!) == nil)
 }
 
 /// The same bytes as in `zuse_protocol::phone_progress`.
