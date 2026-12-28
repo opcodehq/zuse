@@ -67,8 +67,6 @@ pub fn pending_refs_in(text: &str) -> Vec<String> {
         })
         .collect()
 }
-/// Hard cap on an assembled file.
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Multiple of 3 so independent base64 chunks concatenate losslessly.
 const READ_CHUNK_BYTES: u64 = 45_000;
 
@@ -216,7 +214,11 @@ impl Uploads {
     /// double-appending. Callers without `seq` get append-only behavior.
     pub fn append(&self, upload_id: &str, data: &str, seq: Option<u64>) -> Result<(), EngineError> {
         let dir = self.staging_dir(upload_id)?;
-        self.sweep();
+        // Once per upload: a sweep reads every staged chunk's age, too much to
+        // repeat for each of a large file's thousands.
+        if seq.is_none_or(|seq| seq == 0) {
+            self.sweep();
+        }
         std::fs::create_dir_all(&dir)?;
         let at = match seq {
             Some(seq) => seq,
@@ -225,23 +227,14 @@ impl Uploads {
         if at > 1_000_000 {
             return Err(EngineError::Other("Invalid chunk index".into()));
         }
-        // Base64 inflates by ~4/3; bound the staged payload against the file cap.
-        let staged: u64 = chunk_files(&dir)?
-            .iter()
-            .filter(|(seq, _)| *seq != at)
-            .map(|(_, path)| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
-            .sum();
-        if (staged + data.len() as u64) * 3 / 4 > MAX_BYTES {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(EngineError::Other("Upload too large".into()));
-        }
         std::fs::write(dir.join(format!("{at:06}.b64")), data)?;
         Ok(())
     }
 
     /// Assemble the staged chunks into a durable file and return its absolute
-    /// path.
+    /// path. One chunk is in memory at a time, whatever the file's size.
     pub fn commit(&self, upload_id: &str, file_name: &str) -> Result<String, EngineError> {
+        use std::io::Write as _;
         let dir = self.staging_dir(upload_id)?;
         let mut parts = chunk_files(&dir)?;
         if parts.is_empty() {
@@ -252,27 +245,37 @@ impl Uploads {
         parts.sort_by_key(|(seq, _)| *seq);
         // Positional appends may leave holes if a chunk never arrived — joining
         // around them would silently corrupt the file.
-        let mut joined = String::new();
-        for (i, (seq, path)) in parts.iter().enumerate() {
-            if *seq != i as u64 {
-                return Err(EngineError::Other(
-                    zuse_protocol::cloud_assets::UPLOAD_INCOMPLETE.into(),
-                ));
-            }
-            joined.push_str(std::fs::read_to_string(path)?.trim());
+        if parts.iter().zip(0..).any(|((seq, _), at)| *seq != at) {
+            return Err(EngineError::Other(
+                zuse_protocol::cloud_assets::UPLOAD_INCOMPLETE.into(),
+            ));
         }
-        let bytes = BASE64
-            .decode(joined.as_bytes())
-            .map_err(|e| EngineError::Other(format!("upload is not valid base64: {e}")))?;
-        if bytes.len() as u64 > MAX_BYTES {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(EngineError::Other("Upload too large".into()));
+        // Built beside the chunks and moved into place whole: a pending ref
+        // resolves the moment its file exists.
+        let assembled = dir.join("assembled");
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&assembled)?);
+        // A chunk may end inside a group of four characters; the rest of the
+        // group starts the next one.
+        let mut text = String::new();
+        for (index, (_, path)) in parts.iter().enumerate() {
+            text.push_str(std::fs::read_to_string(path)?.trim());
+            let whole = if index + 1 == parts.len() {
+                text.len()
+            } else {
+                text.len() / 4 * 4
+            };
+            let bytes = BASE64
+                .decode(&text.as_bytes()[..whole])
+                .map_err(|e| EngineError::Other(format!("upload is not valid base64: {e}")))?;
+            out.write_all(&bytes)?;
+            text.drain(..whole);
         }
+        out.into_inner().map_err(|e| e.into_error())?;
         std::fs::create_dir_all(&self.inner.dir)?;
         let name = sanitize(file_name);
         let id8: String = upload_id.chars().take(8).collect();
         let path = self.inner.dir.join(format!("{id8}-{name}"));
-        std::fs::write(&path, &bytes)?;
+        std::fs::rename(&assembled, &path)?;
         let _ = std::fs::remove_dir_all(&dir);
         Ok(path.to_string_lossy().to_string())
     }
@@ -350,7 +353,7 @@ impl Uploads {
     }
 
     /// Reclaim staging dirs whose newest chunk is older than the TTL (an upload
-    /// abandoned mid-stream must not hold up to 32MB forever).
+    /// abandoned mid-stream must not hold its bytes forever).
     fn sweep(&self) {
         let Ok(entries) = std::fs::read_dir(&self.inner.tmp) else {
             return;
@@ -437,9 +440,6 @@ impl Uploads {
         let meta = std::fs::metadata(&resolved)?;
         if !meta.is_file() {
             return Err(EngineError::Other("Attachment is not a file".into()));
-        }
-        if meta.len() > MAX_BYTES {
-            return Err(EngineError::Other("Attachment is too large".into()));
         }
         // Files in an uploads root read back whatever their type: the user's
         // own attachments (a queued message restores them for editing) and
@@ -665,6 +665,26 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"local");
         assert!(!dir.path().join("tmp").join("upload-1").exists());
+    }
+
+    #[test]
+    fn a_file_past_the_old_32_mb_limit_commits_and_reads_back_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let bytes: Vec<u8> = (0..40 * 1024 * 1024u32).map(|n| (n % 251) as u8).collect();
+        let text = BASE64.encode(&bytes);
+        // Not a multiple of four: groups run across chunks.
+        for (seq, chunk) in text.as_bytes().chunks(680_001).enumerate() {
+            let chunk = std::str::from_utf8(chunk).unwrap();
+            uploads.append("large", chunk, Some(seq as u64)).unwrap();
+        }
+        let path = uploads.commit("large", "ads.zip").unwrap();
+        assert!(std::fs::read(&path).unwrap() == bytes, "every byte once");
+        let last = uploads
+            .read_chunk(&path, bytes.len() as u64 - 10, &[])
+            .unwrap();
+        assert!(last.done);
+        assert_eq!(BASE64.decode(last.data).unwrap(), bytes[bytes.len() - 10..]);
     }
 
     #[test]
