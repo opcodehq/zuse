@@ -2,11 +2,14 @@
 <resources>
     <string name="widget_progress">Running chats</string>
     <string name="widget_progress_about">What your agents are doing, and which need you.</string>
+    <string name="widget_agent">Made by your agents</string>
+    <string name="widget_agent_about">A widget an agent made for you.</string>
     <color name="widget_background">#FFFFFF</color>
     <color name="widget_text">#171716</color>
     <color name="widget_quiet">#6B6B66</color>
     <color name="widget_line">#E2E2DD</color>
     <color name="widget_accent">#5C8F0A</color>
+    <color name="widget_good">#1F9D57</color>
     <color name="widget_waiting">#C26A00</color>
     <color name="widget_failed">#C4362C</color>
 </resources>

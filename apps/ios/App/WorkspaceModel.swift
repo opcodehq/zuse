@@ -63,6 +63,8 @@ private struct CloudLaunch {
   #if os(iOS)
     /// Running chats on the lock screen and in widgets.
     @ObservationIgnored lazy var progress = LiveProgress(self)
+    /// Widgets agents made, for the Home Screen.
+    @ObservationIgnored lazy var homeWidgets = HomeWidgets(self)
   #endif
   @ObservationIgnored private lazy var noPullRequests = makePullRequestStore()
   func makePullRequestStore() -> PullRequestStore {
@@ -1029,6 +1031,11 @@ private struct CloudLaunch {
   var personalCloud: CloudClient { cloud(in: nil) }
   /// Everything the app is connected to right now.
   var connectedPlaces: [ComputerConnection] { places.values.filter(\.connected) }
+  /// Whether a computer is still one of the person's, connected or not.
+  func isListed(_ key: String) -> Bool {
+    savedConnections.contains { $0.id == key }
+      || accountComputers.contains { Source.environment($0.id).key == key }
+  }
   private func cloud(in organizationID: String?) -> CloudClient {
     #if DEBUG
       if CloudPreview.enabled || CloudPreview.inTests {
@@ -1437,6 +1444,9 @@ private struct CloudLaunch {
       try Vault.write(JSONEncoder().encode(updated), key: "computers")
       savedConnections = updated
       letGo(of: connection.id)
+      #if os(iOS)
+        homeWidgets.forget(connection.id)
+      #endif
       if let target = connection.ssh?.target {
         Task { await SSHSessionPool.shared.close(target) }
       }
@@ -1472,6 +1482,9 @@ private struct CloudLaunch {
         try? Vault.write(nil, key: "last-workspace")
       }
       letGo(of: Source.environment(linked).key)
+      #if os(iOS)
+        homeWidgets.forget(Source.environment(linked).key)
+      #endif
       // Also replaces a list that was being fetched while the computer was still on it.
       Task { await refreshCloud() }
     }
@@ -1732,6 +1745,7 @@ private struct CloudLaunch {
   func connectionReady(_ place: ComputerConnection) async {
     #if os(iOS)
       progress.connected(place)
+      homeWidgets.connected(place)
     #endif
     guard place === focused, let client = place.rpc else { return }
     guard let sessionID = selectedSession?.id ?? openingSessionID else {
@@ -3221,6 +3235,7 @@ private struct CloudLaunch {
     let retiredArchives = Array(archives.values)
     #if os(iOS)
       await progress.signOut()
+      homeWidgets.signOut()
     #endif
     await stopOutboxes()
     archives = [:]
@@ -3601,6 +3616,7 @@ private struct CloudLaunch {
       Task { await refreshCloud(reportErrors: false) }
       #if os(iOS)
         progress.refresh()
+        homeWidgets.refresh()
       #endif
     } else {
       persistDraft(immediate: true)

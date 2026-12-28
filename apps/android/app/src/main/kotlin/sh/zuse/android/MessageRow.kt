@@ -539,14 +539,12 @@ fun MessageRow(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when {
-            message.kind == "ui_spec" || message.kind == "uiBlock" ->
-                UiSpecView(
-                    content.text("spec").orEmpty(),
-                    responded,
-                    onRespond,
-                    savedDraft = uiDraft,
-                    onDraftChange = onUiDraftChange,
-                )
+            message.kind == "ui_spec" || message.kind == "uiBlock" -> {
+                val spec = content.text("spec").orEmpty()
+                val widget = remember(spec) { AgentWidget.card(spec) }
+                if (widget != null) AgentWidgetCard(widget)
+                else UiSpecView(spec, responded, onRespond, savedDraft = uiDraft, onDraftChange = onUiDraftChange)
+            }
             TranscriptTimeline.startsTurn(message) -> {
                 UserMessage(message, onAttachment)
                 below?.invoke()

@@ -120,6 +120,7 @@ mod native_recovery;
 pub mod permission_rules;
 mod personal_migration;
 pub mod phone_progress;
+pub mod phone_widgets;
 mod plugin_callback;
 pub mod plugins;
 pub mod pr_watch;
@@ -257,6 +258,7 @@ pub struct EngineCore {
     slack_links: slack_links::SlackLinks,
     pull_request_links: pull_request_links::PullRequestLinks,
     phone_progress: phone_progress::PhoneProgress,
+    phone_widgets: phone_widgets::PhoneWidgets,
     pub account: account::Account,
     pub managed_access: managed_access::AccountClient,
     pub managed_host: managed_access::host::Owner,
@@ -921,6 +923,7 @@ impl EngineCore {
             slack_links,
             pull_request_links,
             phone_progress,
+            phone_widgets: phone_widgets::PhoneWidgets::new(data_dir),
             interns,
             mcp_access,
             submit,
@@ -1180,6 +1183,7 @@ impl EngineCore {
         .with_slack_links(self.slack_links.clone())
         .with_pull_request_links(self.pull_request_links.clone())
         .with_phone_progress(self.phone_progress.clone())
+        .with_phone_widgets(self.phone_widgets.clone())
         .with_previews(self.previews.clone())
         .with_harness_updates(self.harness_updates.clone());
         if let Some(search) = &self.chat_search {

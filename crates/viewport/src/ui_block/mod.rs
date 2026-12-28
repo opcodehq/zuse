@@ -14,6 +14,7 @@ mod form;
 pub mod layout;
 mod machine_image;
 mod palette;
+mod phone_widget;
 
 use crate::dither::RasterImageCache;
 use gpui::{prelude::*, *};
@@ -408,6 +409,7 @@ impl UiBlockView {
             Component::MachineImageProposal { proposal } => {
                 self.machine_image_card(proposal, path, cx)
             }
+            Component::PhoneWidget { widget } => phone_widget::card(&p, widget, path),
         }
     }
 

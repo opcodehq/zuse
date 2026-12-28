@@ -248,6 +248,9 @@ struct WorkspaceView: View {
       .onOpenURL { url in
         if url == ShareInbox.link { return workspace.sharing.refresh() }
         if let chat = ChatLink.chat(in: url) { return linkedChat = chat }
+        #if os(iOS)
+          if let link = workspace.homeWidgets.link(in: url) { return openURL(link) }
+        #endif
         if let invitation = PairingDeepLink.invitation(from: url) { linkedInvitation = invitation }
       }
       .confirmationDialog(
@@ -436,6 +439,7 @@ struct WorkspaceView: View {
         case "privacy": morePath.append(MoreRoute.privacy)
         #if os(iOS)
           case "progress": morePath.append(MoreRoute.progress)
+          case "widgets": morePath.append(MoreRoute.widgets)
         #endif
         case "help": morePath.append(MoreRoute.help)
         default: break
@@ -452,6 +456,7 @@ struct WorkspaceView: View {
         case "privacy": settingsPage = .privacy
         #if os(iOS)
           case "progress": settingsPage = .progress
+          case "widgets": settingsPage = .widgets
         #endif
         case "help": settingsPage = .help
         default: section = .settings
@@ -1013,6 +1018,7 @@ struct WorkspaceView: View {
           case .progress:
             LiveProgressSettingsView(
               progress: workspace.progress, signedIn: workspace.account.signedIn)
+          case .widgets: HomeWidgetsView(widgets: workspace.homeWidgets)
         #endif
         case .help: HelpSettingsView { morePath.append(MoreRoute.computers) }
         }
@@ -1347,6 +1353,9 @@ struct WorkspaceView: View {
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
       #endif
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
+      #if os(iOS)
+        .environment(workspace.homeWidgets)
+      #endif
       .environment(\.settleMessage, settle)
       .environment(\.chatAgent, session.providerId)
       // With no rows yet the list has no width of its own.

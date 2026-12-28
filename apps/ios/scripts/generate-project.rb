@@ -38,7 +38,7 @@ citadel.requirement = { 'kind' => 'upToNextMinorVersion', 'minimumVersion' => '0
 project.root_object.package_references.push(core, textual, citadel)
 # The share extension links only what it needs: the system ends extensions that use much memory.
 SHARE = [['ZuseShare', core]].freeze
-WIDGETS = [['ZuseProgress', core]].freeze
+WIDGETS = [['ZuseProgress', core], ['ZuseAgentWidgets', core]].freeze
 PACKAGE_PRODUCTS = ([['ZuseCore', core], ['Textual', textual], ['Citadel', citadel]] + SHARE + WIDGETS).freeze
 
 def link_packages(project, target, products)

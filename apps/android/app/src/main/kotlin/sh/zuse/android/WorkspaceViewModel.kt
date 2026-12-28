@@ -324,6 +324,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     val progress
         get() = app.progress
 
+    val homeWidgets
+        get() = app.homeWidgets
+
     val sharing = Sharing(this, app.shares, viewModelScope)
 
     /** The open computer's Interns, their issues and Drive, and the commands that change them. */
@@ -396,6 +399,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             uri.lastPathSegment?.let(::openChatLink)
             return
         }
+        if (uri.host == "widget") return app.homeWidgets.open(uri)
         if (uri.host == "fixture" && BuildConfig.DEBUG) {
             val address = uri.getQueryParameter("address") ?: return
             require(java.net.URI(address).host in listOf("127.0.0.1", "localhost"))
@@ -403,7 +407,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         if (uri.host == "preview" && BuildConfig.DEBUG) {
-            loadPreview(uri.getQueryParameter("large") == "true")
+            loadPreview(uri.getQueryParameter("large") == "true", uri.getQueryParameter("widgets") == "true")
             uri.getQueryParameter("progress")?.let { chats ->
                 signedIn = true
                 viewModelScope.launch { app.progress.showSamples(chats.toInt()) }
@@ -421,7 +425,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         else pairingLink = uri.toString()
     }
 
-    private fun loadPreview(large: Boolean) {
+    private fun loadPreview(large: Boolean, widgets: Boolean) {
         if (!BuildConfig.DEBUG) return
         disconnect()
         usageSamples = UsageSamples.computers
@@ -522,7 +526,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         ),
                     )
                 }
-            else samples
+            else if (widgets) {
+                app.homeWidgets.showSamples()
+                WidgetSamples.messages(session.id)
+            } else samples
         transcript = Transcript()
         transcript.restore(rows)
         rebuildRows()
@@ -534,6 +541,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun clearAccount() {
         app.progress.signOut()
+        app.homeWidgets.forget { it == WidgetShelf.CLOUD || it.startsWith("computer:") }
         app.outbox.stop()
         if (source is Source.Cloud || source is Source.Computer) disconnect()
         val identity = account.identity
@@ -1762,7 +1770,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             override fun connected(connection: ComputerConnection) {
                 if (!connection.isCloud) {
                     markSeen(connection.key)
-                    connection.client?.let(app.progress::connected)
+                    connection.client?.let {
+                        app.progress.connected(it)
+                        app.homeWidgets.connected(connection.key, it)
+                    }
                 }
             }
 
@@ -2083,6 +2094,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (foreground == value) return
         foreground = value
         app.progress.foreground = value
+        if (value) app.homeWidgets.refresh()
         if (!value) {
             persistDraft()
             connectionJob?.cancel()
@@ -4146,6 +4158,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             lastSeen.remove(linkedKey)
             syncConnections()
             vault.write("catalog:$linkedKey", null)
+            app.homeWidgets.forget { it == linkedKey }
             refreshCloud()
         }
         if (device != null) forget(device)
@@ -4161,6 +4174,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         lastSeen.remove("device:${device.id}")
         knownRoutes.remove(device.id)
         vault.write("catalog:device:${device.id}", null)
+        app.homeWidgets.forget { it == "device:${device.id}" }
         syncConnections()
     }
 
@@ -4848,6 +4862,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         releaseRpc()
         allConnections.forEach { it.close() }
         app.progress.computers = { emptyList() }
+        app.homeWidgets.computers = { emptyMap() }
+        app.homeWidgets.openComputer = { null }
         super.onCleared()
     }
 
@@ -4857,6 +4873,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { app.outbox.events.collect(::outboxChanged) }
         sharing.start()
         app.progress.computers = { connections.values.mapNotNull { it.client } }
+        app.homeWidgets.computers = { connections.mapValues { it.value.client } }
+        app.homeWidgets.openComputer = { currentPlace.takeIf { it != CLOUD_PLACE } }
         action {
             vault.read("devices")?.let {
                 devices.addAll(WireJson.decodeFromString<List<SavedDevice>>(it))

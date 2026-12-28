@@ -23,6 +23,7 @@ mod cloud_agent;
 mod computer_wait;
 mod jsonrpc;
 mod machine_setup;
+mod phone_widgets;
 mod publications;
 mod pull_requests;
 mod tools;

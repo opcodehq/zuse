@@ -91,6 +91,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Live updates in the status bar came with this version.
     implementation("androidx.core:core-ktx:1.17.0")
+    // Scrolling widgets on every Android version.
+    implementation("androidx.core:core-remoteviews:1.1.0")
     implementation("com.google.firebase:firebase-messaging:25.0.1")
     implementation("io.noties.markwon:core:4.6.2")
     implementation("io.noties.markwon:inline-parser:4.6.2")

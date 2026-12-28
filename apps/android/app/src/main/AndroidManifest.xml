@@ -37,5 +37,13 @@
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_progress" />
         </receiver>
+        <receiver android:name=".AgentHomeWidget" android:exported="false" android:label="@string/widget_agent">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_agent" />
+        </receiver>
+        <!-- The Home Screen opens it to pick what a widget shows. -->
+        <activity android:name=".AgentWidgetPicker" android:exported="true" android:excludeFromRecents="true" android:taskAffinity="">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
+        </activity>
     </application>
 </manifest>

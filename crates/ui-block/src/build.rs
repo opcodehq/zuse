@@ -714,6 +714,9 @@ impl<'p> Builder<'p> {
             "MachineImageProposal" => Component::MachineImageProposal {
                 proposal: req_str(self, 0).trim().to_owned(),
             },
+            "PhoneWidget" => Component::PhoneWidget {
+                widget: req_str(self, 0),
+            },
             other => unreachable!("catalogue component {other} has no builder"),
         })
     }

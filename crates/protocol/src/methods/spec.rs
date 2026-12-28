@@ -1065,6 +1065,9 @@ pub const METHODS: &[Method] = &[
     m(RELEASE_PULL_REQUEST).device(),
     m(SET_PULL_REQUEST_POLICY).device(),
     m(FOLLOW_PHONE_PROGRESS),
+    m(SAVE_PHONE_WIDGET).feature("phone widget saved"),
+    m(DELETE_PHONE_WIDGET),
+    m(LIST_PHONE_WIDGETS).read(),
     m(GET_PULL_REQUEST_STACK).device().read(),
     m(START_STACKED_PULL_REQUEST)
         .device()

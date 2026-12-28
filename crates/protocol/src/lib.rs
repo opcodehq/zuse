@@ -53,6 +53,7 @@ pub mod model_offer;
 pub mod motion;
 pub mod permission;
 pub mod phone_progress;
+pub mod phone_widgets;
 pub mod plugin_mentions;
 pub mod plugin_tools;
 pub mod plugins;

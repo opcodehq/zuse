@@ -312,6 +312,12 @@ pub enum Component {
     MachineImageProposal {
         proposal: String,
     },
+    /// A widget for a phone's Home Screen, as it was saved: JSON of
+    /// `zuse_protocol::phone_widgets::PhoneWidget`. Only the engine makes it;
+    /// not advertised.
+    PhoneWidget {
+        widget: String,
+    },
 }
 
 impl Component {
@@ -346,6 +352,7 @@ impl Component {
             Component::McpServer { .. } => "McpServer",
             Component::ConnectedPlugins {} => "ConnectedPlugins",
             Component::MachineImageProposal { .. } => "MachineImageProposal",
+            Component::PhoneWidget { .. } => "PhoneWidget",
         }
     }
 

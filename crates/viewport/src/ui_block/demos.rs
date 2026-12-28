@@ -4,7 +4,7 @@
 
 use zuse_ui_block::EXAMPLES;
 
-static DEMOS: [(&str, &str); 16] = [
+static DEMOS: [(&str, &str); 18] = [
     EXAMPLES[0],
     EXAMPLES[1],
     EXAMPLES[2],
@@ -71,6 +71,14 @@ docs = McpServer("claude.ai Docs", "needs-auth", "claude.ai connector")
 paper = McpServer("paper", "failed", "User config")
 analytics = McpServer("posthog", "pending")
 plugins = Card([ConnectedPlugins()], "Zuse plugins")"#,
+    ),
+    (
+        "phone widget with pull requests",
+        r#"root = PhoneWidget("{\"id\":\"widget-018f3f3e-9a7b-7c3e-8f51-1f2d3c4b5a69\",\"title\":\"Open pull requests\",\"items\":[{\"type\":\"row\",\"items\":[{\"type\":\"number\",\"value\":\"4\",\"label\":\"Open\"},{\"type\":\"number\",\"value\":\"1\",\"label\":\"Checks failed\",\"tone\":\"bad\"},{\"type\":\"number\",\"value\":\"2\",\"label\":\"To review\",\"tone\":\"warn\"}]},{\"type\":\"list\",\"items\":[{\"text\":\"Fix the login page\",\"detail\":\"Checks failed\",\"tone\":\"bad\",\"link\":\"https://example.com/pulls/41\"},{\"text\":\"Add dark mode to the charts\",\"detail\":\"Approved\",\"tone\":\"good\",\"link\":\"https://example.com/pulls/38\"},{\"text\":\"Update the setup guide\",\"detail\":\"In review\",\"link\":\"https://example.com/pulls/35\"}]},{\"type\":\"button\",\"label\":\"Open all\",\"link\":\"https://example.com/pulls\"}],\"chatId\":\"chat\",\"updatedAt\":1788900000000}")"#,
+    ),
+    (
+        "phone widget with gauges and a checklist",
+        r#"root = PhoneWidget("{\"id\":\"widget-018f3f3e-9a7b-7c3e-8f51-1f2d3c4b5a70\",\"title\":\"Release 2.4\",\"items\":[{\"type\":\"text\",\"text\":\"Ships on Friday\",\"style\":\"title\"},{\"type\":\"gauge\",\"label\":\"Tests\",\"value\":0.92,\"text\":\"184 of 200\",\"tone\":\"good\"},{\"type\":\"gauge\",\"label\":\"Translations\",\"value\":0.6},{\"type\":\"list\",\"items\":[{\"text\":\"Write the release notes\",\"done\":true},{\"text\":\"Ask design for the pictures\",\"done\":false}]},{\"type\":\"text\",\"text\":\"Checked this morning at 8:00\",\"style\":\"caption\"},{\"type\":\"button\",\"label\":\"Ask about it\"}],\"chatId\":\"chat\",\"updatedAt\":1788900000000}")"#,
     ),
     (
         "invalid spec (fallback)",

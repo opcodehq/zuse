@@ -1,5 +1,6 @@
 #if DEBUG
   import Foundation
+  import ZuseAgentWidgets
   import ZuseCore
 
   extension WorkspaceModel {
@@ -168,6 +169,20 @@
           ])
         ]
       }
+      if ProcessInfo.processInfo.arguments.contains("--widget-preview") {
+        messages = try AgentWidget.previews.enumerated().map { index, widget in
+          let json = String(decoding: widget, as: UTF8.self)
+          let quoted = String(decoding: try JSONEncoder().encode(json), as: UTF8.self)
+          return .object([
+            "id": .string("widget-\(index)"), "sessionId": .string(session.id),
+            "role": .string("assistant"),
+            "content": .object([
+              "_tag": .string("ui_spec"), "version": .number(1),
+              "spec": .string("root = PhoneWidget(\(quoted))"),
+            ]), "createdAt": .string("2026-10-18T00:00:00Z"),
+          ])
+        }
+      }
       if ProcessInfo.processInfo.arguments.contains("--diagram-preview") {
         messages = [
           .object([
@@ -189,7 +204,7 @@
       }
       let legacy =
         arguments.contains("--large-transcript") || arguments.contains("--visual-preview")
-        || arguments.contains("--diagram-preview")
+        || arguments.contains("--diagram-preview") || arguments.contains("--widget-preview")
       if legacy {
         try transcript.apply(
           .object([

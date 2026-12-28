@@ -5,7 +5,7 @@ import ZuseCore
 enum MoreRoute: Hashable {
   case account, workspace, issues, computers, usage, tailscale, appearance, archived, privacy, help
   #if os(iOS)
-    case progress
+    case progress, widgets
   #endif
 }
 
@@ -113,6 +113,10 @@ struct MoreView: View {
           MoreRow(title: "Live progress", icon: "lock.iphone")
         }
         .accessibilityIdentifier("more-progress")
+        NavigationLink(value: MoreRoute.widgets) {
+          MoreRow(title: "Widgets", icon: "square.grid.2x2")
+        }
+        .accessibilityIdentifier("more-widgets")
       #endif
       NavigationLink(value: MoreRoute.archived) {
         MoreRow(title: "Archived chats", icon: "archivebox") {

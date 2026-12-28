@@ -68,6 +68,7 @@ mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
 mod message_search;
+mod phone_widgets;
 pub(crate) mod port_tunnels;
 mod simulators;
 mod storage;
@@ -830,6 +831,7 @@ pub struct EngineRpc {
     slack_links: Option<crate::slack_links::SlackLinks>,
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
     phone_progress: Option<crate::phone_progress::PhoneProgress>,
+    phone_widgets: Option<crate::phone_widgets::PhoneWidgets>,
     model_connections: Option<crate::model_connections::ModelConnections>,
     model_api_keys: Option<crate::harness_vendors::ApiKeys>,
     custom_endpoints: Option<crate::harness_endpoints::CustomEndpoints>,
@@ -924,6 +926,7 @@ impl EngineRpc {
             slack_links: None,
             pull_request_links: None,
             phone_progress: None,
+            phone_widgets: None,
             model_connections: None,
             model_api_keys: None,
             custom_endpoints: None,
@@ -1232,6 +1235,11 @@ impl EngineRpc {
     /// Attach the release checker (UpdateStatus stream + ApplyUpdate).
     pub fn with_updater(mut self, updater: zuse_update::Updater) -> Self {
         self.updater = Some(updater);
+        self
+    }
+
+    pub fn with_phone_widgets(mut self, widgets: crate::phone_widgets::PhoneWidgets) -> Self {
+        self.phone_widgets = Some(widgets);
         self
     }
 
@@ -3690,6 +3698,12 @@ impl EngineRpc {
                 .follow(request)
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
             return RpcReply::value(&serde_json::json!({}));
+        }
+        if matches!(
+            method,
+            methods::SAVE_PHONE_WIDGET | methods::DELETE_PHONE_WIDGET | methods::LIST_PHONE_WIDGETS
+        ) {
+            return self.phone_widget(method, params);
         }
         if crate::pull_request_links::handles(method) {
             let links = self.pull_request_links.as_ref().ok_or_else(|| {

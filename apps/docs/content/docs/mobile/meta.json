@@ -1,4 +1,4 @@
 {
 	"title": "Mobile",
-	"pages": ["index", "connect", "chats", "live-progress", "review"]
+	"pages": ["index", "connect", "chats", "live-progress", "widgets", "review"]
 }

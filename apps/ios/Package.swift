@@ -28,6 +28,8 @@ let package = Package(
     .library(name: "ZuseShare", targets: ["ZuseShare"]),
     // Running chats on the lock screen and in widgets, for the app and its widget extension.
     .library(name: "ZuseProgress", targets: ["ZuseProgress"]),
+    // Widgets agents make, for the app and its widget extension.
+    .library(name: "ZuseAgentWidgets", targets: ["ZuseAgentWidgets"]),
   ],
   targets: [
     .target(name: "ZuseCore", dependencies: coreDependencies),
@@ -36,5 +38,7 @@ let package = Package(
     .testTarget(name: "ZuseShareTests", dependencies: ["ZuseShare"]),
     .target(name: "ZuseProgress"),
     .testTarget(name: "ZuseProgressTests", dependencies: ["ZuseProgress"]),
+    .target(name: "ZuseAgentWidgets"),
+    .testTarget(name: "ZuseAgentWidgetsTests", dependencies: ["ZuseAgentWidgets"]),
   ] + nativeTargets
 )

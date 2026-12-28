@@ -578,6 +578,12 @@ pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
 /// A phone asks this computer to report its chats' progress for the lock
 /// screen, or to stop (`phone_progress::FollowPhone`).
 pub const FOLLOW_PHONE_PROGRESS: &str = "FollowPhoneProgress";
+/// Widgets agents made on this computer for a phone's Home Screen
+/// (`phone_widgets`). An agent saves one from its running turn; phones read
+/// and delete them.
+pub const SAVE_PHONE_WIDGET: &str = "SavePhoneWidget";
+pub const DELETE_PHONE_WIDGET: &str = "DeletePhoneWidget";
+pub const LIST_PHONE_WIDGETS: &str = "ListPhoneWidgets";
 /// A pull request's stack and whether it needs restacking (`PullRequestRequest`).
 pub const GET_PULL_REQUEST_STACK: &str = "GetPullRequestStack";
 /// Open a pull request on top of another, with its own branch, worktree and chat.
