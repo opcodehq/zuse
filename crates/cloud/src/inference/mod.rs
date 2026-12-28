@@ -306,7 +306,7 @@ impl Inference {
             }
         };
         let asked = body["model"].as_str().unwrap_or_default();
-        let (chat, endpoint) = match chat::endpoint(self.chat_provider, &endpoint, asked) {
+        let (over_chat, endpoint) = match chat::endpoint(self.chat_provider, &endpoint, asked) {
             Some(endpoint) => {
                 body = chat::request(&body);
                 (true, endpoint)
@@ -350,7 +350,7 @@ impl Inference {
                     Upstream {
                         endpoint: &endpoint,
                         bearer: &bearer,
-                        chat,
+                        over_chat,
                     },
                     bytes,
                     &sender,
@@ -431,7 +431,7 @@ impl Inference {
             model,
             plan,
         } = request;
-        let upstream_chat = upstream.chat;
+        let over_chat = upstream.over_chat;
         let response = self
             .http
             .post(upstream.endpoint)
@@ -482,7 +482,7 @@ impl Inference {
         ledger.streaming(owner, id).await?;
         let mut stream = response.bytes_stream();
         let mut accounting = stream::Accounting::default();
-        let mut reply = upstream_chat.then(chat::Reply::default);
+        let mut reply = over_chat.then(chat::Reply::default);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
             let chunk = match &mut reply {
@@ -535,7 +535,7 @@ struct Upstream<'a> {
     endpoint: &'a str,
     bearer: &'a Zeroizing<String>,
     /// The endpoint speaks chat, not `/responses`.
-    chat: bool,
+    over_chat: bool,
 }
 
 pub(crate) use crate::billing::workspace_plan::{credit_eligible, require_credit_eligible};
