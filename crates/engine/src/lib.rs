@@ -119,9 +119,9 @@ mod native_harness;
 mod native_recovery;
 pub mod permission_rules;
 mod personal_migration;
+pub mod phone_progress;
 mod plugin_callback;
 pub mod plugins;
-pub mod phone_progress;
 pub mod pr_watch;
 pub mod profile;
 pub mod project_actions;
@@ -885,7 +885,10 @@ impl EngineCore {
         );
         let phone_progress = phone_progress::PhoneProgress::new(
             data_dir,
-            format!("{device_id}:{}", profile.workspace().organization_id().unwrap_or("personal")),
+            format!(
+                "{device_id}:{}",
+                profile.workspace().organization_id().unwrap_or("personal")
+            ),
             workspace.clone(),
             sessions.clone(),
         );
