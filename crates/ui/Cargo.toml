@@ -101,6 +101,10 @@ name = "remote-access-fixture"
 required-features = ["cloud-computer-fixture"]
 
 [[example]]
+name = "document-preview-fixture"
+required-features = ["appshots-fixture", "browser-fixture"]
+
+[[example]]
 name = "tool-images-fixture"
 required-features = ["appshots-fixture"]
 
@@ -214,6 +218,7 @@ serde.workspace = true
 serde_json.workspace = true
 pulldown-cmark.workspace = true
 zuse-markdown.workspace = true
+zuse-document-reader.workspace = true
 html5ever = "0.39"
 alacritty_terminal.workspace = true
 base64 = "0.22"
