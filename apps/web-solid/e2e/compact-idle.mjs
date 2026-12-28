@@ -2,7 +2,7 @@
 // Usage: node e2e/compact-idle.mjs   (ZUSE_SHOTS=/dir saves screenshots, ZUSE_ASSETS reuses a build; Linux with a C compiler)
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentPath } from "./composer-fixture.mjs";
@@ -47,7 +47,9 @@ const long = { input_tokens: 5, cache_read_input_tokens: 238000, cache_creation_
 
 /** Answers with a long chat that is cached for five minutes, and compacts when told to. */
 function writeAgent(path) {
-  writeFileSync(path, `#!/bin/sh
+  // Moved into place: the engine may be running the one that is there.
+  const next = `${path}.next`;
+  writeFileSync(next, `#!/bin/sh
 case "$*" in *--version*) echo '2.1.0'; exit 0;; esac
 while IFS= read -r prompt; do
   case "$prompt" in
@@ -74,7 +76,8 @@ while IFS= read -r prompt; do
   esac
 done
 `);
-  chmodSync(path, 0o700);
+  chmodSync(next, 0o700);
+  renameSync(next, path);
 }
 
 const COMPACT = `document.querySelector(".cmp-compact")`;

@@ -4,4 +4,4 @@
 
 ### Changed
 
-- The web client shows a compaction as its own line, with the size of the chat before and after, like the desktop app.
+- A compaction in a chat shows how large the chat was before and after. The web client draws it as its own line, like the desktop app.

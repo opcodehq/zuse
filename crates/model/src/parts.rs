@@ -594,7 +594,8 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                             merge_automation_result(call, output);
                         }
                     }
-                    *out_slot = None;
+                    // The line a compaction draws shows this one sentence.
+                    *out_slot = output.clone().filter(|_| crate::is_compaction(call));
                     *output_bytes = None;
                     *diff_slot = None;
                     *diff_stats = diff.as_ref().map(|d| vec![diff_stat(d)]);
