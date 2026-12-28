@@ -99,6 +99,11 @@ pub(crate) fn value(line: &str, at: usize) -> Option<Match> {
     let behind = separator_end(line, at)?;
     let (name, joined) = name_before(line, at)?;
     let kind = Name::of(name)?;
+    let quote = line.as_bytes().get(behind).filter(|byte| is_quote(byte));
+    // A quoted `password=` is a name without a value.
+    if joined && quote.is_some() && run::before(line, at - name.len()).as_ref() == quote {
+        return None;
+    }
     let mut value = Value::at(line, behind);
     if kind == Name::Amount {
         return value.is_number(line).then(|| Match {
@@ -172,10 +177,9 @@ fn separator_end(line: &str, at: usize) -> Option<usize> {
 /// The name before the separator at `at` and whether the two touch. The name
 /// may be quoted or an index: `"apiKey":`, `headers["X-Api-Key"] =`.
 fn name_before(line: &str, at: usize) -> Option<(&str, bool)> {
-    let quote = |byte: &u8| matches!(byte, b'"' | b'\'' | b'`');
     let mut end = run::start(line, at, |byte| byte == b' ');
     end -= usize::from(run::before(line, end) == Some(b']'));
-    if run::before(line, end).as_ref().is_some_and(quote) {
+    if run::before(line, end).as_ref().is_some_and(is_quote) {
         end -= 1;
         // JSON inside a string.
         end -= usize::from(run::before(line, end) == Some(b'\\'));
@@ -188,6 +192,10 @@ fn name_before(line: &str, at: usize) -> Option<(&str, bool)> {
     // `${TOKEN:?message}` is a shell's own syntax.
     let expansion = line[..start].ends_with("${");
     (start < end && !expansion).then(|| (&line[start..end], end == at))
+}
+
+fn is_quote(byte: &u8) -> bool {
+    matches!(byte, b'"' | b'\'' | b'`')
 }
 
 struct Value {
@@ -205,7 +213,7 @@ impl Value {
         let escaped = bytes.get(start) == Some(&b'\\');
         let open = start + usize::from(escaped);
         let quote = bytes.get(open).copied();
-        let Some(quote) = quote.filter(|byte| matches!(byte, b'"' | b'\'' | b'`')) else {
+        let Some(quote) = quote.filter(is_quote) else {
             // Bytes of longer characters stay together, so no part shows.
             let end = run::end(line, start, |byte| {
                 !byte.is_ascii_whitespace() && !b",;&|\"'`()[]{}<>\\".contains(&byte)

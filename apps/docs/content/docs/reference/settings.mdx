@@ -70,14 +70,19 @@ While it is on, Zuse covers these with a block:
 - API keys, tokens, passwords and private keys
 - Email addresses
 - IP addresses
-- Amounts of money, such as usage and billing costs
+- Amounts of money, such as usage and billing costs, with `$`, `€`, `£`, `¥`, `₹`, USD, EUR or GBP
 - Pairing links and QR codes under **Remote access**
 
 This applies to chats, terminals, files, documents, spreadsheets, diffs, text you type and settings. Notifications and the tray menu show dots instead. Only the screen changes: copying, sending and saving use the real text.
 
 While it is on, a closed eye stays in the top right corner of the window. Click it to show the text again. The setting belongs to this computer and stays on after a restart.
 
-Zuse recognizes known formats and names such as `password=`. It does not cover web pages in the Browser tab, images, or a secret in a format it does not know. It looks at each cell of a table or spreadsheet on its own, so a password in the cell next to its name stays readable. Check the screen before you share it.
+Zuse recognizes known formats and names such as `password=`. Check the screen before you share it, because these stay readable:
+
+- Web pages in the Browser tab, and images
+- A secret in a format Zuse does not know
+- A password of only letters after `password=` or `password:`, where code often has a variable or a type. After a name in capitals, such as `DB_PASSWORD=`, it is covered
+- A password or an amount in a table or spreadsheet when only another cell says what it is, or in which currency
 
 ## Keep this computer awake
 

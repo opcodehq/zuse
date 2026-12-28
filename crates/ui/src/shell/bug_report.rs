@@ -423,7 +423,7 @@ impl Shell {
                         .font_family(theme.font_mono.clone())
                         .text_size(crate::typography::text_xs())
                         .text_color(theme.text_muted)
-                        .child(log),
+                        .child(SensitiveText::new(log)),
                 )
             })
             .when_some(

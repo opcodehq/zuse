@@ -278,6 +278,15 @@ fn money_amounts() {
         "«12.50 €», «0.42 USD», «USD 12.50»",
         "US«$5.00» each",
         "Refunds: «$(1,234.50)», «(12.50) €», («$3.75»)",
+        "«-$240.00», «−£3», «$-0.12», «-12.50 EUR», from «$5.00»-«$10.00»",
+        "«-$75»",
+        "It changed the bill by «-$20» and «−$1.2k».",
+        "The plan costs «$20», billed monthly.",
+        "«€1.234,50», «12,50 €», «-0,0421 EUR», «1.234.567 €»",
+        "«1 234,50 €», «12\u{202f}345,60\u{a0}€», «$100,50»",
+        "Im September kosteten sie «21,52 $».",
+        "«1,234.50 $», «-0.0421 $», «1 234 $»",
+        "«$ 1,234.50», R«$ 1.234,50», US«$ 0.42»",
         "{\"total_cost_usd\":«0.0421»,\"turns\":3}",
     ] {
         expect(line);
@@ -297,7 +306,7 @@ fn matches_are_ordered_and_say_what_they_are() {
 /// Every way to cut every line, as text arrives while it streams.
 #[test]
 fn any_text_is_read_without_a_panic() {
-    let text = "é password=\"\\é ://:@ $ € sk-ant-… --token \\\" ::ffff:1.2.3.4% jäne@ex.co [\"k\"]= Bearer";
+    let text = "é password=\"\\é ://:@ $ € −1 234,5 $ sk-ant-… --token \\\" ::ffff:1.2.3.4% jäne@ex.co [\"k\"]= Bearer";
     for start in (0..text.len()).filter(|at| text.is_char_boundary(*at)) {
         for end in (start..=text.len()).filter(|at| text.is_char_boundary(*at)) {
             let mut at = 0;
