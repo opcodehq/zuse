@@ -218,9 +218,10 @@ jobs:
           cd /build
           sudo -u builder makepkg --printsrcinfo | tee .SRCINFO
           sudo -u builder makepkg --syncdeps --install --noconfirm
-          # namcap reports problems without failing.
+          # namcap reports problems without failing. Arch keeps large
+          # self-contained apps in /opt, which namcap doesn't know.
           sudo -u builder namcap PKGBUILD zuse-bin-*.pkg.tar.* | tee namcap.log
-          ! grep -E '(^| )E: ' namcap.log
+          if grep -E '(^| )E: ' namcap.log | grep -vF "valid path ('opt/')"; then exit 1; fi
           test "$(zuse --version)" = "zuse $VERSION"
           zuse --noop-browser
           pacman -Rns --noconfirm zuse-bin
