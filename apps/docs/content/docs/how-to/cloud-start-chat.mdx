@@ -36,7 +36,7 @@ Use this guide in the **desktop app** or in the browser at [code.zuse.sh](https:
 2. **Welcome:** choose a plan, or continue with the one you have.
 3. **Repositories:** choose **Connect GitHub**, install the Zuse GitHub App on your account or an organization, and pick the repositories agents can check out, commit to, and open pull requests on. Cloud agents commit, push, and open pull requests as you.
 4. **Setup** (optional): add a setup script with the tools every repository needs. Your image builds by itself with your repositories either way. See [Choose a cloud computer](/how-to/choose-cloud-provider/).
-5. **Agents:** under **Connect your coding agents**, sign in to Codex, Claude, or Grok. You connect each account once for all cloud chats.
+5. **Agents:** under **Connect your coding agents**, sign in to Codex, Claude, or Grok. You connect each account once for all cloud chats. The guides for [Claude Code](/how-to/connect-claude-code/) and [Codex](/how-to/connect-codex/) show every step with pictures.
 6. **First chat:** pick a repository and choose **Start first chat**.
 
 When everything is connected, the Overview page shows **Cloud is ready**. Your machine image rebuilds by itself when your repositories or setup script change.
@@ -81,8 +81,8 @@ Choose **Archive** on the chat's sidebar row. Its computer sleeps right away and
 - **Image build failed:** open **Settings → Cloud computer → Machine**, fix the setup script, and save again. Computers keep using your last working image meanwhile.
 - **A cloud chat fails to start:** the chat shows the reason with **Retry** and **Delete**. **Delete** keeps your message so you can send it again.
 - **Cloud computers are paused:** your plan's vCPU-hours or pay-as-you-go cap are used up. See [Choose a Cloud plan and manage billing](/how-to/cloud-plans-billing/).
-- **The agent asks you to sign in:** reconnect it in **Settings → Cloud computer → Agent accounts**, then retry the turn.
-- **Nothing happens after you mention `@zusehq`:** check that you can push to the repository and that GitHub is connected in **Settings → Cloud computer → Repositories**.
-- **Sign-in expired or the repository is missing:** check **Settings → Cloud computer → Repositories** and choose **Refresh repositories and access**.
+- **The agent asks you to sign in:** reconnect it in **Settings → Agent accounts**, then retry the turn.
+- **Nothing happens after you mention `@zusehq`:** check that you can push to the repository and that GitHub is connected in **Settings → GitHub & repositories**.
+- **Sign-in expired or the repository is missing:** check **Settings → GitHub & repositories** and choose **Refresh repositories and access**.
 
 To let the cloud agent run commands on your own computer, see [Let cloud agents run commands on your computer](/how-to/cloud-agent-local-commands/). To start a cloud chat from Slack, see [Start a task from Slack](/how-to/slack-start-task/).

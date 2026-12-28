@@ -5,11 +5,24 @@
 ### Added
 
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
+- A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
+- Connecting Claude Code or Codex links to a guide with every step and pictures.
 
 ### Changed
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
-- In a team workspace, the app checks once a minute that you're still a member, instead of every few seconds. A connection that drops for less than two minutes no longer stops running agents.
+- An archived cloud chat with an Antigravity agent is backed up with what the agent remembers, so it goes on where it was when you open it again.
+
+## 0.30.2 - 2026-12-27
+
+### Changed
+
+- In a team workspace, the app checks once a minute that you're still a member, instead of every few seconds. A connection that drops for less than a minute no longer stops running agents.
+- The team settings read the workspace's members again only while they are on screen.
+
+### Fixed
+
+- When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
 
 ## 0.30.1 - 2026-12-27
 

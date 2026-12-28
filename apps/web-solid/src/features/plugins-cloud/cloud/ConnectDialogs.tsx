@@ -62,10 +62,10 @@ export function GithubDialog() {
   );
 }
 
-export interface CloudAgentKind { id: AgentId; harness: string; name: string; plan: string; site: string; method: "token" | "device" | "google" }
+export interface CloudAgentKind { id: AgentId; harness: string; name: string; plan: string; site: string; method: "token" | "device" | "google"; guide?: string }
 export const AGENTS: CloudAgentKind[] = [
-  { id: "claude", harness: "claude-code", name: "Claude Code", plan: "Runs on your Claude plan", site: "Claude", method: "token" },
-  { id: "codex", harness: "codex", name: "Codex", plan: "Runs on your ChatGPT plan", site: "OpenAI", method: "device" },
+  { id: "claude", harness: "claude-code", name: "Claude Code", plan: "Runs on your Claude plan", site: "Claude", method: "token", guide: "https://docs.zuse.sh/how-to/connect-claude-code/" },
+  { id: "codex", harness: "codex", name: "Codex", plan: "Runs on your ChatGPT plan", site: "OpenAI", method: "device", guide: "https://docs.zuse.sh/how-to/connect-codex/" },
   { id: "grok", harness: "grok", name: "Grok", plan: "Runs on your SuperGrok plan", site: "xAI", method: "device" },
   { id: "antigravity", harness: "antigravity", name: "Antigravity", plan: "Runs on your Google account", site: "Google", method: "google" },
 ];
@@ -134,6 +134,7 @@ export function AgentDialog(props: { agent: CloudAgentKind; connectionId?: strin
         <Show when={canSwitch()}><button type="button" class="ob-link ob-center" onClick={() => { void cancelAgentLogin(); setApiKey(true); }}>Use an API key instead</button></Show>
       </Show>
       </Show>
+      <Show when={props.agent.guide}>{url => <a class="ob-link ob-center" href={url()} target="_blank" rel="noopener">See every step, with pictures</a>}</Show>
       <ErrorLine message={agentState.error} />
     </Dialog>
   );

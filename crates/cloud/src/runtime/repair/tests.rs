@@ -1125,6 +1125,9 @@ impl super::super::allocation::AllocationProvider for NoAllocationRpc {
     async fn create(&self, _: &str, _: &str) -> Result<Machine, ProviderError> {
         panic!("held allocation must not create")
     }
+    async fn remove(&self, _: &str) -> Result<(), ProviderError> {
+        panic!("held allocation must not remove")
+    }
     async fn launch(
         &self,
         _: &str,

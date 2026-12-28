@@ -198,6 +198,16 @@ fn first_line(text: &str) -> SharedString {
         .into()
 }
 
+/// When a usage limit resets, without the date when that is today.
+fn reset_time(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>) -> String {
+    let format = if at.date_naive() == now.date_naive() {
+        "%-I:%M %p"
+    } else {
+        "%b %-d, %-I:%M %p"
+    };
+    at.format(format).to_string()
+}
+
 const CHECK_PROXY: &str = "Check CLIProxyAPI in Settings > Providers.";
 
 fn proxy_error_copy(kind: ProviderErrorKind, message: &str) -> Option<(String, &'static str)> {
@@ -929,6 +939,8 @@ struct UsagePending {
 }
 struct UsageRecovery {
     key: String,
+    target: Option<String>,
+    engine: crate::state::EngineHandle,
     status: UsageResumeStatus,
     busy: bool,
     revision: u64,
@@ -2128,22 +2140,23 @@ impl Composer {
     // ---- provider sign-in and errors ----
 
     fn watch_usage_recovery(&mut self, chat: &str, key: &str, cx: &mut Context<Self>) {
-        if self
-            .tray
-            .usage_recovery
-            .as_ref()
-            .is_some_and(|r| r.key == key)
-        {
-            return;
-        }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
         let target = self.login_target(cx);
+        // This computer answers in place. Another one is asked over the
+        // network, for as long as the chat stays open.
+        let pause = Duration::from_secs(if target.is_some() { 30 } else { 2 });
+        if self.tray.usage_recovery.as_ref().is_some_and(|r| {
+            r.key == key && r.target == target && r.engine.same_connection(&engine)
+        }) {
+            return;
+        }
         let params = login_params(&target, serde_json::json!({"chatId": chat}));
         let key = key.to_owned();
         let watch_key = key.clone();
         let watched_chat = chat.to_owned();
+        let watch_engine = engine.clone();
         let task = cx.spawn(async move |this, cx| {
             loop {
                 let Ok(revision) = this.update(cx, |this, cx| {
@@ -2160,7 +2173,7 @@ impl Composer {
                     return;
                 };
                 if let Some(revision) = revision
-                    && let Ok(status) = engine
+                    && let Ok(status) = watch_engine
                         .client()
                         .call_as::<UsageResumeStatus>(methods::GET_USAGE_RESUME, params.clone())
                         .await
@@ -2180,11 +2193,13 @@ impl Composer {
                     })
                     .ok();
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                cx.background_executor().timer(pause).await;
             }
         });
         self.tray.usage_recovery = Some(UsageRecovery {
             key,
+            target,
+            engine,
             status: Default::default(),
             busy: false,
             revision: 0,
@@ -2590,11 +2605,7 @@ impl Composer {
                 actions.push(
                     tray_text_action(
                         "tray-limit-schedule",
-                        if auto_resume {
-                            "Cancel auto-resume"
-                        } else {
-                            "Auto-resume"
-                        },
+                        if auto_resume { "Cancel" } else { "Auto-resume" },
                         None,
                         theme,
                     )
@@ -2719,8 +2730,8 @@ impl Composer {
                         .map(|at| {
                             format!(
                                 "{} at {}",
-                                if auto_resume { "Resuming" } else { "Resets" },
-                                at.with_timezone(&chrono::Local).format("%b %-d, %-I:%M %p")
+                                if auto_resume { "Resumes" } else { "Resets" },
+                                reset_time(at.with_timezone(&chrono::Local), chrono::Local::now())
                             )
                         })
                         .unwrap_or_else(|| "Resume when your limit resets.".into())
@@ -3970,6 +3981,18 @@ mod tests {
             latest_transcript_error(&[refusal]).unwrap().1,
             "The agent refused to continue."
         );
+    }
+
+    #[test]
+    fn reset_time_names_the_day_only_when_it_is_not_today() {
+        use chrono::TimeZone;
+        let at = |day, hour| {
+            chrono::Local
+                .with_ymd_and_hms(2026, 12, day, hour, 0, 0)
+                .unwrap()
+        };
+        assert_eq!(reset_time(at(28, 14), at(28, 11)), "2:00 PM");
+        assert_eq!(reset_time(at(29, 2), at(28, 23)), "Dec 29, 2:00 AM");
     }
 
     /// INCIDENT (2026-12-17, Intern 0c664883): a cloud turn ended errored on

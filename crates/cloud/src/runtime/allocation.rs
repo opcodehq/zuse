@@ -13,6 +13,7 @@ pub(crate) mod guest_start;
 pub(super) mod initial_boot;
 mod preparation_hold;
 pub mod rejection;
+mod replacement;
 #[cfg(test)]
 mod start_deadline_tests;
 pub(crate) mod timings;
@@ -113,6 +114,8 @@ pub trait AllocationProvider: Send + Sync {
     }
     /// Must be idempotent for one operation; an uncertain response is not evidence of failure.
     async fn launch(&self, machine: &str, launch: &RuntimeLaunch) -> Result<(), ProviderError>;
+    /// Removes a computer nothing ever connected from.
+    async fn remove(&self, machine: &str) -> Result<(), ProviderError>;
     /// Whether the first start can wait inside the computer (see `guest_start`).
     fn guest_start(&self) -> bool {
         false
@@ -747,6 +750,12 @@ impl RuntimeControl {
                 }));
             }
             Some(id) => {
+                if self
+                    .replace_unanswering_computer(provider, job, &workspace, &operation, id)
+                    .await?
+                {
+                    return Ok(None);
+                }
                 // Boat: the computer itself waits out the unsafe-ownership
                 // window and starts; this worker waits for enrollment.
                 if self

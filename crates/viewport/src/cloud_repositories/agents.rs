@@ -1436,7 +1436,7 @@ impl RepositoryPanel {
         }
         let agents = kit::section(
             "Coding agents",
-            "Your own subscriptions and keys. Only your cloud chats in this workspace use them, so connect them again in each workspace. Agents on this computer are under Providers & accounts.",
+            "Your own subscriptions and keys. Only your cloud chats in this workspace use them, so connect them again in each workspace. Agents on this computer are under Local agents.",
             Some(
                 cs::icon_button("refresh-cloud-agents", "refresh", "Refresh", busy, false)
                     .tip("Refresh")
