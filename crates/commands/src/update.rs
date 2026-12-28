@@ -1,10 +1,10 @@
 //! `zuse update` — check for and apply a newer release, natively (the same
 //! flow `edge/src/install.sh` performs: download → verify → symlink swap →
-//! service restart). macOS app bundles swap the bundle instead; source builds
-//! are report-only.
+//! service restart). macOS app bundles swap the bundle instead; winget and AUR
+//! packages name the command to run; source builds are report-only.
 
 use anyhow::bail;
-use zuse_update::{InstallKind, current_version, version_newer};
+use zuse_update::{InstallKind, PackageManager, current_version, version_newer};
 
 /// `--check` prints the verdict and exits (nonzero when an update is available,
 /// so scripts can gate on it).
@@ -38,6 +38,14 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             manifest.version
         );
         return Ok(());
+    }
+    if let Some((manager, command)) = PackageManager::detect()
+        .and_then(|manager| Some((manager, manager.update_command(&manifest.version)?)))
+    {
+        bail!(
+            "Zuse was installed with {}. Update it with: {command}",
+            manager.name()
+        );
     }
     let install = zuse_update::detect_install();
     if let Some(blocker) = install.desktop_update_blocker() {

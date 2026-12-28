@@ -580,6 +580,18 @@ native-workspace_defaults_and_your_personal_app_preferences = Workspace defaults
 
 native-check_for_a_newer_version_of_zuse = Check for a newer version of { -brand-name }.
 
+# Context: application-owned interface text; do not translate paths or product names.
+native-updates_itself_from_package_manager = Installed with { $manager }. { -brand-name } updates itself, and `brew upgrade` works too.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager = Installed with { $manager }. Update with `{ $command }`.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager_steps = You installed { -brand-name } with { $manager }. Run `{ $command }` in a terminal to update. A new version can take a few days to get there.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-copy_update_command = Copy command
+
 native-verify_what_s_installed_signed_in_and_which_subscription_each_provider_runs_on = Verify what's installed, signed in, and which subscription each provider runs on.
 
 native-only_workspace_administrators_can_manage_these_connections = Only workspace administrators can manage these connections.
