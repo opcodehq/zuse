@@ -550,6 +550,7 @@ struct Inner {
     last_requests: Mutex<HashMap<String, RunRequest>>,
     usage_resume: Mutex<usage_resume::Store>,
     usage_resume_connection: OnceLock<UsageResumeConnection>,
+    usage_limit_observer: OnceLock<UsageLimitObserver>,
     usage_scheduler_started: std::sync::atomic::AtomicBool,
     /// Harness-native session ids per chat (resume continuity across turns) —
     /// the live-process cache over the durable copy on the workspace chat row
@@ -650,6 +651,10 @@ pub type UsageResumeConnection = Arc<
         + Send
         + Sync,
 >;
+/// Told about every plan limit an agent reports: the request it was launched
+/// with (which names the account), the window, and when that resets.
+pub type UsageLimitObserver =
+    Arc<dyn Fn(HarnessId, &RunRequest, Option<&str>, Option<i64>) + Send + Sync>;
 
 // Permission matching retains its exact host-only ToolApproval. Only the new
 // display projection is masked before it can enter transcripts or viewer RPCs.
@@ -808,6 +813,7 @@ impl SessionsEngine {
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 usage_resume: Mutex::new(usage_resume::Store::open(journal.usage_resume_path())),
                 usage_resume_connection: OnceLock::new(),
+                usage_limit_observer: OnceLock::new(),
                 usage_scheduler_started: std::sync::atomic::AtomicBool::new(false),
                 journal,
                 continuing_turns: Mutex::new(Default::default()),
@@ -6069,7 +6075,8 @@ async fn drive_run(
     let mut usage_blocked = false;
     let mut usage_resets_at: Option<i64> = None;
     let mut usage_reset_unknown = false;
-    let title_request = request.clone();
+    // The request itself moves into the harness.
+    let launch_request = request.clone();
     let mut turn_protection = resume_state.turn_protection.take();
     let mut source_message_id = resume_state.user_message_id.clone();
     let mut consumed_request: Option<RunRequest> = None;
@@ -7899,10 +7906,13 @@ async fn drive_run(
         }
 
         match &event {
-            AgentEvent::UsageLimit { resets_at } => {
+            AgentEvent::UsageLimit { resets_at, window } => {
                 usage_blocked = true;
                 usage_reset_unknown |= resets_at.is_none();
                 usage_resets_at = usage_resets_at.max(*resets_at);
+                if let Some(observer) = inner.usage_limit_observer.get() {
+                    observer(harness_id, &launch_request, window.as_deref(), *resets_at);
+                }
             }
             AgentEvent::Error { message }
             | AgentEvent::Done {
@@ -8103,7 +8113,7 @@ async fn drive_run(
                 titles.maybe_generate(
                     &chat_id,
                     harness_id,
-                    &title_request,
+                    &launch_request,
                     crate::titles::TitleTrigger::TurnCompleted,
                 );
             }
