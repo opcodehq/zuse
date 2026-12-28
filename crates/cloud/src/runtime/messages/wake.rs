@@ -29,7 +29,7 @@
 //! (`watch_sealed_tx`, `promote.rs`) until its computer has the message or
 //! the message has used its wakes.
 use super::*;
-use crate::runtime::task_commands::leftovers::TOO_OLD_MS;
+use crate::runtime::{allocation::rejection, task_commands::leftovers::TOO_OLD_MS};
 use axum::http::StatusCode;
 use zuse_protocol::{cloud_handoff, cloud_task_commands::QUEUE_COMPUTER_ASLEEP};
 
@@ -103,7 +103,7 @@ pub(in crate::runtime) enum Wake {
     /// The computer is on its way already: a pause in flight ends first. The
     /// lifecycle's own words.
     Underway(Value),
-    /// A wake or a restart of a failed setup started. The lifecycle's words.
+    /// A wake, or a restart of a failed setup or first start, started. The lifecycle's words.
     Started(Value),
     /// The wake could not start. Counted, and asked for again.
     Failed(&'static str),
@@ -156,8 +156,9 @@ impl Wake {
 }
 
 /// Whether the computer is down in a way a wake ends: asleep, falling asleep,
-/// or stopped in a setup that only failed to reach the network. One that
-/// needs attention, is being recreated or restarted, is starting, or is
+/// stopped in a setup that only failed to reach the network, or stopped in its
+/// first start (the provider had no computer, or none came up). One that needs
+/// attention, is being recreated or restarted, is starting, or is
 /// deleted or archived is not woken by a message.
 fn down(row: &Value) -> bool {
     if held::computer(row).is_some() {
@@ -166,7 +167,10 @@ fn down(row: &Value) -> bool {
     let state = row["state"].as_str();
     match row["desired_state"].as_str() {
         Some("paused") => matches!(state, Some("paused" | "pausing")),
-        Some("ready") => state == Some("setup") && RuntimeControl::setup_network_failure(row),
+        Some("ready") => {
+            (state == Some("setup") && RuntimeControl::setup_network_failure(row))
+                || rejection::stopped(row)
+        }
         _ => false,
     }
 }

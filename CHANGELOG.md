@@ -17,6 +17,7 @@
 ### Fixed
 
 - A pasted token or key is shown as connected only once it has been tried. The window said so before.
+- A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
 
 ## 0.30.2 - 2026-12-27
 
