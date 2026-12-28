@@ -19,6 +19,7 @@ class ZuseApplication : Application() {
     val account by lazy { Account(vault) }
     val tunnels by lazy { SshTunnels(vault) }
     val network = PhoneNetwork()
+    val shares by lazy { sh.zuse.core.ShareInbox(filesDir.resolve("shares")) }
 
     /** Cloud messages on their way: theirs to send for as long as the app lives, whatever is on screen. */
     val outbox by lazy {

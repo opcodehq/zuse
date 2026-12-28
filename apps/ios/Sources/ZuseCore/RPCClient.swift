@@ -233,11 +233,13 @@ public actor RPCClient {
       .map { String($0.dropFirst(prefix.count)) }
   }
 
-  public func call(_ method: String, _ payload: [String: JSONValue] = [:]) async throws -> JSONValue
-  {
+  /// `timeout` replaces the usual wait, for requests that carry or check a lot.
+  public func call(
+    _ method: String, _ payload: [String: JSONValue] = [:], timeout: Duration? = nil
+  ) async throws -> JSONValue {
     let started = ContinuousClock.now
     do {
-      let stream = try await request(method, payload, timeout: requestTimeout)
+      let stream = try await request(method, payload, timeout: timeout ?? requestTimeout)
       var result: JSONValue = .null
       for try await value in stream { result = value }
       try Task.checkCancellation()

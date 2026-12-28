@@ -22,9 +22,15 @@ var nativeTargets: [Target] = []
 let package = Package(
   name: "ZuseNative",
   platforms: [.iOS(.v18), .macOS(.v15)],
-  products: [.library(name: "ZuseCore", targets: ["ZuseCore"])],
+  products: [
+    .library(name: "ZuseCore", targets: ["ZuseCore"]),
+    // What the app and its share extension have in common, small enough for the extension.
+    .library(name: "ZuseShare", targets: ["ZuseShare"]),
+  ],
   targets: [
     .target(name: "ZuseCore", dependencies: coreDependencies),
     .testTarget(name: "ZuseCoreTests", dependencies: ["ZuseCore"]),
+    .target(name: "ZuseShare"),
+    .testTarget(name: "ZuseShareTests", dependencies: ["ZuseShare"]),
   ] + nativeTargets
 )

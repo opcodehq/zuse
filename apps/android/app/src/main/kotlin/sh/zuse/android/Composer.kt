@@ -68,6 +68,7 @@ fun Composer(workspace: WorkspaceViewModel) {
             dictation.active ||
             workspace.draft.isNotEmpty() ||
             workspace.attachments.isNotEmpty() ||
+            workspace.sharing.here.isNotEmpty() ||
             workspace.uploading
     val inset by
         animateDpAsState(if (expanded) 12.dp else 24.dp, tween(180), label = "composer inset")
@@ -92,6 +93,7 @@ fun Composer(workspace: WorkspaceViewModel) {
             workspace.inputsReady &&
                 !workspace.sending &&
                 !workspace.uploading &&
+                workspace.sharing.here.isEmpty() &&
                 (workspace.draft.isNotBlank() || workspace.attachments.isNotEmpty())
     val session = workspace.selectedSession
     Box(
@@ -108,6 +110,7 @@ fun Composer(workspace: WorkspaceViewModel) {
             onFocus = { focused = it },
             focusRequester = input,
             topContent = {
+                WaitingFiles(workspace)
                 if (workspace.attachments.isNotEmpty())
                     Row(
                         Modifier.padding(12.dp).horizontalScroll(rememberScrollState()),
@@ -144,7 +147,7 @@ fun Composer(workspace: WorkspaceViewModel) {
                     { picker.launch(arrayOf("*/*")) },
                     workspace.synced && !workspace.uploading,
                 )
-                if (workspace.uploading)
+                if (workspace.uploading && workspace.sharing.sending == null)
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
             },
             trailingAction = {

@@ -239,6 +239,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                 workspace.resetSsh()
             },
         )
+    SharePickerHost(workspace, onNewChat = startNewChat, onAddComputer = { computers = "add" })
     AccountDeletedAlert(workspace)
     AIConsentHost(openUri)
     // In the wide layout a chat opened from anywhere shows in the detail column: an Intern's beside
@@ -454,6 +455,7 @@ internal fun ChatsPane(
                     }
             }
             HomeBanner(workspace)
+            ShareBanner(workspace)
             val refreshing = workspace.inboxRefreshing || workspace.cloudLoading
             PullToRefreshBox(
                 refreshing,

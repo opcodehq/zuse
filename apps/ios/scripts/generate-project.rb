@@ -1,4 +1,4 @@
-# Regenerates Zuse.xcodeproj, App/Info.plist and App/MacInfo.plist.
+# Regenerates Zuse.xcodeproj, App/Info.plist, App/MacInfo.plist and ShareExtension/Info.plist.
 # Requires Ruby with the xcodeproj gem; run from any directory:
 #   ruby apps/ios/scripts/generate-project.rb
 # Object identifiers are derived from the project structure, so rerunning
@@ -36,10 +36,12 @@ citadel = project.new(Xcodeproj::Project::Object::XCRemoteSwiftPackageReference)
 citadel.repositoryURL = 'https://github.com/orlandos-nl/Citadel.git'
 citadel.requirement = { 'kind' => 'upToNextMinorVersion', 'minimumVersion' => '0.12.1' }
 project.root_object.package_references.push(core, textual, citadel)
-PACKAGE_PRODUCTS = [['ZuseCore', core], ['Textual', textual], ['Citadel', citadel]].freeze
+# The share extension links only what it needs: the system ends extensions that use much memory.
+SHARE = [['ZuseShare', core]].freeze
+PACKAGE_PRODUCTS = ([['ZuseCore', core], ['Textual', textual], ['Citadel', citadel]] + SHARE).freeze
 
-def link_packages(project, target)
-  PACKAGE_PRODUCTS.each do |name, package|
+def link_packages(project, target, products)
+  products.each do |name, package|
     product = project.new(Xcodeproj::Project::Object::XCSwiftPackageProductDependency)
     product.product_name = name
     product.package = package
@@ -60,7 +62,7 @@ def app_target(project, name, platform, deployment, sources, resources, settings
   target.product_reference.path = 'Zuse Native.app'
   sources.each { |file| target.source_build_phase.add_file_reference(file) }
   resources.each { |file| target.resources_build_phase.add_file_reference(file) }
-  link_packages(project, target)
+  link_packages(project, target, PACKAGE_PRODUCTS)
   configure(target, {
     'PRODUCT_NAME' => 'Zuse Native',
     'SWIFT_VERSION' => SWIFT_VERSION,
@@ -95,6 +97,7 @@ end
 ios = app_target(project, 'Zuse', :ios, '18.0', sources, resources, {
   'PRODUCT_BUNDLE_IDENTIFIER' => 'com.zuse.sh',
   'INFOPLIST_FILE' => 'App/Info.plist',
+  'CODE_SIGN_ENTITLEMENTS' => 'App/Zuse.entitlements',
   'ASSETCATALOG_COMPILER_APPICON_NAME' => 'AppIcon',
   'TARGETED_DEVICE_FAMILY' => '1,2',
   'SUPPORTS_MACCATALYST' => 'NO',
@@ -107,6 +110,35 @@ mac = app_target(project, 'ZuseMac', :osx, '15.0', sources, resources, {
   'ENABLE_HARDENED_RUNTIME' => 'YES',
   'COMBINE_HIDPI_IMAGES' => 'YES'
 })
+# Zuse on the iPhone and iPad share sheet. It keeps what is shared in the app group and opens the app.
+share = project.new_target(:app_extension, 'ZuseShareExtension', :ios, '18.0')
+share_group = project.main_group.new_group('ShareExtension', 'ShareExtension')
+Dir.glob(File.join(ROOT, 'ShareExtension/*.swift')).sort.each do |path|
+  share.source_build_phase.add_file_reference(share_group.new_file(File.basename(path)))
+end
+privacy = resources.find { |file| file.path == 'PrivacyInfo.xcprivacy' }
+share.resources_build_phase.add_file_reference(privacy)
+link_packages(project, share, SHARE)
+configure(share, {
+  'PRODUCT_BUNDLE_IDENTIFIER' => 'com.zuse.sh.share',
+  'PRODUCT_NAME' => '$(TARGET_NAME)',
+  'INFOPLIST_FILE' => 'ShareExtension/Info.plist',
+  'CODE_SIGN_ENTITLEMENTS' => 'App/Zuse.entitlements',
+  'GENERATE_INFOPLIST_FILE' => 'NO',
+  'SWIFT_VERSION' => SWIFT_VERSION,
+  'CODE_SIGN_STYLE' => 'Automatic',
+  'DEVELOPMENT_TEAM' => TEAM,
+  'CURRENT_PROJECT_VERSION' => '1',
+  'MARKETING_VERSION' => MARKETING_VERSION,
+  'TARGETED_DEVICE_FAMILY' => '1,2',
+  'SKIP_INSTALL' => 'YES',
+  # It opens its app through UIApplication, which the extension-only check doesn't let through.
+  'APPLICATION_EXTENSION_API_ONLY' => 'NO'
+})
+ios.add_dependency(share)
+embed = ios.new_copy_files_build_phase('Embed Foundation Extensions')
+embed.symbol_dst_subfolder_spec = :plug_ins
+embed.add_file_reference(share.product_reference).settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
 # Both apps build "Zuse Native.app"; a distinct display name keeps their
 # product references from hashing to the same identifier.
 mac.product_reference.name = 'Zuse Native (Mac).app'
@@ -200,6 +232,28 @@ ios_info = {
   'ITSAppUsesNonExemptEncryption' => false
 }
 Xcodeproj::Plist.write_to_path(ios_info, File.join(ROOT, 'App/Info.plist'))
+Xcodeproj::Plist.write_to_path(
+  { 'com.apple.security.application-groups' => ['group.com.zuse.sh'] }, File.join(ROOT, 'App/Zuse.entitlements'))
+share_info = ios_info.slice(
+  'CFBundleDisplayName', 'CFBundleIdentifier', 'CFBundleExecutable', 'CFBundleName',
+  'CFBundleShortVersionString', 'CFBundleVersion'
+).merge(
+  'CFBundlePackageType' => 'XPC!',
+  'NSExtension' => {
+    'NSExtensionPointIdentifier' => 'com.apple.share-services',
+    'NSExtensionPrincipalClass' => 'ShareViewController',
+    'NSExtensionAttributes' => {
+      'NSExtensionActivationRule' => {
+        'NSExtensionActivationSupportsText' => true,
+        'NSExtensionActivationSupportsWebURLWithMaxCount' => 10,
+        'NSExtensionActivationSupportsImageWithMaxCount' => 50,
+        'NSExtensionActivationSupportsMovieWithMaxCount' => 50,
+        'NSExtensionActivationSupportsFileWithMaxCount' => 50
+      }
+    }
+  }
+)
+Xcodeproj::Plist.write_to_path(share_info, File.join(ROOT, 'ShareExtension/Info.plist'))
 mac_info = ios_info.reject { |key, _| key.start_with?('UI') || %w[LSRequiresIPhoneOS CADisableMinimumFrameDurationOnPhone].include?(key) }
 mac_info['NSPrincipalClass'] = 'NSApplication'
 mac_info['LSMinimumSystemVersion'] = '$(MACOSX_DEPLOYMENT_TARGET)'

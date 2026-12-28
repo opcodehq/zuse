@@ -3,11 +3,12 @@
 # portable subset runs; Apple SDK builds and UI tests need macOS with Xcode.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-swift format lint --strict --recursive apps/ios/App apps/ios/Sources apps/ios/Tests apps/ios/UITests apps/ios/MacUITests apps/ios/Package.swift
+swift format lint --strict --recursive apps/ios/App apps/ios/Sources apps/ios/Tests apps/ios/UITests apps/ios/MacUITests apps/ios/ShareExtension apps/ios/Package.swift
 ruby apps/ios/scripts/check-project.rb
 if [[ "$(uname -s)" != "Darwin" ]]; then
   swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
   swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
+  swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/ShareExtension/*.swift
   bash apps/ios/scripts/test-portable.sh
   printf '%s\n' 'Apple SDK type checking, WebSocket integration and simulator UI tests need macOS.'
   exit 0

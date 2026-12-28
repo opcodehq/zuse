@@ -36,6 +36,10 @@ on:
         description: Also run the full Apple SDK and RPC integration build
         type: boolean
         default: false
+      pictures:
+        description: UI tests to run in the iPhone simulator, keeping their pictures (like ShareTests)
+        type: string
+        default: ''
       suite_repeats:
         description: How many times the Mac model job runs the whole sender suite
         type: string
@@ -73,6 +77,7 @@ jobs:
         run: |
           swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
           swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
+          swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/ShareExtension/*.swift
 
   android:
     # The cloud API of the staging profile is this machine: the tests answer for it, the sender
@@ -231,3 +236,34 @@ jobs:
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
           -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=NO build
+
+  apple-pictures:
+    # What the iPhone app looks like, for a pull request's description.
+    if: github.event_name == 'workflow_dispatch' && inputs.pictures != ''
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-client-apple
+      - uses: oven-sh/setup-bun@v2
+      - name: Build the encrypted pairing bridge
+        run: python3 apps/ios/scripts/build-pairing-apple.py
+      - name: Run the UI tests
+        env:
+          TESTS: ${{ inputs.pictures }}
+        run: >-
+          bash apps/ios/scripts/test-simulator.sh 'platform=iOS Simulator,name=iPhone 17 Pro'
+          "$RUNNER_TEMP/pictures.xcresult" "-only-testing:ZuseUITests/$TESTS"
+      - name: Take the pictures out of the result
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/pictures.xcresult" \
+            --output-path "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-pictures
+          path: ${{ runner.temp }}/pictures

@@ -2,6 +2,7 @@ import CryptoKit
 import Network
 import SwiftUI
 import ZuseCore
+import ZuseShare
 
 /// What an open cloud chat is doing before it can answer.
 enum CloudStartup: Equatable {
@@ -57,6 +58,8 @@ private struct CloudLaunch {
   /// leaving the chat goes back to.
   private(set) var home: ComputerConnection?
   private let noInterns = InternStore()
+  /// What other apps shared, on its way into messages.
+  @ObservationIgnored lazy var sharing = Sharing(self)
   @ObservationIgnored private lazy var noPullRequests = makePullRequestStore()
   func makePullRequestStore() -> PullRequestStore {
     PullRequestStore { [weak self] in
@@ -2217,7 +2220,7 @@ private struct CloudLaunch {
   }
   var canSend: Bool {
     composerEditable && selectedSession != nil && archive != nil && !sending
-      && !uploading && !importingAttachment
+      && !uploading && !importingAttachment && sharing.here.isEmpty
   }
   var selectedModelOptions: [String: String] {
     get {
@@ -3014,22 +3017,42 @@ private struct CloudLaunch {
     selectedProject = project
     try? await focused?.refreshLists()
   }
-  func attach(_ data: Data, name: String, mimeType: String) async {
+  func attach(_ file: ComposerFile) async {
+    let generation = sessionGeneration
+    do { _ = try await upload(file) } catch {
+      if generation == sessionGeneration { self.error = error.localizedDescription }
+    }
+  }
+  /// Puts a file into the open chat's message. False when the chat can't take it now, or was left
+  /// before all of it was there.
+  func upload(
+    _ file: ComposerFile, progress: @escaping @MainActor (Double) -> Void = { _ in }
+  ) async throws -> Bool {
     guard composerEditable, !uploading, let rpc, let session = selectedSession,
       connectionState == "Connected"
-    else {
-      return
+    else { return false }
+    guard !isCloudChat || file.data.count <= CloudLaunchFiles.maximumBytes else {
+      throw ClientError("\(file.name) is too large. Cloud chats take files up to 20 MB.")
     }
-    guard let lease = sessionActivity.begin(.upload) else { return }
+    guard let lease = sessionActivity.begin(.upload) else { return false }
     let generation = lease.generation
     defer { sessionActivity.end(lease) }
-    do {
-      let ref = try await Attachments.upload(
-        data, name: name, mimeType: mimeType, sessionID: session.id, rpc: rpc)
-      guard generation == sessionGeneration else { return }
-      attachments.append(ref)
-      try await archive?.saveAttachments(attachments, sessionID: session.id)
-    } catch { if generation == sessionGeneration { self.error = error.localizedDescription } }
+    let ref = try await Attachments.upload(
+      file.data, name: file.name, mimeType: file.mimeType, sessionID: session.id, rpc: rpc
+    ) { await progress($0) }
+    guard generation == sessionGeneration else { return false }
+    attachments.append(ref)
+    try await archive?.saveAttachments(attachments, sessionID: session.id)
+    return true
+  }
+  /// Adds shared text to the open chat's message and saves it there. False when the chat can't
+  /// take it now.
+  func addToDraft(_ text: String) async throws -> Bool {
+    guard composerEditable, let session = selectedSession, let archive else { return false }
+    draftTask?.cancel()
+    draft = SharedText.append(text, to: draft)
+    try await archive.saveDraft(draft, sessionID: session.id)
+    return true
   }
   func removeAttachment(_ id: String) {
     guard composerEditable else { return }
@@ -3195,6 +3218,7 @@ private struct CloudLaunch {
     outbox = []
     sent = []
     NewChatDraft.shared.erase()
+    sharing.signedOut()
     cloudChoices = CloudChatChoices()
     computerNames = [:]
     UserDefaults.standard.removeObject(forKey: "computer.names")

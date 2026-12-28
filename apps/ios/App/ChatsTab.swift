@@ -19,6 +19,23 @@ enum ChatsView: Hashable {
   }
 }
 
+extension WorkspaceModel {
+  /// Every chat the list can show: the open computer's, active and archived, then Zuse Cloud's.
+  /// Cloud chats are always listed, so a computer that is connecting or unreachable never hides
+  /// them (`ChatList.homeRows`), and they sit in the computer's project on the same repository.
+  var homeRows: [ChatListRow] {
+    let excluded = Set(
+      (listedSessions + listedArchivedSessions).filter {
+        internKeepsChat($0.id, threadId: $0.threadId)
+      }.map(\.id))
+    return ChatList.homeRows(
+      projects: listedProjects,
+      sessions: listedSessions, archivedSessions: listedArchivedSessions,
+      excludedChatIDs: excluded, lastActivity: listedActivity,
+      includesComputerChats: listsComputerChats, cloudChats: cloudChats)
+  }
+}
+
 /// The Chats tab: every ordinary chat on the open computer and in Zuse Cloud, most recent first.
 /// Intern conversations and their threads live under the Interns tab instead.
 struct ChatsListView: View {
@@ -52,23 +69,8 @@ struct ChatsListView: View {
   private static func key(_ session: SessionRow) -> String { computerPlace + "|" + session.id }
   private static func key(_ chat: CloudChat) -> String { ChatList.cloudPlace + "|" + chat.id }
 
-  /// Every chat the list can show: the open computer's, active and archived, then Zuse Cloud's.
-  /// Cloud chats are always listed, so a computer that is connecting or unreachable never hides
-  /// them (`ChatList.homeRows`), and they sit in the computer's project on the same repository.
-  private var chatRows: [ChatListRow] {
-    let excluded = Set(
-      (workspace.listedSessions + workspace.listedArchivedSessions).filter {
-        workspace.internKeepsChat($0.id, threadId: $0.threadId)
-      }.map(\.id))
-    return ChatList.homeRows(
-      projects: workspace.listedProjects,
-      sessions: workspace.listedSessions, archivedSessions: workspace.listedArchivedSessions,
-      excludedChatIDs: excluded, lastActivity: workspace.listedActivity,
-      includesComputerChats: workspace.listsComputerChats, cloudChats: workspace.cloudChats)
-  }
-
   var body: some View {
-    let all = chatRows
+    let all = workspace.homeRows
     // Archived chats show only in the Archived view; "All chats" means every project.
     let sections: [ChatListSection] = {
       switch view {
@@ -95,6 +97,7 @@ struct ChatsListView: View {
           LoadingRows(count: 5, tile: 18, circle: true).chatsRow(minHeight: 0).padding(.top, 10)
         }
       }
+      ShareBanner(sharing: workspace.sharing)
       if let problem = workspace.catalogProblem {
         ChatsNotice(text: problem, icon: "arrow.clockwise")
       }

@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ZuseCore
 
-/// A photo or file added to a message, read into memory and ready to upload.
+/// A photo or file added to a message, ready to upload.
 struct ComposerFile: Identifiable, @unchecked Sendable {
   let id = UUID().uuidString
   let name: String
@@ -41,23 +41,20 @@ struct ComposerFile: Identifiable, @unchecked Sendable {
         }
         file.thumbnail = image(source, side: 240).map(native)
       }
-      // The computer or cloud the message goes to may take less, and says so then.
-      guard file.data.count <= Attachments.maximumBytes else {
-        throw ClientError("\(name) is too large. Files can be up to 100 MB.")
-      }
       return file
     }.value
   }
-  /// A file the user chose in Files.
-  nonisolated static func load(_ url: URL) async throws -> ComposerFile {
+  /// A file on this device, which may be too large to hold in memory: it is read as it is sent.
+  /// Where the message goes may take less than any size, and says so then.
+  nonisolated static func load(_ url: URL, name: String? = nil, type: UTType? = nil) async throws
+    -> ComposerFile
+  {
     let access = url.startAccessingSecurityScopedResource()
     defer { if access { url.stopAccessingSecurityScopedResource() } }
-    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-    guard size <= Attachments.maximumBytes else {
-      throw ClientError("\(url.lastPathComponent) is too large. Files can be up to 100 MB.")
-    }
-    let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
-    return try await load(data, name: url.lastPathComponent)
+    let data = try await Task.detached(priority: .userInitiated) {
+      try Data(contentsOf: url, options: .mappedIfSafe)
+    }.value
+    return try await load(data, name: name ?? url.lastPathComponent, type: type)
   }
   /// A photo picked from the library.
   static func load(_ photo: PhotosPickerItem, number: Int) async throws -> ComposerFile {

@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import ZuseCore
+import ZuseShare
 
 @main struct ZuseApp: App {
   @State private var workspace = WorkspaceModel()
@@ -179,6 +180,26 @@ struct WorkspaceView: View {
     selection = chat
     chatsColumn = .detail
   }
+  /// Opens the chat a share was picked for.
+  private func openSharedChat(_ chat: Sharing.Chat) {
+    switch chat.place {
+    case .computer(let session): openChat(session)
+    case .cloud(let chat):
+      tab = .chats
+      section = .chats
+      workspace.openCloud(chat)
+    }
+  }
+  private func closeSheets() {
+    addingToMessage = false
+    connectionMethod = nil
+    showProject = false
+    showComputers = false
+    showDiff = false
+    chatActions = nil
+    linkedPullRequest = nil
+    NewChatDraft.shared.sheet = nil
+  }
   /// Leaves the chat open in the Chats tab, back to its list.
   private func closeChat() {
     selection = nil
@@ -218,6 +239,7 @@ struct WorkspaceView: View {
         Text(workspace.error ?? "")
       }
       .onOpenURL { url in
+        if url == ShareInbox.link { return workspace.sharing.refresh() }
         if let invitation = PairingDeepLink.invitation(from: url) { linkedInvitation = invitation }
       }
       .confirmationDialog(
@@ -250,6 +272,12 @@ struct WorkspaceView: View {
   private var presentedWorkspace: some View {
     interactiveWorkspace
       .connectionFlow($connectionMethod, workspace: workspace)
+      .modifier(
+        SharingHost(
+          workspace: workspace, openChat: openSharedChat,
+          openNewChat: { openNewChat(cloud: false, focus: true) },
+          connect: { connectionMethod = .add }, clearScreen: closeSheets)
+      )
       .sheet(isPresented: $showProject) { AddProjectView(workspace: workspace) }
       .sheet(isPresented: $showComputers) { ComputersSheet(workspace: workspace) }
       .sheet(item: $chatActions) { target in
@@ -556,18 +584,17 @@ struct WorkspaceView: View {
       .onChange(of: internRoute) { _, route in
         if route == nil, case .intern = section { section = .chats }
       }
-      .onChange(of: scenePhase) { _, phase in workspace.sceneChanged(active: phase == .active) }
+      .onChange(of: scenePhase) { _, phase in
+        workspace.sceneChanged(active: phase == .active)
+        if phase == .active { workspace.sharing.refresh() }
+      }
   }
   // Split from the navigation above: one longer chain is more than the compiler can type-check.
   private var observedWorkspace: some View {
     navigatedWorkspace
       .onChange(of: workspace.account.generation) {
         if !workspace.account.signedIn && newChat != nil { closeNewChat() }
-        connectionMethod = nil
-        showProject = false
-        showComputers = false
-        showDiff = false
-        chatActions = nil
+        closeSheets()
       }
       .onChange(of: workspace.cloudIdentity) {
         // The open cloud chat stays behind in the workspace it belongs to.
@@ -662,7 +689,7 @@ struct WorkspaceView: View {
       do {
         for file in try await load() {
           guard target == workspace.sessionSelection else { return }
-          await workspace.attach(file.data, name: file.name, mimeType: file.mimeType)
+          await workspace.attach(file)
         }
       } catch {
         if target == workspace.sessionSelection { workspace.error = error.localizedDescription }
@@ -681,7 +708,8 @@ struct WorkspaceView: View {
           do {
             let image = try await ComposerPastedImage.load(provider)
             guard target == workspace.sessionSelection else { return }
-            await workspace.attach(image.data, name: image.name, mimeType: image.mimeType)
+            await workspace.attach(
+              ComposerFile(name: image.name, mimeType: image.mimeType, data: image.data))
           } catch {
             guard target == workspace.sessionSelection else { return }
             workspace.error = error.localizedDescription
@@ -1441,7 +1469,8 @@ struct WorkspaceView: View {
   }
   /// The composer rests on one line and opens while you write.
   private var composerExpanded: Bool {
-    composerFocused || !workspace.attachments.isEmpty || dictation.active
+    composerFocused || !workspace.attachments.isEmpty || !workspace.sharing.here.isEmpty
+      || dictation.active
       || (dictation.reviewing && !workspace.draft.isEmpty)
   }
   private var composerPlaceholder: String {
@@ -1495,6 +1524,7 @@ struct WorkspaceView: View {
             }.padding(.horizontal, 12).padding(.top, 10)
           }.scrollIndicators(.hidden)
         }
+        WaitingFiles(workspace: workspace)
         composerInput
           .padding(.leading, composerExpanded ? 14 : 46)
           .padding(.trailing, composerExpanded ? 14 : 186)

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Recent chats, published by ShareShortcuts, are offered for anything ShareActivity takes. -->
+    <share-target android:targetClass="sh.zuse.android.ShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="sh.zuse.android.category.CHAT" />
+    </share-target>
+</shortcuts>
