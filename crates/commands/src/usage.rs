@@ -477,14 +477,14 @@ mod tests {
             "\
 Usage on this computer from 2026-12-22 to 2026-12-28
 
-Agent        Tokens  Input  Output  Cached     Cost
-Claude Code   10.1M     1M    100K      9M   $18.20
-Codex          2.5M   250K     25K    2.3M      N/A
-Total         12.6M   1.3M    125K   11.3M   $18.20
+Agent        Tokens  Input  Output  Cached    Cost
+Claude Code   10.1M     1M    100K      9M  $18.20
+Codex          2.5M   250K     25K    2.3M     N/A
+Total         12.6M   1.3M    125K   11.3M  $18.20
 
-Model            Tokens  Input  Output  Cached     Cost
-claude-opus-5-6   10.1M     1M    100K      9M   $18.20
-acme-coder-2[2J    2.5M   250K     25K    2.3M      N/A
+Model            Tokens  Input  Output  Cached    Cost
+claude-opus-5-6   10.1M     1M    100K      9M  $18.20
+acme-coder-2[2J    2.5M   250K     25K    2.3M     N/A
 
 Costs are estimated. Some models are unpriced, so the real cost is higher.
 
