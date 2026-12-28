@@ -198,7 +198,7 @@ server; configure a running engine's remote access in Settings.
 
 On a local network the browser warns about the computer's private certificate the first time, because the web app needs HTTPS. Continue only on a network you trust, or add `--tailscale-serve` for a certificate browsers already accept. Run `zuse pair` for another link, `zuse link` to make a running server available through your account, or `zuse status` to see what is reachable.
 
-The desktop app includes the `zuse` command. For a server without a display, download the `zuse-cli` archive for your platform from the release instead: it holds only `bin/zuse` and the web app it serves, with no desktop libraries. To keep the server running, install it as a service with `zuse daemon install --serve --lan` (systemd on Linux, launchd on macOS). `zuse-server` still works as the old name for `zuse serve`.
+The desktop app includes the `zuse` command. For a server without a display, download the `zuse-cli` archive for your platform from the release instead: it holds only `bin/zuse` and the web app it serves, with no desktop libraries. To keep the server running, install it as a service with `zuse daemon install --serve --lan` (systemd on Linux, launchd on macOS, a scheduled task on Windows). `zuse-server` still works as the old name for `zuse serve`.
 
 On Linux or macOS, run `sh install.sh --cli` using the installer from the same
 release, or `python3 install.py` inside the extracted CLI archive. This installs

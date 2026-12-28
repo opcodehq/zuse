@@ -15,7 +15,7 @@ lastVerified: "2026-11-27"
 
 ## Run it as a background service
 
-`zuse daemon` installs Zuse as a user service: a systemd user unit (`zuse.service`) on Linux, or a launchd agent (`sh.zuse.app`) on macOS. Other platforms are not supported.
+`zuse daemon` installs Zuse as a user service: a systemd user unit (`zuse.service`) on Linux, a launchd agent (`sh.zuse.app`) on macOS, or a scheduled task on Windows.
 
 ```sh
 zuse daemon install --serve --lan
@@ -23,7 +23,7 @@ zuse daemon install --serve --lan
 
 Everything after `--serve` is passed to `zuse serve`. The flags are checked when you install and written into the service as given. Without `--serve`, the service runs `zuse headless`, the engine without the browser server.
 
-The service runs the current `zuse` executable with `PATH` and any `ZUSE_*` variables captured at install time, so agent CLIs on your `PATH` can start. If you install an agent somewhere new, reinstall the service.
+The service runs the current `zuse` executable with `PATH` and any `ZUSE_*` variables captured at install time, so agent CLIs on your `PATH` can start. If you install an agent somewhere new, reinstall the service. On Windows the service uses the `PATH` from your Windows settings instead, so restarting it is enough.
 
 | Command | Effect |
 | --- | --- |
@@ -32,9 +32,18 @@ The service runs the current `zuse` executable with `PATH` and any `ZUSE_*` vari
 | `zuse daemon start` | Start the installed service. |
 | `zuse daemon stop` | Stop the service. |
 | `zuse daemon restart` | Restart the service. |
+| `zuse daemon logs` | Show the end of the service log. |
 | `zuse daemon uninstall` | Stop and remove the service. Projects and the data directory stay. |
 
-On macOS the service writes `daemon.log` in the data directory. On Linux, read its output with `journalctl --user -u zuse.service`.
+On macOS and Windows the service writes `daemon.log` in the data directory. On Linux its output is in the journal: `journalctl --user -u zuse.service`.
+
+### On Windows
+
+The service runs as you, with your sign-ins and tools, and needs no administrator rights. It starts when you sign in to Windows, shows no window, and ends when you sign out. After a crash it starts again within a few seconds, or within a minute if the whole service was ended.
+
+`zuse daemon stop` turns it off until you run `zuse daemon start`, also across restarts of the computer.
+
+If the desktop app is open when the service starts, the app keeps the data directory and the service waits for it to close. If the service is running first, the app connects to it.
 
 ## Check status
 
@@ -76,10 +85,12 @@ zuse update --check
 zuse update
 ```
 
-`update` downloads a checksummed release of the standalone command and installs the command and browser app together. Restart `zuse serve` to use it; a service installed with `zuse daemon install --serve` picks up the new version on its next restart (`zuse daemon restart`). Previous versions and profiles are kept. Updating needs Python 3.11 or newer and `tar`.
+`update` downloads a checksummed release of the standalone command and installs the command and browser app together. Restart `zuse serve` to use it; on Linux and macOS, a service installed with `zuse daemon install --serve` picks up the new version on its next restart (`zuse daemon restart`). Previous versions and profiles are kept. Updating needs Python 3.11 or newer and `tar`.
+
+On Windows, an update of the desktop app stops a running service, replaces the program and starts the service again. The portable command has no updater: run `zuse daemon stop`, replace its folder with the new one, and run `zuse daemon start`.
 
 ## Uninstall
 
-Stop the service first with `zuse daemon stop` or `zuse daemon uninstall`. Then remove the launchers with `sh install.sh --cli --uninstall`. Installed packages and your data directory are preserved.
+Stop the service first with `zuse daemon stop` or `zuse daemon uninstall`. Then remove the launchers with `sh install.sh --cli --uninstall`. Installed packages and your data directory are preserved. On Windows, uninstalling the desktop app removes its service too.
 
 <NextStep href="/serve/command-reference/" label="See every command and option" />

@@ -50,12 +50,12 @@ If Zuse is already running for the same data directory, for example the desktop 
 
 ## Keep it running
 
-`zuse serve` runs in the foreground. To keep it running after you log out or restart, install it as a user service:
+`zuse serve` runs in the foreground. To keep it running in the background and start it again with the computer, install it as a user service:
 
 ```sh
 zuse daemon install --serve --lan
 ```
 
-See [Operate zuse serve](/serve/operations/) for service management, updates, and status checks.
+On Windows it runs while you are signed in. See [Operate zuse serve](/serve/operations/) for service management, updates, and status checks.
 
 <NextStep href="/serve/operations/" label="Operate zuse serve" />
