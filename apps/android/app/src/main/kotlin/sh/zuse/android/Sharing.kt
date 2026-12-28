@@ -127,10 +127,17 @@ class Sharing(
             inbox.shares.value.filter { it.target == Share.NEW_CHAT }.forEach { inbox.aim(it.id, null) }
             launch { inbox.shares.collect { shares = it } }
             launch { keepShortcuts() }
-            while (true) {
-                snapshotFlow { next() }.filterNotNull().first().invoke()
-                // Before looking for the next one, so none is delivered twice.
-                shares = inbox.shares.value
+            try {
+                while (true) {
+                    snapshotFlow { next() }.filterNotNull().first().invoke()
+                    // Before looking for the next one, so none is delivered twice.
+                    shares = inbox.shares.value
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // The phone's storage is full: what was delivered can't be noted, so nothing more is.
+                workspace.error = failure.message
             }
         }
     }

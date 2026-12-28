@@ -12,9 +12,4 @@
         <item name="android:colorAccent">#89CA21</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
     </style>
-    <style name="Theme.Zuse.Share">
-        <item name="android:windowIsTranslucent">true</item>
-        <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:backgroundDimEnabled">false</item>
-    </style>
 </resources>
