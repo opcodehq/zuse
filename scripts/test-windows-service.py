@@ -60,10 +60,10 @@ def tasks():
     return [line for line in listed.splitlines() if line.startswith('"\\Zuse-')]
 
 
-def answers():
+def answers(port=PORT):
     with socket.socket() as probe:
         probe.settimeout(1)
-        return probe.connect_ex(('127.0.0.1', PORT)) == 0
+        return probe.connect_ex(('127.0.0.1', port)) == 0
 
 
 def windowed(program):
@@ -200,10 +200,13 @@ def own_update(iscc, zuse, program, root):
     reopened, reopen = root / 'reopened', root / 'reopen the app.cmd'
     reopen.write_text(f'@echo %1> "{reopened}"\n')
 
-    def engine(name):
-        environment = dict(zuse.environment, ZUSE_DATA_DIR=str(root / name))
-        return subprocess.Popen([str(zuse.program), 'headless'], env=environment, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def engine(name, port=PORT):
+        environment = dict(zuse.environment, ZUSE_DATA_DIR=str(root / name), ZUSE_IPC_PORT=str(port))
+        process = subprocess.Popen([str(zuse.program), 'headless'], env=environment, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wait(f'the {name} engine', lambda: answers(port))
+        assert process.poll() is None, f'the {name} engine ended'
+        return process
 
     def update(version, app, relaunch=True):
         reopened.unlink(missing_ok=True)
@@ -217,7 +220,6 @@ def own_update(iscc, zuse, program, root):
 
     step("the app's own update waits for the app, replaces it and opens it again")
     app = engine('app')
-    wait('the app', answers)
     updating = update('0.0.4', app)
     time.sleep(5)
     assert updating.poll() is None and installed('0.0.3') and not reopened.exists()
@@ -233,7 +235,7 @@ def own_update(iscc, zuse, program, root):
     assert not reopened.exists()
 
     step('an update changes nothing while another Zuse runs, and opens the app again')
-    app, other = engine('app'), engine('other')
+    app, other = engine('app'), engine('other', PORT + 1)
     updating = update('0.0.6', app)
     app.kill()
     assert updating.wait(120) != 0 and installed('0.0.5') and other.poll() is None
