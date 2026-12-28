@@ -157,10 +157,31 @@ fn conflict_key(detail: &ChangeRequestDetail) -> Option<String> {
     })
 }
 
-/// Feedback from anyone but the PR's author and the signed-in account, whose
-/// replies (including the agent's own, pushed as that account) never count.
-fn from_reviewer(detail: &ChangeRequestDetail, comment: &ChangeRequestComment) -> bool {
-    !comment.viewer_did_author
+/// Whether a comment's author may send a chat back to work: anyone can comment
+/// on a public repository, and the turn may run with full access. People need
+/// a role in the repository; bots need to be on the bot list.
+fn heard(comment: &ChangeRequestComment, bots: &[String]) -> bool {
+    if comment.author.bot {
+        return bots.iter().any(|bot| {
+            zuse_protocol::pull_request_settings::bot_login_matches(bot, &comment.author.login)
+        });
+    }
+    matches!(
+        comment.author_association.as_str(),
+        "OWNER" | "MEMBER" | "COLLABORATOR"
+    )
+}
+
+/// Feedback from someone heard, other than the PR's author and the signed-in
+/// account, whose replies (including the agent's own, pushed as that account)
+/// never count.
+fn from_reviewer(
+    detail: &ChangeRequestDetail,
+    comment: &ChangeRequestComment,
+    bots: &[String],
+) -> bool {
+    heard(comment, bots)
+        && !comment.viewer_did_author
         && !(comment
             .author
             .login
@@ -241,6 +262,7 @@ fn pending_feedback(
     detail: &ChangeRequestDetail,
     threads: Option<&[ChangeRequestReviewThread]>,
     record: &Record,
+    bots: &[String],
 ) -> Feedback {
     let mut items: Vec<(String, serde_json::Value, i64)> = Vec::new();
     let mut containers = Vec::new();
@@ -273,11 +295,15 @@ fn pending_feedback(
     for comment in detail
         .comments
         .iter()
-        .filter(|c| from_reviewer(detail, c) && !c.body.trim().is_empty())
+        .filter(|c| from_reviewer(detail, c, bots) && !c.body.trim().is_empty())
     {
         push("comment", comment, None);
     }
-    for review in detail.reviews.iter().filter(|c| from_reviewer(detail, c)) {
+    for review in detail
+        .reviews
+        .iter()
+        .filter(|c| from_reviewer(detail, c, bots))
+    {
         let state = review.state.to_ascii_uppercase();
         if state == "CHANGES_REQUESTED"
             || (!review.body.trim().is_empty()
@@ -296,7 +322,11 @@ fn pending_feedback(
         .flatten()
         .filter(|t| !t.is_resolved && !t.is_outdated)
     {
-        for comment in thread.comments.iter().filter(|c| from_reviewer(detail, c)) {
+        for comment in thread
+            .comments
+            .iter()
+            .filter(|c| from_reviewer(detail, c, bots))
+        {
             push("inline", comment, Some(thread));
         }
     }
@@ -783,7 +813,7 @@ impl PrWatches {
     }
 
     pub fn defaults(&self) -> PrWatchDefaults {
-        self.store().defaults
+        self.store().defaults.clone()
     }
 
     /// Applies to watches created from now on; existing ones keep their
@@ -793,7 +823,7 @@ impl PrWatches {
         if store.defaults != defaults {
             store.save_defaults(defaults)?;
         }
-        Ok(store.defaults)
+        Ok(store.defaults.clone())
     }
 
     /// Grant a pending host default once the PR is observed open on the
@@ -1061,7 +1091,8 @@ impl PrWatches {
         let conflict = conflict_key(&detail).filter(|key| !current.handled(key));
         let mut feedback = Feedback::default();
         if current.may_follow_up() {
-            feedback = pending_feedback(&detail, None, &current);
+            let bots = self.defaults().review_bots;
+            feedback = pending_feedback(&detail, None, &current, &bots);
             if feedback.actionable() || !feedback.containers.is_empty() {
                 // Inline comments are a separate read, made only once a
                 // reviewer posted a review not yet followed up on.
@@ -1071,7 +1102,7 @@ impl PrWatches {
                     .review_threads(&record.status.url)
                     .await
                     .ok();
-                feedback = pending_feedback(&detail, threads.as_deref(), &current);
+                feedback = pending_feedback(&detail, threads.as_deref(), &current, &bots);
                 if threads.is_none() {
                     feedback.containers.clear();
                 }
@@ -1739,7 +1770,10 @@ mod tests {
     }
     #[tokio::test]
     async fn host_default_decides_which_prs_get_auto_fix() {
-        let defaults = |auto_fix| PrWatchDefaults { auto_fix };
+        let defaults = |auto_fix| PrWatchDefaults {
+            auto_fix,
+            ..Default::default()
+        };
         // A viewed PR stays off under the default scope.
         let (_temp, watches, fixture, _) = service(false, false);
         fixture.detail.lock().unwrap().is_draft = true;
@@ -1773,6 +1807,59 @@ mod tests {
         );
         watches.inner.host.shutdown_workers().await;
         watches.inner.workspace.shutdown();
+    }
+    #[test]
+    fn only_the_team_and_listed_bots_send_a_chat_back_to_work() {
+        let by = |login: &str, association: &str, bot: bool| ChangeRequestComment {
+            id: format!("{login}-{bot}"),
+            author: zuse_protocol::ChangeRequestActor {
+                login: login.into(),
+                bot,
+                ..Default::default()
+            },
+            author_association: association.into(),
+            body: "change this".into(),
+            state: "CHANGES_REQUESTED".into(),
+            ..Default::default()
+        };
+        let all = [
+            by("owner", "OWNER", false),
+            by("member", "MEMBER", false),
+            by("invited", "COLLABORATOR", false),
+            by("past", "CONTRIBUTOR", false),
+            by("stranger", "NONE", false),
+            by("unread", "", false),
+            by("reviewer", "NONE", true),
+            by("deploys", "NONE", true),
+            // A person who took a listed bot's name.
+            by("reviewer", "NONE", false),
+        ];
+        let mut detail = failing();
+        detail.reviews = all.to_vec();
+        detail.comments = all.to_vec();
+        let threads = [ChangeRequestReviewThread {
+            comments: all.to_vec(),
+            ..Default::default()
+        }];
+        let heard = |bots: &[String]| {
+            let mut found = Vec::new();
+            for (detail, threads) in [(detail.clone(), None), (failing(), Some(&threads[..]))] {
+                let mut authors: Vec<String> = pending_feedback(&detail, threads, &record(), bots)
+                    .items
+                    .iter()
+                    .map(|(_, payload, _)| payload["author"].as_str().unwrap().to_owned())
+                    .collect();
+                authors.sort();
+                found.push(authors);
+            }
+            assert_eq!(found[0], found[1], "reviews and inline comments agree");
+            found.remove(0)
+        };
+        assert_eq!(heard(&[]), ["invited", "member", "owner"]);
+        assert_eq!(
+            heard(&["reviewer[bot]".into()]),
+            ["invited", "member", "owner", "reviewer"]
+        );
     }
     #[tokio::test]
     async fn drafts_accept_auto_fix_and_merged_prs_refuse_it() {

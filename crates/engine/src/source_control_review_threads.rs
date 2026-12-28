@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{Value, json};
 use zuse_protocol::{ChangeRequestComment, ChangeRequestReviewThread};
 
-const COMMENT_FIELDS: &str = "id url body createdAt diffHunk author { login avatarUrl(size: 64) } viewerDidAuthor replyTo { id }";
+const COMMENT_FIELDS: &str = "id url body createdAt diffHunk authorAssociation author { __typename login avatarUrl(size: 64) } viewerDidAuthor replyTo { id }";
 const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
 
 impl GitHubCli {
@@ -84,9 +84,15 @@ impl GitHubCli {
                     serde_json::from_value(thread_value).map_err(|_| ChangeRequestError::Decode)?;
                 let mut seen_comments = std::collections::HashSet::new();
                 loop {
-                    let page: Vec<ChangeRequestComment> =
+                    let mut page: Vec<ChangeRequestComment> =
                         serde_json::from_value(comments["nodes"].clone())
                             .map_err(|_| ChangeRequestError::Decode)?;
+                    for (comment, node) in page
+                        .iter_mut()
+                        .zip(comments["nodes"].as_array().into_iter().flatten())
+                    {
+                        comment.author.bot = node["author"]["__typename"] == "Bot";
+                    }
                     thread.comments.extend(page);
                     let Some(after) = next_cursor(&comments, &mut seen_comments)? else {
                         break;

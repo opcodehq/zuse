@@ -492,6 +492,14 @@ impl Default for PullRequestSettings {
 }
 
 impl PullRequestSettings {
+    /// The bots Auto-fix acts on: the bot list, or none while bots are off.
+    pub fn auto_fix_bots(&self) -> Vec<String> {
+        if !self.act_on_bot_comments {
+            return Vec::new();
+        }
+        self.review_bots.iter().map(|b| b.login.clone()).collect()
+    }
+
     /// `prefix/name`, or just `name` when the prefix is empty.
     pub fn branch(&self, name: &str) -> String {
         let prefix = normalize_prefix(&self.branch_prefix);

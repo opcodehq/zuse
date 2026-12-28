@@ -726,8 +726,7 @@ mod tests {
                 .is_err()
         );
     }
-    /// A grant that fails once with a 503 (the server could not start the
-    /// refresh) is retried once with a new request id; the turn starts.
+
     /// A run on another account must not start on the login this computer
     /// still holds; one on the same account keeps it.
     #[tokio::test]
@@ -777,6 +776,8 @@ mod tests {
         assert!(state.cached.is_none() && state.connection.is_none());
     }
 
+    /// A grant that fails once with a 503 (the server could not start the
+    /// refresh) is retried once with a new request id; the turn starts.
     #[tokio::test]
     async fn a_transient_grant_failure_is_retried_once_before_the_turn_fails() {
         use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
