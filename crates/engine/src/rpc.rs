@@ -816,6 +816,7 @@ pub struct EngineRpc {
     website_connector: std::sync::Arc<dyn crate::website::Connector>,
     analytics: Option<zuse_analytics::Analytics>,
     archives: crate::archives::Archives,
+    keep_awake: Option<crate::keep_awake::KeepAwake>,
     code_reviews: crate::code_reviews::CodeReviews,
     usage: Option<crate::usage::Usage>,
     paired_usage: usage::PairedUsageCache,
@@ -909,6 +910,7 @@ impl EngineRpc {
             website_connector: std::sync::Arc::new(crate::website::PublicHttps),
             analytics: None,
             archives,
+            keep_awake: None,
             code_reviews,
             usage: None,
             paired_usage: Default::default(),
@@ -1005,6 +1007,10 @@ impl EngineRpc {
 
     pub(crate) fn with_archives(mut self, archives: crate::archives::Archives) -> Self {
         self.archives = archives;
+        self
+    }
+    pub(crate) fn with_keep_awake(mut self, keep_awake: crate::keep_awake::KeepAwake) -> Self {
+        self.keep_awake = Some(keep_awake);
         self
     }
     pub(crate) fn with_chat_search(mut self, search: crate::chat_search::ChatSearch) -> Self {
@@ -6922,6 +6928,20 @@ impl EngineRpc {
                     .repos
                     .set_worktree_settings(settings)
                     .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&status)
+            }
+            methods::WATCH_KEEP_AWAKE | methods::SET_KEEP_AWAKE => {
+                // A cloud computer answers like an engine that predates this.
+                let Some(keep_awake) = &self.keep_awake else {
+                    return Err(RpcError::UnknownMethod(method.into()));
+                };
+                if method == methods::WATCH_KEEP_AWAKE {
+                    return Ok(RpcReply::Stream(watch_stream(keep_awake.watch())));
+                }
+                let request: zuse_protocol::keep_awake::SetKeepAwakeRequest = parse_params(params)?;
+                let status = keep_awake
+                    .choose(request.when)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&status)
             }
