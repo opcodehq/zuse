@@ -1,5 +1,5 @@
 // Wrapped in the browser: its card in season, every computer asked, and the story turned by key, click and swipe.
-// Run: node e2e/wrapped.mjs   (ZUSE_PREVIEW_OUT names where the pictures go, ZUSE_WRAPPED_PICTURE a PNG to share)
+// Run: node e2e/wrapped.mjs   (ZUSE_PREVIEW_OUT names where the pictures go, ZUSE_WRAPPED_STORY a story with real pictures)
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "vite";
@@ -8,9 +8,9 @@ import { openBrowser } from "./harness.mjs";
 const root = new URL("..", import.meta.url).pathname;
 const out = process.env.ZUSE_PREVIEW_OUT ?? new URL("../../../artifacts/wrapped", import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
-const story = JSON.parse(readFileSync(new URL("./fixtures/wrapped.json", import.meta.url), "utf8"));
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-story.picture = process.env.ZUSE_WRAPPED_PICTURE ? readFileSync(process.env.ZUSE_WRAPPED_PICTURE).toString("base64") : PIXEL;
+const story = JSON.parse(readFileSync(process.env.ZUSE_WRAPPED_STORY ?? new URL("./fixtures/wrapped.json", import.meta.url), "utf8"));
+for (const card of story.cards) card.picture ??= PIXEL;
 
 const server = await createServer({ root, configFile: `${root}/vite.config.ts`, logLevel: "error", server: { host: "127.0.0.1", port: 0, hmr: false, watch: null } });
 await server.listen();
@@ -41,12 +41,13 @@ try {
         if (wrapped.fail) throw new Error('The engine stopped.');
         return { from: params.targetDeviceId ?? 'own' };
       }
-      if (method === 'WrappedStory') { wrapped.told.push(params); return wrapped.story; }
+      if (method === 'WrappedStory') { wrapped.told.push(params); if (wrapped.hold) return new Promise(() => {}); return wrapped.story; }
       return call(method, params);
     };
   })()`);
   const read = expression => page.eval(expression);
-  const figure = () => read("document.querySelector('.wr-figure')?.innerText ?? ''");
+  /** The card in the middle: every other one is hidden from people who listen. */
+  const card = () => read("document.querySelector('.wr-deck img:not([aria-hidden])')?.alt ?? ''");
   const key = async name => { for (const type of ["keyDown", "keyUp"]) await page.call("Input.dispatchKeyEvent", { type, key: name, code: name }); };
   const mouse = async (type, x, y) => page.call("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
   const shoot = async name => { await new Promise(resolve => setTimeout(resolve, 1100)); await page.screenshot(`${out}/${name}.png`); };
@@ -54,67 +55,77 @@ try {
   await page.waitFor("!!document.querySelector('.wr-entry')");
   await shoot("web-sidebar");
   await read("document.querySelector('.wr-entry-open').click()");
-  await page.waitFor("document.querySelector('.wr-figure')?.innerText === '2026'");
+  await page.waitFor("!!document.querySelector('.wr-deck')");
+  assert.match(await card(), /2026/);
   assert.deepEqual(await read("wrapped.asked.map(params => params.targetDeviceId ?? 'own')"), ["own", "studio"]);
   assert.deepEqual(await read("[wrapped.told[0].years.length, wrapped.told[0].missing]"), [2, ["Attic"]]);
-  await shoot("web-opening-dark");
-
+  await shoot("web-year-dark");
   await key("ArrowRight");
-  assert.match(await figure(), /1,284/);
+  assert.match(await card(), /849 turns/);
   await shoot("web-turns-dark");
-  await mouse("mousePressed", 900, 400);
-  await mouse("mouseReleased", 900, 400);
-  assert.match(await figure(), /412/);
-  await shoot("web-time");
-  await mouse("mousePressed", 700, 400);
-  await mouse("mouseReleased", 560, 404);
-  assert.match(await figure(), /Opus/, "a swipe to the left goes on");
-  await mouse("mousePressed", 100, 400);
-  await mouse("mouseReleased", 100, 400);
-  assert.match(await figure(), /412/, "a click on the left goes back");
+  await read("parity.theme('light')");
+  await shoot("web-turns-light");
+  await read("parity.theme('dark')");
+  await mouse("mousePressed", 900, 300);
+  await mouse("mouseReleased", 900, 300);
+  assert.match(await card(), /250 hours/);
+  await mouse("mousePressed", 700, 300);
+  await mouse("mouseReleased", 560, 304);
+  assert.match(await card(), /used most/, "a swipe to the left goes on");
+  await mouse("mousePressed", 100, 300);
+  await mouse("mouseReleased", 100, 300);
+  assert.match(await card(), /250 hours/, "a click on the left goes back");
   await key("ArrowRight");
   await shoot("web-models-dark");
-  await read("parity.theme('light')");
-  await shoot("web-models-light");
-  await read("parity.theme('dark')");
-  await key("ArrowRight");
-  await shoot("web-busiest-dark");
-  await read("parity.theme('light')");
-  await shoot("web-busiest-light");
-  await key("ArrowRight");
-  await shoot("web-interns-light");
+
+  // Each card can be posted, copied and saved.
+  await read(`(() => {
+    wrapped.did = [];
+    navigator.clipboard.write = async ([item]) => { if (wrapped.noClipboard) throw new Error('no'); wrapped.did.push(item.types[0]); };
+    window.open = url => { wrapped.did.push(url); return null; };
+    HTMLAnchorElement.prototype.click = function () { wrapped.did.push(this.download); };
+    window.press = label => [...document.querySelectorAll('.wr-actions button')].find(button => button.innerText === label).click();
+  })()`);
+  const print = text => page.waitFor(`document.querySelector('.wr-print').innerText.startsWith(${JSON.stringify(text)})`);
+  await read("press('Post on X')");
+  await print("Image copied. Paste it");
+  assert.deepEqual(await read("wrapped.did"), ["image/png", `https://x.com/intent/post?text=${encodeURIComponent(story.post)}`]);
+  await shoot("web-posted");
+  await read("wrapped.did = []; press('Save image')");
+  assert.deepEqual(await read("wrapped.did"), ["zuse-wrapped-2026-models.png"]);
+  await read("wrapped.noClipboard = true; press('Copy image')");
+  await print("The image could not be copied");
   await key("End");
-  await page.waitFor("!!document.querySelector('.wr-share')");
-  await shoot("web-share-light");
-  await read("parity.theme('dark')");
-  await shoot("web-share-dark");
-  // A narrow window: nothing may run off the side.
-  await page.call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
-  const fits = async name => assert.ok(await read("document.querySelector('.wr-stage').scrollWidth <= document.querySelector('.wr-stage').clientWidth"), `${name} fits`);
-  await shoot("web-share-narrow");
-  await fits("the picture");
-  for (const _ of story.cards) {
-    await key("ArrowLeft");
-    await fits(await figure());
-  }
-  await shoot("web-opening-narrow");
+  await print("Counted on your own computers");
+  await shoot("web-summary-dark");
   await read("parity.theme('light')");
-  await shoot("web-opening-light-narrow");
-  await fits("the year on its block");
-  await page.call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
-  await shoot("web-opening-light");
+  await shoot("web-summary-light");
   await read("parity.theme('dark')");
+
+  // A narrow window: the card and its buttons stay inside.
+  await page.call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await new Promise(resolve => setTimeout(resolve, 700));
+  const inside = selector => read(`(() => { const box = document.querySelector('${selector}').getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight; })()`);
+  for (const part of [".wr-deck", ".wr-actions", ".wr-print"]) assert.ok(await inside(part), `${part} fits`);
+  await key("Home");
+  await shoot("web-year-narrow");
+  await page.call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
   await key("Escape");
   await page.waitFor("!document.querySelector('.wr')");
 
   const open = () => read("(async () => { (await import('/src/features/wrapped/state.ts')).openWrapped(); })()");
-  await read("wrapped.fail = true");
+  await read("wrapped.hold = true");
+  await open();
+  await page.waitFor("document.querySelector('.wr-message h2')?.innerText === 'Adding up your year…'");
+  await shoot("web-loading");
+  await key("Escape");
+  await read("wrapped.hold = false; wrapped.fail = true");
   await open();
   await page.waitFor("document.querySelector('.wr-message h2')?.innerText === 'Your year could not be counted'");
   await shoot("web-error");
-  await read("wrapped.fail = false; wrapped.story = { ...wrapped.story, cards: [], picture: null }; [...document.querySelectorAll('.wr-button')].at(0).click()");
+  await read("wrapped.fail = false; wrapped.story = { ...wrapped.story, cards: [] }; document.querySelector('.wr-message button').click()");
   await page.waitFor("document.querySelector('.wr-message h2')?.innerText === 'Not enough to tell yet'");
-  assert.match(await read("document.querySelector('.wr-message').innerText"), /Attic could not be counted/);
+  assert.match(await read("document.querySelector('.wr-print').innerText"), /Attic could not be counted/);
   await shoot("web-empty");
   await key("Escape");
 

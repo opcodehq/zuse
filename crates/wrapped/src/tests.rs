@@ -174,8 +174,16 @@ fn story(years: Vec<Year>, missing: &[&str]) -> Story {
     })
 }
 
-fn card(story: &Story, kind: CardKind) -> &Card {
-    story.cards.iter().find(|card| card.kind == kind).unwrap()
+fn names(story: &Story) -> Vec<&str> {
+    story.cards.iter().map(|card| card.name.as_str()).collect()
+}
+
+/// What the card called `name` says.
+fn says<'a>(story: &'a Story, name: &str) -> &'a str {
+    let card = story.cards.iter().find(|card| card.name == name);
+    &card
+        .unwrap_or_else(|| panic!("{name} in {:?}", names(story)))
+        .alt
 }
 
 #[test]
@@ -192,20 +200,15 @@ fn computers_are_added_up_and_every_gap_is_said() {
     };
     let story = story(vec![laptop, desktop], &["Studio"]);
 
-    let turns = card(&story, CardKind::Turns);
-    assert_eq!(
-        (turns.figure.as_str(), turns.unit.as_str()),
-        ("38", "turns")
-    );
-    assert_eq!(card(&story, CardKind::Time).figure, "19");
+    assert!(says(&story, "turns").contains("38 turns"));
+    assert!(says(&story, "hours").contains("19 hours"));
     // The two computers were busy on days that follow each other.
-    assert_eq!(card(&story, CardKind::Streak).figure, "10");
-    assert_eq!(card(&story, CardKind::TimeOfDay).figure, "2 PM");
-    assert_eq!(card(&story, CardKind::BusiestDay).figure, "March 8");
-    let pull_requests = card(&story, CardKind::PullRequests);
-    assert_eq!(pull_requests.figure, "6");
+    assert!(says(&story, "streak").contains("10 days"));
+    assert!(says(&story, "busiest-hour").contains("2 PM"));
+    assert!(says(&story, "busiest-day").contains("March 8"));
     assert_eq!(
-        pull_requests.detail, "",
+        says(&story, "pull-requests"),
+        "Your agents opened 6 pull requests",
         "one computer cannot say how they ended"
     );
     assert!(story.notes[0].contains("March 2"), "{:?}", story.notes);
@@ -215,25 +218,18 @@ fn computers_are_added_up_and_every_gap_is_said() {
 #[test]
 fn a_card_with_too_little_behind_it_is_left_out() {
     let quiet = story(vec![busy(day(1, 2), 4, 1)], &[]);
-    assert!(quiet.cards.is_empty() && quiet.picture.is_none());
+    assert!(quiet.cards.is_empty());
 
     let short = story(vec![busy(day(1, 2), 2, 15)], &[]);
-    let kinds: Vec<_> = short.cards.iter().map(|card| card.kind).collect();
     assert_eq!(
-        kinds,
-        [
-            CardKind::Opening,
-            CardKind::Turns,
-            CardKind::Time,
-            CardKind::Models
-        ]
+        names(&short),
+        ["year", "turns", "hours", "models", "agent-style", "summary"]
     );
     assert!(!short.notes.iter().any(|note| note.contains("first day")));
 }
 
-#[test]
-fn an_interns_face_comes_from_its_home_and_its_work_from_everywhere() {
-    let intern = |turns, name: Option<&str>| InternYear {
+fn scout(turns: u32, name: Option<&str>) -> InternYear {
+    InternYear {
         id: "scout".into(),
         face: name.map(|name| InternFace {
             name: name.into(),
@@ -245,37 +241,85 @@ fn an_interns_face_comes_from_its_home_and_its_work_from_everywhere() {
         }),
         turns,
         worked_ms: 60 * 60_000,
-    };
-    let mut laptop = busy(day(1, 2), 10, 2);
-    laptop.interns = vec![intern(4, None)];
-    let mut desktop = busy(day(1, 2), 10, 2);
-    desktop.interns = vec![intern(6, Some("Scout"))];
-    let story = story(vec![laptop, desktop], &[]);
-    let card = card(&story, CardKind::Interns);
-    assert_eq!(card.figure, "10");
-    let Some(Chart::Interns { rows }) = &card.chart else {
-        panic!("{card:?}");
-    };
-    assert_eq!(
-        (rows[0].face.name.as_str(), rows[0].value.as_str()),
-        ("Scout", "10")
-    );
+    }
 }
 
 #[test]
-fn the_picture_is_drawn_and_described_in_every_language() {
+fn an_interns_face_comes_from_its_home_and_its_work_from_everywhere() {
+    let mut laptop = busy(day(1, 2), 10, 2);
+    laptop.interns = vec![scout(4, None)];
+    let mut desktop = busy(day(1, 2), 10, 2);
+    desktop.interns = vec![scout(6, Some("Scout"))];
+    let both = story(vec![laptop.clone(), desktop], &[]);
+    assert!(says(&both, "interns").ends_with("Scout 10 turns"));
+    // Its home is away: there is work, but nobody to show for it.
+    let away = story(vec![laptop, busy(day(1, 2), 10, 2)], &[]);
+    assert!(!names(&away).contains(&"interns"));
+}
+
+#[test]
+fn the_agent_style_is_what_stands_out_most() {
+    let style = |year: Year| says(&story(vec![year], &[]), "agent-style").to_owned();
+    let mut plain = busy(day(3, 2), 5, 8);
+    plain.models = ["A", "B"].map(|name| (name.into(), 20)).into();
+    assert!(style(plain.clone()).contains("All-rounder"));
+
+    let mut night = plain.clone();
+    night.hours = [0; 24];
+    (night.hours[23], night.hours[15]) = (30, 10);
+    assert!(style(night.clone()).contains("75% of all turns started between 10 PM"));
+
+    // Twice what it takes is as good as it gets, and then the rarer one wins.
+    night.pull_requests.opened = 5000;
+    assert!(style(night).contains("Night owl"));
+    plain.pull_requests.opened = 120;
+    assert!(style(plain).contains("120 pull requests"));
+}
+
+#[test]
+fn every_language_tells_the_same_cards() {
+    let mut year = busy(day(1, 2), 30, 4);
+    year.interns = vec![scout(40, Some("Scout"))];
+    year.pull_requests.opened = 9;
+    year.longest = Some(LongestTurn {
+        worked_ms: 95 * 60_000,
+        day: day(1, 5),
+        model: Some("Claude Test 1".into()),
+    });
     for locale in Locale::ALL {
         let story = tell(&StoryRequest {
             year: 2026,
-            years: vec![busy(day(1, 2), 30, 4)],
+            years: vec![year.clone()],
             missing: vec!["Studio".into()],
             locale: Some(locale.code().into()),
         });
-        let png = story.picture.expect("a picture");
-        assert!(png.starts_with("iVBOR"), "{}", locale.code());
-        assert!(story.picture_alt.contains("Zuse Wrapped"));
-        assert!(story.picture_alt.contains("60"));
-        // Nothing about the computers reaches what people share.
-        assert!(!story.picture_alt.contains("Studio"));
+        assert_eq!(story.cards.len(), 12, "{}", locale.code());
+        assert!(story.post.contains("https://www.zuse.sh"));
+        for card in &story.cards {
+            assert!(card.picture.starts_with("iVBOR"), "{card:?}");
+            assert!(card.tint.starts_with('#') && card.tint.len() == 7);
+            // Nothing about the computers reaches what people share.
+            assert!(!card.alt.contains("Studio"), "{}", card.alt);
+        }
+        assert!(says(&story, "summary").contains("60"));
     }
+}
+
+#[test]
+fn a_huge_year_still_fits_and_stays_small_enough_to_send() {
+    let mut year = busy(day(1, 1), 365, 900);
+    year.interns = (0..9)
+        .map(|at| InternYear {
+            id: at.to_string(),
+            ..scout(30_000 + at, Some("Bartholomew the Third"))
+        })
+        .collect();
+    year.models = (0..12)
+        .map(|at| (format!("A model with quite a long name {at}"), 20_000 + at))
+        .collect();
+    let story = story(vec![year], &[]);
+    assert!(says(&story, "turns").contains("328,500 turns"));
+    // Managed computers answer in messages of up to 2 MiB.
+    let size = serde_json::to_string(&story).unwrap().len();
+    assert!(size < 1_800_000, "{size}");
 }

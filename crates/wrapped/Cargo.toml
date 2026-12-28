@@ -12,5 +12,8 @@ zuse-usage.workspace = true
 base64 = "0.22"
 chrono.workspace = true
 chrono-tz = "0.10"
-resvg = { version = "0.46", default-features = false, features = ["system-fonts", "text"] }
+resvg = { version = "0.46", default-features = false, features = ["raster-images", "system-fonts", "text"] }
 ttf-parser = "0.25"
+
+[dev-dependencies]
+serde_json.workspace = true

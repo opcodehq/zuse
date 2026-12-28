@@ -4,7 +4,7 @@ use std::sync::Arc;
 use zuse_engine::{EngineCore, HarnessRegistry};
 use zuse_protocol::{
     HarnessId,
-    wrapped::{CardKind, STORY, Story, YEAR, Year},
+    wrapped::{STORY, Story, YEAR, Year},
 };
 use zuse_usage::import::{Format, Source};
 
@@ -62,14 +62,14 @@ async fn journals_become_a_year_and_a_story() {
         .call_as(STORY, json!({"year": 2026, "years": [year, earlier]}))
         .await
         .unwrap();
-    let figure = |kind| {
-        let card = story.cards.iter().find(|card| card.kind == kind).unwrap();
-        card.figure.as_str()
+    let says = |name: &str, what: &str| {
+        let card = story.cards.iter().find(|card| card.name == name).unwrap();
+        assert!(card.alt.contains(what), "{}", card.alt);
     };
-    assert_eq!(figure(CardKind::Turns), "24");
-    assert_eq!(figure(CardKind::Time), "4");
-    assert_eq!(figure(CardKind::Streak), "24");
-    assert!(story.picture.is_some());
+    says("turns", "24 turns");
+    says("hours", "4 hours");
+    says("streak", "24 days");
+    says("summary", "4 hours of agent work");
 
     let refused: Result<Year, _> = client
         .call_as(YEAR, json!({"year": 2026, "timezone": "Nowhere"}))

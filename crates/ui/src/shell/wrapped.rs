@@ -2,7 +2,9 @@
 //! new year, and the story itself in place of the app while it is told.
 use super::*;
 use crate::wrapped::{Source, Wrapped, WrappedEvent};
+use zuse_protocol::interns::InternAvatar;
 use zuse_protocol::wrapped::Edition;
+use zuse_viewport::intern_avatar::intern_avatar;
 
 impl Shell {
     pub(super) fn wrapped_edition() -> Edition {
@@ -64,6 +66,13 @@ impl Shell {
         let hide = tr(cx, msg::wrapped::hide);
         let ring = theme.text;
         let accent_ink = gpui::rgb(0x10110c);
+        let peeking = [("ace", "coral"), ("hex", "teal")].map(|(mascot, color)| {
+            let avatar = InternAvatar {
+                mascot: mascot.into(),
+                color: color.into(),
+            };
+            div().ml(px(-8.)).child(intern_avatar(&avatar, 46.))
+        });
         Some(
             div()
                 .id("wrapped-card")
@@ -71,6 +80,7 @@ impl Shell {
                 .aria_label(tr(cx, |l| msg::wrapped::open(l, year.as_str())))
                 .tab_index(0)
                 .relative()
+                .overflow_hidden()
                 .mx(px(Theme::SPACE_SM))
                 .my(px(Theme::SPACE_XS))
                 .px(px(12.))
@@ -86,6 +96,14 @@ impl Shell {
                 .on_click(cx.listener(|this, _, window, cx| this.open_wrapped(window, cx)))
                 .child(
                     div()
+                        .absolute()
+                        .right(px(26.))
+                        .bottom(px(-14.))
+                        .flex()
+                        .children(peeking),
+                )
+                .child(
+                    div()
                         .pr(px(22.))
                         .text_size(crate::typography::text_sm())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -93,6 +111,7 @@ impl Shell {
                 )
                 .child(
                     div()
+                        .pr(px(104.))
                         .text_size(crate::typography::text_xs())
                         .child(tr(cx, msg::wrapped::entry_detail)),
                 )

@@ -1,14 +1,42 @@
 {
   "title": "Wrapped 2026",
   "cards": [
-    { "kind": "opening", "lead": "Your year with agents", "figure": "2026", "unit": "", "detail": "February 9 to December 28" },
-    { "kind": "turns", "lead": "Your agents took", "figure": "1,284", "unit": "turns", "detail": "in 212 chats, on 187 days" },
-    { "kind": "time", "lead": "They worked for", "figure": "412", "unit": "hours", "detail": "Turns that ran at the same time are added together. Time spent waiting for you is left out." },
-    { "kind": "models", "lead": "The model you used most", "figure": "Claude Opus 5.6", "unit": "", "detail": "Claude Code took 61% of all turns", "chart": { "type": "ranking", "rows": [{ "label": "Claude Opus 5.6", "value": "48%", "share": 0.48 }, { "label": "GPT-6.3", "value": "31%", "share": 0.31 }, { "label": "Claude Sonnet 5.6", "value": "13%", "share": 0.13 }, { "label": "Grok 4.5", "value": "8%", "share": 0.08 }] } },
-    { "kind": "busiestDay", "lead": "Your busiest day", "figure": "October 14", "unit": "", "detail": "38 turns and 11 h 20 min of agent work", "chart": { "type": "columns", "values": [0, 0, 0, 0, 0, 6, 9, 14, 11, 18, 22, 16, 19, 25, 21, 28, 24, 17, 30, 27, 33, 29, 24, 31, 36, 28, 22, 12, 4, 18, 26, 34, 38, 31, 35, 42, 37, 33, 45, 39, 74, 48, 41, 36, 44, 38, 35, 29, 33, 27, 21, 9], "marked": 40, "from": "January 1", "to": "December 28" } },
-    { "kind": "interns", "lead": "Your Interns took", "figure": "312", "unit": "turns", "detail": "24% of all turns, 96 h of work", "chart": { "type": "interns", "rows": [{ "name": "Scout", "avatar": { "mascot": "hex", "color": "teal" }, "value": "148" }, { "name": "Release", "avatar": { "mascot": "ace", "color": "coral" }, "value": "97" }, { "name": "Docs", "avatar": { "mascot": "bones", "color": "violet" }, "value": "67" }] } }
+    {
+      "name": "year",
+      "tint": "#e6f451",
+      "alt": "Your year with agents 2026"
+    },
+    {
+      "name": "turns",
+      "tint": "#743fe5",
+      "alt": "Your agents took 849 turns in 141 chats, on 212 days"
+    },
+    {
+      "name": "hours",
+      "tint": "#0f1020",
+      "alt": "They worked for 250 hours That is more than 10 days without a break"
+    },
+    {
+      "name": "models",
+      "tint": "#ff5fa8",
+      "alt": "The model you used most Claude Opus 5.6 Claude Code took 61% of all turns. Claude Opus 5.6 56%, GPT-6.3 31%, Claude Sonnet 5.6 13%"
+    },
+    {
+      "name": "agent-style",
+      "tint": "#743fe5",
+      "alt": "Your agent style: Marathon runner. One turn ran for 5 h 40 min and you let it finish."
+    },
+    {
+      "name": "summary",
+      "tint": "#10110c",
+      "alt": "Zuse Wrapped 2026. 250 hours of agent work. 849 turns. 143 pull requests. agent style: Marathon runner"
+    }
   ],
-  "notes": ["Counted from February 9, the first day with a record.", "Attic could not be counted, so its chats are missing.", "Chats on cloud computers are not counted."],
-  "picture": null,
-  "pictureAlt": "Wrapped 2026. 412 hours of agent work. 1,284 turns"
+  "notes": [
+    "Counted from February 9, the first day with a record.",
+    "Attic could not be counted, so its chats are missing.",
+    "Chats on cloud computers are not counted.",
+    "Turns that ran at the same time are added together. Time spent waiting for you is left out."
+  ],
+  "post": "My 2026 with agents, wrapped by Zuse: https://www.zuse.sh"
 }

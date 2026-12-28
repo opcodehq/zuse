@@ -1,5 +1,5 @@
 //! Asking every computer for its year, then one engine for the story.
-use super::Source;
+use super::{Poster, Source, Told};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{Image, ImageFormat};
 use serde_json::json;
@@ -18,7 +18,7 @@ pub(super) async fn story(
     year: i32,
     sources: Arc<Vec<Source>>,
     locale: Locale,
-) -> Result<(Story, Option<Arc<Image>>), String> {
+) -> Result<Told, String> {
     let timezone = iana_time_zone::get_timezone().ok();
     let timezone = timezone.as_deref();
     let answers = sources.iter().enumerate().map(|(at, source)| async move {
@@ -55,12 +55,20 @@ pub(super) async fn story(
         .call_as(STORY, json!(request))
         .await
         .map_err(|error| error.to_string())?;
-    let picture = story
-        .picture
-        .as_ref()
-        .and_then(|picture| STANDARD.decode(picture).ok())
-        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
-    Ok((story, picture))
+    let cards = story.cards.into_iter().filter_map(|card| {
+        let picture = STANDARD.decode(card.picture).ok()?;
+        Some(Poster {
+            name: card.name,
+            tint: u32::from_str_radix(card.tint.trim_start_matches('#'), 16).ok()?,
+            alt: card.alt.into(),
+            image: Arc::new(Image::from_bytes(ImageFormat::Png, picture)),
+        })
+    });
+    Ok(Told {
+        cards: cards.collect(),
+        notes: story.notes,
+        post: story.post,
+    })
 }
 
 /// The error is absent for a computer that could not be asked or did not answer.

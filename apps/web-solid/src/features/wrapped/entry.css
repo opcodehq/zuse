@@ -1,9 +1,11 @@
 /* The sidebar card: the brand's citron in both themes, so it stands out once a year. */
 .wr-entry { position: relative; flex: none; margin: 0 6px 4px; border-radius: 10px; background: #e6f451; color: #10110c; }
 .wr-entry button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.wr-entry-open { display: flex; flex-direction: column; width: 100%; padding: 10px 34px 10px 12px; border-radius: inherit; text-align: left; font-size: var(--text-sm); line-height: 18px; }
-.wr-entry-open strong { font-weight: 600; }
+.wr-entry-open { display: flex; flex-direction: column; width: 100%; position: relative; overflow: hidden; padding: 10px 116px 10px 12px; border-radius: inherit; text-align: left; font-size: var(--text-sm); line-height: 18px; }
+.wr-entry-open strong { font-weight: 600; white-space: nowrap; }
 .wr-entry-open span { font-size: var(--text-xs); line-height: 16px; }
+.wr-entry-open .wr-entry-cast { position: absolute; right: 26px; bottom: -14px; display: flex; }
+.wr-entry-cast > * { margin-left: -8px; }
 .wr-entry-hide { position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; }
 .wr-entry-hide:hover { background: rgb(16 17 12 / 0.12); }
 .wr-entry button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }

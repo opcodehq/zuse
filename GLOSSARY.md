@@ -39,7 +39,7 @@ _Avoid_: Personal connection
 **Intern**: A persistent AI coordinator with its own purpose, repository scope, instructions, versioned documents, backlog of issues, and automations. It works by delegating to ordinary worker threads and escalating decisions that need the user.
 _Avoid_: Zapper, Zot
 
-**Wrapped**: The story of one calendar year with agents, told in cards from late December. Each computer counts its own **Year**; one engine tells the **Story** of all of them.
+**Wrapped**: The story of one calendar year with agents, told as a deck of posters from late December. Each computer counts its own **Year**; one engine tells the **Story** of all of them.
 
 **Durable command**: An accepted request whose identity and outcome can be recovered after a connection loss or restart.
 

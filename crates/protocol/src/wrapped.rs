@@ -2,9 +2,9 @@
 //!
 //! Each engine reads its own computer's [`Year`] from the chats it ran. A
 //! client collects the years of the computers it can reach and hands them to
-//! the engine it is connected to, which tells them as one [`Story`]. Clients
-//! only draw what the story says, so every one of them shows the same numbers
-//! in the same words.
+//! the engine it is connected to, which tells them as one [`Story`] in posters.
+//! Clients only show those, so every one of them has the same cards and what
+//! people see is what they share.
 use crate::interns::InternAvatar;
 pub use crate::methods::{WRAPPED_STORY as STORY, WRAPPED_YEAR as YEAR};
 use chrono::{Datelike, NaiveDate};
@@ -123,85 +123,27 @@ pub struct StoryRequest {
 #[serde(default, rename_all = "camelCase")]
 pub struct Story {
     pub title: String,
-    /// Empty with fewer than [`ENOUGH_TURNS`].
+    /// Empty with fewer than [`ENOUGH_TURNS`]. The last one sums up the year.
     pub cards: Vec<Card>,
     /// What the numbers leave out, one sentence each.
     pub notes: Vec<String>,
-    /// The card to share, a base64 PNG. It names no project, computer or
-    /// person and shows no money.
-    pub picture: Option<String>,
-    /// The picture in words.
-    pub picture_alt: String,
+    /// What to say when posting a card.
+    pub post: String,
 }
 
-/// One idea: a line above, a big figure, a line below, and maybe a chart.
+/// One idea as a poster to look at and to share, 1080 by 1350 pixels. It
+/// names no project or computer and shows no money.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Card {
-    pub kind: CardKind,
-    pub lead: String,
-    pub figure: String,
-    /// What the figure counts, set beside it in smaller type.
-    pub unit: String,
-    pub detail: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chart: Option<Chart>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CardKind {
-    Opening,
-    Turns,
-    Time,
-    Models,
-    BusiestDay,
-    TimeOfDay,
-    LongestTurn,
-    Streak,
-    PullRequests,
-    Interns,
-    /// Also any card a newer engine adds.
-    #[default]
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum Chart {
-    /// Values side by side, one of them picked out.
-    #[serde(rename_all = "camelCase")]
-    Columns {
-        values: Vec<u32>,
-        marked: usize,
-        /// Under the first and the last column.
-        from: String,
-        to: String,
-    },
-    Ranking {
-        rows: Vec<Rank>,
-    },
-    Interns {
-        rows: Vec<InternRow>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Rank {
-    pub label: String,
-    pub value: String,
-    /// Of the whole, 0 to 1.
-    pub share: f32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InternRow {
-    #[serde(flatten)]
-    pub face: InternFace,
-    pub value: String,
+    /// What it is about, for a file name, such as `longest-turn`.
+    pub name: String,
+    /// The colour that goes around it on screen, `#rrggbb`.
+    pub tint: String,
+    /// A base64 PNG.
+    pub picture: String,
+    /// The picture in words.
+    pub alt: String,
 }
 
 #[cfg(test)]
@@ -217,11 +159,5 @@ mod tests {
         assert_eq!(on(2027, 1, 15), edition(2026, true));
         assert_eq!(on(2027, 1, 16), edition(2026, false));
         assert_eq!(on(2027, 12, 1), edition(2026, false));
-    }
-
-    #[test]
-    fn a_card_from_a_newer_engine_still_reads() {
-        let card: Card = serde_json::from_str(r#"{"kind":"karaoke","figure":"7"}"#).unwrap();
-        assert_eq!((card.kind, card.figure.as_str()), (CardKind::Other, "7"));
     }
 }

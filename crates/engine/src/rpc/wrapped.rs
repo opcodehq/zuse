@@ -56,7 +56,7 @@ impl EngineRpc {
         RpcReply::value(&year)
     }
 
-    /// Drawing the picture takes a moment, so it keeps off the async workers.
+    /// Drawing the cards takes a moment, so it keeps off the async workers.
     pub(super) async fn wrapped_story(&self, request: StoryRequest) -> Result<RpcReply, RpcError> {
         let story = tokio::task::spawn_blocking(move || zuse_wrapped::tell(&request))
             .await

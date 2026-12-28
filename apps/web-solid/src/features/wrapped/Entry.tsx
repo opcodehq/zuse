@@ -1,5 +1,6 @@
 // Wrapped's card in the sidebar from late December to mid January, and the story over the page while it is open.
 import { hostedBrowser } from "@/core/auth";
+import { Avatar } from "@/features/interns/Avatar";
 import { Icon } from "@/ui/Icon";
 import { lazy, Show } from "solid-js";
 import { edition } from "./model";
@@ -17,6 +18,10 @@ export function WrappedCard() {
         <button type="button" class="wr-entry-open" aria-label={`Open Wrapped ${year}`} onClick={openWrapped}>
           <strong>Wrapped {year}</strong>
           <span>See your year with agents</span>
+          <span class="wr-entry-cast" aria-hidden="true">
+            <Avatar avatar={{ mascot: "ace", color: "coral" }} size={46} />
+            <Avatar avatar={{ mascot: "hex", color: "teal" }} size={46} />
+          </span>
         </button>
         <button type="button" class="wr-entry-hide" aria-label="Hide until next year" title="Hide until next year" onClick={hideCard}><Icon name="close" size={9} /></button>
       </div>

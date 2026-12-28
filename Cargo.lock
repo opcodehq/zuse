@@ -15932,6 +15932,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "resvg",
+ "serde_json",
  "ttf-parser",
  "zuse-i18n",
  "zuse-protocol",

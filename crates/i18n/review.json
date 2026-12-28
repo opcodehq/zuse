@@ -4573,13 +4573,13 @@
     "usage-prices_total": "d1c2e2abb54bf9459755a12672d383583bd9eff7b469fc99330036c997b4240d",
     "wrapped-title": "0d88e61ff322c6a15dc7785cf6c3964ce0b1b5101020d6f707c359bfefaa5738",
     "wrapped-opening_lead": "b509df398ed8cc8c4622dd7d16a3c61d69ddf6888a812af3d3e44b737bc7e10e",
-    "wrapped-opening_detail": "5632737eb3c167106bad6e7be11d45ab401aaf68c4c8d94ab5e724fd3fe300bd",
     "wrapped-turns_lead": "8871ddc50528bcbbda0ad100e7346966dc208fe2729f31afb9bee0d8de7ac80c",
     "wrapped-turns_unit": "63b8d7c8154818bee37a6c0b72f5a17e1d504ba315969caf868ceb4e40f14518",
     "wrapped-turns_detail": "af588d95d63b821ffb73e31f266b62c2cf0f954dae973758ffa60e112048c169",
+    "wrapped-turns_key": "05fe511491f04bbf234f79034560a2d119d47c8ef8202e38661b848ce37d58a8",
     "wrapped-time_lead": "9e336d2adbe4a0af0c82b420553ec3fc000e9551ffc18efe436b10d74e2399d1",
     "wrapped-time_unit": "d385742537513608b014813e611c176f5fabb6ee01a38ed5a392f807189079ca",
-    "wrapped-time_detail": "21bf723b3acd32f642bb5eb676ab2c2046f7b5faecf584bf1efe17883053b126",
+    "wrapped-time_days": "fc152687893c8041b1f06caed444d721a5a25194f1cb43fd2fcc3787c55c71d7",
     "wrapped-models_lead": "768865504443446a7f6e6861b065471e7ac77b0ce3fd6d116fa1402681d11265",
     "wrapped-models_detail": "df23b17fb34ad485064e473445ff7092aaddb5dbfe6aebd565bcb3c95a3375e1",
     "wrapped-busiest_day_lead": "9ecf2087fed96af4d27361e89cf495ec3bcb664251bea998abbaf88722df3a50",
@@ -4596,24 +4596,47 @@
     "wrapped-pull_requests_detail": "945948c263242cc58c7dfd63a1ed122d5431672ee741d27cd0aa472d207794f0",
     "wrapped-interns_lead": "8bca97ec9bb92ccc25c03c011cb6eb92fe788eb394a9a91493a5b56b3cfd5923",
     "wrapped-interns_detail": "967d455b1bb266bb26047645293145b5eb3b57fda5f5fdd9ebff4d8dd43125c7",
+    "wrapped-style_lead": "e761c99cd1634bd53397d1accc6e0f8ce8fc9c36ad1921ae6775922e872b551c",
+    "wrapped-style_night": "2baafd59ce649541997d231250ff2b2ed6a8febacb108f495cab31dc16648ece",
+    "wrapped-style_night_reason": "5bdbc8b2bbf65a4b9fbf673218490e1b819eaac9744a0c785ea2ead568be9ab4",
+    "wrapped-style_weekend": "6fce6e9a8e70a2bbfc534f3e320193ec11d55957521484c794cfeff937abecc6",
+    "wrapped-style_weekend_reason": "7fb7321527257ecff866efe7a5cd4a770f11c4246ffc665e3f6a697428f0a119",
+    "wrapped-style_early": "589ae376db546fb4ae71fa72771901ab92f05b0f42d4d8e9bb5f37447d30120f",
+    "wrapped-style_early_reason": "55b87f1c52a2c4c697127f166209629b742a544eee82717bcb9c19a19a1b4c6b",
+    "wrapped-style_delegator": "7da9befb4164fc6dff30812de5e0de708c1676530c2c90bc3f48a87062afe6a8",
+    "wrapped-style_delegator_reason": "dd7084acdfaf9c95f4d671d675ffe53fcd912a35d0143bb4ca646323f7ce450a",
+    "wrapped-style_explorer": "3fc8269a61bac6c18cc2c06631dab9405e036b0ae14acc2f01d4050bb683bffd",
+    "wrapped-style_explorer_reason": "9b06dc71e2379da8a8098cbc7f3f75fe030ec090aa98d396c71a04ad536c553e",
+    "wrapped-style_streak": "7316c1ff94085c2b266d3b0d1ab62160b036fdd49ceaf2c1aa367a5df2e27792",
+    "wrapped-style_streak_reason": "174311dba7f4078e41785c9f8fadc715bb8a05402118ea3cc423fa6018a5b99c",
+    "wrapped-style_marathon": "418d05ae6dc81edb9eb0a8db8974b3455bbf2b92584023a387aa11b6a90cf8eb",
+    "wrapped-style_marathon_reason": "2771d2423e5afa67ebcd8121f185914d1aa60a600bb337ad3834c83f90b43639",
+    "wrapped-style_shipper": "2893224574c685bbc6d762ad461b9648df86e575451545023e7d4de694d79a7b",
+    "wrapped-style_shipper_reason": "8c47e31e3fff57da9bdf01e941327888a7a6c5a34b5b4999dc960c94936228c2",
+    "wrapped-style_loyal": "ed47844769f781419b7375d2aaa14302f38ed9de14e51ba1c3c4aeef8bf283e3",
+    "wrapped-style_loyal_reason": "793d14088c24a5e3250b297c6173288ab1aa6261fce17a58fa71817ca8476a4e",
+    "wrapped-style_all_rounder": "14e6a9deda021f67c83ec6ed10a6802b373d2acd262dd56ab0f18e9134e9f255",
+    "wrapped-style_all_rounder_reason": "90d485af6e0641e54760594a8a4e553ae61e851ad6c2171c903dd0613724f0cb",
     "wrapped-hours_minutes": "9da0006ede65690f02696b5d71e54138c4c6de0ab3b0a2ff3d60f200f93da7a5",
     "wrapped-hours": "bc382fdc087a1d0411a6d12b7399a0a6c1a2743949b4baba4060aa6cc9da4ec6",
     "wrapped-minutes": "b4f6bdc24a5e8ce9f7a107fdaad4f838ac6ebc9638bc3186ec0acdcc416bf5b7",
     "wrapped-note_start": "91205a430e9f9a67417ad680fa9459942786246b028d920003b4091db1a3a406",
     "wrapped-note_missing": "8f5d555af5c722f5a4d67a2d09d2a249d654ea510e63e3b7aff2a894cdf6e592",
     "wrapped-note_cloud": "7af95541ed89007db33718f7caa3deee54fb6916fef6edb19bcf903be0b150b7",
+    "wrapped-note_time": "21bf723b3acd32f642bb5eb676ab2c2046f7b5faecf584bf1efe17883053b126",
     "wrapped-share_name": "ce78ea702e175995bf0bd35d39926dd2a9f365454ee558af841ba251ca59caad",
     "wrapped-share_hours": "823ec782544fbedd69f290ca00ba1ceb64d60c2dc93fe8897d955a9e16039807",
-    "wrapped-share_turns": "63b8d7c8154818bee37a6c0b72f5a17e1d504ba315969caf868ceb4e40f14518",
     "wrapped-share_streak": "53f641a369cd7c7747e323b5af1d42df53d6c664e2ba011636609619d355ac44",
     "wrapped-share_days": "b0ee258921d3cce648c468eec565fa568fda5df499c3e4fa2663a9c26a605c07",
-    "wrapped-share_pull_requests": "c4cbaeb34a0d691a0895405557ca6afa101df54a6d1d22439dbc22d2fa66c507",
     "wrapped-share_model": "6384bcc6a962d5699ce896df13555bc5b584ceadb82f580f92bdd179441f1c0d",
+    "wrapped-share_style": "751df1c49c58ecf98d6b15406d877c0ba4888f4c0f92c0026c077f47c57e7208",
+    "wrapped-post": "bfab265e008ab4b16ac25f148bacbacd408c505064c5fde30cdf6e3442ff056d",
     "wrapped-open": "18e67c8f6371bbeb408ca381ec6b2d8b0bbb183108f5014abb0c63d5997b328c",
     "wrapped-entry_title": "0d88e61ff322c6a15dc7785cf6c3964ce0b1b5101020d6f707c359bfefaa5738",
     "wrapped-entry_detail": "84d76bd64735754afb26dfa3b37560cf12954dc04bcccda682037874fc8f9428",
-    "wrapped-share_title": "7c2e4180762ad90543885d20107caef1684448a326264b34c0f89b21ee028af6",
-    "wrapped-share_detail": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902",
+    "wrapped-share_detail": "db0c070ae109d32c02c2a446acafc28a7a79aebba0b02ccf5ed3b29f3fd92d91",
+    "wrapped-post_on_x": "fc112e0f80bbac35a711f9e304b5bade77802c900581a9109671b5b316d2de82",
+    "wrapped-post_ready": "1efee42b44249687a895795c62a93bfd4e85a2d13648248f98647d1df333a3e3",
     "wrapped-save_image": "58e909c0f4cc572309c24e35fb82feef99015269838cc3d885bc9f29d4d60b94",
     "wrapped-copy_image": "3cb27ae0fbca8ae3efdf8fa92493efc9cae666d90b99ae18d2cadf586f5dad32",
     "wrapped-copied": "8d525e5f158b9afe05f3122af363ac67763bdc4e1395b46597b320c289766ce3",
@@ -4735,6 +4758,10 @@
       "wrapped-note_missing": {
         "status": "needs-review",
         "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       }
     },
     "zh-Hant": {
@@ -4841,6 +4868,10 @@
       "wrapped-note_missing": {
         "status": "needs-review",
         "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       }
     },
     "ja": {
@@ -4947,6 +4978,10 @@
       "wrapped-note_missing": {
         "status": "needs-review",
         "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       }
     },
     "de": {
@@ -5053,6 +5088,10 @@
       "wrapped-note_missing": {
         "status": "needs-review",
         "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       }
     },
     "ko": {
@@ -5159,6 +5198,10 @@
       "wrapped-note_missing": {
         "status": "needs-review",
         "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       }
     },
     "fr": {
@@ -5265,6 +5308,10 @@
       "wrapped-note_missing": {
         "status": "needs-review",
         "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       }
     }
   }

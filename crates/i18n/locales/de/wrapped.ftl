@@ -1,6 +1,5 @@
 wrapped-title = Wrapped { $year }
 wrapped-opening_lead = Ihr Jahr mit Agenten
-wrapped-opening_detail = { $from } bis { $to }
 wrapped-turns_lead = Ihre Agenten machten
 wrapped-turns_unit =
     { $turns ->
@@ -15,13 +14,18 @@ wrapped-turns_detail =
         [one] 1 Tag
        *[other] { $days_text } Tagen
     }
+wrapped-turns_key =
+    { $count ->
+        [one] Jedes Quadrat ist ein Durchgang
+       *[other] Jedes Quadrat steht für { $count_text } Durchgänge
+    }
 wrapped-time_lead = Sie arbeiteten
 wrapped-time_unit =
     { $hours ->
         [one] Stunde
        *[other] Stunden
     }
-wrapped-time_detail = Gleichzeitige Durchgänge sind zusammengezählt. Die Zeit, in der sie auf Sie warteten, zählt nicht.
+wrapped-time_days = Das sind mehr als { $days } Tage ohne Pause
 wrapped-models_lead = Ihr meistgenutztes Modell
 wrapped-models_detail = { $agent } übernahm { $percent } % aller Durchgänge
 wrapped-busiest_day_lead = Ihr vollster Tag
@@ -50,6 +54,27 @@ wrapped-pull_requests_unit =
 wrapped-pull_requests_detail = { $merged } bisher gemergt
 wrapped-interns_lead = Ihre Interns machten
 wrapped-interns_detail = { $percent } % aller Durchgänge, { $duration } Arbeit
+wrapped-style_lead = Ihr Agentenstil
+wrapped-style_night = Nachteule
+wrapped-style_night_reason = { $percent } % aller Durchgänge begannen zwischen 22 und 5 Uhr.
+wrapped-style_weekend = Wochenendwerker
+wrapped-style_weekend_reason = { $percent } % aller Durchgänge liefen am Wochenende.
+wrapped-style_early = Frühaufsteher
+wrapped-style_early_reason = { $percent } % aller Durchgänge begannen zwischen 5 und 9 Uhr.
+wrapped-style_delegator = Delegationstalent
+wrapped-style_delegator_reason = Ihre Interns übernahmen { $percent } % aller Durchgänge.
+wrapped-style_explorer = Modellentdecker
+wrapped-style_explorer_reason = Sie arbeiteten mit { $count } Modellen und legten sich nie fest.
+wrapped-style_streak = Dauerbrenner
+wrapped-style_streak_reason = { $days } Tage in Folge arbeitete ein Agent für Sie.
+wrapped-style_marathon = Marathonläufer
+wrapped-style_marathon_reason = Ein Durchgang lief { $duration } und durfte zu Ende laufen.
+wrapped-style_shipper = Auslieferungsmaschine
+wrapped-style_shipper_reason = Ihre Agenten öffneten { $count } Pull Requests.
+wrapped-style_loyal = Ein-Modell-Fan
+wrapped-style_loyal_reason = { $model } übernahm { $percent } % aller Durchgänge.
+wrapped-style_all_rounder = Allroundtalent
+wrapped-style_all_rounder_reason = Von allem etwas, das ganze Jahr lang.
 wrapped-hours_minutes = { $hours } Std. { $minutes } Min.
 wrapped-hours = { $hours } Std.
 wrapped-minutes = { $minutes } Min.
@@ -60,16 +85,12 @@ wrapped-note_missing =
        *[other] { $names } konnten nicht gezählt werden, daher fehlen die Chats dort.
     }
 wrapped-note_cloud = Chats auf Cloud-Computern sind nicht mitgezählt.
+wrapped-note_time = Gleichzeitige Durchgänge sind zusammengezählt. Die Zeit, in der sie auf Sie warteten, zählt nicht.
 wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
         [one] Stunde Agentenarbeit
        *[other] Stunden Agentenarbeit
-    }
-wrapped-share_turns =
-    { $turns ->
-        [one] Durchgang
-       *[other] Durchgänge
     }
 wrapped-share_streak = längste Serie
 wrapped-share_days =
@@ -77,17 +98,15 @@ wrapped-share_days =
         [one] 1 Tag
        *[other] { $days_text } Tage
     }
-wrapped-share_pull_requests =
-    { $count ->
-        [one] Pull Request
-       *[other] Pull Requests
-    }
 wrapped-share_model = meistgenutztes Modell
+wrapped-share_style = Agentenstil
+wrapped-post = Mein { $year } mit Agenten, zusammengefasst von Zuse: { $url }
 wrapped-open = Wrapped { $year } öffnen
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = Ihr Jahr mit Agenten ansehen
-wrapped-share_title = Teilen Sie Ihr Jahr
-wrapped-share_detail = Das Bild enthält keine Projektnamen, Computernamen oder Kosten.
+wrapped-share_detail = Keine Karte zeigt Projektnamen, Computernamen oder Kosten.
+wrapped-post_on_x = Auf X posten
+wrapped-post_ready = Bild kopiert. Fügen Sie es in Ihren Beitrag ein.
 wrapped-save_image = Bild speichern
 wrapped-copy_image = Bild kopieren
 wrapped-copied = Kopiert

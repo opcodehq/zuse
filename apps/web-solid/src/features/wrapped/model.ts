@@ -1,32 +1,23 @@
 // Wrapped, the browser's half (crates/protocol/src/wrapped.rs): which year is told, the story as the engine tells it
 // and turning its cards.
-import type { InternAvatar } from "@/core/intern-types";
-
-export interface Face {
-  name: string;
-  avatar: InternAvatar;
-  image?: string;
-}
-export type Chart =
-  | { type: "columns"; values: number[]; marked: number; from: string; to: string }
-  | { type: "ranking"; rows: { label: string; value: string; share: number }[] }
-  | { type: "interns"; rows: (Face & { value: string })[] };
+/** A poster to look at and to share. */
 export interface Card {
-  kind: string;
-  lead: string;
-  figure: string;
-  unit: string;
-  detail: string;
-  chart?: Chart;
+  /** For the file name, such as `longest-turn`. */
+  name: string;
+  /** The colour that goes around it on screen, `#rrggbb`. */
+  tint: string;
+  /** A base64 PNG, 1080 by 1350. */
+  picture: string;
+  /** The picture in words. */
+  alt: string;
 }
 export interface Story {
   title: string;
   /** Empty when there is too little to tell. */
   cards: Card[];
   notes: string[];
-  /** A base64 PNG. */
-  picture: string | null;
-  pictureAlt: string;
+  /** What to say when posting a card. */
+  post: string;
 }
 
 /** `ENOUGH_TURNS` in the engine. */

@@ -1,10 +1,10 @@
-//! Wrapped on screen: the story of a year with agents, one card at a time
-//! over the whole window, ending in a picture to save or copy.
+//! Wrapped on screen: the story of a year with agents, a deck of posters over
+//! the whole window, each of them ready to post, copy or save.
 //!
-//! The engines count and tell ([`zuse_protocol::wrapped`]); this only asks
-//! them and draws what they answer.
-mod card;
+//! The engines count, tell and draw ([`zuse_protocol::wrapped`]); this only
+//! asks them and shows the cards they answer with.
 mod collect;
+mod deck;
 
 use crate::localization::message as tr;
 use crate::state::Controller;
@@ -12,7 +12,6 @@ use gpui::{prelude::*, *};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zuse_i18n::messages::wrapped as text;
-use zuse_protocol::wrapped::Story;
 
 /// One of the user's computers.
 pub struct Source {
@@ -30,19 +29,33 @@ impl EventEmitter<WrappedEvent> for Wrapped {}
 enum State {
     Loading(#[allow(dead_code)] Task<()>),
     Failed(SharedString),
-    Told {
-        story: Story,
-        picture: Option<Arc<Image>>,
-    },
+    Told(Told),
+}
+
+struct Told {
+    /// Empty when there is too little to tell.
+    cards: Vec<Poster>,
+    notes: Vec<String>,
+    /// What to say when posting a card.
+    post: String,
+}
+
+struct Poster {
+    name: String,
+    /// The colour that goes around it.
+    tint: u32,
+    alt: SharedString,
+    image: Arc<Image>,
 }
 
 pub struct Wrapped {
     year: i32,
     sources: Arc<Vec<Source>>,
     state: State,
-    /// The card shown. One past the last card is the picture.
+    /// The card in the middle.
     at: usize,
-    /// What became of saving or copying the picture.
+    slide: Slide,
+    /// What became of posting, saving or copying the card.
     outcome: Option<Outcome>,
     swipe: Swipe,
     focus: FocusHandle,
@@ -51,6 +64,31 @@ pub struct Wrapped {
 struct Outcome {
     text: SharedString,
     failed: bool,
+}
+
+/// The deck on its way to the card in the middle.
+#[derive(Clone, Copy)]
+struct Slide {
+    /// Where it was when it set off, in cards.
+    from: f32,
+    since: Instant,
+    /// Tells one slide from the next.
+    count: usize,
+}
+
+impl Slide {
+    const TIME: Duration = Duration::from_millis(520);
+
+    fn position(&self, to: usize, now: Instant) -> f32 {
+        let run = now.duration_since(self.since).as_secs_f32() / Self::TIME.as_secs_f32();
+        self.after(to, run.min(1.))
+    }
+
+    /// Fast at first, then a long, quiet stop. `run` is from 0 to 1.
+    fn after(&self, to: usize, run: f32) -> f32 {
+        let settled = 1. - (1. - run).powi(4);
+        self.from + (to as f32 - self.from) * settled
+    }
 }
 
 /// A sideways scroll, counted once however long it runs.
@@ -101,10 +139,22 @@ impl Wrapped {
             sources: Arc::new(sources),
             state: State::Failed(SharedString::default()),
             at: 0,
+            slide: Slide {
+                from: 0.,
+                since: Instant::now(),
+                count: 0,
+            },
             outcome: None,
             swipe: Swipe::default(),
             focus: cx.focus_handle(),
         };
+        // Decoded, the cards take some 70 MB.
+        cx.on_release(|this, cx| {
+            for card in this.cards() {
+                ImageSource::Image(card.image.clone()).evict(None, cx);
+            }
+        })
+        .detach();
         this.load(cx);
         this
     }
@@ -121,37 +171,47 @@ impl Wrapped {
             let told = told.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |this, cx| {
                 this.state = match told {
-                    Ok((story, picture)) => State::Told { story, picture },
+                    Ok(told) => State::Told(told),
                     Err(error) => State::Failed(error.into()),
                 };
+                // The first card comes in from the side.
+                this.set_off(-1.);
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    /// Every card and the picture after them; 0 with nothing to tell.
-    fn pages(&self) -> usize {
+    fn cards(&self) -> &[Poster] {
         match &self.state {
-            State::Told { story, .. } if !story.cards.is_empty() => story.cards.len() + 1,
-            _ => 0,
+            State::Told(told) => &told.cards,
+            _ => &[],
         }
     }
 
     fn turn(&mut self, turn: Turn, cx: &mut Context<Self>) {
         let at = match turn {
-            Turn::Next => (self.at + 1).min(self.pages().saturating_sub(1)),
+            Turn::Next => self.at + 1,
             Turn::Back => self.at.saturating_sub(1),
         };
         self.show(at, cx);
     }
 
     fn show(&mut self, at: usize, cx: &mut Context<Self>) {
-        if at != self.at && at < self.pages() {
+        if at != self.at && at < self.cards().len() {
+            self.set_off(self.slide.position(self.at, Instant::now()));
             self.at = at;
             self.outcome = None;
             cx.notify();
         }
+    }
+
+    fn set_off(&mut self, from: f32) {
+        self.slide = Slide {
+            from,
+            since: Instant::now(),
+            count: self.slide.count + 1,
+        };
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,7 +223,7 @@ impl Wrapped {
             "left" | "up" | "pageup" => self.turn(Turn::Back, cx),
             "space" | "enter" if on_story => self.turn(Turn::Next, cx),
             "home" => self.show(0, cx),
-            "end" => self.show(self.pages().saturating_sub(1), cx),
+            "end" => self.show(self.cards().len().saturating_sub(1), cx),
             "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
             _ => return,
@@ -171,14 +231,39 @@ impl Wrapped {
         cx.stop_propagation();
     }
 
-    fn copy(&mut self, picture: &Image, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_image(picture));
-        self.finish(tr(cx, text::copied), false, cx);
+    /// A post cannot be given a picture, so it waits in the clipboard.
+    fn post(&mut self, cx: &mut Context<Self>) {
+        let State::Told(told) = &self.state else {
+            return;
+        };
+        let words: String = url::form_urlencoded::byte_serialize(told.post.as_bytes()).collect();
+        if self.put_in_clipboard(cx) {
+            cx.open_url(&format!("https://x.com/intent/post?text={words}"));
+            self.finish(tr(cx, text::post_ready), false, cx);
+        }
     }
 
-    fn save(&mut self, picture: Arc<Image>, cx: &mut Context<Self>) {
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if self.put_in_clipboard(cx) {
+            self.finish(tr(cx, text::copied), false, cx);
+        }
+    }
+
+    fn put_in_clipboard(&self, cx: &mut Context<Self>) -> bool {
+        let Some(card) = self.cards().get(self.at) else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_image(&card.image));
+        true
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.cards().get(self.at) else {
+            return;
+        };
+        let picture = card.image.clone();
         let folder = crate::files::download::downloads_folder();
-        let name = format!("zuse-wrapped-{}.png", self.year);
+        let name = format!("zuse-wrapped-{}-{}.png", self.year, card.name);
         let destination = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn(async move |this, cx| {
             let saved = match destination.await {
@@ -213,7 +298,7 @@ impl Wrapped {
 
 #[cfg(test)]
 mod tests {
-    use super::{Swipe, Turn};
+    use super::{Slide, Swipe, Turn};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -226,5 +311,23 @@ mod tests {
         assert_eq!(swipe.moved(-400., at(32)), None);
         // After a pause the next one counts again, the other way too.
         assert_eq!(swipe.moved(80., at(400)), Some(Turn::Back));
+    }
+
+    #[test]
+    fn a_slide_ends_on_its_card_and_can_be_turned_back_halfway() {
+        let start = Instant::now();
+        let slide = Slide {
+            from: 0.,
+            since: start,
+            count: 0,
+        };
+        let halfway = slide.position(1, start + Slide::TIME / 4);
+        assert!(halfway > 0. && halfway < 1.);
+        assert_eq!(slide.position(1, start + Slide::TIME * 2), 1.);
+        let back = Slide {
+            from: halfway,
+            ..slide
+        };
+        assert_eq!(back.position(0, start), halfway);
     }
 }

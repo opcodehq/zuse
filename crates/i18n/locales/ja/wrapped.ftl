@@ -1,6 +1,5 @@
 wrapped-title = Wrapped { $year }
 wrapped-opening_lead = エージェントと過ごした一年
-wrapped-opening_detail = { $from }から{ $to }まで
 wrapped-turns_lead = エージェントが動いた回数
 wrapped-turns_unit =
     { $turns ->
@@ -12,12 +11,16 @@ wrapped-turns_detail =
     }、{ $days ->
        *[other] { $days_text } 日間
     }
+wrapped-turns_key =
+    { $count ->
+       *[other] 四角 1 つが { $count_text } ターン
+    }
 wrapped-time_lead = エージェントが働いた時間
 wrapped-time_unit =
     { $hours ->
        *[other] 時間
     }
-wrapped-time_detail = 同時に動いたターンは合計しています。あなたを待っていた時間は含みません。
+wrapped-time_days = 休みなしで { $days } 日を超える長さ
 wrapped-models_lead = いちばん使ったモデル
 wrapped-models_detail = 全ターンの { $percent }% を { $agent } が担当
 wrapped-busiest_day_lead = いちばん忙しかった日
@@ -43,6 +46,27 @@ wrapped-pull_requests_unit =
 wrapped-pull_requests_detail = これまでに { $merged } 件をマージ
 wrapped-interns_lead = Intern が動いた回数
 wrapped-interns_detail = 全ターンの { $percent }%、作業 { $duration }
+wrapped-style_lead = あなたのエージェントスタイル
+wrapped-style_night = 夜型
+wrapped-style_night_reason = 全ターンの { $percent }% が 22 時から 5 時の間に開始。
+wrapped-style_weekend = 週末ビルダー
+wrapped-style_weekend_reason = 全ターンの { $percent }% が週末に稼働。
+wrapped-style_early = 早起き
+wrapped-style_early_reason = 全ターンの { $percent }% が 5 時から 9 時の間に開始。
+wrapped-style_delegator = 任せ上手
+wrapped-style_delegator_reason = 全ターンの { $percent }% を Intern が担当。
+wrapped-style_explorer = モデル探検家
+wrapped-style_explorer_reason = { $count } 種類のモデルを使い、ひとつに絞りませんでした。
+wrapped-style_streak = 継続の達人
+wrapped-style_streak_reason = { $days } 日連続でエージェントが稼働。
+wrapped-style_marathon = マラソンランナー
+wrapped-style_marathon_reason = { $duration } のターンを最後まで見届けました。
+wrapped-style_shipper = リリースマシン
+wrapped-style_shipper_reason = エージェントが { $count } 件のプルリクエストを作成。
+wrapped-style_loyal = 一途なモデル派
+wrapped-style_loyal_reason = 全ターンの { $percent }% を { $model } が担当。
+wrapped-style_all_rounder = オールラウンダー
+wrapped-style_all_rounder_reason = 一年を通して、なんでも少しずつ。
 wrapped-hours_minutes = { $hours } 時間 { $minutes } 分
 wrapped-hours = { $hours } 時間
 wrapped-minutes = { $minutes } 分
@@ -52,30 +76,26 @@ wrapped-note_missing =
        *[other] { $names } を集計できなかったため、そのチャットは含まれていません。
     }
 wrapped-note_cloud = クラウドコンピューターのチャットは含みません。
+wrapped-note_time = 同時に動いたターンは合計しています。あなたを待っていた時間は含みません。
 wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
        *[other] 時間のエージェント作業
-    }
-wrapped-share_turns =
-    { $turns ->
-       *[other] ターン
     }
 wrapped-share_streak = 最長の連続記録
 wrapped-share_days =
     { $days ->
        *[other] { $days_text } 日
     }
-wrapped-share_pull_requests =
-    { $count ->
-       *[other] 件のプルリクエスト
-    }
 wrapped-share_model = いちばん使ったモデル
+wrapped-share_style = エージェントスタイル
+wrapped-post = エージェントと過ごした { $year } 年を Zuse でまとめました: { $url }
 wrapped-open = Wrapped { $year } を開く
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = エージェントとの一年を見る
-wrapped-share_title = 一年を共有
-wrapped-share_detail = 画像にはプロジェクト名、コンピューター名、費用は含まれません。
+wrapped-share_detail = カードにプロジェクト名、コンピューター名、費用は表示されません。
+wrapped-post_on_x = X に投稿
+wrapped-post_ready = 画像をコピーしました。投稿に貼り付けてください。
 wrapped-save_image = 画像を保存
 wrapped-copy_image = 画像をコピー
 wrapped-copied = コピーしました
