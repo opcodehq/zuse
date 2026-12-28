@@ -7095,7 +7095,6 @@ pub struct Composer {
     /// The footer's rings: plan usage of the session harness's live
     /// account, and context occupancy — each opening a popover.
     account_usage: Entity<crate::account_usage::AccountUsage>,
-    compact_offer: Option<compact_idle::Watched>,
     /// A side chat's composer: its footer keeps only the context ring.
     side_chat: bool,
     _picker_focus: Subscription,
@@ -8032,7 +8031,6 @@ impl Composer {
             _context_usage: context_usage,
             _pickers_observe: pickers_observe,
             account_usage,
-            compact_offer: None,
             side_chat: false,
             _picker_focus: picker_focus,
             _input_events: input_events,

@@ -18,7 +18,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { data, message } from "../data";
 import { browseFolders, closeFolders, general, joinPath, loadNaming, loadWorktrees, parentPath, saveNaming, saveWorktrees, setGeneral } from "../general";
 import { activeLocale, languageLoadError, LOCALES, t } from "../i18n";
-import { chooseCompactIdle, compactIdleNow, compactIdleOptions, readCompactIdle, type CompactIdleSettings, type CompactIdleWhen } from "../compactIdle";
+import { chooseCompactIdle, compactIdle, compactIdleNow, compactIdleOptions, type CompactIdleWhen } from "../compactIdle";
 import { chooseKeepAwake, keepAwake, keepAwakeNow, type KeepAwakeWhen } from "../keepAwake";
 import { ModelPicker } from "../ModelPicker";
 import { pref, PRESET_LABELS, PRESETS, setPref, type CompletionPreset } from "../prefs";
@@ -756,20 +756,14 @@ function KeepAwake() {
 }
 
 function CompactIdle() {
-  const [settings, setSettings] = createSignal<CompactIdleSettings | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const title = () => t("native-compact_idle", "Compact long Claude chats");
-  // An engine that predates the setting shows none.
-  createEffect(() => [state.epoch, state.connection.kind] as const, ([epoch, connection]) => {
-    setSettings(null);
-    if (connection === "connected") void readCompactIdle().then((read) => { if (state.epoch === epoch) setSettings(read); }, () => {});
-  });
   const choose = (when: CompactIdleWhen) => {
     setError(null);
-    chooseCompactIdle(when).then(setSettings, (cause) => setError(message(cause)));
+    chooseCompactIdle(when).catch((cause) => setError(message(cause)));
   };
   return (
-    <Show when={settings()}>
+    <Show when={compactIdle()}>
       {(saved) => (
         <Group title={t("native-compact_idle_group", "Long chats")}>
           <Card>

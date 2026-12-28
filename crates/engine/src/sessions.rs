@@ -809,7 +809,7 @@ impl SessionsEngine {
                 places: Mutex::new(HashMap::new()),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 usage_resume: Mutex::new(usage_resume::Store::open(journal.usage_resume_path())),
-                compact_idle: Default::default(),
+                compact_idle: compact_idle::CompactIdle::new(registry.compact_idle()),
                 usage_resume_connection: OnceLock::new(),
                 usage_scheduler_started: std::sync::atomic::AtomicBool::new(false),
                 journal,

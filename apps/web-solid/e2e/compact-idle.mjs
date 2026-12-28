@@ -135,7 +135,7 @@ try {
   await pick(page, "Before the cache expires");
   await shot(page, "settings-before");
   await pick(page, "Never");
-  assert.deepEqual(await engine.rpc("GetCompactIdle", {}), { when: "never" });
+  assert.equal(JSON.parse(readFileSync(join(engine.root, "profile", "harness-prefs.json"), "utf8")).compactIdle.when, "never");
   assert.deepEqual(page.errors, []);
   console.log("compact-idle: ok");
 } finally {

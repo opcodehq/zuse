@@ -4874,10 +4874,14 @@ impl EngineRpc {
                 }
                 RpcReply::value(&self.sessions.usage_resume_status(p.chat_id.as_deref()))
             }
-            methods::GET_COMPACT_IDLE => RpcReply::value(&self.sessions.compact_idle_settings()),
+            methods::WATCH_COMPACT_IDLE => Ok(RpcReply::Stream(watch_stream(
+                self.sessions.watch_compact_idle(),
+            ))),
             methods::SET_COMPACT_IDLE => {
-                self.sessions.set_compact_idle(parse_params(params)?);
-                RpcReply::value(&self.sessions.compact_idle_settings())
+                let settings: zuse_protocol::compact_idle::CompactIdleSettings =
+                    parse_params(params)?;
+                self.sessions.set_compact_idle(settings);
+                RpcReply::value(&settings)
             }
             methods::WATCH_COMPACT_IDLE_OFFER => {
                 let p: zuse_protocol::compact_idle::WatchCompactIdleOfferParams =

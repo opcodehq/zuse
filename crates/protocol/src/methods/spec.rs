@@ -387,7 +387,11 @@ pub const METHODS: &[Method] = &[
     m(GET_USAGE_RESUME).route(ChatHost).read(),
     m(SET_USAGE_RESUME).route(ChatHost),
     m(RESUME_USAGE_LIMIT).route(ChatHost),
-    m(GET_COMPACT_IDLE).device().read().guest_blocked(),
+    m(WATCH_COMPACT_IDLE)
+        .device()
+        .stream()
+        .read()
+        .guest_blocked(),
     m(SET_COMPACT_IDLE).device().guest_blocked(),
     m(WATCH_COMPACT_IDLE_OFFER)
         .route(ChatHost)

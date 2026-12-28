@@ -6,7 +6,7 @@ use zuse_rpc::methods;
 
 use super::widgets;
 use crate::localization::message as tr;
-use crate::state::{AppState, EngineHandle};
+use crate::state::AppState;
 use crate::theme::Theme;
 
 const CHOICES: [CompactIdleWhen; 3] = [
@@ -17,12 +17,9 @@ const CHOICES: [CompactIdleWhen; 3] = [
 
 pub(super) struct CompactIdleCard {
     state: Entity<AppState>,
-    engine: Option<EngineHandle>,
-    /// Absent until the engine answers, and from one that predates this.
-    saved: Option<CompactIdleSettings>,
     menu: widgets::SelectState,
     error: Option<String>,
-    task: Option<Task<()>>,
+    saving: Option<Task<()>>,
 }
 
 fn choice(when: CompactIdleWhen, cx: &App) -> String {
@@ -48,41 +45,27 @@ impl CompactIdleCard {
     pub fn new(state: Entity<AppState>) -> Self {
         Self {
             state,
-            engine: None,
-            saved: None,
             menu: Default::default(),
             error: None,
-            task: None,
+            saving: None,
         }
     }
 
-    /// Read the choice, or save a new one.
-    fn request(&mut self, choose: Option<CompactIdleWhen>, cx: &mut Context<Self>) {
-        let Some(engine) = self.engine.clone() else {
+    fn choose(&mut self, when: CompactIdleWhen, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
         self.error = None;
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let client = engine.client();
-            let answer = match choose {
-                Some(when) => {
-                    let params =
-                        serde_json::to_value(CompactIdleSettings { when }).unwrap_or_default();
-                    client.call_as(methods::SET_COMPACT_IDLE, params).await
-                }
-                None => {
-                    client
-                        .call_as(methods::GET_COMPACT_IDLE, serde_json::json!({}))
-                        .await
-                }
-            };
+        // The engine's watch brings the new choice back.
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            let params = serde_json::to_value(CompactIdleSettings { when }).unwrap_or_default();
+            let result = engine
+                .client()
+                .call(methods::SET_COMPACT_IDLE, params)
+                .await;
             this.update(cx, |card, cx| {
-                card.task = None;
-                match answer {
-                    Ok(saved) => card.saved = Some(saved),
-                    Err(error) if choose.is_some() => card.error = Some(error.to_string()),
-                    Err(_) => card.saved = None,
-                }
+                card.saving = None;
+                card.error = result.err().map(|error| error.to_string());
                 cx.notify();
             })
             .ok();
@@ -93,18 +76,7 @@ impl CompactIdleCard {
 
 impl Render for CompactIdleCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let connected = self.state.read(cx).engine().cloned();
-        let same = match (&connected, &self.engine) {
-            (Some(next), Some(previous)) => next.same_connection(previous),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            self.engine = connected;
-            self.saved = None;
-            self.request(None, cx);
-        }
-        let Some(CompactIdleSettings { when }) = self.saved else {
+        let Some(CompactIdleSettings { when }) = self.state.read(cx).compact_idle() else {
             return div();
         };
         let theme = &Theme::of(cx).for_settings_surface();
@@ -128,7 +100,11 @@ impl Render for CompactIdleCard {
                 .unwrap_or_default(),
         )
         .width(210.0)
-        .on_select(|card, index, _, cx| card.request(CHOICES.get(index).copied(), cx));
+        .on_select(|card, index, _, cx| {
+            if let Some(when) = CHOICES.get(index) {
+                card.choose(*when, cx);
+            }
+        });
         widgets::group(theme, tr(cx, msg::native::compact_idle_group), "")
             .child(
                 widgets::section_card(theme).mt_0().child(

@@ -1,13 +1,24 @@
 // When the engine compacts a long chat that sits idle, and how that reads.
-import { rpc } from "@/core/connection";
+import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { state } from "@/core/store";
+import { createSignal } from "solid-js";
 import { t } from "./i18n";
 
 export type CompactIdleWhen = "onReturn" | "beforeExpiry" | "never";
-export interface CompactIdleSettings { when: CompactIdleWhen }
 
-export const readCompactIdle = () => rpc.call<CompactIdleSettings>(M.GET_COMPACT_IDLE);
-export const chooseCompactIdle = (when: CompactIdleWhen) => rpc.call<CompactIdleSettings>(M.SET_COMPACT_IDLE, { when });
+const [settings, setSettings] = createSignal<{ when: CompactIdleWhen } | null>(null);
+
+/** Null until the engine says, and for good from one that has no such setting. */
+export const compactIdle = () => (state.connection.kind === "connected" ? settings() : null);
+
+onConnected(() => {
+  setSettings(null);
+  return rpc.subscribe<{ when: CompactIdleWhen }>(M.WATCH_COMPACT_IDLE, {}, setSettings);
+});
+
+/** The new choice comes back on the watch. */
+export const chooseCompactIdle = (when: CompactIdleWhen) => rpc.call(M.SET_COMPACT_IDLE, { when });
 
 export const compactIdleOptions = (): { value: CompactIdleWhen; label: string }[] => [
   { value: "onReturn", label: t("native-compact_idle_on_return", "When I return") },

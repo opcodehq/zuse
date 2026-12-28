@@ -38,21 +38,33 @@ impl Pace {
     }
 }
 
-#[derive(Default)]
 pub(super) struct CompactIdle {
     /// Messages sent from here, until their turn starts.
     sent: Mutex<HashSet<String>>,
-    chosen: watch::Sender<()>,
+    chosen: watch::Sender<CompactIdleSettings>,
+}
+
+impl CompactIdle {
+    pub fn new(chosen: CompactIdleSettings) -> Self {
+        Self {
+            sent: Default::default(),
+            chosen: watch::Sender::new(chosen),
+        }
+    }
 }
 
 impl SessionsEngine {
-    pub(crate) fn compact_idle_settings(&self) -> CompactIdleSettings {
-        self.inner.registry.compact_idle()
+    pub(crate) fn watch_compact_idle(&self) -> watch::Receiver<CompactIdleSettings> {
+        self.inner.compact_idle.chosen.subscribe()
     }
 
     pub(crate) fn set_compact_idle(&self, settings: CompactIdleSettings) {
         self.inner.registry.set_compact_idle(settings);
-        self.inner.compact_idle.chosen.send_replace(());
+        self.inner.compact_idle.chosen.send_replace(settings);
+    }
+
+    fn compact_idle_when(&self) -> CompactIdleWhen {
+        self.inner.compact_idle.chosen.borrow().when
     }
 
     /// Whether to offer compacting the chat now, and every later change.
@@ -70,7 +82,7 @@ impl SessionsEngine {
     ) -> Result<watch::Receiver<CompactIdleOffer>, EngineError> {
         let mut queue = self.doc_handle(&chat_id)?.watch_queue();
         let mut sessions = self.inner.sessions_tx.subscribe();
-        let mut chosen = self.inner.compact_idle.chosen.subscribe();
+        let mut chosen = self.watch_compact_idle();
         let (offer, watcher) = watch::channel(self.compact_idle_offer(&chat_id));
         // The task must not keep a retired engine alive.
         let inner = Arc::downgrade(&self.inner);
@@ -147,7 +159,7 @@ impl SessionsEngine {
     }
 
     fn compact_idle_offer(&self, chat_id: &str) -> CompactIdleOffer {
-        let offered = self.compact_idle_settings().when != CompactIdleWhen::Never
+        let offered = self.compact_idle_when() != CompactIdleWhen::Never
             && self
                 .long_idle_until(chat_id)
                 .is_some_and(|cached_until| cached_until <= now_ms());
@@ -164,7 +176,7 @@ impl SessionsEngine {
     }
 
     fn compact_before_expiry(&self, chat_id: &str, now: i64) {
-        if self.compact_idle_settings().when != CompactIdleWhen::BeforeExpiry
+        if self.compact_idle_when() != CompactIdleWhen::BeforeExpiry
             || self
                 .long_idle_until(chat_id)
                 .is_none_or(|cached_until| cached_until <= now)
