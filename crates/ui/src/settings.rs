@@ -1306,6 +1306,9 @@ pub struct UiSettings {
     /// The sidebar's "Star on GitHub" banner was dismissed (its close button
     /// or following the link). Device-local; never shown again once set.
     pub github_star_banner_dismissed: bool,
+    /// The user was told that Zuse stays in the tray without a window.
+    /// Device-local; said once.
+    pub tray_notice_shown: bool,
     /// The newest release whose "What's new" notes were dismissed. The
     /// sidebar card returns when the running version's notes are unseen.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1570,6 +1573,7 @@ impl Default for UiSettings {
             sidebar_toggled_thread_groups: Vec::new(),
             sidebar_show_working: true,
             github_star_banner_dismissed: false,
+            tray_notice_shown: false,
             whats_new_seen_version: None,
             last_space_id: None,
             last_project_action_by_space_id: std::collections::HashMap::new(),
@@ -2522,6 +2526,7 @@ impl UiSettings {
             sidebar_toggled_thread_groups,
             sidebar_show_working,
             github_star_banner_dismissed,
+            tray_notice_shown,
             whats_new_seen_version,
             last_space_id,
             last_project_action_by_space_id,

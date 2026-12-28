@@ -259,7 +259,7 @@ def deb(package, manifest, output):
         (control / 'control').write_text(f'''Package: zuse
 Version: {version}
 Architecture: {arch}
-Maintainer: Swaraj Bachu <rajswaraj.r@gmail.com>
+Maintainer: Zuse <support@zuse.sh>
 Section: devel
 Priority: optional
 Homepage: {HOMEPAGE}

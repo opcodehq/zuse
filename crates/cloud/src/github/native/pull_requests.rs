@@ -575,8 +575,8 @@ impl NativeGithub {
             }
             let event_id = format!("{}:{number}:{}", repository_id, draft.event_id);
             // Anyone can comment on a public repository, and a turn may run
-            // with full access: only people who can write start one.
-            if action == EventAction::Wake && draft.kind.is_feedback() && !draft.bot {
+            // with full access: only people who can write reach the chat.
+            if draft.kind.is_feedback() && !draft.bot {
                 let own: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_github_users WHERE actor_id=$1 AND github_user_id=$2 AND state='connected')")
                     .bind(&actor_id).bind(draft.author_id)
                     .fetch_one(&mut **tx).await?;
@@ -590,6 +590,7 @@ impl NativeGithub {
                             number,
                             &event_id,
                             draft,
+                            action,
                             value,
                         )
                         .await?;
@@ -639,7 +640,8 @@ impl NativeGithub {
     }
 
     /// Queue feedback for the worker to check who wrote it. Without the job
-    /// table or a known author it is recorded as context. True when queued.
+    /// table or a known author it can't be checked, so it is dropped. True
+    /// when queued.
     #[allow(clippy::too_many_arguments)]
     async fn hold_feedback(
         &self,
@@ -650,6 +652,7 @@ impl NativeGithub {
         number: i64,
         event_id: &str,
         draft: &Draft,
+        action: EventAction,
         value: &Value,
     ) -> Result<bool, ApiError> {
         let repository = value["repository"]["full_name"]
@@ -658,16 +661,7 @@ impl NativeGithub {
         let (Some(repository), Some(author_id), true) =
             (repository, draft.author_id, self.mention_schema().await?)
         else {
-            self.record(
-                tx,
-                account,
-                repository_id,
-                number,
-                event_id,
-                draft,
-                EventAction::Context,
-            )
-            .await?;
+            tracing::warn!("pull request feedback dropped: its author can't be checked");
             return Ok(false);
         };
         let request = super::mentions::Mention {
@@ -691,6 +685,7 @@ impl NativeGithub {
             feedback: Some(super::mentions::Feedback {
                 event_id: event_id.to_owned(),
                 draft: draft.clone(),
+                action,
             }),
         };
         self.queue_mention(tx, &format!("feedback:{account}:{event_id}"), &request)
@@ -698,7 +693,7 @@ impl NativeGithub {
     }
 
     /// Record checked feedback for the chat that owns the pull request, if one
-    /// still does: it starts a turn when its author can write.
+    /// still does. Feedback from anyone who can't write is dropped.
     pub(super) async fn record_feedback(
         &self,
         request: &super::mentions::Mention,
@@ -706,16 +701,14 @@ impl NativeGithub {
         feedback: &super::mentions::Feedback,
         can_write: bool,
     ) -> Result<(), ApiError> {
+        if !can_write {
+            return Ok(());
+        }
         let mut tx = self.pool.begin().await?;
         let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND repository_id=$2 AND number=$3 AND installation_id=$4)")
             .bind(account).bind(request.repository_id).bind(request.number).bind(request.installation_id)
             .fetch_one(&mut *tx).await?;
         if owned {
-            let action = if can_write {
-                EventAction::Wake
-            } else {
-                EventAction::Context
-            };
             self.record(
                 &mut tx,
                 account,
@@ -723,7 +716,7 @@ impl NativeGithub {
                 request.number,
                 &feedback.event_id,
                 &feedback.draft,
-                action,
+                feedback.action,
             )
             .await?;
         }

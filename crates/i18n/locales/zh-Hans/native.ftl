@@ -1397,6 +1397,41 @@ native-storage_confirm_limit = 自动移除大文件？
 # Context: Settings, Storage: dialog text. $size (string): what is removed right away.
 native-storage_confirm_limit_now = 现在将移除 { $size }，之后归档达到此时间时会继续移除。移除的文件无法恢复。聊天、代码和小文件会保留。
 
+# Context: menu of Zuse's icon in the macOS menu bar or the Windows or Linux tray.
+# Heading over the chats and Interns waiting for the user's answer or approval.
+native-tray_needs_you = 等待你处理
+
+# Context: tray menu, heading over the chats whose agent is running.
+native-tray_working = 工作中
+
+# Context: tray menu, heading over the chats used last.
+native-tray_recent = 最近
+
+# Context: tray menu, last row under a heading, opens Zuse. $count (number): chats left out.
+native-tray_more_plural =
+    { $count ->
+        [one] 还有 1 个…
+       *[other] 还有 { $count } 个…
+    }
+
+# Context: tray menu, a chat that has no title yet.
+native-tray_untitled_chat = 未命名聊天
+
+# Context: tray menu, captures the window in front and adds it to a chat.
+native-tray_capture_appshot = 拍摄应用截图…
+
+# Context: tray menu while Appshots are turned off, opens their settings.
+native-tray_set_up_appshots = 设置应用截图…
+
+# Context: tray menu, shows Zuse's window.
+native-tray_open_zuse = 打开 { -brand-name }
+
+# Context: notification shown once, when the last window closes and Zuse stays in the tray.
+native-tray_still_running = { -brand-name } 仍在运行
+
+# Context: text of the same notification.
+native-tray_still_running_body = 智能体会继续工作。可从托盘图标打开或退出 { -brand-name }。
+
 # Context: Settings, Storage: kind of file, an application.
 native-storage_app = 应用
 

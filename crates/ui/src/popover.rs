@@ -2312,6 +2312,23 @@ pub struct HorizontalScrollbarMetrics {
 }
 
 impl HorizontalScrollbarMetrics {
+    /// The bar itself, at the bottom of the rail it moves in.
+    pub(crate) fn thumb(self, active: bool, theme: &Theme) -> Div {
+        let height = if active {
+            MENU_SCROLLBAR_HOVER_THUMB_WIDTH
+        } else {
+            MENU_SCROLLBAR_THUMB_WIDTH
+        };
+        div()
+            .absolute()
+            .left(px(MENU_SCROLLBAR_TRACK_INSET + self.thumb_left))
+            .bottom(px(2.0))
+            .w(px(self.thumb_width))
+            .h(px(height))
+            .rounded(px(height / 2.0))
+            .bg(theme.text_faint.opacity(if active { 0.68 } else { 0.5 }))
+    }
+
     pub fn travel(self) -> f32 {
         (self.track_width - self.thumb_width).max(0.0)
     }

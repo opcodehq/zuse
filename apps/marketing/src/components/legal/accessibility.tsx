@@ -196,7 +196,14 @@ export default function AccessibilityPage() {
 						Report an accessibility barrier
 					</h2>
 					<p className="mt-2">
-						For a non-sensitive accessibility problem in Zuse, use the
+						To report an accessibility problem in Zuse, email{" "}
+						<a
+							href="mailto:support@zuse.sh"
+							className="text-primary underline underline-offset-4"
+						>
+							support@zuse.sh
+						</a>
+						. For one that is not sensitive, you can also use the
 						project&apos;s verified{" "}
 						<a
 							href={`${GITHUB_URL}/issues`}

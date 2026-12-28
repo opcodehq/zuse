@@ -1397,6 +1397,41 @@ native-storage_confirm_limit = 큰 파일을 자동으로 제거할까요?
 # Context: Settings, Storage: dialog text. $size (string): what is removed right away.
 native-storage_confirm_limit_now = 지금 { $size }를 제거하고, 이후 보관 항목이 이 기간에 도달하면 더 제거합니다. 제거한 파일은 복구할 수 없습니다. 채팅, 코드, 작은 파일은 유지됩니다.
 
+# Context: menu of Zuse's icon in the macOS menu bar or the Windows or Linux tray.
+# Heading over the chats and Interns waiting for the user's answer or approval.
+native-tray_needs_you = 응답 필요
+
+# Context: tray menu, heading over the chats whose agent is running.
+native-tray_working = 작업 중
+
+# Context: tray menu, heading over the chats used last.
+native-tray_recent = 최근
+
+# Context: tray menu, last row under a heading, opens Zuse. $count (number): chats left out.
+native-tray_more_plural =
+    { $count ->
+        [one] 1개 더…
+       *[other] { $count }개 더…
+    }
+
+# Context: tray menu, a chat that has no title yet.
+native-tray_untitled_chat = 제목 없는 채팅
+
+# Context: tray menu, captures the window in front and adds it to a chat.
+native-tray_capture_appshot = 앱 스크린샷 찍기…
+
+# Context: tray menu while Appshots are turned off, opens their settings.
+native-tray_set_up_appshots = 앱 스크린샷 설정…
+
+# Context: tray menu, shows Zuse's window.
+native-tray_open_zuse = { -brand-name } 열기
+
+# Context: notification shown once, when the last window closes and Zuse stays in the tray.
+native-tray_still_running = { -brand-name }가 계속 실행 중입니다
+
+# Context: text of the same notification.
+native-tray_still_running_body = 에이전트가 계속 작업합니다. 트레이 아이콘에서 { -brand-name }를 열거나 종료하세요.
+
 # Context: Settings, Storage: kind of file, an application.
 native-storage_app = 앱
 

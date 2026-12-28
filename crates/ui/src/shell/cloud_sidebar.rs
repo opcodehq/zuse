@@ -32,6 +32,17 @@ pub(super) fn cloud_row_target(
     })
 }
 
+/// The account's cloud chats without the snoozed and settled ones. Those leave
+/// the sidebar, but keep running and stay reachable from search and links.
+pub(super) fn awake_cloud_rows(state: &AppState, cx: &App) -> impl Iterator<Item = CloudRow> {
+    let now = Utc::now();
+    state
+        .cloud_sidebar_workspaces(cx)
+        .into_iter()
+        .filter_map(|row| CloudRow::parse(&row))
+        .filter(move |row| !row.attention(state.attention_entries(), now).quiet())
+}
+
 impl Shell {
     pub(super) fn has_offline_cloud_navigation(&self, cx: &App) -> bool {
         let state = self.state.read(cx);
@@ -180,22 +191,21 @@ impl Shell {
             .is_none_or(|lister| lister == self.state.entity_id())
     }
 
+    /// The cloud chats this window can list.
+    pub(super) fn listed_cloud_rows(&self, cx: &App) -> Vec<CloudRow> {
+        awake_cloud_rows(self.state.read(cx), cx)
+            // A chat moving here from this computer keeps its own row.
+            .filter(|row| !self.cloud_row_moving_in(&row.workspace, cx))
+            .collect()
+    }
+
     pub(super) fn cloud_sidebar_groups(&self, cx: &App) -> Vec<CloudSidebarGroup> {
         let state = self.state.read(cx);
-        // Snoozed and settled cloud workspaces leave the sidebar; they keep
-        // running and stay reachable from search and links.
         let now = Utc::now();
         let quiet = |id: &str| {
             zuse_protocol::attention::cloud_workspace_quiet(state.attention_entries(), id, now)
         };
-        let listed: Vec<CloudRow> = state
-            .cloud_sidebar_workspaces(cx)
-            .iter()
-            .filter_map(CloudRow::parse)
-            .filter(|row| !row.attention(state.attention_entries(), now).quiet())
-            // A chat moving here from this computer keeps its own row.
-            .filter(|row| !self.cloud_row_moving_in(&row.workspace, cx))
-            .collect();
+        let listed = self.listed_cloud_rows(cx);
         let mut workspaces = if self.lists_cloud_catalog(cx) {
             listed.clone()
         } else {

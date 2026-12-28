@@ -447,7 +447,7 @@ impl Fixture {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn only_writers_and_listed_bots_wake_the_chat_that_owns_a_pull_request() {
+async fn only_writers_and_listed_bots_reach_the_chat_that_owns_a_pull_request() {
     let f = Fixture::new().await;
     // Settings where bots wake the chat, with nobody on the bot list yet.
     let policy = |bots: Value| json!({"reviewBotFeedback":"wake","reviewBots":bots});
@@ -467,7 +467,7 @@ async fn only_writers_and_listed_bots_wake_the_chat_that_owns_a_pull_request() {
         value
     };
     // The owner needs no check; a teammate who can write, a reader and a
-    // stranger wait for one.
+    // stranger wait for one, and only the teammate passes it.
     f.deliver("issue_comment", on_pr(920, 42, "mine")).await;
     let mut teammate = on_pr(921, 42, "please rename this");
     teammate["comment"]["user"] = json!({"id": 1, "login": "teammate", "type": "User"});
@@ -479,12 +479,7 @@ async fn only_writers_and_listed_bots_wake_the_chat_that_owns_a_pull_request() {
     let event = |id: i64, action: &str| (format!("11:42:comment:{id}"), action.to_owned());
     assert_eq!(f.told().await, [event(920, "wake")]);
     f.settle().await;
-    let people = [
-        event(920, "wake"),
-        event(921, "wake"),
-        event(922, "context"),
-        event(923, "context"),
-    ];
+    let people = [event(920, "wake"), event(921, "wake")];
     assert_eq!(f.told().await, people);
 
     // A listed bot is heard, except for its own status comment.
@@ -506,5 +501,59 @@ async fn only_writers_and_listed_bots_wake_the_chat_that_owns_a_pull_request() {
     all.push(event(927, "wake"));
     assert_eq!(f.told().await, all);
     assert!(f.take_posts().is_empty());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn changed_settings_reach_linked_pull_requests_without_choices_of_their_own() {
+    use zuse_protocol::pull_request_links::EventAction;
+    use zuse_protocol::pull_request_settings::{
+        PullRequestPolicyOverrides, PullRequestPolicySettings,
+    };
+    let f = Fixture::new().await;
+    let access = Access {
+        actor: crate::auth::Principal {
+            account_id: "actor-one".into(),
+        },
+        scope: crate::access::Scope::Personal,
+        owner_id: "actor-one".into(),
+        membership: None,
+    };
+    let bots = |action| PullRequestPolicyOverrides {
+        review_bot_feedback: Some(action),
+        ..Default::default()
+    };
+    f.github
+        .save_personal_git_pr_settings(&access, Default::default(), bots(EventAction::Wake))
+        .await
+        .unwrap();
+    let before = PullRequestPolicySettings {
+        review_bot_feedback: EventAction::Wake,
+        ..Default::default()
+    };
+    let before = serde_json::to_value(before.to_event_policy()).unwrap();
+    let own = json!({"actions":{"comment":"context"},"bots":"wake"});
+    for (number, state, policy) in [
+        (1, "open", &before),
+        (2, "open", &json!({})),
+        (3, "open", &own),
+        (4, "merged", &before),
+    ] {
+        sqlx::query("INSERT INTO zuse_rust_pull_request_owners(account_id,repository_id,number,installation_id,repository,actor_id,chat_key,claimed_by,claimed_at,url,title,state,draft,policy,updated_at) VALUES('actor-one',11,$1,9,'example/repo','actor-one','chat:one','created',1,'https://github.com/example/repo/pull/'||$1,'Fix',$2,false,$3,1)")
+            .bind(number as i64).bind(state).bind(policy).execute(&f.pool).await.unwrap();
+    }
+    f.github
+        .save_personal_git_pr_settings(&access, Default::default(), bots(EventAction::Ignore))
+        .await
+        .unwrap();
+    let after =
+        serde_json::to_value(PullRequestPolicySettings::default().to_event_policy()).unwrap();
+    let rows: Vec<Value> =
+        sqlx::query_scalar("SELECT policy FROM zuse_rust_pull_request_owners ORDER BY number")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, [after.clone(), after, own, before]);
     f.close().await;
 }
