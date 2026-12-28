@@ -117,6 +117,7 @@ wrapped-back = Retour
 wrapped-close = Fermer
 wrapped-loading = Calcul de votre année…
 wrapped-private = Compté sur vos propres ordinateurs. Rien n'est envoyé.
+wrapped-how = Mode de calcul
 wrapped-empty_title = Pas encore assez à raconter
 wrapped-empty_detail = Wrapped a besoin d'au moins { $turns } tours en { $year }. Revenez après quelques chats de plus.
 wrapped-failed_title = Votre année n'a pas pu être comptée

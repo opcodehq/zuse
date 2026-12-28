@@ -15,6 +15,9 @@ export interface Story {
   title: string;
   /** Empty when there is too little to tell. */
   cards: Card[];
+  /** The computers that could not be counted, in a sentence; empty when all of them were. */
+  missing: string;
+  /** How the numbers are counted, one sentence each. */
   notes: string[];
   /** What to say when posting a card. */
   post: string;

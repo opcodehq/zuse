@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, Local, TimeZone, Utc};
 pub use computers::Computer;
 use gpui::{prelude::*, *};
 use menu::Menu;
-use prices::{Choices, PriceDialog, PriceEvent};
+use prices::PriceDialog;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use zuse_protocol::{

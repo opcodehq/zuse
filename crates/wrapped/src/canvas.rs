@@ -22,6 +22,8 @@ use zuse_protocol::{
 pub const WIDTH: f32 = 1080.;
 pub const HEIGHT: f32 = 1350.;
 pub const MARGIN: f32 = 72.;
+/// The smallest type anyone reads on a phone.
+const SMALLEST: f32 = 24.;
 /// Between the margins.
 pub const ACROSS: f32 = WIDTH - 2. * MARGIN;
 
@@ -97,7 +99,8 @@ impl Line<'_> {
         }
     }
 
-    /// Longer text is set smaller to stay within `width`.
+    /// Longer text is set smaller to stay within `width`, and cut off where
+    /// it would become too small to read.
     pub fn within(self, width: f32) -> Self {
         Self { width, ..self }
     }
@@ -199,9 +202,12 @@ impl Canvas {
     }
 
     pub fn write(&mut self, line: Line) {
-        let text = plain(line.text);
+        let mut text = plain(line.text);
         if text.is_empty() {
             return;
+        }
+        while fit(&text, line.size, line.width) < SMALLEST.min(line.size) {
+            text = shorter(&text);
         }
         let size = fit(&text, line.size, line.width);
         let spacing = spacing(&text, line.size);
@@ -287,8 +293,24 @@ impl Canvas {
         let tree = usvg::Tree::from_str(&self.svg, &options).ok()?;
         let mut pixels = Pixmap::new(WIDTH as u32, HEIGHT as u32)?;
         resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
-        Some(STANDARD.encode(pixels.encode_png().ok()?))
+        encode(&pixels).ok()
     }
+}
+
+/// Twelve posters travel in one message, so they are packed well, without the
+/// transparency none of them has. That is less than a third of the usual size.
+fn encode(pixels: &Pixmap) -> Result<String, png::EncodingError> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, pixels.width(), pixels.height());
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_compression(png::Compression::Balanced);
+    let opaque: Vec<u8> = pixels
+        .data()
+        .chunks_exact(4)
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect();
+    encoder.write_header()?.write_image_data(&opaque)?;
+    Ok(STANDARD.encode(file))
 }
 
 /// `size`, or the largest below it at which `text` stays within `width`.
@@ -296,6 +318,14 @@ pub fn fit(text: &str, size: f32, width: f32) -> f32 {
     let text = plain(text);
     let wide = advance(&text) + text.chars().count() as f32 * spacing(&text, size);
     size.min(width / wide.max(0.01))
+}
+
+/// One letter less, and dots in its place.
+fn shorter(text: &str) -> String {
+    let mut letters: Vec<char> = text.trim_end_matches('…').chars().collect();
+    letters.pop();
+    let kept: String = letters.into_iter().collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// `share` of the way from one colour to another.
@@ -405,6 +435,20 @@ mod tests {
         assert_eq!(mix(0x000000, 0xff8040, 0.), 0x000000);
         assert_eq!(mix(0x000000, 0xff8040, 1.), 0xff8040);
         assert_eq!(mix(0x102030, 0x304050, 0.5), 0x203040);
+    }
+
+    #[test]
+    fn long_text_shrinks_until_it_has_to_be_cut() {
+        assert_eq!(fit("Scout", 48., 214.), 48.);
+        assert!(fit("Bartholomew the Third", 48., 214.) < SMALLEST);
+        let mut name = String::from("Bartholomew the Third");
+        while fit(&name, 48., 214.) < SMALLEST {
+            name = shorter(&name);
+        }
+        assert!(
+            name.starts_with("Bartholomew") && name.ends_with('…'),
+            "{name}"
+        );
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub(super) async fn story(
     });
     Ok(Told {
         cards: cards.collect(),
+        missing: story.missing,
         notes: story.notes,
         post: story.post,
     })

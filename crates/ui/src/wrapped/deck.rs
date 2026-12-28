@@ -8,7 +8,8 @@ use gpui::{prelude::*, *};
 use std::sync::Arc;
 use zuse_i18n::messages::wrapped as text;
 use zuse_protocol::interns::InternAvatar;
-use zuse_viewport::intern_avatar::{InternActivity, InternFace, active_intern_face};
+use zuse_protocol::presentation::intern_mascots::Mood;
+use zuse_viewport::intern_avatar::{InternFace, intern_face};
 use zuse_viewport::tooltip::TooltipExt as _;
 
 /// The shape of a card, width over height.
@@ -79,35 +80,27 @@ fn press(
     })
 }
 
-/// A card as the deck lays it out.
-#[derive(Clone)]
-struct Sheet {
-    image: Arc<Image>,
-    alt: SharedString,
-    tint: Rgba,
-}
-
 /// The deck with `position` in the middle, a fraction while it slides.
-fn deck(sheets: &[Sheet], position: f32, room: Size<Pixels>) -> Div {
+fn deck(cards: &[Poster], position: f32, look: Look, room: Size<Pixels>) -> Div {
     let (across, down) = (f32::from(room.width), f32::from(room.height));
     let height = (down - ABOVE - BELOW).min(across * 0.8 / SHAPE).max(120.);
     let middle = (across / 2., ABOVE + (down - ABOVE - BELOW) / 2.);
-    let last = sheets.len() - 1;
+    let last = cards.len() - 1;
     let before = (position.max(0.) as usize).min(last);
     let after = (before + 1).min(last);
     let tint = blend(
-        sheets[before].tint,
-        sheets[after].tint,
+        look.tint(cards[before].tint),
+        look.tint(cards[after].tint),
         position.clamp(0., last as f32) - before as f32,
     );
     // Only the cards in sight, the nearest one on top.
     let away = |index: usize| (index as f32 - position).abs();
-    let mut shown: Vec<_> = (0..sheets.len())
+    let mut shown: Vec<_> = (0..cards.len())
         .filter(|index| away(*index) < 2.6)
         .collect();
     shown.sort_by(|a, b| away(*b).total_cmp(&away(*a)));
-    let cards = shown.into_iter().map(|index| {
-        let sheet = &sheets[index];
+    let shown = shown.into_iter().map(|index| {
+        let card = &cards[index];
         let offset = index as f32 - position;
         let far = offset.abs().min(1.);
         let tall = height * (1. - 0.14 * far);
@@ -117,7 +110,7 @@ fn deck(sheets: &[Sheet], position: f32, room: Size<Pixels>) -> Div {
         div()
             .id(("wrapped-card", index))
             .role(Role::Image)
-            .aria_label(sheet.alt.clone())
+            .aria_label(card.alt.clone())
             .absolute()
             .left(px(x - wide / 2.))
             .top(px(middle.1 - tall / 2.))
@@ -132,14 +125,14 @@ fn deck(sheets: &[Sheet], position: f32, room: Size<Pixels>) -> Div {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .child(img(sheet.image.clone()).size_full().rounded(radius))
+            .child(img(card.image.clone()).size_full().rounded(radius))
     });
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
         .bg(tint)
-        .children(cards)
+        .children(shown)
 }
 
 impl Render for Wrapped {
@@ -147,13 +140,15 @@ impl Render for Wrapped {
         let room = window.viewport_size();
         let look = Look::of(Theme::of(cx).appearance.is_dark());
         let stage = match &self.state {
-            State::Told(told) if !told.cards.is_empty() => self.stage(&told.cards, look, room),
+            State::Told(told) if !told.cards.is_empty() => {
+                self.stage(told.cards.clone(), look, room)
+            }
             State::Told(_) => {
                 let least = zuse_protocol::wrapped::ENOUGH_TURNS;
                 let year = self.year.to_string();
                 let detail = tr(cx, |l| text::empty_detail(l, least, year));
                 message(
-                    &[("napper", "teal", InternActivity::Wait)],
+                    &[("napper", "teal", Mood::Resting)],
                     tr(cx, text::empty_title),
                     Some(detail.into()),
                     look,
@@ -162,9 +157,9 @@ impl Render for Wrapped {
             }
             State::Loading(_) => message(
                 &[
-                    ("hex", "teal", InternActivity::Search),
-                    ("ace", "coral", InternActivity::Build),
-                    ("bones", "violet", InternActivity::Edit),
+                    ("hex", "teal", Mood::Working),
+                    ("ace", "coral", Mood::Working),
+                    ("bones", "violet", Mood::Working),
                 ],
                 tr(cx, text::loading),
                 None,
@@ -172,7 +167,7 @@ impl Render for Wrapped {
             )
             .into_any_element(),
             State::Failed(error) => message(
-                &[("dew", "blue", InternActivity::Wait)],
+                &[("dew", "blue", Mood::Blocked)],
                 tr(cx, text::failed_title),
                 Some(error.clone()),
                 look,
@@ -217,15 +212,7 @@ impl Render for Wrapped {
 }
 
 impl Wrapped {
-    fn stage(&self, cards: &[Poster], look: Look, room: Size<Pixels>) -> AnyElement {
-        let sheets: Vec<_> = cards
-            .iter()
-            .map(|card| Sheet {
-                image: card.image.clone(),
-                alt: card.alt.clone(),
-                tint: look.tint(card.tint),
-            })
-            .collect();
+    fn stage(&self, cards: Arc<[Poster]>, look: Look, room: Size<Pixels>) -> AnyElement {
         let (at, slide) = (self.at, self.slide);
         div()
             .absolute()
@@ -233,7 +220,7 @@ impl Wrapped {
             .with_animation(
                 ("wrapped-slide", slide.count),
                 Animation::new(Slide::TIME),
-                move |el, run| el.child(deck(&sheets, slide.after(at, run), room)),
+                move |el, run| el.child(deck(&cards, slide.after(at, run), look, room)),
             )
             .into_any_element()
     }
@@ -305,13 +292,11 @@ impl Wrapped {
     }
 
     /// How the last press went, or else where the numbers come from.
-    fn small_print(&self, look: Look, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn small_print(&self, look: Look, cx: &mut Context<Self>) -> Div {
         let print = div()
-            .id("wrapped-small-print")
-            .role(Role::Status)
             .h(px(54.))
-            .max_w(px(720.))
-            .text_size(px(12.5))
+            .max_w(px(680.))
+            .text_size(px(13.))
             .line_height(px(18.))
             .text_center()
             .text_color(look.muted);
@@ -321,23 +306,48 @@ impl Wrapped {
             } else {
                 look.ink
             };
-            return print
-                .text_size(px(14.))
+            let said = div()
+                .id("wrapped-outcome")
+                .role(Role::Status)
                 .text_color(color)
                 .child(outcome.text.clone());
+            return print.child(said);
         }
-        let mut words = vec![tr(cx, text::private)];
-        match &self.state {
-            State::Told(told) if told.cards.is_empty() => words.extend(told.notes.clone()),
-            State::Told(told) => {
-                words.push(tr(cx, text::share_detail));
-                if self.at == 0 {
-                    words.extend(told.notes.clone());
-                }
-            }
-            _ => {}
+        let State::Told(told) = &self.state else {
+            return print.child(tr(cx, text::private));
+        };
+        if self.explained {
+            return print.child(told.notes.join(" "));
         }
-        print.child(words.join(" "))
+        let line = if self.at == 0 && !told.missing.is_empty() {
+            told.missing.clone()
+        } else {
+            tr(cx, text::private)
+        };
+        let how = tr(cx, text::how);
+        print
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap_x(px(8.))
+            .child(line)
+            .child(
+                div()
+                    .id("wrapped-how")
+                    .role(Role::Button)
+                    .aria_label(how.clone())
+                    .tab_index(0)
+                    .h(px(18.))
+                    .cursor_pointer()
+                    .underline()
+                    .hover(move |el| el.text_color(look.ink))
+                    .focus_visible(move |el| el.text_color(look.ink))
+                    .child(how)
+                    .on_click(press(cx, |this, cx| {
+                        this.explained = true;
+                        cx.notify();
+                    })),
+            )
     }
 }
 
@@ -394,17 +404,17 @@ fn button(id: &'static str, label: String, main: bool, look: Look) -> Stateful<D
 
 /// In place of the cards while there are none, with someone to look at.
 fn message(
-    cast: &[(&str, &str, InternActivity)],
+    cast: &[(&str, &str, Mood)],
     title: String,
     detail: Option<SharedString>,
     look: Look,
 ) -> Div {
-    let faces = cast.iter().map(|(mascot, color, activity)| {
+    let faces = cast.iter().map(|(mascot, color, mood)| {
         let face = InternFace::mascot(InternAvatar {
             mascot: (*mascot).into(),
             color: (*color).into(),
         });
-        active_intern_face(&face, 132., *activity)
+        intern_face(&face.with_mood(*mood), 132.)
     });
     div()
         .absolute()

@@ -69,8 +69,10 @@
 .wr .wr-button { flex: none; height: 40px; padding: 0 18px; border-radius: 20px; background: var(--wr-quiet); font-size: 14px; font-weight: 500; }
 .wr .wr-button[data-main] { background: var(--wr-main); color: var(--wr-main-ink); }
 .wr .wr-button:hover { opacity: 0.86; }
-.wr-print { max-width: 720px; height: 54px; color: var(--wr-muted); font-size: 12.5px; line-height: 18px; text-align: center; text-wrap: balance; }
-.wr-print[data-outcome] { color: var(--wr-ink); font-size: 14px; }
+.wr-print { max-width: 680px; height: 54px; color: var(--wr-muted); font-size: 13px; line-height: 18px; text-align: center; text-wrap: balance; }
+.wr .wr-print button { padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+.wr .wr-print button:hover { color: var(--wr-ink); }
+.wr-print[data-outcome] { color: var(--wr-ink); }
 .wr-print[data-outcome="failed"] { color: var(--danger); }
 
 .wr-message { display: flex; flex-direction: column; align-items: center; gap: 20px; padding: 0 40px; text-align: center; }

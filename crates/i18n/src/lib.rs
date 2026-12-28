@@ -190,7 +190,7 @@ fn presentation(locale: Locale) -> Arc<Presentation> {
                 )
                 .expect("bundled date data"),
                 month_day: icu_datetime::DateTimeFormatter::try_new(
-                    locale.into(),
+                    locale.clone().into(),
                     icu_datetime::fieldsets::MD::long(),
                 )
                 .expect("bundled date data"),

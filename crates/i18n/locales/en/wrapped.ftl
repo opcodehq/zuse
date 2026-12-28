@@ -144,6 +144,7 @@ wrapped-back = Back
 wrapped-close = Close
 wrapped-loading = Adding up your year…
 wrapped-private = Counted on your own computers. Nothing is uploaded.
+wrapped-how = How it counts
 wrapped-empty_title = Not enough to tell yet
 wrapped-empty_detail = Wrapped needs at least { $turns } turns in { $year }. Come back after a few more chats.
 wrapped-failed_title = Your year could not be counted

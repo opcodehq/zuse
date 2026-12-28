@@ -106,6 +106,7 @@ wrapped-back = 上一張
 wrapped-close = 關閉
 wrapped-loading = 正在統計你的一年…
 wrapped-private = 在你自己的電腦上統計，不會上傳任何內容。
+wrapped-how = 統計方式
 wrapped-empty_title = 內容還不夠多
 wrapped-empty_detail = Wrapped 需要 { $year } 年至少有 { $turns } 輪。再進行幾次聊天後回來看看。
 wrapped-failed_title = 無法統計你的一年

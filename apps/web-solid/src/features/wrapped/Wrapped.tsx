@@ -18,6 +18,7 @@ export function Wrapped(props: { year: number }) {
   const [loaded, setLoaded] = createSignal<Loaded>(null);
   const [at, setAt] = createSignal(0);
   const [outcome, setOutcome] = createSignal<Outcome>(null);
+  const [explained, setExplained] = createSignal(false);
   const story = () => {
     const value = loaded();
     return value && "story" in value ? value.story : null;
@@ -73,12 +74,6 @@ export function Wrapped(props: { year: number }) {
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) return;
     show(at() + (event.clientX < window.innerWidth / 3 ? -1 : 1));
   };
-
-  const smallPrint = () => [
-    "Counted on your own computers. Nothing is uploaded.",
-    ...(cards().length ? ["No card shows project names, computer names or costs."] : []),
-    ...(at() === 0 ? story()?.notes ?? [] : []),
-  ].join(" ");
 
   return (
     <div
@@ -146,7 +141,14 @@ export function Wrapped(props: { year: number }) {
             </div>
           )}
         </Show>
-        <p class="wr-print" role="status" data-outcome={outcome() ? (outcome()!.failed ? "failed" : "done") : undefined}>{outcome()?.text ?? smallPrint()}</p>
+        <div class="wr-print" role="status" data-outcome={outcome() ? (outcome()!.failed ? "failed" : "done") : undefined}>
+          <Show when={!outcome()} fallback={outcome()!.text}>
+            <Show when={!explained()} fallback={story()?.notes.join(" ")}>
+              {(at() === 0 && story()?.missing) || "Counted on your own computers. Nothing is uploaded."}
+              <Show when={story()}> <button type="button" onClick={() => setExplained(true)}>How it counts</button></Show>
+            </Show>
+          </Show>
+        </div>
       </footer>
     </div>
   );

@@ -59,6 +59,8 @@ try {
   assert.match(await card(), /2026/);
   assert.deepEqual(await read("wrapped.asked.map(params => params.targetDeviceId ?? 'own')"), ["own", "studio"]);
   assert.deepEqual(await read("[wrapped.told[0].years.length, wrapped.told[0].missing]"), [2, ["Attic"]]);
+  const print = text => page.waitFor(`document.querySelector('.wr-print').innerText.startsWith(${JSON.stringify(text)})`);
+  await print("Attic could not be counted");
   await shoot("web-year-dark");
   await key("ArrowRight");
   assert.match(await card(), /849 turns/);
@@ -86,7 +88,6 @@ try {
     HTMLAnchorElement.prototype.click = function () { wrapped.did.push(this.download); };
     window.press = label => [...document.querySelectorAll('.wr-actions button')].find(button => button.innerText === label).click();
   })()`);
-  const print = text => page.waitFor(`document.querySelector('.wr-print').innerText.startsWith(${JSON.stringify(text)})`);
   await read("press('Post on X')");
   await print("Image copied. Paste it");
   assert.deepEqual(await read("wrapped.did"), ["image/png", `https://x.com/intent/post?text=${encodeURIComponent(story.post)}`]);
@@ -97,6 +98,8 @@ try {
   await print("The image could not be copied");
   await key("End");
   await print("Counted on your own computers");
+  await read("document.querySelector('.wr-print button').click()");
+  await print("Counted from February 9");
   await shoot("web-summary-dark");
   await read("parity.theme('light')");
   await shoot("web-summary-light");

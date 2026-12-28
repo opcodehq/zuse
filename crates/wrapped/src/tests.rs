@@ -212,7 +212,7 @@ fn computers_are_added_up_and_every_gap_is_said() {
         "one computer cannot say how they ended"
     );
     assert!(story.notes[0].contains("March 2"), "{:?}", story.notes);
-    assert!(story.notes[1].contains("Studio"), "{:?}", story.notes);
+    assert!(story.missing.contains("Studio"), "{}", story.missing);
 }
 
 #[test]

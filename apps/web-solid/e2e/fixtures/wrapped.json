@@ -32,11 +32,12 @@
       "alt": "Zuse Wrapped 2026. 250 hours of agent work. 849 turns. 143 pull requests. agent style: Marathon runner"
     }
   ],
+  "missing": "Attic could not be counted, so its chats are missing.",
   "notes": [
     "Counted from February 9, the first day with a record.",
-    "Attic could not be counted, so its chats are missing.",
     "Chats on cloud computers are not counted.",
-    "Turns that ran at the same time are added together. Time spent waiting for you is left out."
+    "Turns that ran at the same time are added together. Time spent waiting for you is left out.",
+    "No card shows project names, computer names or costs."
   ],
   "post": "My 2026 with agents, wrapped by Zuse: https://www.zuse.sh"
 }

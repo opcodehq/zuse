@@ -34,7 +34,8 @@ enum State {
 
 struct Told {
     /// Empty when there is too little to tell.
-    cards: Vec<Poster>,
+    cards: Arc<[Poster]>,
+    missing: String,
     notes: Vec<String>,
     /// What to say when posting a card.
     post: String,
@@ -57,6 +58,8 @@ pub struct Wrapped {
     slide: Slide,
     /// What became of posting, saving or copying the card.
     outcome: Option<Outcome>,
+    /// Whether how it counts is spelled out below the card.
+    explained: bool,
     swipe: Swipe,
     focus: FocusHandle,
 }
@@ -145,6 +148,7 @@ impl Wrapped {
                 count: 0,
             },
             outcome: None,
+            explained: false,
             swipe: Swipe::default(),
             focus: cx.focus_handle(),
         };

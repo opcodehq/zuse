@@ -106,6 +106,7 @@ wrapped-back = 戻る
 wrapped-close = 閉じる
 wrapped-loading = 一年を集計しています…
 wrapped-private = お使いのコンピューターで集計しています。何もアップロードされません。
+wrapped-how = 集計方法
 wrapped-empty_title = まだ十分な記録がありません
 wrapped-empty_detail = Wrapped には { $year } 年に { $turns } ターン以上が必要です。もう少しチャットしてからお試しください。
 wrapped-failed_title = 一年を集計できませんでした

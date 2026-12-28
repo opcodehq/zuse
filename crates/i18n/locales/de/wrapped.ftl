@@ -117,6 +117,7 @@ wrapped-back = Zurück
 wrapped-close = Schließen
 wrapped-loading = Ihr Jahr wird zusammengezählt…
 wrapped-private = Auf Ihren eigenen Computern gezählt. Nichts wird hochgeladen.
+wrapped-how = So wird gezählt
 wrapped-empty_title = Noch zu wenig zu erzählen
 wrapped-empty_detail = Wrapped braucht mindestens { $turns } Durchgänge im Jahr { $year }. Kommen Sie nach ein paar weiteren Chats wieder.
 wrapped-failed_title = Ihr Jahr konnte nicht gezählt werden

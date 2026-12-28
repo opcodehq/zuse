@@ -24,7 +24,8 @@ pub fn tell(request: &StoryRequest) -> Story {
     let w = &words.0;
     let mut story = Story {
         title: text::title(w, request.year.to_string()),
-        notes: notes(&told, &words, &request.missing),
+        missing: missing(&words, &request.missing),
+        notes: notes(&told, &words),
         post: plain(&text::post(w, WEBSITE, request.year.to_string())),
         cards: Vec::new(),
     };
@@ -57,7 +58,7 @@ fn draw(posters: Vec<Poster>) -> Vec<Card> {
         let drawing: Vec<_> = posters
             .into_iter()
             .map(|poster| {
-                scope.spawn(|| {
+                scope.spawn(move || {
                     Some(Card {
                         name: poster.name.into(),
                         tint: format!("#{:06x}", poster.tint),
@@ -72,24 +73,26 @@ fn draw(posters: Vec<Poster>) -> Vec<Card> {
     })
 }
 
-fn notes(told: &Told, words: &Words, missing: &[String]) -> Vec<String> {
+fn missing(words: &Words, computers: &[String]) -> String {
+    if computers.is_empty() {
+        return String::new();
+    }
+    let count = computers.len() as i64;
+    plain(&text::note_missing(&words.0, count, computers.join(", ")))
+}
+
+fn notes(told: &Told, words: &Words) -> Vec<String> {
     let w = &words.0;
     let mut notes = Vec::new();
     if let Some(first) = told.first_day()
         && (first.month(), first.day()) > (1, FIRST_WEEK)
     {
-        notes.push(text::note_start(w, words.day(first)));
+        notes.push(plain(&text::note_start(w, words.day(first))));
     }
-    if !missing.is_empty() {
-        notes.push(text::note_missing(
-            w,
-            missing.len() as i64,
-            missing.join(", "),
-        ));
-    }
-    notes.push(text::note_cloud(w));
     if told.worked_ms() > 0 {
         notes.push(text::note_time(w));
     }
+    notes.push(text::note_cloud(w));
+    notes.push(text::share_detail(w));
     notes
 }

@@ -33,6 +33,9 @@ const NIGHT: Color = 0x0f1020;
 const INDIGO: Color = 0x4a35c8;
 
 const LEAD: f32 = 214.;
+/// A line about the figure, and the smaller labels.
+const DETAIL: f32 = 38.;
+const LABEL: f32 = 32.;
 
 /// A finished drawing.
 pub struct Poster {
@@ -59,16 +62,11 @@ impl Head {
         let figure = LEAD + size * 0.78 + 24.;
         canvas.write(line(&self.lead, (MARGIN, LEAD), 50., ink).within(ACROSS));
         // The first letter's own margin grows with it.
-        canvas.write(line(
-            &self.figure,
-            (MARGIN - size * 0.04, figure),
-            size,
-            ink,
-        ));
-        let below = if self.unit.is_empty() { 0. } else { 80. };
+        canvas.write(line(&self.figure, (MARGIN - size * 0.04, figure), size, ink).within(ACROSS));
+        let below = if self.unit.is_empty() { 0. } else { 100. };
         canvas.write(line(&self.unit, (MARGIN, figure + below), 72., ink).within(ACROSS));
         canvas.write(
-            line(&self.detail, (MARGIN, figure + below + 62.), 36., ink)
+            line(&self.detail, (MARGIN, figure + below + 62.), DETAIL, ink)
                 .within(ACROSS)
                 .quiet(),
         );
@@ -199,7 +197,7 @@ impl Artist<'_> {
         }
         canvas.path(&pile, CITRON);
         let key = text::turns_key(w, each, self.words.number(each));
-        canvas.write(line(&key, (MARGIN, top - 28.), 30., WHITE).within(620.));
+        canvas.write(line(&key, (MARGIN, top - 28.), LABEL, WHITE).within(620.));
 
         let days = told.days().len() as i64;
         let head = Head {
@@ -234,7 +232,7 @@ impl Artist<'_> {
         }
         let days = hours / 24;
         let bars = hours.div_ceil(24);
-        let step = (ROOM / bars as f32).min(96.);
+        let step = (ROOM / bars as f32).min(150.);
         let gap = (step * 0.18).min(12.);
         let top = HEIGHT - MARGIN + gap - bars as f32 * step;
         let mut canvas = self.sheet(NIGHT, WHITE);
@@ -243,12 +241,14 @@ impl Artist<'_> {
         for bar in 0..bars {
             let y = top + bar as f32 * step;
             let part = if bar + 1 == bars { last } else { 1. };
-            let shown = area(MARGIN, y, ACROSS * part, step - gap);
+            let day = area(MARGIN, y, ACROSS, step - gap);
+            canvas.rect(day, day.height / 2., mix(NIGHT, WHITE, 0.1));
+            let shown = area(MARGIN, y, ACROSS * part, day.height);
             canvas.clipped(shown, 0., |canvas| {
                 canvas.put(format_args!(
                     r#"<rect x="{MARGIN}" y="{y}" width="{ACROSS}" height="{0}" rx="{1}" fill="url(#sky)"/>"#,
-                    step - gap,
-                    (step - gap) / 2.
+                    day.height,
+                    day.height / 2.
                 ));
             });
         }
@@ -318,7 +318,7 @@ impl Artist<'_> {
                 INK,
             ));
             canvas.write(line(&share, (x + STEP - 28., y + 66.), 44., INK).ended());
-            canvas.write(line(model, (x + 28., HEIGHT - 34.), 32., INK).within(STEP - 56.));
+            canvas.write(line(model, (x + 28., HEIGHT - 34.), LABEL, INK).within(STEP - 56.));
         }
         for (model, turns) in models.iter().take(places) {
             let share = words.percent(self.told.share(*turns));
@@ -379,7 +379,7 @@ impl Artist<'_> {
             day.turns,
             words.number(day.turns),
         );
-        canvas.write(line(&detail, (MARGIN, 1086.), 40., INK).within(ACROSS));
+        canvas.write(line(&detail, (MARGIN, 1086.), DETAIL, INK).within(ACROSS));
         Some(Poster {
             name: "busiest-day",
             tint: ORANGE,
@@ -475,7 +475,7 @@ impl Artist<'_> {
                 .within(380.),
         );
         canvas.write(
-            line(&detail, (MIDDLE.0, 1290.), 40., WHITE)
+            line(&detail, (MIDDLE.0, 1290.), DETAIL, WHITE)
                 .centered()
                 .within(ACROSS),
         );
@@ -524,8 +524,8 @@ impl Artist<'_> {
 
     /// A step up for each day.
     fn streak(&self) -> Option<Poster> {
-        const TOP: f32 = 700.;
-        const LOWEST: f32 = 110.;
+        const TOP: f32 = 920.;
+        const LOWEST: f32 = 60.;
         let w = &self.words.0;
         let streak = self.told.streak()?;
         let steps = streak.days as f32;
@@ -627,7 +627,7 @@ impl Artist<'_> {
                     .within(width - 20.),
             );
             canvas.write(
-                line(&did, (x, 1286.), 34., INK)
+                line(&did, (x, 1286.), LABEL, INK)
                     .centered()
                     .within(width - 20.)
                     .quiet(),
@@ -681,7 +681,7 @@ impl Artist<'_> {
         for (words, y, size) in [
             (&lead, LEAD, 50.),
             (title, 1112., 150.),
-            (reason, 1192., 40.),
+            (reason, 1192., DETAIL),
         ] {
             canvas.write(
                 line(words, (WIDTH / 2., y), size, WHITE)
@@ -736,8 +736,8 @@ impl Artist<'_> {
         canvas.rect(hero, ROUND, CITRON);
         canvas.clipped(hero, ROUND, |canvas| self.skyline(canvas, hero));
         let (figure, unit) = &first;
-        canvas.write(line(figure, (EDGE + 22., 362.), 270., INK).within(620.));
-        canvas.write(line(unit, (EDGE + 34., 420.), 44., INK).within(620.));
+        canvas.write(line(figure, (EDGE + 22., 354.), 270., INK).within(620.));
+        canvas.write(line(unit, (EDGE + 34., 432.), 44., INK).within(620.));
         canvas.mascot(
             self.style.mascot,
             stance(Act::Done, (WIDTH - 200., 310.), 250.).leaning(6.),
@@ -756,7 +756,7 @@ impl Artist<'_> {
             canvas.rect(area(x, y, width, height), ROUND, ground);
             let inside = width - 2. * INSET;
             canvas.write(line(value, (x + INSET, y + 122.), 116., ink).within(inside));
-            canvas.write(line(label, (x + INSET, y + height - INSET), 36., ink).within(inside));
+            canvas.write(line(label, (x + INSET, y + height - INSET), LABEL, ink).within(inside));
         }
 
         let style = area(EDGE, HEIGHT - EDGE - height, across, height);
@@ -764,7 +764,7 @@ impl Artist<'_> {
         canvas.rect(style, ROUND, BLUE);
         let x = EDGE + INSET;
         canvas.write(line(&self.style.title, (x, style.y + 112.), 84., WHITE).within(540.));
-        canvas.write(line(&label, (x, HEIGHT - EDGE - INSET), 36., WHITE).within(540.));
+        canvas.write(line(&label, (x, HEIGHT - EDGE - INSET), LABEL, WHITE).within(540.));
         // They may look over the edge, but not hang out below it.
         let stage = area(EDGE, style.y - 60., across, height + 60.);
         canvas.clipped(stage, ROUND, |canvas| {
@@ -796,7 +796,7 @@ impl Artist<'_> {
         let step = ground.width / weeks.len() as f32;
         let mut path = String::new();
         for (week, turns) in weeks.iter().enumerate() {
-            let height = (200. * *turns as f32 / most as f32).max(6.);
+            let height = (165. * *turns as f32 / most as f32).max(6.);
             let x = ground.x + week as f32 * step + 1.5;
             let y = ground.y + ground.height - height;
             let width = step - 3.;

@@ -106,6 +106,7 @@ wrapped-back = 뒤로
 wrapped-close = 닫기
 wrapped-loading = 한 해를 집계하는 중…
 wrapped-private = 사용자의 컴퓨터에서 집계합니다. 아무것도 업로드하지 않습니다.
+wrapped-how = 집계 방식
 wrapped-empty_title = 아직 보여 줄 내용이 부족합니다
 wrapped-empty_detail = Wrapped를 보려면 { $year }년에 { $turns }턴 이상이 필요합니다. 채팅을 조금 더 한 뒤 다시 확인하세요.
 wrapped-failed_title = 한 해를 집계할 수 없습니다

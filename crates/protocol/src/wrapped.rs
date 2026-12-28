@@ -125,7 +125,10 @@ pub struct Story {
     pub title: String,
     /// Empty with fewer than [`ENOUGH_TURNS`]. The last one sums up the year.
     pub cards: Vec<Card>,
-    /// What the numbers leave out, one sentence each.
+    /// The computers that could not be counted, in a sentence; empty when all
+    /// of them were.
+    pub missing: String,
+    /// How the numbers are counted, one sentence each.
     pub notes: Vec<String>,
     /// What to say when posting a card.
     pub post: String,
