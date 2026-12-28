@@ -5,6 +5,7 @@
 ### Added
 
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
+- Word documents, Excel spreadsheets and EPUB books open in the Files panel, read-only, from any connected computer. A spreadsheet has a tab for each sheet and shows its first 10,000 rows and 256 columns. A book has a list of its chapters.
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
 - Administrators can put one policy on company computers that decides what Zuse may do there: agents, models, access level, remote access, cloud computers, sharing, plugins and MCP servers, automatic updates and usage data. `zuse policy` shows what applies.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.

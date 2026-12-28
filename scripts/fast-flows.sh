@@ -3,7 +3,7 @@
 # on a local database, the real cloud runtime as a local process, and a
 # scripted model. No staging, no provider machines, no real models.
 #
-#   scripts/fast-flows.sh            # the flows every pull request runs
+#   scripts/fast-flows.sh            # every flow, as CI runs them
 #   scripts/fast-flows.sh 2 6 12     # these flows
 #   ZUSE_GATE_ATTEMPTS=2 scripts/fast-flows.sh
 #   scripts/fast-flows.sh --build-only                       # build, run nothing

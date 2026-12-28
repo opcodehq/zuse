@@ -29,6 +29,8 @@ pub struct InlineStyle {
     pub italic: bool,
     pub code: bool,
     pub math: bool,
+    /// Never set by the parser: Markdown has no underline, but documents do.
+    pub underline: bool,
     pub strikethrough: bool,
     /// Destination URL when inside a link.
     pub link: Option<String>,
@@ -106,7 +108,7 @@ pub enum Block {
         ordinal: usize,
     },
     List {
-        ordered_start: Option<u64>,
+        marker: ListMarker,
         items: Vec<Vec<Block>>,
     },
     Table {
@@ -116,6 +118,28 @@ pub enum Block {
         align: Vec<TableAlign>,
     },
     Rule,
+}
+
+/// What stands before each item of a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListMarker {
+    Bullet,
+    /// Counts up from this number: `3.`, `4.`, `5.`
+    Number(u64),
+    /// One label for each item, as in `a)`, `iv.` or `2.1`. Never set by the
+    /// parser: Markdown only counts, but documents number in other ways.
+    Labels(Vec<String>),
+}
+
+impl ListMarker {
+    /// The text before the item at `index`, or `None` for a bullet.
+    pub fn label(&self, index: usize) -> Option<String> {
+        match self {
+            Self::Bullet => None,
+            Self::Number(start) => Some(format!("{}.", start.saturating_add(index as u64))),
+            Self::Labels(labels) => Some(labels.get(index).cloned().unwrap_or_default()),
+        }
+    }
 }
 
 /// The kind of a GitHub alert.
@@ -388,11 +412,8 @@ fn fold_within(block: Block) -> Block {
             kind,
             children: fold_children(children),
         },
-        Block::List {
-            ordered_start,
-            items,
-        } => Block::List {
-            ordered_start,
+        Block::List { marker, items } => Block::List {
+            marker,
             items: items.into_iter().map(fold_children).collect(),
         },
         other => other,
@@ -998,7 +1019,7 @@ fn parse_started_block(cur: &mut Cursor) -> Vec<Block> {
         Tag::BlockQuote(None) => vec![Block::BlockQuote {
             children: parse_block_sequence(cur),
         }],
-        Tag::List(ordered_start) => {
+        Tag::List(start) => {
             let mut items = Vec::new();
             loop {
                 match cur.peek_event() {
@@ -1014,7 +1035,7 @@ fn parse_started_block(cur: &mut Cursor) -> Vec<Block> {
                 }
             }
             vec![Block::List {
-                ordered_start,
+                marker: start.map_or(ListMarker::Bullet, ListMarker::Number),
                 items,
             }]
         }

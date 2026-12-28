@@ -34,6 +34,7 @@ members = [
     "crates/ui",
     "crates/syntax",
     "crates/markdown",
+    "crates/document-reader",
     "crates/client",
     "crates/mcp",
     "crates/text",
@@ -99,6 +100,7 @@ zuse-update = { path = "crates/update" }
 zuse-ui = { path = "crates/ui" }
 zuse-syntax = { path = "crates/syntax" }
 zuse-markdown = { path = "crates/markdown" }
+zuse-document-reader = { path = "crates/document-reader" }
 zuse-theme = { path = "crates/theme" }
 zuse-mcp = { path = "crates/mcp" }
 zuse-visual = { path = "crates/visual" }
