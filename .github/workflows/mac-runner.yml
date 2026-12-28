@@ -6,6 +6,8 @@ name: Choose macOS runner
 # read access in MAC_RUNNER_TOKEN; without it, or with the ZUSE_MAC_RUNNER
 # variable set to `off`, every macOS compile uses GitHub's runners. Set it to
 # `releases` to keep main-branch prebuilds on GitHub's runners.
+# A repeated run uses GitHub's runners too. When the Mac went to sleep during
+# a release, repeat the `mac-runner / choose` job, not only the failed ones.
 on:
   workflow_call:
     outputs:
@@ -48,6 +50,9 @@ jobs:
           }
           if [ "$MODE" = releases ] && [ "$WORKFLOW" != Release ]; then
             :
+          elif [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            # A laptop that naps answers as online, takes the job and drops it.
+            echo "This is a repeat; not trusting the Mac a second time"
           elif releasing; then
             echo "A release is running; leaving the Mac to it"
           elif [ "$MODE" != off ] && [ -n "$GH_TOKEN" ]; then
