@@ -1001,7 +1001,7 @@ impl HarnessesPage {
                 _ => "ACP agent".into(),
             }
         } else if !self.agent_allowed(harness, cx) {
-            crate::localization::message(cx, zuse_i18n::messages::policy::managed)
+            crate::localization::message(cx, zuse_i18n::messages::policy::managed).into()
         } else if !d.installed {
             "Not installed".into()
         } else if self.mixed(&harness, enabled) {
