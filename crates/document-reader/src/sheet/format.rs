@@ -21,6 +21,8 @@ pub(super) struct NumberFormat {
 struct Section {
     /// The numbers it is for, when it names them itself.
     condition: Option<Condition>,
+    /// It has a color, which isn't shown.
+    colored: bool,
     tokens: Vec<Token>,
 }
 
@@ -135,17 +137,28 @@ impl NumberFormat {
                         .expect("one at the start")
                         .bracket(inside);
                 }
-                // How formats from Japan and China write the full year.
-                'e' => tokens.push(Token::Time(Unit::Year, 4)),
-                _ => match unit(character) {
-                    Some(unit) => {
-                        let same = |next: char| next.eq_ignore_ascii_case(&character);
-                        let after = rest.trim_start_matches(same);
-                        tokens.push(Token::Time(unit, rest.len() - after.len() + 1));
+                _ => {
+                    let same = |next: char| next.eq_ignore_ascii_case(&character);
+                    let after = rest.trim_start_matches(same);
+                    let width = rest.len() - after.len() + 1;
+                    let token = match (character, width) {
+                        // Years counted from the start of an era, which the
+                        // usual year stands in for.
+                        ('e', _) | ('b', 2..) => Some(Token::Time(Unit::Year, 4)),
+                        // How formats from Japan and China write `ddd`.
+                        ('a', 3..) => Some(Token::Time(Unit::Day, width)),
+                        _ => unit(character).map(|unit| Token::Time(unit, width)),
+                    };
+                    if let Some(token) = token {
+                        tokens.push(token);
                         rest = after;
+                    } else if character == 'g' && after.starts_with('e') {
+                        // The name of the era.
+                        rest = after;
+                    } else {
+                        tokens.push(Token::Literal(character.into()));
                     }
-                    None => tokens.push(Token::Literal(character.into())),
-                },
+                }
             }
         }
         sections.iter_mut().for_each(Section::tell_minutes);
@@ -184,7 +197,10 @@ impl NumberFormat {
             section.time(value, from_1904)
         } else {
             // A section for negative numbers says itself how to mark them.
-            section.number(value, conditional || index == 0)
+            // Where only its color does, a minus has to.
+            let is_marked =
+                index > 0 && !(section.colored && section.literals().eq(for_numbers[0].literals()));
+            section.number(value, conditional || !is_marked)
         };
         shown.map_or_else(|| general(value), |text| text.trim().to_owned())
     }
@@ -226,7 +242,17 @@ impl Section {
             }
         {
             self.tokens.push(Token::Elapsed(unit, inside.len()));
+            return;
         }
+        self.colored = true;
+    }
+
+    /// The text around the number, except for blanks.
+    fn literals(&self) -> impl Iterator<Item = &str> {
+        self.tokens.iter().filter_map(|token| match token {
+            Token::Literal(text) => Some(text.trim()).filter(|text| !text.is_empty()),
+            _ => None,
+        })
     }
 
     /// `m` stands for minutes after an hour or before a second, and for the
@@ -453,8 +479,12 @@ impl Section {
             let _ = write!(out, "{:0width$}", power.unsigned_abs());
             rest.iter().for_each(|token| push_literal(&mut out, token));
         }
-        // What rounds to nothing has no sign either.
-        let sign = if digits.is_zero() { "" } else { sign };
+        // Nothing, or what rounds to it, has no sign either.
+        let sign = if digits.is_zero() || out.is_empty() {
+            ""
+        } else {
+            sign
+        };
         Some(format!("{sign}{}", out.trim_start()))
     }
 }
@@ -681,6 +711,15 @@ mod tests {
             "[=1]0\" day\";0\" days\"",
             &[(1.0, "1 day"), (2.0, "2 days")],
         );
+        // A minus takes the place of a color, unless something else marks it.
+        check("0.00;[Red]0.00", &[(1.0, "1.00"), (-1.0, "-1.00")]);
+        check("$#,##0_);[Red]$#,##0", &[(-1_500.0, "-$1,500")]);
+        check("▲0%;[Red]▼0%", &[(0.05, "▲5%"), (-0.05, "▼5%")]);
+        check("0;0", &[(-3.0, "3")]);
+        check("0;[Red]", &[(-3.0, "")]);
+        // Letters that belong to dates elsewhere.
+        check("0.0 bar", &[(2.5, "2.5 bar")]);
+        check("0 kg", &[(70.0, "70 kg")]);
         let accounting = r#"_($* #,##0.00_);_($* \(#,##0.00\);_($* "-"??_);_(@_)"#;
         check(
             accounting,
@@ -713,6 +752,9 @@ mod tests {
             ("hh:mm a/p", "02:05 P"),
             ("mm:ss.0", "05:09.5"),
             ("yyyy\"年\"m\"月\"d\"日\"", "2024年2月29日"),
+            ("yyyy/m/d(aaa)", "2024/2/29(Thu)"),
+            ("[$-411]ggge\"年\"m\"月\"d\"日\"", "2024年2月29日"),
+            ("[$-41E]d mmmm bbbb", "29 February 2024"),
             ("dd\\.mm\\.yyyy", "29.02.2024"),
         ] {
             check(code, &[(moment, shown)]);

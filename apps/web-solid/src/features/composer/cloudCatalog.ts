@@ -10,8 +10,8 @@ import { cloudController } from "@/features/connection/cloud";
 import { cloudAvailable } from "@/features/connection/cloud-availability";
 import { cloud, loadContext } from "@/features/plugins-cloud/cloud/state";
 import { createEffect, createMemo, createRoot, createSignal, untrack } from "solid-js";
-import { offersIn, parseOffers, pickerCatalog, selectProvider, type CloudCatalog } from "./cloudLaunch";
-import type { SavedConfig } from "./cloudSend";
+import { offersIn, parseOffers, payingAgent, pickerCatalog, selectProvider, type CloudCatalog } from "./cloudLaunch";
+import { onAccount, type SavedConfig } from "./cloudSend";
 import { cloudParams, openCloud } from "./cloudTarget";
 import { conversation } from "./messages";
 import { applyPick } from "./messages/contract";
@@ -49,8 +49,7 @@ async function loadTask() {
   if (mine !== asked) return;
   const own = reply?.accountId === openCloud.accountId && reply.taskWorkspaceId === openCloud.workspaceId;
   const next = pickerCatalog(own ? parseOffers(reply.taskOffers) : []);
-  // The account is fixed once a chat runs, so it isn't offered as a choice.
-  if (next.harnesses.length) setTask({ ...next, accounts: [] });
+  if (next.harnesses.length) setTask(next);
   else setTaskMissing("Couldn't load models.");
 }
 
@@ -79,7 +78,12 @@ export function cloudSettings(chatId: string | undefined): SavedConfig | null {
   if (!openCloud || !chatId) return null;
   const { settings, sending, pick } = conversation(chatId);
   const base = sending.at(-1)?.settings ?? settings?.settings ?? state.chats[chatId]?.config;
-  return base ? applyPick(base as SavedConfig, pick) : null;
+  if (!base) return null;
+  const now = applyPick(base as SavedConfig, pick);
+  const kept = settings?.settings;
+  // The account is the agent's that pays: a pick of another one, or of credits, leaves it behind.
+  const payer = payingAgent(now.harness, now.model ?? "");
+  return kept && payer && payer === payingAgent(kept.harness, kept.model ?? "") ? onAccount(now, settings.account) : now;
 }
 /** The parts of the chat's settings nobody can change, such as an Intern's access. */
 export const cloudFixed = (chatId: string | undefined) => (openCloud && chatId ? conversation(chatId).settings?.fixed ?? [] : []);

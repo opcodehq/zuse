@@ -991,6 +991,27 @@ impl GitHubCli {
     }
 
     /// Explicit user submission only. Never retry a write after an ambiguous failure.
+    /// Returns the address of the new issue, always in Zuse's own repository.
+    pub async fn report_bug(&self, title: &str, body: &str) -> Result<String, ChangeRequestError> {
+        let client = self
+            .direct_http()
+            .ok_or(ChangeRequestError::CliUnavailable)?;
+        let reply = client
+            .rest_write_json(
+                reqwest::Method::POST,
+                "repos/opcodehq/zuse/issues",
+                &serde_json::json!({ "title": title, "body": body, "labels": ["bug"] }),
+                true,
+            )
+            .await?;
+        serde_json::from_str::<serde_json::Value>(&reply.body)
+            .ok()
+            .and_then(|issue| Some(issue["html_url"].as_str()?.to_owned()))
+            .filter(|url| url.starts_with("https://github.com/opcodehq/zuse/issues/"))
+            .ok_or(ChangeRequestError::Decode)
+    }
+
+    /// Explicit user submission only. Never retry a write after an ambiguous failure.
     pub async fn post_comment(
         &self,
         url: &str,
@@ -3160,6 +3181,44 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    /// A report goes to Zuse's own repository as written, and only an address
+    /// there counts as an answer.
+    #[tokio::test]
+    async fn a_bug_report_becomes_an_issue_in_zuse_s_repository() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+        let app = Router::new().route(
+            "/repos/opcodehq/zuse/issues",
+            post(|Json(issue): Json<Value>| async move {
+                assert_eq!(issue["labels"], json!(["bug"]));
+                assert_eq!(issue["body"], "It jumps");
+                let host = match issue["title"].as_str() {
+                    Some("Tabs jump") => "github.com",
+                    _ => "example.com",
+                };
+                let url = format!("https://{host}/opcodehq/zuse/issues/7");
+                (
+                    axum::http::StatusCode::CREATED,
+                    Json(json!({"html_url": url})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut github = GitHubCli::with_runner(FakeProcessRunner::with_responses([]));
+        github.http = Some(crate::github_http::GitHubHttpClient::with_test_server(
+            &address, "test",
+        ));
+        assert_eq!(
+            github.report_bug("Tabs jump", "It jumps").await.unwrap(),
+            "https://github.com/opcodehq/zuse/issues/7"
+        );
+        let elsewhere = github.report_bug("Other", "It jumps").await;
+        assert!(matches!(elsewhere, Err(ChangeRequestError::Decode)));
+        server.abort();
+    }
 
     #[derive(Default)]
     pub(super) struct FakeProcessRunner {

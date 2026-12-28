@@ -182,6 +182,7 @@ impl Items {
                     } else {
                         BackgroundTaskKind::Other
                     },
+                    agents: false,
                     description,
                     // The description is already the command line.
                     command: None,

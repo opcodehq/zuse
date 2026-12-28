@@ -2,3 +2,25 @@
 // The toolkit embeds the application manifest (DPI awareness, Windows 10+,
 // common controls) itself.
 1 ICON "zuse.ico"
+
+// What Windows calls the program, for example above its notices. Without this
+// it shows the name of the file.
+1 VERSIONINFO
+FILEVERSION NUMERIC_VERSION
+PRODUCTVERSION NUMERIC_VERSION
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Zuse"
+      VALUE "FileVersion", RELEASE_VERSION
+      VALUE "ProductName", "Zuse"
+      VALUE "ProductVersion", RELEASE_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

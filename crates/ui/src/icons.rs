@@ -116,6 +116,7 @@ icon_assets![
     (KEY_MINIMALISTIC, "key-minimalistic"),
     (KEYBOARD, "keyboard"),
     (HELP_CIRCLE, "help-circle"),
+    (COFFEE, "coffee"),
     (ARROW_UP, "arrow-up"),
     (SEND, "send"),
     (ARROW_DOWN, "arrow-down"),

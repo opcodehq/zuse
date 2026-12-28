@@ -13,8 +13,9 @@ import { BrandMark } from "./assets";
 import { PreviewSlider } from "./PreviewSlider";
 import { pickerLabels, pickerLabelKey, setPickerLabel, ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
 import { CLOUD_DEVICE, openCloud } from "./cloudCatalog";
-import { isCreditModel } from "./cloudLaunch";
+import { accountGroups, isCreditModel, payingAgent } from "./cloudLaunch";
 import { focusComposer } from "./drafts";
+import { providerName } from "./login";
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -31,7 +32,11 @@ const savedLabel = (key: string) => {const labels=pickerLabels(targetDeviceId())
 // Labels are words now ("Work"); a rail badge fits their first letters.
 const badgeText = (label: string) => [...label].length <= 2 ? label : label.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => [...part][0]!.toUpperCase()).join("");
 const accountBadge = (account: ChatAccount) => { const saved = savedLabel(pickerLabelKey(account.harness,account.id)); return saved ? badgeText(saved) : accountName(account).split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join(""); };
-interface ProviderChoice { key: string; harness: HarnessInfo; account?: ChatAccount; name: string }
+/** An account's name in the picker, under the agent it belongs to. */
+const accountTitle = (harness: HarnessInfo, account: ChatAccount) => `${account.harness === harness.id ? harnessName(harness) : providerName(account.harness)} · ${accountName(account)}`;
+/** The cloud offers every connected agent's accounts, a computer those its agents can switch between. */
+const inCloud = (device: string | null | undefined) => device === CLOUD_DEVICE || !!openCloud;
+interface ProviderChoice { key: string; harness: HarnessInfo; account?: ChatAccount; name: string; holds: (model: string) => boolean }
 const choiceKey = (harness: string, account?: ChatAccount) => account ? `${harness}|${account.id}` : harness;
 const rowKey = (row: Row) => choiceKey(row.harness.id, row.account);
 
@@ -99,13 +104,13 @@ export function toggleFastMode() {
 
 export function ModelPill() {
   const r = createMemo(resolve);
+  const payer = () => inCloud(targetDeviceId()) ? payingAgent(r().harness ?? "", r().modelId ?? "") : r().harness;
   const selectedAccount = () => {
     const list = accountList(targetDeviceId());
     const id = r().options[ACCOUNT_OPTION];
-    const account = list.status === "ready" ? list.value.find(a => a.harness === r().harness && (id ? a.id === id : a.active)) : undefined;
-    return account;
+    return list.status === "ready" ? list.value.find(a => a.harness === payer() && (id ? a.id === id : a.active)) : undefined;
   };
-  const selectedAccountLabel = () => selectedAccount() ? accountLabel(selectedAccount()!) : r().options[ACCOUNT_OPTION] ? "Account unavailable" : undefined;
+  const selectedAccountLabel = () => selectedAccount() ? accountLabel(selectedAccount()!) : payer() && r().options[ACCOUNT_OPTION] ? "Account unavailable" : undefined;
   const fast = () => !!fastOf(r())?.on;
   const label = () => r().modelLabel ?? r().harnessInfo?.name ?? (r().noAgents ? "No agents available" : undefined);
   // The label and reasoning level are hidden on a narrow card, so the tooltip carries them.
@@ -201,17 +206,18 @@ function PickerBody(props: { close: () => void }) {
   const choices = createMemo<ProviderChoice[]>(() => {
     const accounts = accountList(device());
     return providers().flatMap(harness => {
-      const saved = accounts.status === "ready" && (device() === CLOUD_DEVICE || ["codex", "claude-code"].includes(harness.id))
-        ? accounts.value.filter(a => a.harness === harness.id && a.switchable !== false) : [];
-      return saved.length ? saved.map(account => ({ key: choiceKey(harness.id, account), harness, account, name: `${harnessName(harness)} · ${accountName(account)}` }))
-        : [{ key: harness.id, harness, name: harnessName(harness) }];
+      const saved = accounts.status === "ready" && (inCloud(device()) || ["codex", "claude-code"].includes(harness.id)) ? accounts.value.filter(a => a.switchable !== false) : [];
+      const models = modelList(device(), harness.id);
+      return accountGroups(harness.id, models.status === "ready" ? models.value : [], saved)
+        .map(({ account, holds }) => ({ key: choiceKey(harness.id, account), harness, account, name: account ? accountTitle(harness, account) : harnessName(harness), holds }));
     });
   });
   const [scope, setScope] = createSignal<string | null | undefined>(undefined);
   const selectedScope = () => {
     if (scope() !== undefined) return scope();
-    const own = choices().filter(choice => choice.harness.id === r().harness);
-    if (own.length < 2) return null;
+    const all = choices().filter(choice => choice.harness.id === r().harness);
+    if (all.length < 2) return null;
+    const own = all.filter(choice => choice.holds(r().modelId ?? ""));
     return own.find(choice => choice.account?.id === r().options[ACCOUNT_OPTION])?.key
       ?? own.find(choice => choice.account?.active)?.key ?? own[0]?.key ?? null;
   };
@@ -234,12 +240,12 @@ function PickerBody(props: { close: () => void }) {
     const q = needle();
     const match = (id: string, label: string) => !q || id.toLowerCase().includes(q) || label.toLowerCase().includes(q);
     const out: Row[] = [];
-    for (const { harness, account, name, models } of catalogs()) {
+    for (const { harness, account, name, holds, models } of catalogs()) {
       if (models.status !== "ready") continue;
       const accountMatches = !!q && (name.toLowerCase().includes(q) || !!account && accountLabel(account).toLowerCase().includes(q));
-      for (const model of models.value) if (match(model.id, model.label) || accountMatches) out.push({ harness, account, model });
+      for (const model of models.value) if (holds(model.id) && (match(model.id, model.label) || accountMatches)) out.push({ harness, account, model });
       const id = r().modelId;
-      if (harness.id === r().harness && id && !models.value.some(m => m.id === id)) {
+      if (harness.id === r().harness && id && holds(id) && !models.value.some(m => m.id === id)) {
         const label = r().modelLabel ?? id;
         if (match(id, label) || accountMatches) out.push({ harness, account, model: { id, label }, selectedOnly: true });
       }
@@ -253,7 +259,7 @@ function PickerBody(props: { close: () => void }) {
     const entry = catalogs().find((c) => c.models.status === "error" && (selectedScope() !== null || c.harness.id === r().harness));
     return entry && { harness: entry.harness, message: (entry.models as { message: string }).message };
   };
-  const isSelected = (row: Row) => row.harness.id === r().harness && row.model.id === r().modelId && (row.account ? row.account.id === r().options[ACCOUNT_OPTION] || (!r().options[ACCOUNT_OPTION] && row.account.active) : !r().options[ACCOUNT_OPTION]);
+  const isSelected = (row: Row) => row.harness.id === r().harness && row.model.id === r().modelId && (row.account ? row.account.id === r().options[ACCOUNT_OPTION] || (!r().options[ACCOUNT_OPTION] && row.account.active) : inCloud(device()) || !r().options[ACCOUNT_OPTION]);
   const label = () => {
     const n = rows().length;
     if (grouped()) return "MODELS";
@@ -270,7 +276,10 @@ function PickerBody(props: { close: () => void }) {
   const pick = (row: Row | undefined) => {
     if (!row || row.selectedOnly) return;
     if (locked() && row.harness.id !== r().harness) return;
-    apply({ harness: row.harness.id, model: row.model.id, accountId: row.account?.id ?? (row.harness.id === r().harness ? r().options[ACCOUNT_OPTION] ?? null : null) });
+    // The account stays with the agent it pays for.
+    const payer = payingAgent(row.harness.id, row.model.id);
+    const kept = row.harness.id === r().harness && (!inCloud(device()) || (!!payer && payer === payingAgent(row.harness.id, r().modelId ?? "")));
+    apply({ harness: row.harness.id, model: row.model.id, accountId: row.account?.id ?? (kept ? r().options[ACCOUNT_OPTION] ?? null : null) });
     returnFocus = true;
     props.close();
     requestAnimationFrame(focusComposer);
@@ -340,7 +349,7 @@ function PickerBody(props: { close: () => void }) {
                   title={choice.account ? `${choice.name} (${accountLabel(choice.account)})` : choice.name}
                   onClick={() => chooseScope(choice.key)}
                 >
-                  <BrandMark harness={choice.harness.id} size={16} />
+                  <BrandMark harness={choice.account?.harness ?? choice.harness.id} size={16} />
                   <Show when={choice.account && choices().filter(other => other.harness.id === choice.harness.id).length > 1}>
                     <span class="cmp-account-badge">{accountBadge(choice.account!)}</span>
                   </Show>
@@ -412,8 +421,8 @@ function PickerBody(props: { close: () => void }) {
                         <Show when={first()}>
                           <div class="cmp-models-group" role="presentation">
                             <div class="cmp-models-group-head">
-                              {row.favoriteSection ? <Icon name="bookmark" size={14} /> : <BrandMark harness={row.harness.id} size={14} />}
-                              <span class="cmp-models-group-name">{row.favoriteSection ? "Favorites" : row.account ? `${harnessName(row.harness)} · ${accountName(row.account)}` : harnessName(row.harness)}</span>
+                              {row.favoriteSection ? <Icon name="bookmark" size={14} /> : <BrandMark harness={row.account?.harness ?? row.harness.id} size={14} />}
+                              <span class="cmp-models-group-name">{row.favoriteSection ? "Favorites" : row.account ? accountTitle(row.harness, row.account) : harnessName(row.harness)}</span>
 
                             </div>
                           </div>
