@@ -16,6 +16,10 @@ lastVerified: "2026-11-27"
 
 When a chat, a connection, or the interface stops behaving predictably, first find the layer that is failing.
 
+## Check the installation
+
+Run `zuse doctor` in a terminal. It checks Zuse, your agents and their sign-ins, Git, disk space and remote access, and says how to fix each problem. See [zuse doctor](/serve/command-reference/#zuse-doctor).
+
 ## Start with the boundary
 
 1. **Agent**: installation, sign-in, version, rate limit, or the agent process.
@@ -54,4 +58,4 @@ On Linux, each agent runs in its own systemd scope. If the system runs low on me
 
 ## Reporting a problem
 
-Reproduce the issue once and note the approximate time, the Zuse version, and the agent you used. For repository-specific failures, include the failing command and its output with any secrets removed.
+Include the output of `zuse doctor`. It has no names, paths or keys in it. Reproduce the issue once and note the approximate time, the Zuse version, and the agent you used. For repository-specific failures, include the failing command and its output with any secrets removed.

@@ -1035,6 +1035,8 @@
     "cli-paired_link_file": "720f7209a23ddf2638cd1ce98e58212c4e729dffcff4c6b7167aff65202cf5b3",
     "cli-desktop_missing": "0c4f1e4d0fb41ddfd99e65c2366536bd4b7513d0e267be1086f91ece6f4a9af5",
     "cli-status_remote": "66354a1d3225edbf01146504d06aaea1242dcf50424054c3001fc6fa2ddece0f",
+    "cli-doctor": "f64dfa3cbbaf08e53bbbe290370f55d3f59da6e34d3677e8480b341b5f85e82c",
+    "cli-doctor_json": "2af0237dcc8ad5a1ddbc2e1ebb86d8934e10e95de21c1850a525e496d362d822",
     "commands-commands_no_authenticated_agent": "31371338c8f0e3d12ad8a372bceab0899b0a92caa5f29052cac62b9a01ef5c3b",
     "commands-commands_connect_an_agent_in_cloud_authentication_before_opening_a_new_tab": "eb306000b354573c7793077623eba2eb1113b34b5dd3a1529531212b7b4c1af8",
     "commands-default_keybindings_new_chat": "db18382a249e0206bc28514931d423b77d55dce180c1eb8e4bf35f861c9a50ec",
@@ -1321,6 +1323,70 @@
     "desktop-runningAgents_one": "df5eba601e2f3425172fd0aeb3c00c453136baf245fbe16ed4cb53848d390797",
     "desktop-runningAgents_other": "aa9a4c6f83dd616a6d8beddaae51b9994e71515e512833b2c87f1a81937d7c02",
     "desktop-runningAgents-plural": "1cf846013e4ef1d7386b7970a0d0e72352a8a81086b6ff83abbf7a0a539b21f5",
+    "doctor-title_engine": "8e75ebbdb21505d2f18439f43fe046abc67fc567515bb1d53b855a020a179092",
+    "doctor-title_account": "7e1b0d5641f2640ce9a953ec231eea2c27a2a7633f7d3c273e5735e2b30c10b7",
+    "doctor-title_data_folder": "3e55f576865bc2e1fd8feb91dfcdf3deab7dd777d18b2d29fd77e586d5ee48a4",
+    "doctor-title_disk_space": "133e37b5b8b85545feee6b7b6f7bbe57cb0f94e59b44e976004170295637dd38",
+    "doctor-title_agents": "279b44d2ab4b40c0fc132f8f3051293544cca91de9c8aa14f2cd29adb132b0ee",
+    "doctor-title_remote_access": "66354a1d3225edbf01146504d06aaea1242dcf50424054c3001fc6fa2ddece0f",
+    "doctor-title_service": "0c0a7eb339b8dfc8a100cc020b28761e657ce382287431be353901ba3306ac1c",
+    "doctor-version_current": "f7db737c2120ff2c59f4f80fe1c5a1d07b05505f2a18934bffe430783b32ec1f",
+    "doctor-version_available": "60e3b41fc71dc9fedd305ff30edfa824edd9d5544becc456808ea15b241d4988",
+    "doctor-version_unchecked": "87a8ccedbc4e75a4d27715e7bfd55e3cdac38fe307cd7f189c7f43f59bf646f6",
+    "doctor-fix_download": "2fda84558cc887e244dafaa102f491729341f1b6eb8820d85086577271f3d626",
+    "doctor-fix_connection": "b756419293203459b3d70f4ad0ec5cf33abae33bff3983190e37d0feb24f39a9",
+    "doctor-engine_running": "780b6f5d08908b7742d8bca5d61a1bf3a5d6a249d1154baf82894a6e4d166e14",
+    "doctor-engine_older": "31bb5c0ac6f468f799586a485cdd158030c1c23615afa03358a6d18a2e8b2498",
+    "doctor-fix_restart": "3b25be9b2df332be9ff73f2e551fda8f85f38dfb9d519cb616ea5ce61e984bb4",
+    "doctor-fix_reopen": "9598dd87e0fb1a0d80a108938a5534e854851f4f7680f93123a8a39676f7b245",
+    "doctor-engine_silent": "c0104e7f840549401fcc904ab0ad364cb20eb895f4643d64f521e3d74e3d6014",
+    "doctor-fix_silent": "70c3b1ecac5832cd4bf10ed9c600977adb33a1f746f245a60ee3063f1de34e71",
+    "doctor-engine_stopped": "9e3856eef37c48e551fcb274637d0d3499eec816116e0a3aa509990a59a49040",
+    "doctor-fix_open": "ad24b61e9c412c8748f9b0b5c04082040fc755ffe70d6090a8607dbb81f78a50",
+    "doctor-port_taken": "dd264fffca66fe76d695299f4550a193efbc15bf32d5a1c7a90b4d204faeb025",
+    "doctor-fix_port": "d4cf3f41acbff4ba747e8b1052d6a00733960006fae5a5b31d7cef5d6a93e087",
+    "doctor-account_in": "ca566c8968e7e881d55617e7caaf0c126924ab1cb64ca80edb2f37ef386492d8",
+    "doctor-account_out": "8940e927ed80ac56981c57710c6c7c01b8c4b9545949df6e03475a363bac48a1",
+    "doctor-account_damaged": "4523dfd3db676de9fd6dd1884f5b543df191528b2faed305f6e86e667f4069ec",
+    "doctor-data_ready": "9198290ddeea87a991c1b375d9308bd52da079f722968625f9651054426ecbdd",
+    "doctor-data_missing": "d117e914101b906dcb7531e5eb74cf24e29e3c51923181662eea8a2366708f10",
+    "doctor-data_denied": "161dd1004964dc43034300d4b8c125a3f1a6da1178420a275117a9b6fab1cabe",
+    "doctor-fix_data": "a42cd57d3a1418c408a116b5b261d7f259e691b5347a77e954282a89d3fca0bf",
+    "doctor-disk_free": "39653f86aaad6139f043499a8376e77bb14261d86712471b17328e34cf5b6633",
+    "doctor-disk_unknown": "6f702dccd850986490de279c9d5b734c4addccd326d909c98e20246260dc02a1",
+    "doctor-fix_disk": "20652e5bd6032360c8b4ecf785ea3e01cc509b1fabd13ca3b26b6211f0a83e67",
+    "doctor-agent_ready": "1382fd1a52ed9886c419d62762a423be9e3ae1ab41e82d6a3e84fd23b72a551f",
+    "doctor-agent_off": "3fc63c38bc58f6ccb67342bc1336446f35da2af9723ae75b04871731ade3de26",
+    "doctor-agent_signed_out": "4777355c23bca469927fc6964c640efe8501617b5f97ff5990220482efa4fb40",
+    "doctor-agent_broken": "de306093d58257a5acd54e06166d8c506d550d8b657d2fd351c555824244d7b3",
+    "doctor-fix_agent_broken": "ec03b8f0a28fdeda2a0090c663846771bf047037d2ea68501bf8c24297d05f2a",
+    "doctor-fix_sign_in": "cb9c1ef740ccf76bc741a6576291832250ca8b8f93f39724aa469a77049f67f4",
+    "doctor-agents_absent": "6120e7d341a0a6be2630f82406391b1975049c7837e44c7dcaf8f59ed0528371",
+    "doctor-agents_none": "5745729174aa91cb2e9296a0832dcecd4a191700438e77bc0db7199127336e07",
+    "doctor-fix_agents": "9c4c43d7697da029377fb768c41543bf42b102be5f43e93e352baac2ac833195",
+    "doctor-fix_run": "8b98a6ac52be8e0442115dfd053233fa4a0a9b9e06012b12b9858ebe38e3ee92",
+    "doctor-tool_missing": "8f3f47ddd2af092f24d382543de545b8ad8ce3185fe51b25383f3fdda04588e3",
+    "doctor-fix_install": "6f39674f300427df87b7fc348471764fe449bfc3d319c1c8270f2dcdc3fffa73",
+    "doctor-remote_off": "3fff042edda6f520603d00cb7228d0ecc49110464aad09800f48bd43f43ed893",
+    "doctor-remote_on": "170e99b3331c0b5edb0bb45019cabf8e36c5a98b8f67e7569bff10eeff1a3e48",
+    "doctor-remote_account": "6c2ecb5fc0fd26d0a8120caeb7f58ca92df981731d3571e5a1f42671e941870c",
+    "doctor-remote_waiting": "c3f4e37bdffde25d37d705279e7b2bbc82c32835b446296a0df726b87d2246de",
+    "doctor-remote_failed": "2f6c1fcc2cf2d81eec3ae2cd9f9b82e71304fdbdca32a9ccd67237d3049fb101",
+    "doctor-fix_remote": "0f0e17998f572550e49ab10fd7f70a1cfc2d62d13a83931024c9a0a9fe271871",
+    "doctor-remote_unknown": "531fe8f7aca3c5e54481b8d049a1a6ad2b6a0698a83afb1577e6cb7935a87b3c",
+    "doctor-service_none": "e56769c47ce1efe4714392e1420ca36b92a1c7fe9e888157d15fbf587b971ef4",
+    "doctor-service_running": "f4ccae29e1bb0c20a124570a1b43f4347ea94bba9f84ffdfddd9c7445b126128",
+    "doctor-service_taken": "12d85d0bedafe7bc4ae007576dfa9f5f72761017db0ac0fb15c152889fe93fe2",
+    "doctor-service_stopped": "1152e08758abb0c448d2e658ba2083a7d0268b08e3e4ddd03dd2d28d84eba7a2",
+    "doctor-service_failed": "80dd8af54c5d83fdc2b8434e224ba3686010d6e3fd6841af699fc2507f2b75fb",
+    "doctor-service_unknown": "f919bf81729322dda018f8bdca2dae6c48c295964189bdb9e26eb501c0ecaa3d",
+    "doctor-wsl_none": "45b4b00ee512137b3ec36adcd427d1abeb9115b84137ce6b09200413659fb990",
+    "doctor-wsl_ready": "0dbd36a58c486869917ed8c8ee93cfc35f1585e7f28494d25bd37bf6d4bffdfd",
+    "doctor-wsl_silent": "b2941918de6e222d9cb074d9b1322191b62bd389d7a33ecbfb7e6ffa9e68aef8",
+    "doctor-timeout": "abff245e41542092ae9dc1781a0813735294ecc33cab2717d1f74e0cb27f7ded",
+    "doctor-fix_timeout": "c69d95c683a29ae5a77a50b54c97c5c9f38e47e09d53cf9a76f13f441150c9c7",
+    "doctor-summary_fine": "2191a0b7d2eafc022dd4ff6b768ec5a2ed2498e945b962d5301dcd5e3755d483",
+    "doctor-summary_problems": "af92a918c8ed2444c6f150a9e61d6f2914f17679cc5d17aa029e9e6510a2ee99",
     "errors-format_error_access_denied": "6cd70e11a0c65f49e8803e9caa8a4ae96e286e6aaaf149a4b218769f5d2fb369",
     "errors-format_error_the_agent_restarted_and_this_approval_expired_dismiss_it_and_send": "b8a985ff5c6b2d228b588650a8e745b2c0b7d4f22ff80fb9ab5da52c14a997e7",
     "errors-format_error_this_approval_is_no_longer_pending_it_may_have_been_resolved_on_a": "20908b70b70455947f4136803d25ca752c5d37de0fa501a9307d66e2572fc511",
@@ -4658,6 +4724,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "doctor-remote_waiting": {
+        "status": "needs-review",
+        "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
+      },
+      "doctor-agent_broken": {
+        "status": "needs-review",
+        "sourceHash": "9b22d1214d827e0f3f7100175f0abe7c7be7c81acaa503b26f56c23b6a71527a"
+      },
+      "doctor-agent_off": {
+        "status": "needs-review",
+        "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
       }
     },
     "zh-Hant": {
@@ -4760,6 +4838,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "doctor-remote_waiting": {
+        "status": "needs-review",
+        "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
+      },
+      "doctor-agent_broken": {
+        "status": "needs-review",
+        "sourceHash": "9b22d1214d827e0f3f7100175f0abe7c7be7c81acaa503b26f56c23b6a71527a"
+      },
+      "doctor-agent_off": {
+        "status": "needs-review",
+        "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
       }
     },
     "ja": {
@@ -4862,6 +4952,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "doctor-remote_waiting": {
+        "status": "needs-review",
+        "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
+      },
+      "doctor-agent_broken": {
+        "status": "needs-review",
+        "sourceHash": "9b22d1214d827e0f3f7100175f0abe7c7be7c81acaa503b26f56c23b6a71527a"
+      },
+      "doctor-agent_off": {
+        "status": "needs-review",
+        "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
       }
     },
     "de": {
@@ -4964,6 +5066,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "doctor-remote_waiting": {
+        "status": "needs-review",
+        "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
+      },
+      "doctor-agent_broken": {
+        "status": "needs-review",
+        "sourceHash": "9b22d1214d827e0f3f7100175f0abe7c7be7c81acaa503b26f56c23b6a71527a"
+      },
+      "doctor-agent_off": {
+        "status": "needs-review",
+        "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
       }
     },
     "ko": {
@@ -5066,6 +5180,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "doctor-remote_waiting": {
+        "status": "needs-review",
+        "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
+      },
+      "doctor-agent_broken": {
+        "status": "needs-review",
+        "sourceHash": "9b22d1214d827e0f3f7100175f0abe7c7be7c81acaa503b26f56c23b6a71527a"
+      },
+      "doctor-agent_off": {
+        "status": "needs-review",
+        "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
       }
     },
     "fr": {
@@ -5168,6 +5294,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "doctor-remote_waiting": {
+        "status": "needs-review",
+        "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
+      },
+      "doctor-agent_broken": {
+        "status": "needs-review",
+        "sourceHash": "9b22d1214d827e0f3f7100175f0abe7c7be7c81acaa503b26f56c23b6a71527a"
+      },
+      "doctor-agent_off": {
+        "status": "needs-review",
+        "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
       }
     }
   }

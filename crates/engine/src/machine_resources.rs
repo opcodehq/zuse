@@ -165,7 +165,19 @@ pub(crate) fn disk(path: &std::path::Path) -> Option<(u64, u64)> {
     Some((total.saturating_sub(free), total))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn disk(_: &std::path::Path) -> Option<(u64, u64)> {
-    None
+#[cfg(windows)]
+pub(crate) fn disk(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total) = (0, 0);
+    // SAFETY: `path` ends in a zero, and both numbers outlive the call.
+    let read = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    (read != 0).then(|| (total.saturating_sub(free), total))
 }

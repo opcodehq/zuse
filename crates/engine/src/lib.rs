@@ -76,6 +76,7 @@ pub mod desktop_shutdown;
 pub mod diff_sync;
 pub mod direct_access;
 pub mod doc_host;
+pub mod doctor;
 pub mod execution;
 pub mod execution_progress;
 pub mod local_mcp;

@@ -11367,6 +11367,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix 1.1.4",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "termios"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14962,10 +14972,12 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "terminal_size",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "unicode-width 0.2.2",
  "uuid",
  "zuse-engine",
  "zuse-i18n",
@@ -15077,6 +15089,7 @@ dependencies = [
  "zuse-harness",
  "zuse-harness-extensions",
  "zuse-keep-awake",
+ "zuse-i18n",
  "zuse-mcp",
  "zuse-message-trace",
  "zuse-model",
@@ -15095,6 +15108,7 @@ dependencies = [
  "zuse-update",
  "zuse-usage",
  "zuse-visual",
+ "zuse-wsl",
 ]
 
 [[package]]
