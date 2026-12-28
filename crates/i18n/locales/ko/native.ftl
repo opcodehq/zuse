@@ -1549,6 +1549,8 @@ native-mcp_app_failed_result = 이 보기를 표시할 수 없습니다. 도구�
 
 # Context: Chat, an MCP server's view: button that loads the view again.
 native-mcp_app_retry = 다시 시도
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = 연결되어 있지 않아 답변을 보내지 못했습니다.
 
 # Context: Prompt links. Notice: an opened prompt link carries no text.
 native-prompt_link_no_prompt = 이 링크에는 프롬프트가 없습니다.
@@ -1601,15 +1603,6 @@ native-prompt_link_hidden_plural =
 
 # Context: Prompt links. Dialog warning: the prompt has long web addresses.
 native-prompt_link_addresses = 메시지 입력란은 웹 주소를 줄여 보여 줍니다. 여기에는 전체가 표시됩니다.
-
-# Context: Prompt links. Dialog detail label before a repository name.
-native-prompt_link_project = 프로젝트
-
-# Context: Prompt links. Dialog detail label before an agent name.
-native-prompt_link_agent = 에이전트
-
-# Context: Prompt links. Dialog detail label before a model name.
-native-prompt_link_model = 모델
 
 # Context: Prompt links. Dialog button: put the prompt below the draft.
 native-prompt_link_add = 초안에 추가

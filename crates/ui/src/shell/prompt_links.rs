@@ -2,6 +2,7 @@
 //! one. A link's prompt goes straight into an empty draft; it is shown whole
 //! first when a draft is waiting, or when the message box would not show all
 //! of it. Nothing here sends, or touches access, branch or worktree.
+use zuse_protocol::HarnessId;
 use zuse_protocol::prompt_link::{LinkedRepository, PromptLink, PromptLinkError};
 
 use super::*;
@@ -237,31 +238,24 @@ impl Shell {
             .line_height(px(20.))
             .text_color(theme.text)
             .child(link.prompt.clone());
-        let detail = |label: String, value: &String| {
+        let detail = |mark: AnyElement, name: String| {
             div()
                 .flex()
+                .items_center()
                 .gap(px(6.))
                 .min_w_0()
-                .child(div().text_color(theme.text_muted).child(label))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.text)
-                        .child(value.clone()),
-                )
+                .child(mark)
+                .child(div().min_w_0().truncate().child(name))
         };
-        let details: Vec<_> = [
-            (
-                tr(cx, msg::native::prompt_link_project),
-                link.repository.as_ref().map(|repository| &repository.name),
-            ),
-            (tr(cx, msg::native::prompt_link_agent), link.agent.as_ref()),
-            (tr(cx, msg::native::prompt_link_model), link.model.as_ref()),
-        ]
-        .into_iter()
-        .filter_map(|(label, value)| Some(detail(label, value?)))
-        .collect();
+        let project = link.repository.as_ref().map(|repository| {
+            let mark = crate::icons::brand_icon(crate::icons::FOLDER, 14., theme.text_muted);
+            detail(mark, repository.name.clone())
+        });
+        let run = linked_run_look(link).map(|(mark, tint, name)| {
+            let mark = crate::icons::brand_icon(mark, 14., tint.unwrap_or(theme.text_muted));
+            detail(mark, name)
+        });
+        let details: Vec<_> = project.into_iter().chain(run).collect();
         let action = |label: String, id: &'static str, primary: bool| {
             if primary {
                 popover::btn_primary(&theme, &label).id(id)
@@ -329,6 +323,7 @@ impl Shell {
                         .gap_x(px(16.))
                         .gap_y(px(4.))
                         .text_size(crate::typography::text_sm())
+                        .text_color(theme.text)
                         .children(details),
                 )
             })
@@ -336,6 +331,27 @@ impl Shell {
             .into_any_element();
         Some(popover::modal("prompt-review-modal", viewport, card))
     }
+}
+
+/// The mark, its tint and the name of the agent and model `link` asks for, as
+/// the message box shows a pick.
+fn linked_run_look(link: &PromptLink) -> Option<(&'static str, Option<gpui::Hsla>, String)> {
+    let asked = link.model.as_ref().or(link.agent.as_ref())?;
+    let agent = link.agent.clone();
+    let Some(harness) = agent.and_then(|agent| HarnessId::try_from(agent).ok()) else {
+        return Some((crate::icons::BOT, None, asked.clone()));
+    };
+    let (mark, tint) = crate::pickers::harness_brand_icon(harness);
+    let name = match &link.model {
+        Some(model) => zuse_model::AgentIdentity {
+            harness,
+            model: Some(model.clone()),
+        }
+        .label(),
+        None if matches!(harness, HarnessId::CustomAcp(_)) => asked.clone(),
+        None => crate::pickers::harness_display_name(harness).to_owned(),
+    };
+    Some((mark, tint, name))
 }
 
 impl ChatSurface {

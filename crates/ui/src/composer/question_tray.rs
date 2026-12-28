@@ -734,6 +734,28 @@ mod tests {
         assert_eq!(answers[0][0].attachments, ["/up/notes.txt"]);
     }
 
+    /// Without a connection the question stays open, whole, and says so.
+    #[gpui::test]
+    fn an_answer_without_a_connection_stays_and_says_so(cx: &mut TestAppContext) {
+        let desk = Arc::new(Desk::default());
+        let (_asked, composer, cx) = asked_on(&desk, json!([free("q", &[])]), false, cx);
+        attach("notes.txt", &composer, cx);
+        composer.update(cx, |c, cx| {
+            c.state.update(cx, |state, cx| {
+                state.detach_cloud_conversation_execution(cx)
+            })
+        });
+        click("question-send", cx);
+        composer.update(cx, |c, cx| c.on_state_changed(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("question-failure").is_some());
+        assert_eq!(attached(&composer, cx), ["notes.txt"]);
+        composer.read_with(cx, |c, cx| {
+            assert!(c.answer_morph.is_none());
+            assert!(c.state.read(cx).answer_in_flight.is_none());
+        });
+    }
+
     /// Leaving the chat keeps a half-written answer, and a question that
     /// closes without it leaves its files to the next message.
     #[gpui::test]

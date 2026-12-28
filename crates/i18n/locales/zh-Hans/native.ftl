@@ -1549,6 +1549,8 @@ native-mcp_app_failed_result = 无法显示此视图。以下是工具的结果�
 
 # Context: Chat, an MCP server's view: button that loads the view again.
 native-mcp_app_retry = 重试
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = 未连接，你的回答未发送。
 
 # Context: Prompt links. Notice: an opened prompt link carries no text.
 native-prompt_link_no_prompt = 该链接中没有提示词。
@@ -1601,15 +1603,6 @@ native-prompt_link_hidden_plural =
 
 # Context: Prompt links. Dialog warning: the prompt has long web addresses.
 native-prompt_link_addresses = 消息框会缩短网址。这里显示完整网址。
-
-# Context: Prompt links. Dialog detail label before a repository name.
-native-prompt_link_project = 项目
-
-# Context: Prompt links. Dialog detail label before an agent name.
-native-prompt_link_agent = 智能体
-
-# Context: Prompt links. Dialog detail label before a model name.
-native-prompt_link_model = 模型
 
 # Context: Prompt links. Dialog button: put the prompt below the draft.
 native-prompt_link_add = 添加到草稿

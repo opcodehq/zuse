@@ -12,13 +12,13 @@ import { attachmentsFor, draftFor, focusComposer, setDraft } from "@/features/co
 import { cloudAvailable } from "@/features/connection/cloud-availability";
 import { loadLink, type PromptLink, type PromptLinkError, type PromptLinkResult } from "@/features/connection/link/wasm";
 import { inComputerFrame } from "@/features/connection/multi/model";
-import { harnessName } from "@/features/extras/util";
 import { signedIn } from "@/features/plugins-cloud/account";
 import { onboardingOpen, onboardingReady } from "@/features/plugins-cloud/cloud/onboarding";
 import { cloud } from "@/features/plugins-cloud/cloud/state";
 import { openNewProject } from "@/features/projects";
 import { newChat, newProject } from "@/features/sidebar/actions";
 import { toast } from "@/ui/primitives";
+import { linkedRunName } from "./name";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { settleRun, type Run } from "./run";
 
@@ -151,7 +151,7 @@ async function useLinkedRun(agent: string | null, model: string | null) {
       queueMicrotask(dispose);
       if (settled === "changed") return;
       if (settled.agent) setCatalog(state => { Object.assign(state.draft, { harness: settled.agent, model: settled.model, reasoning: undefined, accountId: undefined }); });
-      if (settled.missing) toast(`${(settled.agent && model) || (agent && harnessName(agent)) || model} isn't available here, so the default is used.`);
+      if (settled.missing) toast(`${linkedRunName(agent, settled.agent || !agent ? model : null)} isn't available here, so the default is used.`);
     });
   });
 }

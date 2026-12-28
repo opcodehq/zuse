@@ -135,6 +135,7 @@ try {
   await page.waitFor(has("The computer went away"));
   await page.waitFor(has(logo.question));
   await holds(".t-question", 1);
+  await new Promise(settled => setTimeout(settled, 500));
   await page.screenshot(`${out}/files-failed-${theme}.png`);
   await page.click("[aria-label='Previous question']");
   await holds(".t-question", 2);
@@ -153,7 +154,10 @@ try {
   await page.waitFor("document.querySelectorAll('.t-answer-files .t-thumb img').length === 2 && [...document.querySelectorAll('.t-answer-files .t-thumb img')].every(img => img.naturalWidth === 320)");
   assert.deepEqual(await held(".cmp-root"), []);
   await press("Show answer");
-  await page.waitFor("[...document.querySelectorAll('.t-qa-answer')].map(row => row.textContent).join('|') === 'Like this sketch, with the spacing from my notes.|logo.png'");
+  await page.waitFor("[...document.querySelectorAll('.t-qa-answer')].map(row => row.textContent).join('|') === 'Like this sketch, with the spacing from my notes.'");
+  // Opened, each answer has its own files.
+  await page.waitFor("[...document.querySelectorAll('.t-qa-pair')].map(pair => pair.querySelectorAll('.t-thumb, .t-file-pill').length).join() === '2,1'");
+  await page.waitFor("[...document.querySelectorAll('.t-qa .t-thumb img')].length === 2 && [...document.querySelectorAll('.t-qa .t-thumb img')].every(img => img.naturalWidth === 320)");
   await page.eval("[...document.querySelectorAll('button')].find(b => b.offsetParent && /dismiss|close/i.test(b.ariaLabel ?? '') && b.closest('[role=status],[role=alert],[class*=toast]'))?.click()");
   await page.waitFor(`!${has("The computer went away")}`);
   assert.equal(await page.eval(has("/data/uploads")), false);

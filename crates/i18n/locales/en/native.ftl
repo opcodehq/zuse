@@ -1203,6 +1203,8 @@ native-mcp_app_failed_result = This view couldn't be shown. Here is the tool's r
 
 # Context: Chat, an MCP server's view: button that loads the view again.
 native-mcp_app_retry = Try again
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = Not connected, so your answer wasn’t sent.
 
 # Context: Prompt links. Notice: an opened prompt link carries no text.
 native-prompt_link_no_prompt = That link has no prompt in it.
@@ -1255,15 +1257,6 @@ native-prompt_link_hidden_plural =
 
 # Context: Prompt links. Dialog warning: the prompt has long web addresses.
 native-prompt_link_addresses = The message box shortens web addresses. Here they are whole.
-
-# Context: Prompt links. Dialog detail label before a repository name.
-native-prompt_link_project = Project
-
-# Context: Prompt links. Dialog detail label before an agent name.
-native-prompt_link_agent = Agent
-
-# Context: Prompt links. Dialog detail label before a model name.
-native-prompt_link_model = Model
 
 # Context: Prompt links. Dialog button: put the prompt below the draft.
 native-prompt_link_add = Add to draft

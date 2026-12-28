@@ -458,7 +458,7 @@ export function harnessName(harness: string | undefined | null) {
 
 export { harnessIcon } from "@/ui/harness";
 
-const titleCase = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+export const titleCase = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 /** Desktop `AgentIdentity::label`: `claude-fable-5-1` reads "Fable 5.1", `gpt-5-codex` "GPT-5 Codex". */
 export function agentLabel(agent: AgentIdentity) {

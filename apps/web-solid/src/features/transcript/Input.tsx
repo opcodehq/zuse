@@ -376,7 +376,7 @@ function QuestionTray(props: {
             />
             <button type="button" class="t-ghost t-icon" aria-label="Attach images or files" title="Attach images or files" onClick={() => picker.click()}><Icon name="plus" size={14} /></button>
           </Show>
-          <Show when={!inline()}><span>Type an answer or choose an option above</span></Show>
+          <Show when={!inline()}><span>{props.question.options.length ? "Type an answer or choose an option above" : ""}</span></Show>
           <button type="button" class="t-primary" disabled={!canSubmit()} onClick={() => props.onSubmit()}>
             {last() ? inline() ? "Send" : "Submit answer" : "Continue"}
           </button>

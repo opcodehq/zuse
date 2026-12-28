@@ -1,12 +1,13 @@
 // What a prompt link shows before anything happens: the whole prompt, over the app or the sign-in page.
 import { hostedBrowser } from "@/core/auth";
+import { harnessIcon, harnessTint } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { Button, Dialog } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { Show } from "solid-js";
 import type { PromptLink } from "@/features/connection/link/wasm";
-import { harnessName } from "@/features/extras/util";
 import { acceptPromptLink, appLink, arrival, dismissPromptLink, placePromptLink, type Arrival } from "./arrival";
+import { linkedRunName } from "./name";
 import "./prompt-links.css";
 
 const ERRORS: Record<Extract<Arrival, { kind: "failed" }>["error"], string> = {
@@ -18,15 +19,20 @@ const ERRORS: Record<Extract<Arrival, { kind: "failed" }>["error"], string> = {
 };
 
 function Prompt(props: { link: PromptLink }) {
-  const details = () => [["Project", props.link.repository?.name], ["Agent", props.link.agent && harnessName(props.link.agent)], ["Model", props.link.model]].filter(([, value]) => value);
+  const run = () => props.link.agent || props.link.model;
   return (
     <>
       <Show when={props.link.hiddenCharacters}>
         <p class="pl-warning"><Icon name="danger-triangle" size={14} />{props.link.hiddenCharacters === 1 ? "1 invisible character was removed." : `${props.link.hiddenCharacters} invisible characters were removed.`}</p>
       </Show>
       <div class="pl-prompt" tabindex={0} role="region" aria-label="Prompt">{props.link.prompt}</div>
-      <Show when={details().length}>
-        <dl class="pl-details"><For each={details()}>{([label, value]) => <div><dt>{label}</dt><dd title={value!}>{value}</dd></div>}</For></dl>
+      <Show when={props.link.repository || run()}>
+        <div class="pl-details">
+          <Show when={props.link.repository}>{repository => <span><Icon name="folder" size={14} /><b title={repository().name}>{repository().name}</b></span>}</Show>
+          <Show when={run()}>
+            <span><Icon name={harnessIcon(props.link.agent, "bot")} size={14} style={{ color: harnessTint(props.link.agent) }} /><b title={props.link.model ?? undefined}>{linkedRunName(props.link.agent, props.link.model)}</b></span>
+          </Show>
+        </div>
       </Show>
     </>
   );

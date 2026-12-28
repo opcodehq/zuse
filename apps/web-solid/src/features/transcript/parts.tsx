@@ -47,7 +47,7 @@ export function ErrorChip(props: { part: Part<"error"> }) {
   );
 }
 
-/** A marker for a question the agent asked; the controls live in the docked panel. Once answered, it opens to the question and the answer. */
+/** A marker for a question the agent asked; the controls live in the docked panel. Once answered, it opens to the question and the answer. Files given with it show either way. */
 export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool">; device: string | null }) {
   const given = () => answersWithFiles(props.part);
   const files = () => given().flatMap(answer => answer.files);
@@ -84,14 +84,17 @@ export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool"
         <div class="t-qa">
           <For each={questions()}>
             {(q) => (
-              <>
+              <div class="t-qa-pair">
                 <Show when={q.question}>
                   <div class="t-qa-question">{q.header ? <strong>{q.header}: </strong> : null}{q.question}</div>
                 </Show>
                 <Show when={given().find(answer => answer.questionId === q.id)}>
-                  {(own) => <div class="t-qa-answer">{own().text || own().files.map(file => file.name).join(", ")}</div>}
+                  {(own) => <>
+                    <Show when={own().text}><div class="t-qa-answer">{own().text}</div></Show>
+                    <Show when={own().files.length}><AnswerFiles items={own().files} device={props.device} /></Show>
+                  </>}
                 </Show>
-              </>
+              </div>
             )}
           </For>
           <Show when={!given().length && answer()} fallback={<Show when={!given().length && ref() && blobState(ref()!)?.status === "loading"}><div class="t-qa-question">Loading answer…</div></Show>}>
@@ -99,10 +102,12 @@ export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool"
           </Show>
         </div>
       </Show>
-      <Show when={files().length}><div class="t-answer-files"><Attachments items={files()} device={props.device} /></div></Show>
+      <Show when={!open() && files().length}><AnswerFiles items={files()} device={props.device} /></Show>
     </div>
   );
 }
+
+const AnswerFiles = (props: { items: MessageAttachment[]; device: string | null }) => <div class="t-answer-files"><Attachments items={props.items} device={props.device} /></div>;
 
 export function ForkMarker(props: { part: Part<"fork"> }) {
   return (

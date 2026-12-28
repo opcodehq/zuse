@@ -13993,6 +13993,8 @@ impl Composer {
         // Whichever computer asked: a cloud conversation's answer goes to the
         // server, which wakes a sleeping computer and hands it over.
         let Some(route) = self.route(cx) else {
+            self.release_answer_morph(&request_id, cx);
+            self.show_error(tr(cx, msg::native::question_not_connected), cx);
             return;
         };
         self.answered_requests.insert(request_id.clone());

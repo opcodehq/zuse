@@ -209,3 +209,23 @@ fn a_link_waits_for_the_projects(cx: &mut TestAppContext) {
     synced(true, cx);
     assert_eq!(seen(&window, cx), draft("Hi", "web"));
 }
+
+#[test]
+fn a_links_agent_and_model_read_as_the_message_box_shows_them() {
+    let look = |agent: Option<&str>, model: Option<&str>| {
+        let mut link = PromptLink::new("Hi").unwrap();
+        link.agent = agent.map(str::to_owned);
+        link.model = model.map(str::to_owned);
+        linked_run_look(&link).map(|(mark, _, name)| (mark, name))
+    };
+    use crate::icons::{BOT, CLAUDE_MARK, CODEX_MARK};
+    let named = |mark, name: &str| Some((mark, name.to_owned()));
+    assert_eq!(look(None, None), None);
+    assert_eq!(look(Some("codex"), None), named(CODEX_MARK, "Codex"));
+    assert_eq!(
+        look(Some("claude-code"), Some("claude-opus-5-6")),
+        named(CLAUDE_MARK, "Opus 5.6")
+    );
+    assert_eq!(look(None, Some("some-model")), named(BOT, "some-model"));
+    assert_eq!(look(Some("not one"), None), named(BOT, "not one"));
+}

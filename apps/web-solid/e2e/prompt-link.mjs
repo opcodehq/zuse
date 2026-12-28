@@ -69,7 +69,7 @@ try {
   await press("Continue in browser");
   await press("Replace text");
   await page.waitFor(has("acme/unknown isn't connected to Cloud."));
-  await page.waitFor(has("cursor isn't available here, so the default is used."));
+  await page.waitFor(has("Cursor isn't available here, so the default is used."));
   await shot("not-here");
   console.log("ok  hidden characters are removed and counted, and what isn't here is named");
 
