@@ -262,13 +262,14 @@ impl Value {
     }
 
     /// Whether an unquoted value is code: `getToken(…)`, `Vec<u8>`,
-    /// `keys::Signing`, `form.password2.data`.
+    /// `keys::Signing`, `form.password2.data`. In `hunter2</b>`, a tag ends.
     fn is_code(&self, line: &str) -> bool {
         let text = self.text(line);
-        let next = line.as_bytes().get(self.range.end);
+        let after = &line[self.range.end..];
+        let opens = after.starts_with(['(', '<', '[', '{']) && !after.starts_with("</");
         let brackets = text.contains(['(', '<', '[', '{']) && text.ends_with([')', '>', ']', '}']);
         !self.quoted
-            && (next.is_some_and(|byte| b"(<[{".contains(byte))
+            && (opens
                 || brackets
                 || text.contains("::")
                 || is_member_access(text.split('=').next().unwrap_or(text)))
