@@ -1243,13 +1243,23 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         } else openInboxChat(inbox.target, session)
     }
 
+    /** Grows with each [showChat], so a chat that was already open is brought up too. */
+    var chatsShown by mutableIntStateOf(0)
+        private set
+
+    /** Opens a chat from outside the lists, like a link or a share, and brings up its page. */
+    fun showChat(row: ChatRow) {
+        openChat(row)
+        chatsShown++
+    }
+
     /** Opens a chat by its id, once the lists have it: a link can start the app. */
     private fun openChatLink(chatId: String) = action {
         val row =
             withTimeoutOrNull(CHAT_LINK_WAIT_MS) {
                 snapshotFlow { chatRows().firstOrNull { it.chatId == chatId && !it.archived } }.filterNotNull().first()
             }
-        if (row != null) openChat(row)
+        if (row != null) showChat(row)
         else {
             error = "That chat isn’t on this phone."
             sharing.chatMissing(chatId)

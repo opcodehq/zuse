@@ -87,7 +87,7 @@ class Sharing(
             // The question just said they didn't arrive.
             lost.forEach { inbox.fileTaken(share.id, it.id) }
         }
-        if (chat != null) return workspace.openChat(chat)
+        if (chat != null) return workspace.showChat(chat)
         inNewChat += share.id
         workspace.newChatPrompt = SharedText.append(workspace.newChatPrompt, share.text)
         workspace.newChatFiles +=

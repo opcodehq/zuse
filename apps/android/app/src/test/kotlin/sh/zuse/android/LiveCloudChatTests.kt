@@ -133,6 +133,8 @@ class LiveCloudChatTests {
 
     private fun until(what: String, each: () -> Unit = {}, condition: () -> Boolean) {
         repeat(3_000) {
+            // A screen does this every frame, and there is none here.
+            Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
             each()
             if (condition()) return

@@ -246,16 +246,16 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
     // its overview, any other in place of a list's selection.
     if (layout == ShellLayout.Regular)
         LaunchedEffect(shell) {
-            snapshotFlow { workspace.pagerChat?.id }.drop(1).collect { id ->
+            snapshotFlow { workspace.pagerChat?.id to workspace.chatsShown }.drop(1).collect { (id) ->
                 if (id == null) return@collect
                 if (workspace.interns.owner(id) != null) {
                     if (shell.section != ShellSection.Intern) shell.section = ShellSection.Intern
                 } else if (shell.section.ownsDetail || shell.section == ShellSection.Intern) shell.section = ShellSection.Chats
             }
         }
-    LaunchedEffect(workspace.selectedSession?.id) {
+    LaunchedEffect(workspace.selectedSession?.id, workspace.chatsShown) {
         val id = workspace.selectedSession?.id
-        if (id != null && id != workspace.restoredAtLaunch)
+        if (id != null && (id != workspace.restoredAtLaunch || workspace.chatsShown > 0))
             navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, id)
     }
 }
