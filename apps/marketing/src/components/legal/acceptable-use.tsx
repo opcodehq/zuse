@@ -319,7 +319,14 @@ export default function AcceptableUsePage() {
 					<h2 className="text-xl font-medium text-foreground">10. Contact</h2>
 					<p className="mt-2">
 						For questions about this Policy or to report a possible violation,
-						use the project’s{" "}
+						email{" "}
+						<a
+							href="mailto:support@zuse.sh"
+							className="text-primary underline underline-offset-4"
+						>
+							support@zuse.sh
+						</a>{" "}
+						or use the project’s{" "}
 						<a
 							href={`${GITHUB_URL}/issues`}
 							target="_blank"
