@@ -54,7 +54,8 @@ pub(in crate::runtime) fn error(code: &'static str) -> ApiError {
 /// account, its Claude proxy, its next-prompt suggestions setting). Desktops
 /// send them with every turn; a cloud computer runs on the workspace's own
 /// connections and settings, so they are dropped here instead of failing the
-/// send.
+/// send. A picked cloud connection ([`zuse_protocol::cloud_account`]) shares
+/// the account's name: whoever keeps it reads it before this.
 const DEVICE_MODEL_OPTIONS: [&str; 3] = [
     zuse_protocol::AGENT_ACCOUNT_OPTION,
     zuse_protocol::CLAUDE_CONNECTION_OPTION,

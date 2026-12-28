@@ -2,7 +2,7 @@ name: Fast flows
 
 # The desktop gate's everyday flows against a loopback stack: the real API,
 # workers and cloud runtime as local processes on a local database, fixture
-# services and a scripted model. It tells a pull request within minutes that
+# services and a scripted model. It tells within minutes that
 # a new cloud chat, an Intern's kickoff and question, a model change, a
 # steer, an answer while asleep and Send next still work end to end in the
 # headless desktop.
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       flows:
-        description: Flows to run, space separated (default the pull request set)
+        description: Flows to run, space separated (default all of them)
         type: string
         default: ''
   push:
@@ -30,7 +30,31 @@ on:
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/fast-flows.yml
+  # Every merge runs the flows. A pull request runs them first only when it
+  # changes what they are about: Cloud, Interns, sending a message, the server,
+  # or the flows themselves. For any other one: `gh workflow run fast-flows.yml
+  # --ref <branch>`.
   pull_request:
+    paths:
+      - crates/cloud/**
+      - crates/cloud-runtime/**
+      - crates/cloud-projection/**
+      - crates/handoff/**
+      - apps/cloud/**
+      - apps/cloud-runtime/**
+      - infra/cloud/**
+      - crates/*/src/**/cloud*
+      - crates/*/src/**/cloud*/**
+      - crates/*/src/**/intern*
+      - crates/*/src/**/interns/**
+      - crates/engine/src/submit/**
+      - crates/protocol/src/messages.rs
+      - crates/ui/src/submit.rs
+      - crates/ui/src/queue.rs
+      - crates/ui/src/shell/release_gate/**
+      - scripts/acceptance/**
+      - scripts/fast-flows.sh
+      - .github/workflows/fast-flows.yml
 
 permissions:
   contents: read

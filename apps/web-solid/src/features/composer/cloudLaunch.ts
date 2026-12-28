@@ -35,6 +35,11 @@ function billing(harness: string, model: string): "credits" | { agent: string } 
   const agent = nativeAgent(model);
   return agent ? { agent } : null;
 }
+/** The agent whose account pays for a model; null when credits do. */
+export function payingAgent(harness: string, model: string): string | null {
+  const payer = billing(harness, model);
+  return payer && payer !== "credits" ? payer.agent : null;
+}
 /** Zuse's own harness runs credit models and an agent's native subscription models. */
 const listedUnder = (agent: string, model: string) => (agent === ZUSE || nativeAgent(model) === agent ? ZUSE : agent);
 
@@ -97,6 +102,18 @@ export function pickerCatalog(offers: Offer[]): CloudCatalog {
   // Credits are only spent on a model someone picked, so they are never a default.
   for (const [id, models] of Object.entries(out.models)) out.defaults[id] ??= models.find(model => !isCreditModel(model.id))?.id ?? "";
   return out;
+}
+
+/** One entry of the picker for an agent: the account paying there, if there is a choice, and the models it holds. */
+export interface AccountGroup { account?: ChatAccount; holds: (model: string) => boolean }
+/** An agent's models by the account that pays. Zuse's stay together, except those of an agent with several accounts. */
+export function accountGroups(harness: string, models: Model[], accounts: ChatAccount[]): AccountGroup[] {
+  const of = (agent: string) => accounts.filter(row => row.harness === agent);
+  if (harness !== ZUSE) return of(harness).length ? of(harness).map(account => ({ account, holds: () => true })) : [{ holds: () => true }];
+  const split = (model: string) => { const agent = payingAgent(harness, model); return !!agent && of(agent).length > 1; };
+  const own = accounts.filter(row => models.some(model => split(model.id) && payingAgent(harness, model.id) === row.harness))
+    .map((account): AccountGroup => ({ account, holds: model => payingAgent(harness, model) === account.harness }));
+  return own.length && models.every(model => split(model.id)) ? own : [{ holds: model => !split(model) }, ...own];
 }
 
 /** What the picker's selection asks for. `account` is the connection picked for the paying agent, if any. */

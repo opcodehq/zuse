@@ -247,6 +247,17 @@ impl Link {
         (link, effects)
     }
 
+    /// The platform held this socket back until its network was usable and
+    /// dials it only now, so its time to connect starts here.
+    pub fn socket_dialing(&mut self, id: SocketId, now: u64) -> Effects {
+        if let Some(socket) = self.sockets.get_mut(&id)
+            && matches!(socket.phase, Some(Phase::Opening(..)))
+        {
+            socket.deadline = now + DIAL_TIMEOUT_MS;
+        }
+        self.finish(now)
+    }
+
     pub fn socket_opened(&mut self, id: SocketId, now: u64) -> Effects {
         if let Some(socket) = self.sockets.get_mut(&id)
             && let Some(Phase::Opening(handshake, first)) = socket.phase.take()
@@ -1175,6 +1186,16 @@ mod tests {
         assert!(effects.connected);
         assert_eq!(effects.engine_info.unwrap()["deviceId"], "host");
         (link, host, invitation)
+    }
+
+    #[test]
+    fn a_held_socket_gets_its_full_time_to_connect() {
+        let invitation = Invitation::generate().unwrap();
+        let (mut link, effects) = Link::open(relay(), invitation, None, "home", 0);
+        let id = effects.open[0].0;
+        link.socket_dialing(id, 8_000);
+        assert!(link.tick(DIAL_TIMEOUT_MS).ended.is_none());
+        assert!(link.tick(8_000 + DIAL_TIMEOUT_MS).ended.is_some());
     }
 
     #[test]

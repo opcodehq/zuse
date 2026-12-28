@@ -542,7 +542,19 @@ pub const CLAUDE_CONNECTION_OPTION: &str = "zuseClaudeConnection";
 pub const CLAUDE_COMPUTER_CONNECTION: &str = "computer";
 
 /// Saved device account selected for this chat; never contains credentials.
+/// On a cloud computer it names one of the account's cloud connections
+/// ([`cloud_account`]) instead.
 pub const AGENT_ACCOUNT_OPTION: &str = "zuseAgentAccount";
+
+/// The cloud connection picked in a chat's settings, if any. An account saved
+/// on a device is never one: its id has no such prefix.
+pub fn cloud_account(options: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    options
+        .get(AGENT_ACCOUNT_OPTION)?
+        .as_str()
+        .filter(|id| id.starts_with("connection_") && id.len() <= 512)
+        .filter(|id| !id.chars().any(char::is_control))
+}
 
 /// Client opt-in for predicting the next composer prompt after a completed turn.
 /// Engine-internal runs (titles, side chats, automations) never set it.

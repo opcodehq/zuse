@@ -86,7 +86,19 @@ impl RuntimeControl {
             .map(serde_json::to_value)
             .transpose()
             .map_err(|_| error("cloud_task_queue_selection_invalid"))?;
-        let config = selected_config.as_ref().unwrap_or(saved_config);
+        let mut config = selected_config.unwrap_or_else(|| saved_config.clone());
+        // A message that waited runs on the account the conversation is on
+        // now, not on the one it was queued with.
+        if config["harness"] == saved_config["harness"]
+            && let Some(account) = saved_config["modelOptions"]
+                .as_object()
+                .and_then(zuse_protocol::cloud_account)
+        {
+            if !config["modelOptions"].is_object() {
+                config["modelOptions"] = json!({});
+            }
+            config["modelOptions"][zuse_protocol::AGENT_ACCOUNT_OPTION] = json!(account);
+        }
         // A message that names no settings runs on the conversation's, access
         // and plan mode included.
         let follows = input.run_selection.is_none();

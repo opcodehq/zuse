@@ -726,6 +726,56 @@ mod tests {
                 .is_err()
         );
     }
+
+    /// A run on another account must not start on the login this computer
+    /// still holds; one on the same account keeps it.
+    #[tokio::test]
+    async fn a_run_on_another_account_lets_go_of_the_old_login() {
+        use serde_json::json;
+        let boot: CloudRuntimeBootstrap = serde_json::from_value(json!({"workspaceId":"workspace","zuseAccountId":"user","chatId":"chat","initialSessionId":"session","runtimeCredential":"synthetic-runtime","runtimeGeneration":2,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9999999999999i64,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap();
+        let (_updates, receiver) = watch::channel(boot);
+        let broker = ProviderBroker::new(
+            recipient(),
+            CloudAuthProvider::Claude,
+            Authority::new("https://test.invalid").unwrap(),
+            receiver,
+        );
+        {
+            let mut state = broker.state.lock().await;
+            state.connection = Some(("connection_a".into(), 1));
+            state.cached = Some(Credential {
+                method: "setup-token".into(),
+                kind: "oauth".into(),
+                secret: Zeroizing::new("first".into()),
+                expires_at: now_ms() + 3_600_000,
+                account_id: None,
+                plan_type: None,
+                proxy_base_url: None,
+            });
+        }
+        let brokers = ProviderBrokers::new(vec![broker.clone()]);
+        let run = |harness: &str, options: serde_json::Value| -> zuse_protocol::RunRequest {
+            serde_json::from_value(json!({"prompt":"Go on","harness":harness,"model":"opus",
+                "reasoning":null,"modelOptions":options,"cwd":".","sandbox":"workspace-write",
+                "autoApprove":false,"resume":null,"worktree":null,"mcp":null,"attachments":[]}))
+            .unwrap()
+        };
+        let named = |account: &str| json!({"zuseAgentAccount":account});
+        for keeps in [
+            run("claude-code", json!({})),
+            run("claude-code", named("connection_a")),
+            run("codex", named("connection_b")),
+        ] {
+            brokers.use_account(&keeps).await;
+            assert!(broker.state.lock().await.cached.is_some());
+        }
+        brokers
+            .use_account(&run("claude-code", named("connection_b")))
+            .await;
+        let state = broker.state.lock().await;
+        assert!(state.cached.is_none() && state.connection.is_none());
+    }
+
     /// A grant that fails once with a 503 (the server could not start the
     /// refresh) is retried once with a new request id; the turn starts.
     #[tokio::test]
@@ -992,6 +1042,23 @@ mod tests {
 }
 
 impl ProviderBroker {
+    /// The next run uses `connection`. When this computer last used another
+    /// one, its login and the account it belonged to are let go of, so the
+    /// agent's next start asks the server for the new one.
+    pub async fn use_account(&self, connection: &str) {
+        let mut state = self.state.lock().await;
+        if state
+            .connection
+            .as_ref()
+            .is_none_or(|(current, _)| current == connection)
+        {
+            return;
+        }
+        state.cached = None;
+        state.connection = None;
+        state.request = None;
+        state.rejected = false;
+    }
     /// A resume checks the selected authority connection even when a cached grant
     /// has time remaining. It does not mark a valid provider token unauthorized.
     pub async fn resume_credential(&self) -> Result<()> {

@@ -36,7 +36,7 @@ fn outline(items: &[Item]) -> Vec<String> {
         .flat_map(|item| match item {
             Item::Heading(label) => vec![format!("# {label}")],
             Item::Row(row) => vec![row.label.clone()],
-            Item::Submenu { label, rows } => std::iter::once(format!("{label} >"))
+            Item::Submenu { label, rows, .. } => std::iter::once(format!("{label} >"))
                 .chain(rows.iter().map(|row| format!("  {}", row.label)))
                 .collect(),
             Item::Separator => vec!["---".to_owned()],

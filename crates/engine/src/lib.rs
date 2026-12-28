@@ -112,6 +112,7 @@ mod harness_managed;
 pub mod harness_models;
 pub(crate) mod harness_vendors;
 pub mod interns;
+mod keep_awake;
 mod model_catalogs;
 pub mod model_connections;
 #[cfg(unix)]
@@ -134,6 +135,7 @@ pub mod rpc;
 pub mod run_journal;
 mod secret_broker;
 pub mod sessions;
+pub mod shutdown;
 #[cfg(test)]
 mod signed_in_execution_tests;
 pub mod slack_links;
@@ -270,6 +272,8 @@ pub struct EngineCore {
     /// turn facts, park and retire) over `doc_host` and `sessions`.
     pub chat_runtime: ChatRuntime,
     archives: archives::Archives,
+    /// Absent on cloud computers: the cloud decides when they sleep.
+    keep_awake: Option<keep_awake::KeepAwake>,
     /// Absent on cloud computers.
     chat_search: Option<chat_search::ChatSearch>,
     pub pr_watches: pr_watch::PrWatches,
@@ -867,6 +871,8 @@ impl EngineCore {
         sessions.set_analytics(analytics.clone());
         analytics.capture("app opened", serde_json::json!({}));
         boot.mark("analytics");
+        let keep_awake = (!profile.durable_command_commits())
+            .then(|| keep_awake::KeepAwake::start(data_dir, sessions.watch_chats_at_work()));
         let memory_watchdog =
             memory_watchdog::MemoryWatchdog::start(sessions.clone(), doc_host.clone());
         let intern_supervisor = interns::InternSupervisor::start(
@@ -936,6 +942,7 @@ impl EngineCore {
             sessions,
             chat_runtime,
             archives,
+            keep_awake,
             chat_search,
             doc_host,
             workspace,
@@ -1186,6 +1193,9 @@ impl EngineCore {
         .with_phone_widgets(self.phone_widgets.clone())
         .with_previews(self.previews.clone())
         .with_harness_updates(self.harness_updates.clone());
+        if let Some(keep_awake) = &self.keep_awake {
+            rpc = rpc.with_keep_awake(keep_awake.clone());
+        }
         if let Some(search) = &self.chat_search {
             rpc = rpc.with_chat_search(search.clone());
         }
@@ -1257,6 +1267,9 @@ impl EngineCore {
             self.pull_request_work.finish_starting(),
         );
         self.chat_runtime.stop_runs().await;
+        if let Some(keep_awake) = &self.keep_awake {
+            keep_awake.stop();
+        }
         self.harness_models.shutdown().await;
         self.model_connections.retire().await;
         self.previews.shutdown().await;
@@ -1610,7 +1623,7 @@ impl Engine {
         });
         let server = serve_ipc(config.ipc_port, service).await?;
         tokio::select! {
-            result = shutdown_signal() => result?,
+            result = shutdown::requested() => result?,
             requested = stop_rx.recv() => {
                 if requested.is_some() {
                     tracing::info!("headless shutdown requested over IPC");
@@ -1621,25 +1634,6 @@ impl Engine {
         server.abort();
         host.shutdown().await;
         Ok(())
-    }
-}
-
-/// Ctrl-C or SIGTERM. systemd/launchd stop (and the auto-updater's service
-/// restart) deliver SIGTERM — without catching it the daemon dies mid-write
-/// and every stop takes the crash-recovery path instead of the graceful drain.
-async fn shutdown_signal() -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => result,
-            _ = sigterm.recv() => Ok(()),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c().await
     }
 }
 

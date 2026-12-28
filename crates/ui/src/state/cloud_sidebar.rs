@@ -844,16 +844,71 @@ impl AppState {
             .into_iter()
             .filter(|row| !self.gone_row(row))
             .filter_map(|row| {
-                let owner = self.intern_thread_owner(
-                    crate::state::ThreadConversation::Cloud {
-                        workspace: row["workspaceId"].as_str()?,
-                        session: None,
-                    },
-                    Some(&row),
-                )?;
+                let owner = self.cloud_row_thread_owner(&row)?;
                 (owner.intern_id == intern).then_some((owner, row))
             })
             .collect()
+    }
+    fn cloud_row_thread_owner(&self, row: &Value) -> Option<crate::state::InternThreadOwner> {
+        self.intern_thread_owner(
+            crate::state::ThreadConversation::Cloud {
+                workspace: row["workspaceId"].as_str()?,
+                session: None,
+            },
+            Some(row),
+        )
+    }
+    /// The turns a cloud Intern's computers have now, as the account's list
+    /// and any open conversation tell them: its own computer's, then those
+    /// of its threads. They are known whether or not this app is connected
+    /// to any of those computers. Both are empty for an Intern on a computer
+    /// of the person's own.
+    pub(crate) fn cloud_intern_turns(
+        &self,
+        intern: &zuse_protocol::interns::Intern,
+        cx: &App,
+    ) -> (
+        Option<zuse_protocol::ChatIndicator>,
+        Vec<zuse_protocol::ChatIndicator>,
+    ) {
+        let (Some(home), Some(catalog)) = (
+            self.cloud_intern_workspaces.get(&intern.id),
+            self.cloud_catalog(cx),
+        ) else {
+            return (None, Vec::new());
+        };
+        let turn = |row: &Value| {
+            use zuse_protocol::ChatIndicator as C;
+            let live = self
+                .cloud_chat_activity(row.key(), cx)
+                .live
+                .unwrap_or_default();
+            match row["turn"].as_str() {
+                _ if live.working => Some(C::Working),
+                _ if live.awaiting_input => Some(C::AwaitingInput),
+                Some("running") => Some(C::Working),
+                Some("waiting-input") => Some(C::AwaitingInput),
+                _ => None,
+            }
+        };
+        let (mut own, mut threads) = (None, Vec::new());
+        // Most computers are quiet, so whose one is comes last.
+        for (row, turn) in catalog
+            .workspaces
+            .iter()
+            .filter(|row| !archived_row(row) && !self.gone_row(row))
+            .filter_map(|row| Some((row, turn(row)?)))
+        {
+            if row.key() == home {
+                own = Some(turn);
+            } else if self.cloud_row_thread_owner(row).is_some_and(|owner| {
+                owner.intern_id == intern.id
+                    && intern.workers.iter().any(|w| w.chat_id == owner.thread_id)
+            }) {
+                threads.push(turn);
+            }
+        }
+        (own, threads)
     }
     /// The server confirmed creating a chat: list it now, from the create
     /// response and its launch request, and read the account list again so
