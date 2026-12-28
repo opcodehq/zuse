@@ -3867,6 +3867,7 @@ fn usage_limit_from_refusal(
     *error = Some("Limit reached".into());
     Some(AgentEvent::UsageLimit {
         resets_at: notice.resets_at,
+        window: None,
     })
 }
 
@@ -6516,6 +6517,7 @@ async fn run_session(session: Session) {
                                 &event_tx,
                                 AgentEvent::UsageLimit {
                                     resets_at: failure.resets_at,
+                                    window: None,
                                 },
                             )
                             .await
@@ -7568,7 +7570,8 @@ mod tests {
         assert!(matches!(
             usage_limit_from_refusal(&mut error, notice, 1000),
             Some(AgentEvent::UsageLimit {
-                resets_at: Some(9_061_000)
+                resets_at: Some(9_061_000),
+                ..
             })
         ));
         assert_eq!(error.as_deref(), Some("Limit reached"));

@@ -90,7 +90,7 @@ impl ConnectionStore {
     }
 }
 
-fn proxied(request: &RunRequest) -> bool {
+pub(super) fn proxied(request: &RunRequest) -> bool {
     request
         .model_options
         .get(zuse_providers::claude::CONNECTION_OPTION)

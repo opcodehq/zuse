@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 
-fn write(path: &Path, contents: &str) {
+pub(super) fn write(path: &Path, contents: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, contents).unwrap();
 }
@@ -34,15 +34,17 @@ fn chatgpt_access(email: &str, account_id: &str, plan: &str) -> String {
 type Handler = dyn Fn(&str, &str, &str) -> (u16, String) + Send + Sync;
 
 /// A local stand-in for provider endpoints: `handler(method, path+query,
-/// body)` answers every request; `hits` records `"METHOD path"`.
-struct MockServer {
-    base: String,
-    hits: Arc<Mutex<Vec<String>>>,
+/// body)` answers every request; `hits` records `"METHOD path"`, `bearers`
+/// the tokens they came with.
+pub(super) struct MockServer {
+    pub base: String,
+    pub hits: Arc<Mutex<Vec<String>>>,
+    pub bearers: Arc<Mutex<Vec<String>>>,
     _task: tokio::task::JoinHandle<()>,
 }
 
 impl MockServer {
-    async fn start(
+    pub async fn start(
         handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
     ) -> Self {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -50,12 +52,13 @@ impl MockServer {
             .unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let hits: Arc<Mutex<Vec<String>>> = Arc::default();
+        let bearers: Arc<Mutex<Vec<String>>> = Arc::default();
         let handler: Arc<Handler> = Arc::new(handler);
-        let task_hits = hits.clone();
+        let (task_hits, task_bearers) = (hits.clone(), bearers.clone());
         let task = tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let handler = handler.clone();
-                let hits = task_hits.clone();
+                let (hits, bearers) = (task_hits.clone(), task_bearers.clone());
                 tokio::spawn(async move {
                     let mut raw = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -87,7 +90,16 @@ impl MockServer {
                     let mut first = head.lines().next().unwrap_or("").split_whitespace();
                     let method = first.next().unwrap_or("").to_string();
                     let path = first.next().unwrap_or("").to_string();
+                    // A Zuse open on this computer asks each new server this.
+                    if method == "HEAD" {
+                        return;
+                    }
                     lock(&hits).push(format!("{method} {path}"));
+                    lock(&bearers).extend(head.lines().find_map(|line| {
+                        let (name, value) = line.split_once(": Bearer ")?;
+                        name.eq_ignore_ascii_case("authorization")
+                            .then(|| value.to_string())
+                    }));
                     let (status, reply) = handler(&method, &path, &body);
                     let response = http_response(
                         &format!("{status} X"),
@@ -102,12 +114,16 @@ impl MockServer {
         Self {
             base,
             hits,
+            bearers,
             _task: task,
         }
     }
 }
 
-fn accounts_with(root: &Path, endpoints: ProbeEndpoints) -> (AgentAccounts, AgentAccountsConfig) {
+pub(super) fn accounts_with(
+    root: &Path,
+    endpoints: ProbeEndpoints,
+) -> (AgentAccounts, AgentAccountsConfig) {
     let config = AgentAccountsConfig::isolated(root);
     (
         AgentAccounts::with_endpoints(config.clone(), endpoints, Default::default()),
@@ -116,7 +132,7 @@ fn accounts_with(root: &Path, endpoints: ProbeEndpoints) -> (AgentAccounts, Agen
 }
 
 /// Endpoints that all point at `base` (a mock), with slot refresh allowed.
-fn mocked(base: &str) -> ProbeEndpoints {
+pub(super) fn mocked(base: &str) -> ProbeEndpoints {
     ProbeEndpoints {
         claude_usage: format!("{base}/api/oauth/usage"),
         claude_token: format!("{base}/v1/oauth/token"),
@@ -134,7 +150,7 @@ fn mocked(base: &str) -> ProbeEndpoints {
     }
 }
 
-fn rows(snapshot: &AgentAccountsSnapshot, harness: HarnessId) -> Vec<AgentAccount> {
+pub(super) fn rows(snapshot: &AgentAccountsSnapshot, harness: HarnessId) -> Vec<AgentAccount> {
     snapshot
         .accounts
         .iter()
@@ -160,12 +176,15 @@ async fn settle(accounts: &AgentAccounts, login_id: &str) -> Vec<AgentLoginPoll>
 /// A fake CLI under `dir/bin` (the isolated config uses `dir/<agent>` as
 /// each agent's home).
 #[cfg(unix)]
-fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
+pub(super) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join("bin").join(name);
-    std::fs::write(&path, body).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let source = path.with_extension("sh");
+    write(&source, body);
+    // Copied by another process: one a parallel test starts would inherit
+    // this one's open file, and Linux doesn't run a file open for writing.
+    let mut install = std::process::Command::new("install");
+    let install = install.args(["-m", "755"]).args([&source, &path]);
+    assert!(install.status().unwrap().success());
     path
 }
 
@@ -470,9 +489,12 @@ fn the_accounts_root_and_sign_in_homes_are_owner_only() {
     // The recording browser appends to that file without loosening it, and
     // creates a missing one owner-only too.
     let browser = ensure_recording_browser(&root).unwrap();
+    assert_eq!(mode(&browser), 0o755);
     let missing = devin.home.join("fresh-url");
     for file in [&devin.url_file, &missing] {
-        let status = std::process::Command::new(&browser)
+        // Not run by itself, for the reason in `script`.
+        let status = std::process::Command::new("/bin/sh")
+            .arg(&browser)
             .arg("https://app.devin.ai/auth/cli/continue")
             .env("ZUSE_LOGIN_URL_FILE", file)
             .status()

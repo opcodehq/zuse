@@ -89,22 +89,12 @@ impl AgentAccounts {
         if id.len() != 16 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(fail());
         }
-        let home = self
-            .inner
-            .config
-            .private_root()
-            .map_err(HarnessError::Io)?
-            .join("chat-homes")
-            .join(harness_slug(harness))
-            .join(id);
+        self.inner.config.private_root().map_err(HarnessError::Io)?;
+        let home = self.chat_home(harness, id);
         private_dir(&home).map_err(HarnessError::Io)?;
-        let (source, auth, env) = match harness {
-            HarnessId::Codex => (&self.inner.config.codex_home, "auth.json", "CODEX_HOME"),
-            HarnessId::ClaudeCode => (
-                &self.inner.config.claude_config_dir,
-                ".credentials.json",
-                "CLAUDE_CONFIG_DIR",
-            ),
+        let (source, env) = match harness {
+            HarnessId::Codex => (&self.inner.config.codex_home, "CODEX_HOME"),
+            HarnessId::ClaudeCode => (&self.inner.config.claude_config_dir, "CLAUDE_CONFIG_DIR"),
             _ => return Err(fail()),
         };
         // Only reseed on a new saved credential. CLI token renewals in this home
@@ -123,17 +113,8 @@ impl AgentAccounts {
             } else {
                 slot.credentials.clone()
             };
-            let credentials_json = credentials.to_string();
-            #[cfg(target_os = "macos")]
-            if harness == HarnessId::ClaudeCode {
-                let service = claude_keychain_service(Some(&home));
-                if keychain::has_item(&service).await {
-                    keychain::write_credentials(&service, &credentials_json)
-                        .await
-                        .map_err(|_| fail())?;
-                }
-            }
-            write_file_atomic(&home.join(auth), credentials_json.as_bytes(), true)
+            self.write_chat_home_credentials(harness, &home, &credentials)
+                .await
                 .map_err(|_| fail())?;
             if harness == HarnessId::ClaudeCode {
                 let mut config = read_json(&self.inner.config.claude_config_file)

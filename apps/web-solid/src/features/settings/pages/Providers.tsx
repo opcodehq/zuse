@@ -33,7 +33,7 @@ export function Providers() {
   const refresh = () => {
     void loadHarnesses();
     void checkUpdates();
-    void loadAccounts(true);
+    void loadAccounts(true, true);
     void loadCustomAgents();
   };
   onSettled(() => {
@@ -559,7 +559,7 @@ function Accounts(props: { harness: string }) {
           aria-label={t("settings-model_connections_refresh", "Refresh accounts")}
           title="Refresh usage"
           disabled={data.accountsLoading}
-          onClick={() => void loadAccounts(true)}
+          onClick={() => void loadAccounts(true, true)}
         >
           <Icon name="refresh" size={13} />
         </button>
@@ -581,7 +581,7 @@ function Accounts(props: { harness: string }) {
             }
           >
             {(text) => (
-              <ErrorStrip action={<ActionButton aria-label={t("native-retry_loading_accounts", "Retry loading accounts")} onClick={() => void loadAccounts(true)}>Retry</ActionButton>}>
+              <ErrorStrip action={<ActionButton aria-label={t("native-retry_loading_accounts", "Retry loading accounts")} onClick={() => void loadAccounts(true, true)}>Retry</ActionButton>}>
                 {text()}
               </ErrorStrip>
             )}
@@ -593,7 +593,7 @@ function Accounts(props: { harness: string }) {
             <For each={rows()}>{(account) => <AccountRow account={account} blocked={blocked()} onRemove={() => setRemoving(account)} />}</For>
           </div>
         </Show>
-        <Show when={login.actionError}>{(text) => <div class="st-dialog-error" role="alert">{text()}</div>}</Show>
+        <Show when={login.actionError ?? data.accountsError}>{(text) => <div class="st-dialog-error" role="alert">{text()}</div>}</Show>
         <Show when={!rows().length || flow()}>
           <InlineSignIn harness={props.harness} />
         </Show>
@@ -631,13 +631,15 @@ function AccountRow(props: { account: AgentAccount; blocked: boolean; onRemove: 
     if (a().usageError) return a().usageError!;
     return data.accountsLoading ? "Checking usage…" : "Usage unavailable";
   };
-  const resets = () =>
-    (a().usageWindows ?? [])
-      .map((w) => {
-        const reset = formatReset(w.resetsAt);
-        return reset ? `${w.label}: ${reset}` : w.label;
-      })
-      .join(" · ");
+  // Why there are no meters, or why the ones shown are old.
+  const usageNote = () => missing() ?? (reportsUsage(a().harness) ? a().usageError : null);
+  const usageTip = () => {
+    const resets = (a().usageWindows ?? []).map((w) => {
+      const reset = formatReset(w.resetsAt);
+      return reset ? `${w.label}: ${reset}` : w.label;
+    });
+    return resets.length ? [...resets, checkedLabel(a().usageFetchedAt)].join(" · ") : undefined;
+  };
   const busy = () => login.busyAccount === a().id;
   const canSwitch = () => !a().active && !!a().switchable && !props.blocked;
   // Personal Claude orgs are named "<email>'s Organization": noise under the email itself.
@@ -667,11 +669,11 @@ function AccountRow(props: { account: AgentAccount; blocked: boolean; onRemove: 
             <Badge tone="active">In use</Badge>
           </Show>
         </div>
-        {/* A missing-usage reason joins the meta line, so a failed probe never changes the row's height. */}
-        <Meta parts={[a().planLabel, organization(), a().authKind === "api-key" && "API key", missing()]} />
+        {/* The usage note joins the meta line, so a failed probe never changes the row's height. */}
+        <Meta parts={[a().planLabel, organization(), a().authKind === "api-key" && "API key", usageNote()]} />
       </div>
       <Show when={reportsUsage(a().harness)}>
-        <div class="st-usage" title={resets() || undefined}>
+        <div class="st-usage" style={{ opacity: a().usageError ? 0.6 : undefined }} title={usageTip()}>
           <Show when={!missing()}>
             <For each={a().usageWindows ?? []}>
               {(w) => {
