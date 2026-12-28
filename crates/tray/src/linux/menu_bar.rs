@@ -104,12 +104,7 @@ impl MenuBar {
         // A single underscore marks the letter that picks the row.
         let label = |text: &str| ("label", Value::from(text.replace('_', "__")));
         let mut properties = match self.entries.get(&number) {
-            Some(Entry::Heading(text)) => HashMap::from([
-                label(text),
-                ("enabled", false.into()),
-                // Plasma has titles in its menus, and this asks for one.
-                ("x-kde-title", true.into()),
-            ]),
+            Some(Entry::Heading(text)) => HashMap::from([label(text), ("enabled", false.into())]),
             Some(Entry::Row(text, _)) => HashMap::from([label(text)]),
             Some(Entry::Separator) => HashMap::from([("type", "separator".into())]),
             None if number == ROOT => HashMap::from([("children-display", "submenu".into())]),
