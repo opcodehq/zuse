@@ -1,5 +1,4 @@
 use super::*;
-use zuse_protocol::git_text::WriteGitText;
 use zuse_protocol::git_workspace::{GitAction, GitTarget};
 impl EngineRpc {
     /// The chat and the checkout it still owns on this device.
@@ -41,7 +40,7 @@ impl EngineRpc {
         &self,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        let request: WriteGitText = parse_params(params)?;
+        let request: zuse_protocol::git_text::WriteGitText = parse_params(params)?;
         let texts = self
             .texts
             .as_ref()

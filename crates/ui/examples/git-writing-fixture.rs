@@ -91,7 +91,12 @@ impl Harness for Agent {
 fn git(root: &Path, args: &[&str]) {
     let done = std::process::Command::new("git")
         .args(["-c", "commit.gpgsign=false"])
-        .args(["-c", "user.name=Sample", "-c", "user.email=sample@localhost"])
+        .args([
+            "-c",
+            "user.name=Sample",
+            "-c",
+            "user.email=sample@localhost",
+        ])
         .args(args)
         .current_dir(root)
         .status()
@@ -113,7 +118,10 @@ fn repository(root: &Path) {
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "Start the notes store"]);
     git(root, &["switch", "-qc", "offline-drafts"]);
-    write("src/disk.ts", "export const write = (draft) => disk.put(draft);\n");
+    write(
+        "src/disk.ts",
+        "export const write = (draft) => disk.put(draft);\n",
+    );
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "Add a place on disk for drafts"]);
     write(
@@ -142,7 +150,9 @@ fn main() -> anyhow::Result<()> {
     repository(&cwd);
     let runtime = tokio::runtime::Runtime::new()?;
     let registry = zuse_engine::HarnessRegistry::new();
-    registry.register(Arc::new(Agent { fails: has("error") }));
+    registry.register(Arc::new(Agent {
+        fails: has("error"),
+    }));
     let core = runtime.block_on(async {
         let core = zuse_engine::EngineCore::assemble(
             &temp.path().join("engine"),

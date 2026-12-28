@@ -22,9 +22,9 @@ pub mod capabilities {
     /// `GetPrWatchDefaults`/`SetPrWatchDefaults`, and drafts hold auto-fix
     /// rather than turning it off.
     pub const PR_WATCH_DEFAULTS_V1: &str = "pr-watch-defaults-v1";
+    pub const HARNESS_UPDATES_V1: &str = "harness-updates-v1";
     /// `WriteGitText`: the host writes commit messages and pull request text.
     pub const GIT_TEXT_V1: &str = "git-text-v1";
-    pub const HARNESS_UPDATES_V1: &str = "harness-updates-v1";
     /// The host creates a projectless chat's scratch folder
     /// (`crate::projectless`) when it runs; older hosts only know `~`.
     pub const PROJECTLESS_SCRATCH_V1: &str = "projectless-scratch-v1";
@@ -51,10 +51,10 @@ pub mod capabilities {
         PR_WATCH_V1,
         PR_WATCH_DEFAULTS_V1,
         crate::pull_request_flows::CAPABILITY,
-        GIT_TEXT_V1,
         CHECKOUT_ARCHIVES_V1,
         CUSTOM_ACP_AGENTS_V1,
         PROJECTLESS_SCRATCH_V1,
+        GIT_TEXT_V1,
         CHAT_COMMANDS_V1,
         CLOUD_HANDOFF_DESTINATION_V1,
         MCP_DELEGATION_V1,
