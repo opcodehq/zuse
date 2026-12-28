@@ -25,14 +25,19 @@ pub(crate) fn lock(theme: &Theme, cx: &App) -> Div {
         .child(tr(cx, m::managed))
 }
 
+/// Who decides, in a sentence. Nothing on a computer without a policy.
+pub(super) fn summary(policy: &ManagedPolicy, cx: &App) -> Option<String> {
+    match (policy.state, &policy.organization) {
+        (PolicyState::None, _) => None,
+        (PolicyState::Refused, _) => Some(tr(cx, m::refused)),
+        (PolicyState::Applied, Some(name)) => Some(tr(cx, |l| m::applied(l, name.as_str()))),
+        (PolicyState::Applied, None) => Some(tr(cx, m::applied_unnamed)),
+    }
+}
+
 /// The General card. Nothing on a computer without a policy.
 pub(super) fn card(policy: &ManagedPolicy, theme: &Theme, cx: &App) -> Option<Div> {
-    let summary = match (policy.state, &policy.organization) {
-        (PolicyState::None, _) => return None,
-        (PolicyState::Refused, _) => tr(cx, m::refused),
-        (PolicyState::Applied, Some(name)) => tr(cx, |l| m::applied(l, name.as_str())),
-        (PolicyState::Applied, None) => tr(cx, m::applied_unnamed),
-    };
+    let summary = summary(policy, cx)?;
     let problems = policy.problems.iter().map(|problem| {
         let text = match &problem.rule {
             Some(rule) => format!("{rule}: {}", problem.message),

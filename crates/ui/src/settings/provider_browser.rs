@@ -1412,6 +1412,11 @@ impl HarnessesPage {
             // Its command isn't found: the Setup tab says why and offers Edit.
             self.acp_agent_tab(harness, theme, cx)
         } else if !enabled {
+            let why = if locked {
+                managed::summary(self.state.read(cx).managed_policy(), cx).unwrap_or_default()
+            } else {
+                format!("{} is turned off. Turn it on to use it in chats.", d.name)
+            };
             div()
                 .p(px(24.))
                 .flex()
@@ -1421,10 +1426,7 @@ impl HarnessesPage {
                     div()
                         .text_size(px(12.))
                         .text_color(theme.text_muted)
-                        .child(format!(
-                            "{} is turned off. Turn it on to use it in chats.",
-                            d.name
-                        )),
+                        .child(why),
                 )
                 .when(harness == HarnessId::ClaudeCode, |el| {
                     el.child(self.connection_block(theme, cx))
