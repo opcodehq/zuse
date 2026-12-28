@@ -5,12 +5,16 @@ use zuse_i18n::messages as msg;
 #[path = "pull_request_code.rs"]
 mod code;
 pub(crate) use code::status_badge;
+#[path = "pull_request_review_cards.rs"]
+mod cards;
 #[path = "pull_request_handoff.rs"]
 mod handoff;
 #[path = "pull_request_interactions.rs"]
 mod interactions;
 #[path = "pull_request_mermaid.rs"]
 mod mermaid;
+#[path = "pull_request_review_panel.rs"]
+mod panel;
 #[path = "pull_request_placement.rs"]
 mod placement;
 #[path = "pull_request_summary.rs"]
@@ -693,8 +697,13 @@ struct CodeReview {
     /// the last files can be too short to reach the top of the viewport.
     jumped: Option<usize>,
     tree_scroll: gpui::ScrollHandle,
-    /// Review threads placed in the stream, so a refresh only rebuilds when they move.
-    anchors: Vec<placement::ThreadAnchor>,
+    /// The cards placed in the stream, so a refresh only touches it when they move.
+    anchors: Vec<placement::Anchor>,
+    /// The comments being written, which those cards index into.
+    drafts: Vec<crate::pull_request_review::PlacedDraft>,
+    /// The lines of the comments whose text is open.
+    commented: Vec<placement::Focus>,
+    picking: Option<cards::Picking>,
     /// Lines highlighted after opening a review finding.
     focus: Option<placement::Focus>,
 }
@@ -712,6 +721,9 @@ impl Default for CodeReview {
             jumped: None,
             tree_scroll: gpui::ScrollHandle::new(),
             anchors: Vec::new(),
+            drafts: Vec::new(),
+            commented: Vec::new(),
+            picking: None,
             focus: None,
         }
     }
@@ -731,6 +743,10 @@ pub struct PullRequestDetailPage {
     /// The stack's work and this pull request's place in the merge queue.
     flows: Entity<crate::pull_request_flows::PullRequestFlowControl>,
     flows_subscription: Option<Subscription>,
+    /// The review being written, and what GitHub allows and has.
+    desk: Entity<crate::pull_request_review::ReviewDesk>,
+    desk_subscriptions: Vec<Subscription>,
+    review_panel: panel::ReviewPanel,
     /// The queue's merge this page was last read again for.
     reread_for: Option<i64>,
     /// A clicked review finding waiting for the diff to load.
@@ -851,6 +867,7 @@ impl PullRequestDetailPage {
         self.edit_mode.is_some()
             || !self.comment_input.read(cx).is_empty()
             || !self.merge_comment.read(cx).is_empty()
+            || self.desk.read(cx).has_unsaved(cx)
     }
 
     pub(crate) fn new(
@@ -877,6 +894,16 @@ impl PullRequestDetailPage {
                 )
             }),
             flows_subscription: None,
+            desk: cx.new(|cx| {
+                crate::pull_request_review::ReviewDesk::new(
+                    state.clone(),
+                    url.clone(),
+                    target.clone(),
+                    cx,
+                )
+            }),
+            desk_subscriptions: Vec::new(),
+            review_panel: Default::default(),
             reread_for: None,
             pending_finding: false,
             state,
@@ -1029,6 +1056,7 @@ impl PullRequestDetailPage {
             },
         ));
         page.watch_flows(cx);
+        page.watch_desk(cx);
         cx.on_release(|page: &mut Self, cx| {
             crate::markdown::render::clear_selection_surface(&page.selection_prefix);
             page.close_diagram_zoom(cx);
@@ -1252,6 +1280,15 @@ impl PullRequestDetailPage {
             )
         });
         self.watch_flows(cx);
+        self.desk = cx.new(|cx| {
+            crate::pull_request_review::ReviewDesk::new(
+                self.state.clone(),
+                self.url.clone(),
+                self.target.clone(),
+                cx,
+            )
+        });
+        self.watch_desk(cx);
         if let Some(chat) = self.watch_chat.clone() {
             self.watch_in_chat(chat, cx);
         }
@@ -1899,19 +1936,20 @@ impl PullRequestDetailPage {
             return gpui::Empty.into_any_element();
         };
         let base = thread_base(detail, thread_ix);
+        let resolved = self.is_resolved(thread, cx);
         let key = (
             if thread.id.is_empty() {
                 format!("thread-{thread_ix}")
             } else {
                 format!("thread-{}", thread.id)
             },
-            thread.is_resolved,
+            resolved,
         );
         let expanded = self
             .feedback_expanded
             .get(&key)
             .copied()
-            .unwrap_or(!(thread.is_resolved || thread.is_outdated));
+            .unwrap_or(!(resolved || thread.is_outdated));
         let location = thread_location(thread);
         let commented =
             placement::thread_lines(thread).map_or(1, |(start, end)| (end - start) as usize + 1);
@@ -1958,7 +1996,7 @@ impl PullRequestDetailPage {
                     theme,
                 ))
             })
-            .child(if thread.is_resolved {
+            .child(if resolved {
                 crate::card::badge(
                     "Resolved",
                     crate::icons::CHECK_CIRCLE_FILLED,
@@ -2045,6 +2083,7 @@ impl PullRequestDetailPage {
                         .min_w_0()
                         .child(content)
                 }))
+                .children(self.thread_actions(thread_ix, thread, theme, cx))
         });
         div()
             .min_w_0()
@@ -2360,8 +2399,11 @@ impl PullRequestDetailPage {
             }
             Err(error) => self.error = Some(error),
         }
+        if loaded {
+            self.desk.update(cx, |desk, _| desk.threads_read());
+        }
         // New or resolved review comments show up inline without reopening the diff.
-        self.sync_review_threads(cx);
+        self.sync_cards(cx);
         if !self.refresh_from_board(cx) && loaded && self.tab == Tab::Code && self.diff.is_none() {
             self.load_diff(false, cx);
         }
@@ -4196,6 +4238,11 @@ impl Render for PullRequestDetailPage {
             }
             if let Some(notice) = &self.update_notice {
                 column = column.child(widgets::error_strip(&theme, notice.clone()));
+            }
+            if !self.review_panel.is_open() {
+                let inset = if self.tab == Tab::Code { 16.0 } else { 0.0 };
+                let notice = self.review_notice(&theme, cx);
+                column = column.children(notice.map(|notice| div().px(px(inset)).child(notice)));
             }
             if let Some(detail) = &self.detail {
                 column = column.children(self.merge_comment_recovery(detail, &theme, cx));

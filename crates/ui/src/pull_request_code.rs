@@ -3,11 +3,12 @@
 //! diff inline beneath it, the current file's header stays pinned while its
 //! body scrolls, and the toolbar's Files and Commits menus find a file or
 //! narrow the diff to one commit.
-use super::placement::{self, Focus, LineNumbers, ThreadAnchor};
+use super::placement::{self, Anchor, Card, Focus, LineNumbers};
 use super::*;
 use crate::localization::message as tr;
 use std::ops::Range;
 use zuse_i18n::messages as msg;
+use zuse_protocol::pull_request_review::FileViewed;
 
 /// The stream's and toolbar's inset from the pane edges.
 const STREAM_PAD_X: f32 = 16.0;
@@ -64,13 +65,12 @@ pub(super) enum StreamRow {
     Row(usize),
     /// A split row: a file and an index into its cached pairs.
     Pair(usize, usize),
-    /// A review thread, shown under the line it's anchored to: an index into
-    /// the pull request's review threads.
-    Thread(usize),
+    /// A review thread or a comment being written, under its line.
+    Card(Card),
 }
 
 /// A patch row's numbers in the base and head file; none for headers and notices.
-fn line_numbers(row: &CodeRow) -> LineNumbers {
+pub(super) fn line_numbers(row: &CodeRow) -> LineNumbers {
     match row.role {
         RowRole::Line => LineNumbers {
             old: row.old,
@@ -115,17 +115,17 @@ pub(super) fn stream(
     diff: &ParsedDiff,
     split: bool,
     collapsed: &std::collections::HashSet<usize>,
-    anchors: &[ThreadAnchor],
+    anchors: &[Anchor],
 ) -> (Vec<StreamRow>, Vec<Range<usize>>) {
     let mut rows = Vec::with_capacity(diff.rows.len() + anchors.len());
     let mut ranges = Vec::with_capacity(diff.files.len());
-    // The threads under one patch row, matched on its file, side and line number.
-    let threads_at = |path: &str, row: Option<u32>| -> Vec<StreamRow> {
+    // The cards under one patch row, matched on its file, side and line number.
+    let cards_at = |path: &str, row: Option<u32>| -> Vec<StreamRow> {
         let Some(row) = row.and_then(|r| diff.rows.get(r as usize)) else {
             return vec![];
         };
-        placement::threads_on(anchors, path, line_numbers(row))
-            .map(StreamRow::Thread)
+        placement::cards_on(anchors, path, line_numbers(row))
+            .map(StreamRow::Card)
             .collect()
     };
     for (file, (path, start)) in diff.files.iter().enumerate() {
@@ -136,9 +136,9 @@ pub(super) fn stream(
                 for (pair, (left, right)) in diff.pairs.get(file).into_iter().flatten().enumerate()
                 {
                     rows.push(StreamRow::Pair(file, pair));
-                    rows.extend(threads_at(path, *right));
+                    rows.extend(cards_at(path, *right));
                     if left != right {
-                        rows.extend(threads_at(path, *left));
+                        rows.extend(cards_at(path, *left));
                     }
                 }
             } else {
@@ -148,13 +148,35 @@ pub(super) fn stream(
                     .map_or(diff.rows.len(), |(_, end)| *end);
                 for ix in start + 1..end {
                     rows.push(StreamRow::Row(ix));
-                    rows.extend(threads_at(path, Some(ix as u32)));
+                    rows.extend(cards_at(path, Some(ix as u32)));
                 }
             }
         }
         ranges.push(first..rows.len());
     }
     (rows, ranges)
+}
+
+/// The runs of cards that differ between two streams of the same patch, layout
+/// and folds: where they were, and how many there are now.
+fn changed_cards(old: &[StreamRow], new: &[StreamRow]) -> Vec<(Range<usize>, usize)> {
+    let cards = |rows: &[StreamRow]| {
+        rows.iter()
+            .take_while(|row| matches!(row, StreamRow::Card(_)))
+            .count()
+    };
+    let (mut at, mut to) = (0, 0);
+    let mut changed = Vec::new();
+    while at < old.len() || to < new.len() {
+        let (before, after) = (cards(&old[at..]), cards(&new[to..]));
+        if old[at..at + before] != new[to..to + after] {
+            changed.push((at..at + before, after));
+        }
+        // Past the cards, and the line that comes after them in both.
+        at = (at + before + 1).min(old.len());
+        to = (to + after + 1).min(new.len());
+    }
+    changed
 }
 
 /// Room above a file header inside its stream row: the first card's top
@@ -393,21 +415,24 @@ pub(crate) fn status_badge(
 }
 
 impl PullRequestDetailPage {
+    fn lay_out(&self) -> Option<(Vec<StreamRow>, Vec<Range<usize>>)> {
+        let diff = self.diff.as_ref()?;
+        Some(stream(
+            diff,
+            self.review.split,
+            &self.review.collapsed,
+            &self.review.anchors,
+        ))
+    }
+
     /// Rebuild the stream after the patch, layout, or folds change, keeping
     /// the file at the top of the viewport in place.
     pub(super) fn rebuild_stream(&mut self, cx: &mut Context<Self>) {
-        let Some(diff) = &self.diff else {
+        let anchor = self.active_file();
+        self.place_cards(cx);
+        let Some((rows, ranges)) = self.lay_out() else {
             return;
         };
-        let anchor = self.active_file();
-        let threads = placement::thread_anchors(
-            self.detail
-                .as_ref()
-                .and_then(|d| d.review_threads.as_deref())
-                .unwrap_or_default(),
-        );
-        let (rows, ranges) = stream(diff, self.review.split, &self.review.collapsed, &threads);
-        self.review.anchors = threads;
         self.review.list.reset(rows.len());
         self.review.stream = Rc::new(rows);
         self.review.ranges = ranges;
@@ -418,123 +443,39 @@ impl PullRequestDetailPage {
         cx.notify();
     }
 
-    /// Rebuild the stream when review threads were added, resolved away, or moved.
-    pub(super) fn sync_review_threads(&mut self, cx: &mut Context<Self>) {
-        if self.diff.is_none() {
+    /// Show threads and comments that came, went or moved, and leave the
+    /// reader exactly where they are.
+    pub(super) fn sync_cards(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if !self.place_cards(cx) {
             return;
         }
-        let threads = placement::thread_anchors(
-            self.detail
-                .as_ref()
-                .and_then(|d| d.review_threads.as_deref())
-                .unwrap_or_default(),
-        );
-        if threads != self.review.anchors {
-            self.rebuild_stream(cx);
-        }
-    }
-
-    /// Whether a stream row shows a line inside the highlighted review finding, and where.
-    fn focused(&self, index: usize, row: StreamRow) -> Option<Highlight> {
-        let (Some(focus), Some(diff)) = (&self.review.focus, &self.diff) else {
-            return None;
+        let Some((rows, ranges)) = self.lay_out() else {
+            return;
         };
-        highlight(diff, file_at(&self.review.ranges, index)?, focus, row)
+        for (old, count) in changed_cards(&self.review.stream, &rows).into_iter().rev() {
+            self.review.list.splice(old, count);
+        }
+        self.review.stream = Rc::new(rows);
+        self.review.ranges = ranges;
     }
 
-    /// A review thread under its line: each comment's author, time and body, as
-    /// in the Activity tab, in a card aligned with the code column.
-    fn diff_thread(
+    /// Whether a stream row shows a highlighted line, where, and in what tone:
+    /// the lines of a review finding, or the ones being commented on.
+    fn focused(
         &self,
-        ix: usize,
-        gutter: f32,
+        index: usize,
+        row: StreamRow,
         theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(detail) = &self.detail else {
-            return div().into_any_element();
-        };
-        let threads = detail.review_threads.as_deref().unwrap_or_default();
-        let Some(thread) = threads.get(ix) else {
-            return div().into_any_element();
-        };
-        let first = thread_base(detail, ix);
-        let mut card = div()
-            .id(("pr-diff-thread", ix))
-            .debug_selector(move || format!("pr-diff-thread-{ix}"))
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(8.0))
-            .bg(theme.glass())
-            .overflow_hidden();
-        for (k, comment) in thread.comments.iter().enumerate() {
-            let body = match self.activity_bodies.get(first + k) {
-                Some(tree) => rich_text(
-                    tree,
-                    format!("{}diff-thread-{ix}-{k}", self.selection_prefix),
-                    &self.url,
-                    theme,
-                    window,
-                    self.diagrams.clone(),
-                    cx.weak_entity(),
-                    false,
-                ),
-                None => div()
-                    .text_size(crate::typography::text_sm())
-                    .text_color(theme.text)
-                    .child(comment.body.clone())
-                    .into_any_element(),
-            };
-            card = card.child(
-                div()
-                    .when(k > 0, |el| el.border_t_1().border_color(theme.border))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .text_size(crate::typography::text_xs())
-                            .child(
-                                div()
-                                    .text_color(theme.text)
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(comment.author.login.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_color(theme.text_faint)
-                                    .child(activity_time(&comment.created_at)),
-                            )
-                            .when(k == 0 && thread.is_resolved, |el| {
-                                el.child(div().text_color(theme.text_faint).child("Resolved"))
-                            }),
-                    )
-                    .child(body),
-            );
-        }
-        div()
-            .w_full()
-            // Level with the code, past the line number.
-            .pl(px(crate::changes::ACCENT_BAR_WIDTH
-                + gutter
-                + if self.review.split {
-                    crate::changes::SPLIT_MARKER_WIDTH
-                } else {
-                    8.0
-                }))
-            .pr(px(12.0))
-            .py(px(8.0))
-            .when(thread.is_resolved, |el| el.opacity(0.6))
-            .child(card)
-            .into_any_element()
+    ) -> Option<(Highlight, gpui::Hsla)> {
+        let diff = self.diff.as_ref()?;
+        let file = file_at(&self.review.ranges, index)?;
+        let commented = self.commented_lines().map(|lines| (lines, theme.accent));
+        commented
+            .chain(self.review.focus.iter().map(|lines| (lines, theme.warning)))
+            .find_map(|(lines, tone)| {
+                Some((highlight(diff, file, lines, row)?, tone.opacity(0.10)))
+            })
     }
 
     /// The file under the top of the viewport, or the one just jumped to
@@ -672,14 +613,8 @@ impl PullRequestDetailPage {
         else {
             return;
         };
-        let viewed = !self.review.viewed.remove(&path);
-        if viewed {
-            self.review.viewed.insert(path);
-        }
-        self.cache.borrow_mut().viewed.insert(
-            (self.target.clone(), self.url.clone()),
-            self.review.viewed.clone(),
-        );
+        let viewed = self.viewed(&path, cx) != Some(FileViewed::Viewed);
+        self.set_viewed(path, viewed, cx);
         if viewed && !self.review.collapsed.contains(&file) {
             self.toggle_fold(file, cx);
         } else {
@@ -777,17 +712,16 @@ impl PullRequestDetailPage {
                     )
                 })
             }
-            StreamRow::Thread(ix) => self.diff_thread(ix, gutter, &theme, window, cx),
+            StreamRow::Card(card) => self.line_card(card, gutter, &theme, window, cx),
         };
-        let tint = theme.warning.opacity(0.10);
-        let rendered = match self.focused(index, row) {
-            Some(Highlight::Row) => div()
+        let rendered = match self.focused(index, row, &theme) {
+            Some((Highlight::Row, tint)) => div()
                 .debug_selector(move || format!("pr-focus-row-{index}"))
                 .bg(tint)
                 .child(rendered)
                 .into_any_element(),
             // A split pair tints only the column the finding is in: base on the left, head on the right.
-            Some(Highlight::Column(side)) => div()
+            Some((Highlight::Column(side), tint)) => div()
                 .debug_selector(move || format!("pr-focus-row-{index}"))
                 .relative()
                 .child(rendered)
@@ -807,6 +741,7 @@ impl PullRequestDetailPage {
                 .into_any_element(),
             None => rendered,
         };
+        let rendered = self.commentable(index, row, rendered, &theme, cx);
         // Every row is a slice of its file's card: the header rounds the
         // top, the last row the bottom, and a gap follows.
         let file = file_at(&self.review.ranges, index).unwrap_or(0);
@@ -876,7 +811,8 @@ impl PullRequestDetailPage {
             .map(|(path, _)| path.clone())
             .unwrap_or_default();
         let collapsed = self.review.collapsed.contains(&file);
-        let viewed = self.review.viewed.contains(&path);
+        let viewing = self.viewed(&path, cx);
+        let viewed = viewing == Some(FileViewed::Viewed);
         let (additions, deletions) = self
             .parsed_diff()
             .stats
@@ -1011,6 +947,7 @@ impl PullRequestDetailPage {
                     }),
                 )
             })
+            .children(self.file_drafts(&path, theme, cx))
             .child(counts(additions, deletions, 12.0, theme))
             .child(
                 div()
@@ -1051,7 +988,11 @@ impl PullRequestDetailPage {
                                 )
                             }),
                     )
-                    .child(tr(cx, msg::chat::changes_review_viewed))
+                    .child(if viewing == Some(FileViewed::Changed) {
+                        tr(cx, msg::review::viewed_changed)
+                    } else {
+                        tr(cx, msg::chat::changes_review_viewed)
+                    })
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |page, _, _, cx| {
                         cx.stop_propagation();
@@ -1283,7 +1224,7 @@ impl PullRequestDetailPage {
             .parsed_diff()
             .files
             .iter()
-            .filter(|(path, _)| self.review.viewed.contains(path))
+            .filter(|(path, _)| self.viewed(path, cx) == Some(FileViewed::Viewed))
             .count();
         let all_folded = file_count > 0 && self.review.collapsed.len() == file_count;
         let diff = self.diff.clone();
@@ -1486,6 +1427,7 @@ impl PullRequestDetailPage {
                     ));
                 }),
             )
+            .children(self.review_button(theme, cx))
             .when(self.commits_open && !commits.is_empty(), |el| {
                 let selected = self.selected_commit.clone();
                 let row = |id: SharedString, title: String, oid: Option<String>, active: bool| {
@@ -1590,6 +1532,15 @@ impl PullRequestDetailPage {
         div()
             .id("pr-code-workspace")
             .debug_selector(|| "pr-code-workspace".into())
+            // Letting go of the lines being picked, wherever that happens.
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|page, _, window, cx| page.finish_picking(window, cx)),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|page, _, window, cx| page.finish_picking(window, cx)),
+            )
             .on_mouse_down_out(cx.listener(|page, _, _, cx| {
                 if page.files_expanded {
                     page.files_expanded = false;
@@ -1653,5 +1604,22 @@ impl PullRequestDetailPage {
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cards_that_came_or_went_are_measured_again() {
+        use StreamRow::Row;
+        let thread = |ix| StreamRow::Card(Card::Thread(ix));
+        let draft = |ix| StreamRow::Card(Card::Draft(ix));
+        let old = [Row(0), thread(0), Row(1), Row(2), draft(0)];
+        assert_eq!(changed_cards(&old, &old), []);
+        // One arrives under a line, and the one at the end goes.
+        let new = [Row(0), thread(0), Row(1), draft(0), draft(1), Row(2)];
+        assert_eq!(changed_cards(&old, &new), [(3..3, 2), (4..5, 0)]);
     }
 }

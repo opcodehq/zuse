@@ -1,0 +1,430 @@
+// One pull request's review on this page: what the engine keeps of it, and the text being typed.
+// Typing is saved as it happens, so closing the page loses nothing, and only `post` reaches GitHub.
+// Mirrors crates/ui/src/pull_request_review.rs.
+import { M } from "@/core/methods";
+import type { LineCard, Side } from "./placement";
+import { DISCONNECTED, DISCONNECTED_SENDING, problemText, type PullRequestReview, type ReviewDraft, type ReviewEdit, type ReviewReply, type Verdict } from "./pull-request-review";
+
+/** Typing is saved this long after it pauses, or at once when it is sent. */
+const SAVE_AFTER = 300;
+const SAVE_AGAIN = 3_000;
+
+/** What the summary's text is saved as; comments have ids of their own. */
+const SUMMARY = "";
+
+/** Lines of the changes someone picked to comment on, and the commits they were shown between. */
+export interface PickedLines {
+  path: string;
+  side: Side;
+  startLine: number;
+  line: number;
+  headRefOid: string;
+  baseRefOid: string;
+}
+
+type Place = { kind: "lines"; lines: PickedLines } | { kind: "reply"; threadId: string } | { kind: "kept" };
+
+/** Text on its way to the engine, one request at a time and in order. */
+interface Field {
+  id: string;
+  place: Place;
+  /** Being written. One that is done stays only until it is saved. */
+  open: boolean;
+  text: string;
+  saved: string;
+  saving: boolean;
+}
+
+export interface DeskHost {
+  call(method: string, params: Record<string, unknown>): Promise<ReviewReply | null>;
+  /** Whether a failed call never got its answer, so it may have worked. */
+  unanswered(error: unknown): boolean;
+  /** Something the page shows changed. */
+  changed(): void;
+  /** Something on GitHub changed, so the page has to be read again. */
+  posted(): void;
+}
+
+/** Something GitHub was told that this page hasn't read back yet. */
+interface Told {
+  value: boolean;
+  confirmed: boolean;
+}
+
+export class ReviewDesk {
+  review: PullRequestReview | null = null;
+  verdict: Verdict = "comment";
+  private notice: string | null = null;
+  private dismissed: string | null = null;
+  /** The newest revision the engine answered with, which the watch may not have shown yet. */
+  private revision = 0;
+  private fields: Field[] = [];
+  private summaryField: Field = { id: SUMMARY, place: { kind: "kept" }, open: true, text: "", saved: "", saving: false };
+  /** A press on a button that posts, until its answer: the comment, or `null` for the whole review. */
+  private pressed: { id: string | null } | null = null;
+  private viewedFiles = new Map<string, Told>();
+  private resolvedThreads = new Map<string, Told>();
+  private waiting = new Set<() => void>();
+  private hurry = false;
+
+  constructor(
+    private readonly host: DeskHost,
+    private readonly newId: () => string = () => crypto.randomUUID(),
+  ) {}
+
+  accept(review: PullRequestReview) {
+    // A frame from before the last answer still says what was saved then.
+    const current = review.revision >= this.revision;
+    const before = this.review;
+    this.review = review;
+    this.revision = Math.max(this.revision, review.revision);
+    const summary = this.summaryField;
+    // The other end has it now: sent from here, or changed elsewhere.
+    if (current && this.isSaved(summary) && summary.saved !== review.summary) summary.text = summary.saved = review.summary;
+    for (const [path, told] of this.viewedFiles) if (told.confirmed && review.files && (review.files[path] === "viewed") === told.value) this.viewedFiles.delete(path);
+    for (const field of [...this.fields]) {
+      const draft = before?.drafts.find((known) => known.id === field.id);
+      if (!draft || this.draft(field.id)) continue;
+      this.fields = this.fields.filter((known) => known !== field);
+      // Sent or deleted from another window while it was being changed here: what was typed since
+      // stays, as a comment of its own.
+      const place = this.isSaved(field) ? null : placeOf(draft, review.headRefOid ?? "");
+      if (place) this.type(this.start(place), field.text);
+    }
+    if (before && review.sent && before.sent?.at !== review.sent.at) {
+      this.verdict = "comment";
+      this.host.posted();
+    }
+    this.host.changed();
+  }
+
+  draft(id: string): ReviewDraft | undefined {
+    return this.review?.drafts.find((draft) => draft.id === id);
+  }
+
+  /** Whether to offer writing a comment at all. */
+  get canComment() {
+    return !!this.review && !this.review.access?.blocked;
+  }
+
+  get summary() {
+    return this.summaryField.text;
+  }
+
+  isOpen(id: string) {
+    return this.fields.some((field) => field.open && field.id === id);
+  }
+
+  /** A comment as it reads now, saved or not. */
+  text(id: string) {
+    return this.fields.find((field) => field.id === id)?.text ?? this.draft(id)?.body ?? "";
+  }
+
+  /** The lines a comment is on, when it has any. */
+  lines(id: string): { startLine: number; line: number } | null {
+    const place = this.draft(id)?.place;
+    if (place) return place.kind === "lines" ? place : null;
+    const field = this.fields.find((known) => known.id === id);
+    return field?.place.kind === "lines" ? field.place.lines : null;
+  }
+
+  /** Comments on lines, including ones without any text yet. */
+  placed(): LineCard[] {
+    if (!this.review) return [];
+    const cards = this.review.drafts.flatMap((draft) => (draft.place.kind === "lines" && !draft.misplaced ? [card(draft.id, draft.place)] : []));
+    for (const field of this.fresh()) if (field.place.kind === "lines") cards.push(card(field.id, field.place.lines));
+    return cards;
+  }
+
+  /** The reply being written to a thread. */
+  replyTo(threadId: string): string | null {
+    const field = this.fields.find(({ place }) => place.kind === "reply" && place.threadId === threadId);
+    const draft = this.review?.drafts.find(({ place }) => place.kind === "reply" && place.threadId === threadId);
+    return field?.id ?? draft?.id ?? null;
+  }
+
+  /** Comments that have nowhere to go anymore. */
+  get misplaced(): ReviewDraft[] {
+    return this.review?.drafts.filter((draft) => draft.misplaced) ?? [];
+  }
+
+  /** How many comments sending the review would post. */
+  get count() {
+    const kept = this.review?.drafts.filter((draft) => !draft.misplaced) ?? [];
+    return [...kept, ...this.fresh()].filter((entry) => this.text(entry.id).trim()).length;
+  }
+
+  /** The button of this comment, or of the review for `null`, was pressed and hasn't been answered. */
+  isSending(id: string | null) {
+    if (this.pressed && (this.pressed.id === id || this.pressed.id === null)) return true;
+    const sending = this.review?.sending;
+    return !!sending && (!!sending.verdict || (id !== null && sending.drafts.includes(id)));
+  }
+
+  get busy() {
+    return !!this.pressed || !!this.review?.sending;
+  }
+
+  /** What to say didn't work, until it was read or something else happens. */
+  get problem(): string | null {
+    const kept = this.review?.problem;
+    const text = kept ? problemText(kept) : this.notice;
+    return text === this.dismissed ? null : text;
+  }
+
+  dismiss() {
+    this.dismissed = this.problem;
+    this.host.changed();
+  }
+
+  pick(verdict: Verdict) {
+    this.verdict = verdict;
+    this.host.changed();
+  }
+
+  /** Open a field for a comment on these lines. */
+  commentOn(lines: PickedLines): string {
+    const there = this.fields.find(({ open, place }) => open && place.kind === "lines" && samePlace(place.lines, lines));
+    return there?.id ?? this.start({ kind: "lines", lines });
+  }
+
+  /** Open the reply to a thread, or the one already started. */
+  reply(threadId: string) {
+    const id = this.replyTo(threadId);
+    if (id) this.change(id);
+    else this.start({ kind: "reply", threadId });
+  }
+
+  /** Open a comment to change its text. */
+  change(id: string) {
+    if (this.isSending(id)) return;
+    const field = this.fields.find((known) => known.id === id);
+    const body = this.text(id);
+    if (field) field.open = true;
+    else this.fields.push({ id, place: { kind: "kept" }, open: true, text: body, saved: body, saving: false });
+    this.host.changed();
+  }
+
+  private start(place: Place): string {
+    const id = this.newId();
+    this.fields.push({ id, place, open: true, text: "", saved: "", saving: false });
+    this.host.changed();
+    return id;
+  }
+
+  type(id: string, text: string) {
+    const field = this.field(id);
+    if (!field) return;
+    field.text = text;
+    void this.save(field);
+    this.host.changed();
+  }
+
+  summarize(text: string) {
+    this.type(SUMMARY, text);
+  }
+
+  /** Done writing: it stays as a draft, or goes when it says nothing. */
+  done(id: string) {
+    const field = this.field(id);
+    if (!field) return;
+    if (!field.text.trim()) return this.discard(id);
+    field.open = false;
+    this.settle(field);
+  }
+
+  discard(id: string) {
+    if (this.isSending(id)) return;
+    const field = this.fields.find((known) => known.id === id);
+    this.fields = this.fields.filter((known) => known !== field);
+    if (this.draft(id) || field?.saving || field?.saved) void this.run(this.edit({ kind: "remove", id }));
+    this.host.changed();
+  }
+
+  moveToSummary(id: string) {
+    void this.run(this.edit({ kind: "moveToSummary", id }));
+  }
+
+  /** Continue here the review this account started on GitHub. */
+  continueFromGithub() {
+    void this.run(this.host.call(M.IMPORT_PULL_REQUEST_REVIEW, {}));
+  }
+
+  /** Post one comment, or the whole review for `null`. `headRefOid` is the commit on screen. */
+  async post(id: string | null, headRefOid: string) {
+    // Pressing again before the answer does nothing.
+    if (this.busy) return;
+    this.pressed = { id };
+    this.notice = this.dismissed = null;
+    this.host.changed();
+    try {
+      // What is on screen goes out, not what was saved a moment ago.
+      if (!(await this.flush())) return;
+      const what = id === null ? { kind: "review", verdict: this.verdict, revision: this.revision } : { kind: "draft", id };
+      await this.run(this.host.call(M.SEND_PULL_REQUEST_REVIEW, { headRefOid, what }), DISCONNECTED_SENDING);
+    } finally {
+      this.pressed = null;
+      this.host.changed();
+    }
+  }
+
+  resolved(threadId: string): boolean | undefined {
+    return this.resolvedThreads.get(threadId)?.value;
+  }
+
+  async resolve(threadId: string, resolved: boolean) {
+    const told = { value: resolved, confirmed: false };
+    this.resolvedThreads.set(threadId, told);
+    this.host.changed();
+    if (await this.run(this.host.call(M.SET_REVIEW_THREAD_RESOLVED, { threadId, resolved }))) {
+      told.confirmed = true;
+      this.host.posted();
+    } else if (this.resolvedThreads.get(threadId) === told) this.resolvedThreads.delete(threadId);
+    this.host.changed();
+  }
+
+  /** The page has read the threads again. */
+  threadsRead() {
+    for (const [id, told] of this.resolvedThreads) if (told.confirmed) this.resolvedThreads.delete(id);
+    this.host.changed();
+  }
+
+  viewed(path: string): "viewed" | "changed" | undefined {
+    const told = this.viewedFiles.get(path);
+    return told ? (told.value ? "viewed" : undefined) : this.review?.files?.[path];
+  }
+
+  async setViewed(path: string, viewed: boolean) {
+    const told = { value: viewed, confirmed: false };
+    this.viewedFiles.set(path, told);
+    this.host.changed();
+    if (await this.run(this.host.call(M.SET_PULL_REQUEST_FILES_VIEWED, { paths: [path], viewed }))) told.confirmed = true;
+    else if (this.viewedFiles.get(path) === told) this.viewedFiles.delete(path);
+    this.host.changed();
+  }
+
+  /** Save what was typed in the last moment. Returns whether the engine has it all. */
+  async flush(): Promise<boolean> {
+    this.hurry = true;
+    for (const wake of [...this.waiting]) wake();
+    try {
+      await Promise.all([this.summaryField, ...this.fields].map((field) => this.save(field)));
+    } finally {
+      this.hurry = false;
+    }
+    return [this.summaryField, ...this.fields].every((field) => this.isSaved(field) || (!field.saved && !field.text.trim()));
+  }
+
+  /** Comments the engine doesn't know of yet. */
+  private fresh() {
+    return this.fields.filter((field) => field.place.kind !== "kept" && !this.draft(field.id));
+  }
+
+  private field(id: string) {
+    return id === SUMMARY ? this.summaryField : this.fields.find((field) => field.id === id);
+  }
+
+  private isSaved(field: Field) {
+    return !field.saving && field.text === field.saved;
+  }
+
+  /** Keep saving one field until what is typed is what is saved. */
+  private saves = new Map<Field, Promise<void>>();
+  private save(field: Field): Promise<void> {
+    const going = this.saves.get(field);
+    if (going) return going;
+    if (!this.editFor(field)) return Promise.resolve();
+    field.saving = true;
+    const task = this.saveUntilDone(field).finally(() => {
+      field.saving = false;
+      this.saves.delete(field);
+      this.settle(field);
+    });
+    this.saves.set(field, task);
+    return task;
+  }
+
+  private async saveUntilDone(field: Field) {
+    let wait = SAVE_AFTER;
+    for (;;) {
+      await this.pause(wait);
+      const text = field.text;
+      const edit = this.known(field) ? this.editFor(field) : null;
+      if (!edit) return;
+      try {
+        const reply = await this.edit(edit);
+        this.revision = Math.max(this.revision, reply?.revision ?? 0);
+        this.notice = null;
+        field.saved = text;
+        wait = SAVE_AFTER;
+      } catch (error) {
+        this.notice = this.host.unanswered(error) ? DISCONNECTED : message(error);
+        this.host.changed();
+        // The same text would be refused again, and a press must not wait for a lost computer.
+        if (!this.host.unanswered(error) || this.hurry) return;
+        wait = SAVE_AGAIN;
+      }
+    }
+  }
+
+  private known(field: Field) {
+    return field === this.summaryField || this.fields.includes(field);
+  }
+
+  private pause(ms: number): Promise<void> {
+    if (this.hurry) return Promise.resolve();
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        this.waiting.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, ms);
+      this.waiting.add(wake);
+    });
+  }
+
+  /** The change that saves what was typed, or nothing when there is nothing to save. */
+  private editFor(field: Field): ReviewEdit | null {
+    const { id, text: body, place } = field;
+    if (body === field.saved) return null;
+    if (id === SUMMARY) return { kind: "summary", body };
+    if (field.saved || place.kind === "kept") return { kind: "text", id, body };
+    if (!body.trim()) return null;
+    return place.kind === "lines" ? { kind: "comment", id, body, ...place.lines } : { kind: "reply", id, body, threadId: place.threadId };
+  }
+
+  /** One that is done and saved is only the engine's from here on. */
+  private settle(field: Field) {
+    if (field !== this.summaryField && !field.open && this.isSaved(field)) this.fields = this.fields.filter((known) => known !== field);
+    this.host.changed();
+  }
+
+  private edit(edit: ReviewEdit) {
+    return this.host.call(M.EDIT_PULL_REQUEST_REVIEW, { edit });
+  }
+
+  /** Wait for something whose result arrives with the review; whether it worked. */
+  private async run(request: Promise<ReviewReply | null>, disconnected = DISCONNECTED): Promise<boolean> {
+    try {
+      const reply = await request;
+      this.revision = Math.max(this.revision, reply?.revision ?? 0);
+      this.notice = reply?.problem ? problemText(reply.problem) : null;
+    } catch (error) {
+      this.notice = this.host.unanswered(error) ? disconnected : message(error);
+    }
+    this.host.changed();
+    return this.notice === null;
+  }
+}
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const samePlace = (a: PickedLines, b: PickedLines) => a.path === b.path && a.side === b.side && a.startLine === b.startLine && a.line === b.line;
+const card = (id: string, lines: { path: string; side: Side; startLine: number; line: number }): LineCard => ({ key: `draft:${id}`, path: lines.path, side: lines.side, line: lines.line });
+
+function placeOf(draft: ReviewDraft, headRefOid: string): Place | null {
+  if (draft.place.kind === "reply") return { kind: "reply", threadId: draft.place.threadId };
+  if (draft.misplaced) return null;
+  const { path, side, startLine, line } = draft.place;
+  return { kind: "lines", lines: { path, side, startLine, line, headRefOid, baseRefOid: "" } };
+}

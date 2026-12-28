@@ -391,7 +391,7 @@
 .ws-diff-half .ws-diff-code { padding: 0 8px 0 6px; }
 .ws-diff-line[data-focus] { box-shadow: inset 2px 0 0 var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
 .ws-diff-thread { margin: 6px 12px 10px 60px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); white-space: normal; font-family: var(--font-sans); }
-.ws-diff-thread[data-resolved] { opacity: 0.6; }
+.ws-diff-thread > [data-resolved] { opacity: 0.6; }
 .ws-diff-comment { padding: 10px 14px; font-size: var(--text-xs); line-height: 1.55; color: var(--text); }
 .ws-diff-comment + .ws-diff-comment { border-top: 1px solid var(--border); }
 .ws-diff-comment header { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
@@ -699,12 +699,28 @@ button.ws-stack-row[aria-current] { background: color-mix(in srgb, var(--text) 7
   /* Lines always wrap, so the code block never needs its horizontal scrollbar track. */
   --diffs-overflow-override: clip;
 }
-.pd-thread { margin: 6px 12px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); color: var(--text); font-family: var(--font-sans); white-space: normal; }
-.pd-thread[data-resolved] { opacity: 0.6; }
-.pd-comment { padding: 10px 14px; font-size: var(--text-xs); line-height: 1.55; }
-.pd-comment + .pd-comment { border-top: 1px solid var(--border); }
-.pd-comment header { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
-.pd-comment .ws-markdown h3 { margin: 0 0 4px; font-size: var(--text-sm); }
+.pd-scroll .ws-diff-thread { margin-left: 12px; }
+.pd-marks { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-sans); }
+
+/* Reviewing a pull request: drafts are dashed and say so until they are posted. */
+.ws-review-draft { display: flex; flex-direction: column; gap: 8px; margin: 6px 12px 10px; padding: 10px; border: 1px dashed color-mix(in srgb, var(--warning) 50%, transparent); border-radius: var(--radius); background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: var(--text-xs); line-height: 1.55; white-space: normal; }
+.ws-diff-thread .ws-review-draft { margin: 0 10px 10px; }
+.ws-fb-body .ws-review-draft { margin: 0; }
+.ws-review-draft-head, .ws-review-actions, .ws-review-head, .ws-review-foot, .ws-review-sent { display: flex; align-items: center; gap: 8px; }
+.ws-review-actions { gap: 4px; }
+.ws-diff-thread > .ws-review-actions { padding: 6px; border-top: 1px solid var(--border); }
+.ws-review-draft-badge { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 1px 8px 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font: 500 11px var(--font-sans); white-space: nowrap; }
+.ws-review-count { padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
+.ws-review-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ws-review-panel { width: 380px; max-width: calc(100vw - 24px); max-height: min(600px, calc(100vh - 80px)); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--popup-border); border-radius: 10px; background: var(--popup-bg); box-shadow: var(--shadow); font-size: var(--text-sm); z-index: 200; outline: none; }
+.ws-review-panel .ws-review-draft, .ws-review-panel .ws-banner { margin: 0; }
+.ws-review-verdicts { display: flex; flex-direction: column; }
+.ws-review-verdicts label { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.ws-review-verdicts label:hover { background: var(--hover); }
+.ws-review-verdicts label[data-disabled] { opacity: 0.5; cursor: default; background: none; }
+.ws-review-verdicts input { accent-color: var(--accent); margin: 0; }
+.ws-review-why { margin: 0; color: var(--text-muted); font-size: var(--text-xs); }
+.ws-review-sent > :first-child { color: var(--success); }
 
 /* Add panel → pull request picker, shared by local and cloud conversations. */
 .ws-add-menu { width: 200px; padding: 4px; }

@@ -1403,6 +1403,14 @@ pub struct ChangeRequestReviewThread {
     /// The Zuse Review finding this thread was posted for, parsed from its first comment's
     /// `zuse-finding:` marker by the engine.
     pub zuse_finding: Option<String>,
+    /// Whether this account may answer, resolve and reopen the thread. Absent
+    /// from older engines, which can do none of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer_can_reply: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer_can_resolve: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer_can_unresolve: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

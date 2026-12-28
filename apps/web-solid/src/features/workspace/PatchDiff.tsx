@@ -1,52 +1,84 @@
 // A pull request's patch rendered with @pierre/diffs: unified, wrapped, syntax highlighted and
-// virtualized across files, with GitHub review threads under the lines they comment on.
+// virtualized across files, with review threads and drafts under the lines they comment on.
 // The library loads on first use so it stays out of the main bundle; until then (or if it fails)
 // the plain DiffView renders the same patch.
 import { resolvedTheme } from "@/shell/theme";
-import { providerMarkdownHtml } from "@/ui/markdown";
-import type { CodeView, CodeViewDiffItem, DiffLineAnnotation, FileDiffMetadata } from "@pierre/diffs";
+import { Icon } from "@/ui/Icon";
+import { IconButton } from "@/ui/primitives";
+import type { CodeView, CodeViewDiffItem, DiffLineAnnotation, FileDiffMetadata, SelectedLineRange } from "@pierre/diffs";
+import { render, type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { parsePatch } from "./diff";
 import { DiffView } from "./DiffView";
-import { cleanBody } from "./feedback";
-import { focusRange, pierreSide, threadAnchors, type DiffFocus, type DiffThread as Thread } from "./placement";
-import { timeAgo } from "./util";
+import { focusRange, pierreSide, type DiffFocus, type LineCard, type Side } from "./placement";
+import { plural } from "./util";
 
 type Library = typeof import("@pierre/diffs");
 
 let library: Promise<Library> | undefined;
 const load = () => (library ??= import("@pierre/diffs"));
 
-/** A review thread as a card: each comment's author, time and body, like GitHub shows it. */
-function threadElement(thread: Thread): HTMLElement {
-  const card = document.createElement("div");
-  card.className = "pd-thread";
-  if (thread.isResolved) card.dataset.resolved = "";
-  for (const comment of thread.comments) {
-    const article = document.createElement("article");
-    article.className = "pd-comment";
-    const header = document.createElement("header");
-    const author = document.createElement("strong");
-    author.textContent = comment.author.login;
-    const time = document.createElement("span");
-    time.className = "ws-faint";
-    time.textContent = timeAgo(comment.createdAt) + (thread.isResolved && comment === thread.comments[0] ? " · Resolved" : "");
-    header.append(author, time);
-    const body = document.createElement("div");
-    body.className = "ws-markdown";
-    // providerMarkdownHtml output is DOMPurify-sanitized.
-    body.innerHTML = providerMarkdownHtml(cleanBody(comment.body));
-    article.append(header, body);
-    card.append(article);
-  }
-  return card;
+export interface PatchDiffProps {
+  patch: string;
+  label: string;
+  focus?: DiffFocus | null;
+  /** What sits under lines, and how to draw it. A card keeps its element for as long as its key is here. */
+  cards: LineCard[];
+  renderCard: (key: string) => JSX.Element;
+  /** Offers a comment button beside every line; pulling it picks a range. */
+  onComment?: (lines: { path: string; side: Side; startLine: number; line: number }) => void;
+  viewed: (path: string) => "viewed" | "changed" | undefined;
+  onViewed: (path: string, viewed: boolean) => void;
 }
 
-export function PatchDiff(props: { patch: string; label: string; threads?: Thread[] | null; focus?: DiffFocus | null }) {
+/** Solid content inside elements the library places. */
+function createSlots(draw: (key: string) => JSX.Element) {
+  const slots = new Map<string, { element: HTMLElement; dispose: () => void }>();
+  onCleanup(() => slots.forEach((slot) => slot.dispose()));
+  return {
+    element(key: string) {
+      let slot = slots.get(key);
+      if (!slot) {
+        const element = document.createElement("div");
+        slot = { element, dispose: render(() => draw(key), element) };
+        slots.set(key, slot);
+      }
+      return slot.element;
+    },
+    keep(keys: ReadonlySet<string>) {
+      for (const [key, slot] of slots) {
+        if (keys.has(key)) continue;
+        slot.dispose();
+        slots.delete(key);
+      }
+    },
+  };
+}
+
+export function PatchDiff(props: PatchDiffProps) {
   const [lib, setLib] = createSignal<Library | null>(null);
   const [failed, setFailed] = createSignal(false);
+  /** Folds someone chose. The others follow Viewed. */
+  const [folds, setFolds] = createSignal<ReadonlyMap<string, boolean>>(new Map());
+  const folded = (path: string) => folds().get(path) ?? props.viewed(path) === "viewed";
+  const fold = (path: string, value: boolean) => setFolds((prev) => new Map(prev).set(path, value));
+  const setViewed = (path: string, viewed: boolean) => {
+    fold(path, viewed);
+    props.onViewed(path, viewed);
+  };
   let host!: HTMLDivElement;
-  let view: CodeView<Thread> | undefined;
+  let view: CodeView<string> | undefined;
+  const cards = createSlots((key) => props.renderCard(key));
+  const drafts = (path: string) => props.cards.filter((card) => card.path === path && card.key.startsWith("draft:")).length;
+  const folders = createSlots((path) => (
+    <IconButton icon={folded(path) ? "alt-arrow-right" : "alt-arrow-down"} label={`${folded(path) ? "Expand" : "Collapse"} ${path}`} size="sm" iconSize={13} aria-expanded={folded(path) ? "false" : "true"} onClick={() => fold(path, !folded(path))} />
+  ));
+  const marks = createSlots((path) => (
+    <span class="pd-marks">
+      <Show when={drafts(path)}>{(count) => <span class="ws-review-draft-badge">{plural(count(), "draft")}</span>}</Show>
+      <ViewedBox path={path} state={props.viewed(path)} onChange={(viewed) => setViewed(path, viewed)} />
+    </span>
+  ));
 
   const files = createMemo<FileDiffMetadata[]>(() => {
     const l = lib();
@@ -57,14 +89,24 @@ export function PatchDiff(props: { patch: string; label: string; threads?: Threa
       return [];
     }
   });
-  const items = createMemo<CodeViewDiffItem<Thread>[]>(() => {
-    const byPath = new Map<string, DiffLineAnnotation<Thread>[]>();
-    for (const anchor of threadAnchors(props.threads)) {
-      const list = byPath.get(anchor.path) ?? [];
-      list.push({ side: pierreSide(anchor.side), lineNumber: anchor.line, metadata: anchor.thread });
-      byPath.set(anchor.path, list);
+  /** The library redraws a file only when its version changes. */
+  const versions = new Map<string, { drawn: string; version: number }>();
+  const items = createMemo<CodeViewDiffItem<string>[]>(() => {
+    const byPath = new Map<string, DiffLineAnnotation<string>[]>();
+    for (const card of props.cards) {
+      const list = byPath.get(card.path) ?? [];
+      list.push({ side: pierreSide(card.side), lineNumber: card.line, metadata: card.key });
+      byPath.set(card.path, list);
     }
-    return files().map((fileDiff) => ({ id: fileDiff.name, type: "diff", fileDiff, annotations: byPath.get(fileDiff.name) ?? [] }));
+    return files().map((fileDiff) => {
+      const annotations = byPath.get(fileDiff.name) ?? [];
+      const collapsed = folded(fileDiff.name);
+      const drawn = JSON.stringify([props.patch.length, collapsed, annotations]);
+      const last = versions.get(fileDiff.name);
+      const version = last?.drawn === drawn ? last.version : (last?.version ?? 0) + 1;
+      versions.set(fileDiff.name, { drawn, version });
+      return { id: fileDiff.name, type: "diff", fileDiff, annotations, collapsed, version };
+    });
   });
 
   const options = () => ({
@@ -77,8 +119,17 @@ export function PatchDiff(props: { patch: string; label: string; threads?: Threa
     hunkSeparators: "line-info" as const,
     stickyHeaders: true,
     enableLineSelection: true,
-    // CodeView shares this callback with file views, whose annotations carry the same metadata.
-    renderAnnotation: (annotation: { metadata: Thread }) => threadElement(annotation.metadata),
+    renderAnnotation: (annotation: { metadata: string }) => cards.element(annotation.metadata),
+    renderHeaderPrefix: (file: { name: string }) => folders.element(file.name),
+    renderHeaderMetadata: (file: { name: string }) => marks.element(file.name),
+    enableGutterUtility: !!props.onComment,
+    onGutterUtilityClick: (range: SelectedLineRange, context: { item: { id: string } }) => {
+      // GitHub places a comment on one side of the file: the one it ends on.
+      const side = (range.endSide ?? range.side) === "deletions" ? "old" : "new";
+      const lines = !range.endSide || range.endSide === range.side ? [range.start, range.end] : [range.end];
+      view?.clearSelectedLines();
+      props.onComment?.({ path: context.item.id, side, startLine: Math.min(...lines), line: Math.max(...lines) });
+    },
   });
 
   onSettled(() => {
@@ -94,14 +145,15 @@ export function PatchDiff(props: { patch: string; label: string; threads?: Threa
     ([l, next]) => {
       if (!l || failed()) return;
       if (!view) {
-        view = new l.CodeView<Thread>(untrack(options));
+        view = new l.CodeView<string>(untrack(options));
         view.setup(host);
       }
       view.setItems(next);
       view.render();
+      cards.keep(new Set(untrack(() => props.cards).map((card) => card.key)));
     },
   );
-  createEffect(resolvedTheme, () => {
+  createEffect(() => [resolvedTheme(), !!props.onComment], () => {
     if (!view) return;
     view.setOptions(untrack(options));
     view.render();
@@ -111,7 +163,9 @@ export function PatchDiff(props: { patch: string; label: string; threads?: Threa
   createEffect(
     () => [props.focus, items()] as const,
     ([focus, list]) => {
-      if (!focus || !view || !list.some((i) => i.id === focus.path)) return;
+      const item = list.find((i) => i.id === focus?.path);
+      if (!focus || !view || !item) return;
+      if (item.collapsed) return void fold(focus.path, false);
       const { side, start, end } = focusRange(focus);
       const range = { start, end, side: pierreSide(side), endSide: pierreSide(side) };
       view.setSelectedLines({ id: focus.path, range });
@@ -122,8 +176,18 @@ export function PatchDiff(props: { patch: string; label: string; threads?: Threa
   onCleanup(() => view?.cleanUp());
 
   return (
-    <Show when={!failed()} fallback={<DiffView files={parsePatch(props.patch)} label={props.label} threads={props.threads} focus={props.focus} wrap words />}>
+    <Show when={!failed()} fallback={<DiffView files={parsePatch(props.patch)} label={props.label} cards={props.cards} renderCard={props.renderCard} focus={props.focus} viewed={(file) => props.viewed(file.path) === "viewed"} onViewed={(file) => props.onViewed(file.path, props.viewed(file.path) !== "viewed")} wrap words />}>
       <div class="pd-scroll" ref={host} role="region" aria-label={props.label} data-loading={lib() ? undefined : ""} />
     </Show>
+  );
+}
+
+function ViewedBox(props: { path: string; state?: "viewed" | "changed"; onChange: (viewed: boolean) => void }) {
+  const viewed = () => props.state === "viewed";
+  return (
+    <button type="button" role="checkbox" class="ws-diff-viewed" aria-checked={viewed() ? "true" : "false"} aria-label={`Mark ${props.path} as viewed`} onClick={() => props.onChange(!viewed())}>
+      <span><Show when={viewed()}><Icon name="check" size={12} /></Show></span>
+      {props.state === "changed" ? "Changed since viewed" : "Viewed"}
+    </button>
   );
 }

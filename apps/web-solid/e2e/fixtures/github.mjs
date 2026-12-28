@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createReviews } from "./github-reviews.mjs";
 
 export const REPOSITORY = "acme/storefront";
 const LOGIN = "alex";
@@ -60,14 +61,16 @@ export async function startGithub(root) {
     const from = tryGit(bare, "merge-base", baseSha(pr), head(pr)) ?? baseSha(pr);
     return (tryGit(bare, "diff", "--numstat", from, head(pr)) ?? "").split("\n").filter(Boolean).map((line) => { const [additions, deletions, path] = line.split("\t"); return { path, additions: +additions || 0, deletions: +deletions || 0 }; });
   };
+  const diff = (pr) => git(bare, "diff", tryGit(bare, "merge-base", baseSha(pr), head(pr)), head(pr));
+  const reviews = createReviews({ login: LOGIN, prs: world.prs, diff, files, head, url, writes: world.writes });
   const node = (pr) => {
-    const changed = files(pr);
+    const changed = files(pr), listed = reviews.listed(pr);
     return {
       number: pr.number, title: pr.title, body: pr.body ?? "", url: url(pr.number), state: pr.state, isDraft: !!pr.draft, reviewDecision: pr.review ?? null, mergeable: mergeable(pr),
       additions: changed.reduce((n, f) => n + f.additions, 0), deletions: changed.reduce((n, f) => n + f.deletions, 0), createdAt: "2026-12-01T09:00:00Z", updatedAt: new Date(pr.updated).toISOString(), closedAt: null, mergedAt: null,
-      baseRefName: pr.base, baseRefOid: baseSha(pr), headRefName: pr.head, headRefOid: head(pr), viewerDidAuthor: true, viewerLatestReviewRequest: null, author: person,
+      baseRefName: pr.base, baseRefOid: baseSha(pr), headRefName: pr.head, headRefOid: head(pr), viewerDidAuthor: !pr.author, viewerLatestReviewRequest: null, author: pr.author ? { login: pr.author, avatarUrl: null } : person,
       headRepository: { nameWithOwner: REPOSITORY }, repository: { nameWithOwner: REPOSITORY }, autoMergeRequest: null, reviewRequests: { nodes: [], pageInfo: { hasNextPage: false } }, files: { nodes: changed },
-      comments: { totalCount: 0, nodes: [] }, reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } }, commits: { nodes: [] }, statusCheckRollup: rollup(pr),
+      comments: { totalCount: 0, nodes: [] }, reviews: { totalCount: listed.length, nodes: listed }, reviewThreads: { totalCount: pr.threads?.length ?? 0, nodes: [], pageInfo: { hasNextPage: false } }, commits: { nodes: [] }, statusCheckRollup: rollup(pr),
       isCrossRepository: false, headRepositoryOwner: { login: "acme" },
       id: `PR_${pr.number}`, isMergeQueueEnabled: world.githubQueue, mergeQueueEntry: world.inQueue.get(pr.number) ?? null,
     };
@@ -110,7 +113,7 @@ export async function startGithub(root) {
       const pr = world.prs.get(+id);
       if (!pr) return missing;
       if (method === "PATCH") { world.writes.push(`base #${id} ${body.base}`); pr.base = body.base; pr.updated = Date.now(); }
-      return { status: 200, body: rest(pr), diff: () => git(bare, "diff", tryGit(bare, "merge-base", baseSha(pr), head(pr)), head(pr)) };
+      return { status: 200, body: rest(pr), diff: () => diff(pr) };
     }
     if (kind === "pulls" && method === "POST" && world.refuse) return { status: 422, body: { message: world.refuse } };
     if (kind === "pulls" && method === "POST") {
@@ -148,7 +151,11 @@ export async function startGithub(root) {
       }
       if (path === "graphql") {
         const asked = stdin ? JSON.parse(stdin) : { query: fields.query, variables: fields };
-        return [true, JSON.stringify({ data: graphql(asked.query, asked.variables) })];
+        const include = (status, body) => (args.includes("--include") ? `HTTP/2.0 ${status}\r\nX-Oauth-Scopes: repo\r\n\r\n${body}` : body);
+        if (reviews.state.limited && args.includes("--include")) return [false, include("403 Forbidden", JSON.stringify({ message: "API rate limit exceeded" })), "gh: API rate limit exceeded (HTTP 403)"];
+        const reply = reviews.graphql(asked.query, asked.variables);
+        if (reply?.lost) return [false, "", "unexpected EOF"];
+        return [true, include("200 OK", JSON.stringify(reply ?? { data: graphql(asked.query, asked.variables) }))];
       }
       const reply = api(method, path, stdin ? JSON.parse(stdin) : undefined);
       if (args.some((arg) => arg.includes("github.diff"))) return [true, reply.diff?.() ?? ""];
@@ -199,8 +206,8 @@ export async function startGithub(root) {
       refresh();
       const path = request.url.replace(/^\//, "");
       let status = 200, body;
-      if (path === "gh") { const { args, stdin } = JSON.parse(text); const [ok, out, error] = gh(args, stdin); body = JSON.stringify({ ok, out, error }); }
-      else if (path === "graphql") { const { query, variables } = JSON.parse(text); body = JSON.stringify({ data: graphql(query, variables) }); }
+      if (path === "gh") { const { args, stdin } = JSON.parse(text); if (args.includes("--include")) await reviews.state.hold; const [ok, out, error] = gh(args, stdin); body = JSON.stringify({ ok, out, error }); }
+      else if (path === "graphql") { const { query, variables } = JSON.parse(text); body = JSON.stringify(reviews.graphql(query, variables) ?? { data: graphql(query, variables) }); }
       else {
         const reply = api(request.method, path, text ? JSON.parse(text) : undefined);
         status = reply.status;
@@ -230,6 +237,8 @@ process.exitCode = reply.ok ? 0 : 1;
 
   return {
     world, work, add, git, url, checkout,
+    /** How requests about reviews go: see `state` in github-reviews.mjs. */
+    reviews: reviews.state,
     slowPushes: (on) => (on ? writeFileSync(slow, "") : rmSync(slow, { force: true })),
     head: (pr) => { refresh(); return head(pr); },
     /** For the engine: this GitHub instead of the real one, and no way out for anything else. */

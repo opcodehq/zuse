@@ -856,6 +856,7 @@ pub struct EngineRpc {
     source_control_refresh: crate::source_control_refresh::RefreshHub,
     pr_watches: Option<crate::pr_watch::PrWatches>,
     pull_request_work: Option<crate::source_control::pull_request_flows::PullRequestWork>,
+    pull_request_reviews: Option<crate::source_control::pull_request_review::PullRequestReviews>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -949,6 +950,7 @@ impl EngineRpc {
             source_control_refresh: Default::default(),
             pr_watches: None,
             pull_request_work: None,
+            pull_request_reviews: None,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1276,6 +1278,22 @@ impl EngineRpc {
     ) -> Self {
         self.pull_request_work = Some(work);
         self
+    }
+
+    pub fn with_pull_request_reviews(
+        mut self,
+        reviews: crate::source_control::pull_request_review::PullRequestReviews,
+    ) -> Self {
+        self.pull_request_reviews = Some(reviews);
+        self
+    }
+
+    fn pull_request_reviews(
+        &self,
+    ) -> Result<&crate::source_control::pull_request_review::PullRequestReviews, RpcError> {
+        self.pull_request_reviews
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("Reviews are unavailable here.".into()))
     }
 
     fn pull_request_work(
@@ -3668,6 +3686,14 @@ impl EngineRpc {
         if crate::source_control::pull_request_flows::handles(method) {
             let value = self
                 .pull_request_work()?
+                .handle(method, params)
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            return RpcReply::value(&value);
+        }
+        if crate::source_control::pull_request_review::handles(method) {
+            let value = self
+                .pull_request_reviews()?
                 .handle(method, params)
                 .await
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
@@ -6224,6 +6250,15 @@ impl EngineRpc {
             methods::WATCH_PULL_REQUEST_FLOWS => Ok(RpcReply::Stream(watch_stream(
                 self.pull_request_work()?.subscribe(),
             ))),
+            methods::WATCH_PULL_REQUEST_REVIEW => {
+                let request: zuse_protocol::pull_request_review::PullRequestReviewRequest =
+                    parse_params(params)?;
+                let updates = self
+                    .pull_request_reviews()?
+                    .subscribe(&request.url)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                Ok(RpcReply::Stream(watch_stream(updates)))
+            }
             methods::WATCH_PR_WATCHES => {
                 let watches = self
                     .pr_watches

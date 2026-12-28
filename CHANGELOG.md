@@ -7,6 +7,7 @@
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
+- Review a pull request in Zuse on desktop and web: comment on lines, reply, resolve threads, then approve or request changes. Your comments stay drafts on your computer until you send them, and Viewed files match GitHub.
 
 ### Changed
 

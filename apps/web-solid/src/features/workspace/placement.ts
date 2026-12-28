@@ -13,7 +13,10 @@ export interface DiffThread {
   diffSide?: string | null;
   isResolved: boolean;
   isOutdated: boolean;
-  comments: { id: string; author: { login: string }; body: string; createdAt: string }[];
+  viewerCanReply?: boolean;
+  viewerCanResolve?: boolean;
+  viewerCanUnresolve?: boolean;
+  comments: { id: string; author: { login: string }; body: string; createdAt: string; state?: string }[];
 }
 
 /** Scroll to and highlight lines `line`..`end` on `side` (default `new`); change `key` to jump again. */
@@ -31,12 +34,12 @@ export interface LineNumbers {
   newNo: number | null;
 }
 
-/** Where a thread sits: under the line numbered `line` on `side` of `path`. */
-export interface ThreadAnchor<T extends DiffThread = DiffThread> {
+/** Something shown under the line numbered `line` on `side` of `path`; `key` says what. */
+export interface LineCard {
+  key: string;
   path: string;
   side: Side;
   line: number;
-  thread: T;
 }
 
 export const threadSide = (diffSide?: string | null): Side => (diffSide === "LEFT" ? "old" : "new");
@@ -46,29 +49,29 @@ export const lineOn = (line: LineNumbers, side: Side): number | null => (side ==
 /** @pierre/diffs names the base side `deletions` and the head side `additions`. */
 export const pierreSide = (side: Side) => (side === "old" ? ("deletions" as const) : ("additions" as const));
 
-/** Threads with a current line to sit under; outdated, line-less and comment-less threads are left out. */
-export function threadAnchors<T extends DiffThread>(threads: readonly T[] | null | undefined): ThreadAnchor<T>[] {
-  const anchors: ThreadAnchor<T>[] = [];
-  for (const thread of threads ?? []) {
-    if (thread.isOutdated || !thread.line || !thread.comments.length) continue;
-    anchors.push({ path: thread.path, side: threadSide(thread.diffSide), line: thread.line, thread });
-  }
-  return anchors;
+/** A card for each thread with a current line to sit under; outdated, line-less and comment-less threads are left out. */
+export function threadCards(threads: readonly DiffThread[] | null | undefined): LineCard[] {
+  return (threads ?? []).flatMap((thread) =>
+    thread.isOutdated || !thread.line || !thread.comments.length ? [] : [{ key: `thread:${thread.id || thread.comments[0]!.id}`, path: thread.path, side: threadSide(thread.diffSide), line: thread.line }],
+  );
 }
 
-/** Looks up the threads under one diff line of a file: a context line carries both sides' threads. */
-export function threadIndex<T extends DiffThread>(threads: readonly T[] | null | undefined): (path: string, line: LineNumbers) => T[] {
-  const map = new Map<string, { order: number; thread: T }[]>();
-  threadAnchors(threads).forEach((anchor, order) => {
-    const key = `${anchor.side}:${anchor.line}:${anchor.path}`;
-    map.set(key, [...(map.get(key) ?? []), { order, thread: anchor.thread }]);
+/** The thread a card stands for. */
+export const threadOf = <T extends DiffThread>(threads: readonly T[] | null | undefined, key: string) => threads?.find((thread) => key === `thread:${thread.id || thread.comments[0]?.id}`);
+
+/** Looks up the cards under one diff line of a file: a context line carries both sides' cards. */
+export function cardIndex(cards: readonly LineCard[] | null | undefined): (path: string, line: LineNumbers) => LineCard[] {
+  const map = new Map<string, { order: number; card: LineCard }[]>();
+  (cards ?? []).forEach((card, order) => {
+    const key = `${card.side}:${card.line}:${card.path}`;
+    map.set(key, [...(map.get(key) ?? []), { order, card }]);
   });
   return (path, line) => {
     const at = (side: Side) => {
       const n = lineOn(line, side);
       return n == null ? [] : (map.get(`${side}:${n}:${path}`) ?? []);
     };
-    return [...at("old"), ...at("new")].sort((a, b) => a.order - b.order).map((a) => a.thread);
+    return [...at("old"), ...at("new")].sort((a, b) => a.order - b.order).map((a) => a.card);
   };
 }
 
