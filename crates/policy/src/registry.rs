@@ -98,7 +98,10 @@ fn entries(key: &windows_registry::Key) -> windows_registry::Result<Entries> {
             let value = match value.ty() {
                 Type::U32 => key.get_u32(&name).map(Value::from),
                 Type::String => key.get_string(&name).map(Value::from),
-                Type::MultiString => key.get_multi_string(&name).map(Value::from),
+                // It ends with empty entries, which say where the list stops.
+                Type::MultiString => key
+                    .get_multi_string(&name)
+                    .map(|list| list.into_iter().filter(|entry| !entry.is_empty()).collect()),
                 _ => Ok(Value::Null),
             };
             (name, value.unwrap_or(Value::Null))

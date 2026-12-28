@@ -12,6 +12,8 @@
 //! applies with every rule at its strictest; one that an ordinary user could
 //! have written doesn't count, and says so.
 mod document;
+#[cfg(any(unix, test))]
+mod formats;
 mod place;
 #[cfg(windows)]
 mod registry;
@@ -309,7 +311,7 @@ mod tests {
             "/../../apps/docs/public/managed-policy"
         );
         let sample = |name: &str| std::fs::read(format!("{samples}/{name}")).unwrap();
-        let json = Document::parse(place::json(&sample("policy.json")).unwrap());
+        let json = Document::parse(formats::json(&sample("policy.json")).unwrap());
         assert_eq!(json.problems, []);
         assert!(json.organization.is_some());
         assert!(json.rules.allowed_agents.is_some() && json.rules.allowed_models.is_some());
@@ -326,7 +328,7 @@ mod tests {
         );
         let mut managed = Vec::new();
         payload.to_writer_xml(&mut managed).unwrap();
-        assert_eq!(Document::parse(place::plist(&managed).unwrap()), json);
+        assert_eq!(Document::parse(formats::plist(&managed).unwrap()), json);
 
         // These two can only be tried on Windows; here, that no rule is missing.
         let text = |name| String::from_utf8(sample(name)).unwrap();
