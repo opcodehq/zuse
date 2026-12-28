@@ -404,6 +404,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (uri.host == "preview" && BuildConfig.DEBUG) {
             loadPreview(uri.getQueryParameter("large") == "true")
+            uri.getQueryParameter("progress")?.let { chats ->
+                signedIn = true
+                viewModelScope.launch { app.progress.showSamples(chats.toInt()) }
+            }
             return
         }
         if (uri.host == "auth")

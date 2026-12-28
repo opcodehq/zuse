@@ -263,6 +263,18 @@ class LiveProgress(private val app: ZuseApplication) {
         draw(alert = !foreground)
     }
 
+    /** Made-up chats for the debug preview: [count] of them, and with more than one the first waits. */
+    internal suspend fun showSamples(count: Int) {
+        val now = System.currentTimeMillis()
+        val chats =
+            listOf("Fix the login page", "Update the setup guide", "Add dark mode to the charts").take(count).mapIndexed { at, title ->
+                val state = if (at == 0 && count > 1) ProgressState.Waiting else ProgressState.Working
+                ProgressChat("preview-$at", state, now - (at * 7 + 4) * 60_000L, title)
+            }
+        val waiting = chats.count { it.state == ProgressState.Waiting }
+        keep(ProgressUpdate(ProgressPicture(chats, chats.size - waiting, waiting), now, chats.firstOrNull { waiting > 0 }?.id))
+    }
+
     private suspend fun draw(alert: Boolean = false) {
         val update = latest()
         val allowed = ProgressNotifications.show(app, update, alert)
