@@ -82,24 +82,28 @@ impl StripePortal {
         customer: Option<&str>,
     ) -> Result<PrepaidBalance, ApiError> {
         let mut balance = 0_i64;
+        let mut dollars = true;
         if let Some(customer) = customer {
             let v = ProviderHttp::json(
                 self.http
                     .request(reqwest::Method::GET, &["customers", customer])?,
             )
             .await?;
-            if !stripe_customer_owned(&v, owner, customer)
-                || v["currency"].as_str().is_some_and(|s| s != "usd")
-            {
+            if !stripe_customer_owned(&v, owner, customer) {
                 return Err(unavailable());
             }
-            balance = integer(&v, "balance")?;
+            // Someone billed in another currency (rupees, for UPI) has no
+            // dollar invoice balance, and Stripe takes no dollar credit for them.
+            dollars = v["currency"].as_str().is_none_or(|s| s == "usd");
+            if dollars {
+                balance = integer(&v, "balance")?;
+            }
             if balance.unsigned_abs() > 9_007_199_254_740_991 {
                 return Err(reconcile());
             }
         }
         Ok(PrepaidBalance {
-            available: self.prepaid_available(),
+            available: dollars && self.prepaid_available(),
             credit_cents: if balance < 0 { -balance } else { 0 },
             debit_cents: balance.max(0),
             currency: "usd".into(),

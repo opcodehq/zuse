@@ -221,9 +221,9 @@ export const providerAccounts = (harness: string) => {
 /**
  * Refresh quickly while something is missing, otherwise at most once a minute. `force` skips that wait.
  * The engine probes the providers only for a forced list, so every call that passes the wait is forced;
- * the engine still rate-limits each account.
+ * the engine still rate-limits each account, less so for a `manual` one: someone clicked Refresh.
  */
-export function loadUsage(force = false) {
+export function loadUsage(force = false, manual = false) {
   if (!available() || account.pending.usage) return;
   const missing =
     !!account.usageError ||
@@ -234,7 +234,7 @@ export function loadUsage(force = false) {
   const key = ownerKey();
   setAccount(draft => { draft["pending"]!["usage"] = true; });
   rpc
-    .call<{ accounts?: AgentAccount[] }>(M.LIST_AGENT_ACCOUNTS, { forceUsage: true })
+    .call<{ accounts?: AgentAccount[] }>(M.LIST_AGENT_ACCOUNTS, { forceUsage: true, manual })
     .then(
       (value) => {
         if (key !== ownerKey()) return;
