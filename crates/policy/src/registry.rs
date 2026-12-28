@@ -3,7 +3,7 @@
 use crate::{document::Entries, place::Read};
 use serde_json::Value;
 use std::{fmt, ptr};
-use windows_registry::{CURRENT_USER, LOCAL_MACHINE, Type};
+use windows_registry::{LOCAL_MACHINE, Type};
 use windows_sys::Win32::{
     Foundation::{ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE, LocalFree},
     Security::{
@@ -25,9 +25,14 @@ const TAKE_OVER: u32 = 0x0001_0000 | 0x0004_0000 | 0x0008_0000;
 const WRITES: u32 =
     KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_CREATE_LINK | TAKE_OVER | GENERIC_ALL | GENERIC_WRITE;
 /// Windows' own installer service, which owns parts of the registry.
-const TRUSTED_INSTALLER: [u32; 6] = [
-    80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464,
-];
+static TRUSTED_INSTALLER: ServiceSid = ServiceSid {
+    revision: 1,
+    count: 6,
+    authority: [0, 0, 0, 0, 0, 5],
+    parts: [
+        80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464,
+    ],
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Key {
@@ -55,7 +60,7 @@ impl Key {
     fn hive(&self) -> (&'static windows_registry::Key, &'static str) {
         #[cfg(test)]
         if self.own {
-            return (CURRENT_USER, "HKEY_CURRENT_USER");
+            return (windows_registry::CURRENT_USER, "HKEY_CURRENT_USER");
         }
         (LOCAL_MACHINE, "HKEY_LOCAL_MACHINE")
     }
@@ -159,7 +164,7 @@ unsafe fn administrator(sid: PSID) -> bool {
         [WinLocalSystemSid, WinBuiltinAdministratorsSid]
             .into_iter()
             .any(|known| is_well_known(sid, known))
-            || EqualSid(sid, ptr::addr_of!(TrustedInstaller::SID).cast_mut().cast()) != 0
+            || EqualSid(sid, ptr::addr_of!(TRUSTED_INSTALLER).cast_mut().cast()) != 0
     }
 }
 
@@ -180,25 +185,18 @@ unsafe fn is_well_known(sid: PSID, known: WELL_KNOWN_SID_TYPE) -> bool {
 
 /// `S-1-5-80-…` laid out as Windows keeps a SID.
 #[repr(C)]
-struct TrustedInstaller {
+struct ServiceSid {
     revision: u8,
     count: u8,
     authority: [u8; 6],
     parts: [u32; 6],
-}
-impl TrustedInstaller {
-    const SID: Self = Self {
-        revision: 1,
-        count: 6,
-        authority: [0, 0, 0, 0, 0, 5],
-        parts: TRUSTED_INSTALLER,
-    };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use windows_registry::CURRENT_USER;
 
     #[test]
     fn a_key_people_can_write_is_refused() {
