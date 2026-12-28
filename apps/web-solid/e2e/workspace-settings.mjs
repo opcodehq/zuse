@@ -82,8 +82,8 @@ try {
 
   // Policy: a credit model the saved policy leaves out is still offered.
   await page.getByRole("button", { name: /^Allowed models:/ }).click();
-  await button(page, "Managed B").click();
-  await button(page, "Opus 5").click();
+  await page.getByRole("checkbox", { name: "Managed B", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Opus 5", exact: true }).click();
   await shot(page, "models");
   await page.keyboard.press("Escape");
   await page.getByRole("switch", { name: "Members can use their own API keys" }).click();
