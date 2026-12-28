@@ -35,7 +35,7 @@ Use this workflow in the **desktop app** for a Git-backed project in either the 
 4. Check generated files, lockfiles, migrations, and configuration changes especially carefully. Ask the agent to revert accidental edits, or fix them yourself, before committing.
 5. Open a terminal in the same chat and run the repository's focused checks. Start with the smallest command that exercises the changed behavior, then run the required broader checks.
 6. In the Git panel above the diff, check the files that belong in this commit. A checked row is staged. **Stage all changes** stages every listed file.
-7. Enter a **Commit message** that describes the user-visible result, then choose **Commit**. Only staged files are committed.
+7. Enter a **Commit message** that describes the user-visible result, or click the wand to have Zuse write one you can edit, then choose **Commit**. Only staged files are committed.
 8. If the branch should be available remotely, use the Git panel's next-step button: **Publish** for a branch with no upstream yet, or **Push _N_** when N commits are not pushed. **Publish branch** and **Push** are also in the **More Git actions** menu.
 
 For a broad or risky change, ask the agent to explain unexpected diff sections before you accept them. The diff remains the source of truth.

@@ -1,5 +1,5 @@
-//! Automatic session titles from the first user prompt. Device preferences select
-//! the harness and model; restricted title drivers run outside the repository.
+//! Automatic session titles from the first user prompt, written by
+//! [`crate::text_generation`].
 //! Only a parsed JSON naming reply counts: a failing provider answers in plain
 //! text ("Limit reached"), which must never become a name. The prompt's first
 //! words are the fallback, and only on the completed-turn retry. A user
@@ -8,26 +8,21 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use futures::StreamExt;
-
-use zuse_protocol::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    UserInputAnswer, UserInputQuestion,
-};
-use zuse_providers::{CancellationToken, RunControls, SteerMessage};
+use zuse_protocol::{HarnessId, RunRequest};
 
 use crate::EngineError;
-use crate::registry::HarnessRegistry;
 use crate::repos::Repos;
+use crate::text_generation::{
+    Conversation, Patience, Task, TextGenerator, Writer, clip, json_reply,
+};
 use crate::workspace_host::WorkspaceHost;
 
-/// Throwaway title runs are cheap but still cross a process boundary — retry a
-/// couple of times with a short backoff before falling back (zuse's ladder).
-const RETRY_DELAYS_MS: &[u64] = &[250, 1_000];
+/// How much of a request its name is made from.
+const REQUEST_MAX: usize = 8_000;
 
 struct Inner {
     workspace: WorkspaceHost,
-    registry: Arc<HarnessRegistry>,
+    texts: TextGenerator,
     repos: Repos,
     /// Chats being named, each with whether a completed-turn retry arrived
     /// meanwhile (it runs, with the fallback, once the current run ends).
@@ -63,11 +58,11 @@ pub struct TitleGenerator {
 }
 
 impl TitleGenerator {
-    pub fn new(workspace: WorkspaceHost, registry: Arc<HarnessRegistry>, repos: Repos) -> Self {
+    pub fn new(workspace: WorkspaceHost, texts: TextGenerator, repos: Repos) -> Self {
         Self {
             inner: Arc::new(Inner {
                 workspace,
-                registry,
+                texts,
                 repos,
                 in_flight: Mutex::new(HashMap::new()),
             }),
@@ -211,46 +206,35 @@ impl TitleGenerator {
         Ok(())
     }
 
-    /// One-shot titling run: collect TextDeltas until Done; retries on
-    /// failure or an unusable reply.
+    /// Ask the model for a name.
     async fn run_title_model(
         &self,
         turn_harness: HarnessId,
         turn: &RunRequest,
     ) -> Option<NamingReply> {
-        let settings = self.inner.registry.title_settings();
-        let enabled = self.inner.registry.enabled_set();
-        let harness_id = settings.harness.or_else(|| {
-            if zuse_providers::supports_titles(turn_harness) {
-                Some(turn_harness)
-            } else {
-                enabled
-                    .iter()
-                    .copied()
-                    .find(|id| zuse_providers::supports_titles(*id))
-            }
-        })?;
-        if !zuse_providers::supports_titles(harness_id) {
-            return None;
-        }
-        let own = (harness_id == turn_harness).then_some(turn);
-        let raw = run_isolated(
-            &self.inner.registry,
-            harness_id,
-            own,
-            settings.model,
-            zuse_providers::TITLE_INSTRUCTIONS,
-            &format!(
-                "Session request (JSON string):\n{}",
-                serde_json::to_string(
-                    zuse_protocol::presentation::intern_threads::without_delegation_header(
-                        &turn.prompt
-                    )
-                )
-                .ok()?
-            ),
-        )
-        .await?;
+        let request =
+            zuse_protocol::presentation::intern_threads::without_delegation_header(&turn.prompt);
+        let input = format!(
+            "Session request (JSON string):\n{}",
+            serde_json::to_string(&clip(request, REQUEST_MAX)).ok()?
+        );
+        let raw = self
+            .inner
+            .texts
+            .write(Task {
+                conversation: &Conversation {
+                    harness: turn_harness,
+                    model: turn.model.clone(),
+                    model_options: turn.model_options.clone(),
+                },
+                writer: Writer::Chosen,
+                patience: Patience::Background,
+                instructions: zuse_providers::TITLE_INSTRUCTIONS,
+                input: &input,
+            })
+            .await
+            .inspect_err(|error| tracing::debug!(%error, "no automatic chat title"))
+            .ok()?;
         // The model answered cleanly without JSON (e.g. quota text or a fixed
         // reply): retrying immediately just burns tokens.
         let reply = parse_naming_reply(&raw);
@@ -261,111 +245,8 @@ impl TitleGenerator {
     }
 }
 
-/// One throwaway answer from `harness_id`: no tools, no repository, no session.
-/// `own` is a turn of the conversation it is for, when that runs on the same
-/// harness: its connection is kept. `model` defaults to the cheapest one.
-/// Retries a run that fails; `None` once every attempt did.
-pub(crate) async fn run_isolated(
-    registry: &HarnessRegistry,
-    harness_id: HarnessId,
-    own: Option<&RunRequest>,
-    model: Option<String>,
-    instructions: &'static str,
-    input: &str,
-) -> Option<String> {
-    // Order this entire isolated subprocess against a queued update for
-    // the same CLI. The fair registry gate prevents late work from
-    // jumping ahead of an accepted writer.
-    let execution_lease = Arc::new(registry.execution_lease(harness_id).await);
-    // No repository instructions, files, or active coding-session context.
-    let scratch = tempfile::tempdir().ok()?;
-    let harness = match registry.resolve(harness_id) {
-        Ok(harness) => harness,
-        Err(err) => {
-            tracing::debug!(error = %err, "harness for an isolated run unavailable");
-            return None;
-        }
-    };
-    let model_options = own.map_or_else(Default::default, |turn| {
-        zuse_providers::claude::connection_options(&turn.model_options)
-    });
-    let proxied = model_options
-        .values()
-        .filter_map(serde_json::Value::as_str)
-        .any(|c| c.starts_with(zuse_providers::claude::PROXY_CONNECTION));
-    let model = match model {
-        Some(model) => Some(model),
-        None if proxied => own.and_then(|turn| turn.model.clone()),
-        None => cheapest_model(
-            &tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                registry.discover_models_with_lease(harness_id, execution_lease.clone()),
-            )
-            .await
-            .ok()?
-            .unwrap_or_default(),
-        ),
-    };
-    for attempt in 0..=RETRY_DELAYS_MS.len() {
-        let request = RunRequest {
-            plan: true,
-            mcp: None,
-            prompt: format!("{instructions}\n\n{input}"),
-            harness: Some(harness_id),
-            model: model.clone(),
-            reasoning: Some(ReasoningLevel::Minimal),
-            model_options: model_options.clone(),
-            cwd: scratch.path().to_string_lossy().into_owned(),
-            sandbox: SandboxLevel::WorkspaceWrite,
-            auto_approve: false,
-            attachments: Vec::new(),
-            resume: None,
-            worktree: None,
-        };
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            collect_text(
-                harness.as_ref(),
-                request,
-                instructions,
-                Some(execution_lease.clone()),
-            ),
-        )
-        .await
-        .unwrap_or_else(|_| Err(EngineError::Other("isolated run timed out".into())))
-        {
-            Ok(raw) => return Some(raw),
-            Err(err) => {
-                tracing::warn!(attempt = attempt + 1, error = %err,
-                    "isolated model run failed");
-            }
-        }
-        if let Some(delay) = RETRY_DELAYS_MS.get(attempt) {
-            tokio::time::sleep(std::time::Duration::from_millis(*delay)).await;
-        }
-    }
-    None
-}
-
-/// The cheapest model a harness offers (zuse's `cheapestModel` heuristic):
-/// prefer a small-tier name (haiku/mini/nano/flash/small/lite), else the last
-/// listed model; `None` when the catalog is empty (harness picks its default).
-fn cheapest_model(models: &[Model]) -> Option<String> {
-    if models.is_empty() {
-        return None;
-    }
-    let small = models.iter().find(|m| {
-        let haystack = format!("{} {}", m.id, m.label).to_lowercase();
-        ["haiku", "mini", "nano", "flash", "small", "lite"]
-            .iter()
-            .any(|tier| haystack.contains(tier))
-    });
-    small.or(models.last()).map(|m| m.id.clone())
-}
-
-/// The naming object in a reply. Agents sometimes wrap it in prose or a code
-/// fence, so the outermost `{…}` is parsed; anything else (plain text, an
-/// empty title) is unusable.
+/// The name in a reply. Anything else (plain text, an empty title) is
+/// unusable.
 fn parse_naming_reply(raw: &str) -> Option<NamingReply> {
     #[derive(serde::Deserialize)]
     struct Reply {
@@ -374,9 +255,7 @@ fn parse_naming_reply(raw: &str) -> Option<NamingReply> {
         #[serde(default)]
         branch: Option<serde_json::Value>,
     }
-    let start = raw.find('{')?;
-    let end = raw.rfind('}')?;
-    let reply: Reply = serde_json::from_str(raw.get(start..=end)?).ok()?;
+    let reply: Reply = json_reply(raw)?;
     let text = |value: Option<serde_json::Value>| {
         value
             .as_ref()
@@ -430,68 +309,6 @@ fn clean_title(raw: &str) -> String {
         .chars()
         .take(60)
         .collect()
-}
-
-/// Drive one isolated run through the harness: no steering, questions resolved
-/// empty immediately (it must never block on input).
-async fn collect_text(
-    harness: &dyn zuse_providers::Harness,
-    request: RunRequest,
-    instructions: &'static str,
-    execution_lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-) -> Result<String, EngineError> {
-    let (steer_tx, steer_rx) = tokio::sync::mpsc::channel::<SteerMessage>(1);
-    let interrupt = CancellationToken::new();
-    let _cancel_on_drop = interrupt.clone().drop_guard();
-    let controls = RunControls {
-        realtime: None,
-        execution_lease,
-        request_input: Box::new(|_questions: Vec<UserInputQuestion>| {
-            let (tx, rx) = tokio::sync::oneshot::channel::<Vec<UserInputAnswer>>();
-            let _ = tx.send(Vec::new());
-            rx
-        }),
-        steering: steer_rx,
-        interrupt: interrupt.clone(),
-        turn: Default::default(),
-    };
-    let mut stream = harness
-        .run_isolated(request, controls, instructions)
-        .await?;
-    let mut text = String::new();
-    let mut completed = false;
-    while let Some(event) = stream.next().await {
-        match event? {
-            AgentEvent::TextDelta { text: delta } => text.push_str(&delta),
-            AgentEvent::ToolCall { .. } => {
-                return Err(EngineError::Other(
-                    "isolated run attempted to use a tool".into(),
-                ));
-            }
-            AgentEvent::Error { message } => {
-                return Err(EngineError::Other(format!("isolated run error: {message}")));
-            }
-            AgentEvent::Done { status, error, .. } => {
-                if status == DoneStatus::Completed {
-                    completed = true;
-                    break;
-                }
-                return Err(EngineError::Other(format!(
-                    "isolated run ended {status:?}: {}",
-                    error.unwrap_or_default()
-                )));
-            }
-            _ => {}
-        }
-    }
-    drop(steer_tx); // keep the mailbox open for the run's whole lifetime
-    if completed {
-        Ok(text)
-    } else {
-        Err(EngineError::Other(
-            "isolated run ended without completion".into(),
-        ))
-    }
 }
 
 /// Short, single-line prompts with no code blocks, URLs, or file paths are

@@ -289,10 +289,43 @@ native-relay_url = Relay-URL
 native-host_credential = Host-Zugangsdaten
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-thread_names = Thread-Namen
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = Thread-Benennung
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = Nachricht aus den gestagten Änderungen schreiben
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = Änderungen stagen, um eine Nachricht zu schreiben
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = Titel und Beschreibung schreiben
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = Dein Text wurde ersetzt.
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = Der Text konnte nicht gelesen werden. Versuche es erneut.
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = Das Schreiben hat zu lange gedauert. Versuche es erneut.
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = Schreiben
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = Schreibmodell
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = Benennt Threads und schreibt Commit-Nachrichten und Pull Requests. Standardmäßig übernimmt das der Agent des jeweiligen Threads mit einem kleinen Modell.
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = Anweisungen für Commits und Pull Requests
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = Gelten immer, wenn Zuse auf diesem Computer eine Commit-Nachricht oder einen Pull Request schreibt.
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = Zum Beispiel: Conventional Commits verwenden und Beschreibungen kurz halten.
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-refresh_saved_naming_choice = Gespeicherte Namensauswahl aktualisieren

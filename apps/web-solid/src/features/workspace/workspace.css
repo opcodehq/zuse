@@ -248,7 +248,7 @@
 .ws-form-title { font-size: var(--text-xs); font-weight: 500; }
 .ws-form-row { display: flex; align-items: center; gap: 6px; }
 .ws-form .field, .ws-form-row .field { height: 28px; font-size: var(--text-sm); }
-.ws-form .ws-textarea { height: auto; }
+.ws-form .ws-textarea { height: auto; max-height: 240px; field-sizing: content; }
 
 /* Files */
 .ws-files { flex: 1; min-height: 0; display: flex; }
@@ -421,7 +421,10 @@
 }
 .ws-check[data-state="on"], .ws-check[data-state="mixed"] { background: var(--text); border-color: var(--text); }
 .ws-check[data-state="mixed"]::after { content: ""; width: 7px; height: 2px; border-radius: 1px; background: var(--bg); }
-.ws-commit-form { padding-top: 4px; }
+.ws-commit-form { padding-top: 4px; align-items: flex-end; }
+.ws-form-row .ws-commit-message { height: auto; min-height: 28px; max-height: 132px; padding: 4px 10px; resize: none; field-sizing: content; }
+.ws-commit-form > :not(.ws-commit-message) { margin-bottom: 2px; }
+.ws-writing { gap: 6px; flex-shrink: 0; color: var(--text-muted); }
 
 /* History */
 .ws-history-bar { padding-right: 8px; }

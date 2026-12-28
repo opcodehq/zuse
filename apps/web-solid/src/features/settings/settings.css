@@ -116,6 +116,7 @@
 }
 .st-row + .st-row, .st-card > * + .st-row, .st-row-border { border-top: 1px solid var(--border); }
 .st-row[data-top] { align-items: flex-start; }
+.st-row.st-instructions { flex-direction: column; align-items: stretch; }
 .st-row-text { flex: 1; min-width: 160px; display: flex; flex-direction: column; gap: 2px; }
 .st-row-title { min-width: 0; font-size: var(--settings-row-title); line-height: 16px; font-weight: 500; color: var(--text-strong); }
 .st-desc { font-size: var(--settings-row-description); line-height: 16px; color: var(--text-muted); }
@@ -213,6 +214,7 @@
 }
 .st-field:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
 textarea.st-field { height: auto; min-height: 60px; padding: 6px 10px; resize: vertical; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 16px; }
+.st-instructions textarea.st-field { font-family: inherit; font-size: var(--text-sm); }
 .st-field[data-mono] { font-family: var(--font-mono); font-size: var(--text-xs); }
 .st-label { font-size: var(--text-xs); line-height: 15px; font-weight: 500; color: var(--text-muted); }
 .st-form { display: flex; flex-direction: column; gap: 12px; }

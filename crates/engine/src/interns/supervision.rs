@@ -25,7 +25,7 @@ impl InternSupervisor {
         workspace: WorkspaceHost,
         docs: DocHost,
         chats: ChatRuntime,
-        registry: std::sync::Arc<crate::registry::HarnessRegistry>,
+        texts: crate::text_generation::TextGenerator,
     ) -> Option<Self> {
         let runtime = tokio::runtime::Handle::try_current().ok()?;
         let reports = interns.clone();
@@ -41,7 +41,7 @@ impl InternSupervisor {
             interns.clone(),
             sessions.clone(),
             workspace.clone(),
-            registry,
+            texts,
         ));
         Some(Self([runtime.spawn(async move {
             let mut changed = interns.watch();

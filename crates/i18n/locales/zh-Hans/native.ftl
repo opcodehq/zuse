@@ -289,10 +289,43 @@ native-relay_url = 中继 URL
 native-host_credential = 主机凭据
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-thread_names = 线程名称
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = 线程命名
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = 根据已暂存的更改撰写提交信息
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = 暂存更改后即可撰写提交信息
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = 撰写标题和描述
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = 已替换你输入的内容。
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = 无法读取文本。请重试。
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = 撰写时间过长。请重试。
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = 撰写
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = 撰写模型
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = 为会话命名，并撰写提交信息和拉取请求。默认由每个会话自己的智能体使用小模型完成。
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = 提交和拉取请求说明
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = Zuse 在这台电脑上撰写提交信息或拉取请求时都会遵循。
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = 例如：使用 Conventional Commits，描述保持简短。
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-refresh_saved_naming_choice = 刷新已保存的命名选项

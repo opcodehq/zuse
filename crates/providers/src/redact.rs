@@ -39,6 +39,29 @@ pub fn redact_output(text: &str) -> String {
     redactor.finish()
 }
 
+/// `text` with only unmistakable credentials masked: vendor keys and JWTs.
+/// For source code, where a label such as `token:` is not a secret and
+/// [`redact_output`] would mask ordinary lines.
+pub fn redact_keys(text: &str) -> String {
+    const KEY_MIN: usize = 20;
+    let mut out = String::with_capacity(text.len());
+    let part_of_key = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = rest.find(|c| !part_of_key(c)).unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(end);
+        let key = word.len() >= KEY_MIN
+            && word.bytes().any(|b| b.is_ascii_digit())
+            && (SECRET_PREFIXES.iter().any(|p| word.starts_with(p))
+                || word.starts_with("eyJ") && word.matches('.').count() == 2);
+        out.push_str(if key { REDACTED } else { word });
+        let next = tail.find(part_of_key).unwrap_or(tail.len());
+        out.push_str(&tail[..next]);
+        rest = &tail[next..];
+    }
+    out
+}
+
 /// What follows a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Label {
@@ -739,6 +762,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn code_keeps_everything_but_real_keys() {
+        let code = "let token: String = env(\"API_TOKEN\"); // risk-free, sk-short, state = 1\n";
+        assert_eq!(redact_keys(code), code);
+        assert_eq!(
+            redact_keys("+key = \"ghp_abcOTPdefKEYghi0123456789\";\n"),
+            "+key = \"[redacted]\";\n"
+        );
+        assert_eq!(
+            redact_keys("jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl é"),
+            "jwt=[redacted] é"
+        );
+    }
 
     #[test]
     fn urls_keep_their_page_but_lose_parameters_and_userinfo() {

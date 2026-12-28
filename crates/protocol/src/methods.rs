@@ -488,6 +488,9 @@ pub const GET_GIT_WORKSPACE: &str = "GetGitWorkspace";
 pub const WATCH_GIT_WORKSPACE: &str = "WatchGitWorkspace";
 pub const WATCH_CHANGE_REQUEST: &str = "WatchChangeRequest";
 pub const GIT_WORKSPACE_ACTION: &str = "GitWorkspaceAction";
+/// Write a commit message or pull request text (`git_text::WriteGitText` →
+/// `git_text::GitText`). Changes nothing; cancelling the call stops the model.
+pub const WRITE_GIT_TEXT: &str = "WriteGitText";
 
 /// Account-scoped cloud administration; handled by the host authority.
 pub const CLOUD_WORKSPACE_TEAM: &str = "CloudWorkspaceTeam";

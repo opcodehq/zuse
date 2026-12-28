@@ -512,18 +512,32 @@ impl HarnessRegistry {
     }
 
     pub fn title_settings(&self) -> TitleSettings {
-        self.prefs().titles.clone()
+        let mut settings = self.prefs().titles.clone();
+        settings.git_instructions.get_or_insert_default();
+        settings
     }
 
     pub fn set_title_settings(&self, mut settings: TitleSettings) -> Result<(), String> {
-        if let Some(id) = settings.harness {
+        let current = self.title_settings();
+        // Only a new choice is checked: an agent that is missing today must
+        // not stop the rest from being saved.
+        if let Some(id) = settings.harness
+            && settings.harness != current.harness
+        {
             if !zuse_providers::supports_titles(id) || !self.enabled_set().contains(&id) {
                 return Err("Choose an enabled harness that supports title generation".into());
             }
-        } else if settings.model.is_some() {
+        } else if settings.harness.is_none() && settings.model.is_some() {
             return Err("Choose a title harness before choosing a model".into());
         }
         settings.model = settings.model.filter(|model| !model.trim().is_empty());
+        settings.git_instructions = match settings.git_instructions {
+            Some(text) => {
+                let text = text.trim().chars();
+                Some(text.take(TitleSettings::GIT_INSTRUCTIONS_MAX).collect())
+            }
+            None => current.git_instructions,
+        };
         self.prefs().titles = settings;
         self.persist_prefs();
         Ok(())

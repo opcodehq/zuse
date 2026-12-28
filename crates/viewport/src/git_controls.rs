@@ -10,6 +10,8 @@ use zuse_protocol::{
     git_workspace::{GitOperation, GitWorkspace},
     methods,
 };
+mod writing;
+use writing::{Field, Writing};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub chat_id: String,
@@ -43,7 +45,7 @@ pub struct GitControls {
     clear_inputs: bool,
     notice: Option<String>,
     pending_commit: bool,
-    message: Entity<InputState>,
+    message: Entity<TextareaState>,
     branch: Entity<InputState>,
     pr_title: Entity<InputState>,
     pr_base: Entity<InputState>,
@@ -62,6 +64,8 @@ pub struct GitControls {
     deadline: Option<Task<()>>,
     updated_at: Option<i64>,
     fetch_error: Option<String>,
+    can_write: bool,
+    writing: Writing,
 }
 impl EventEmitter<Request> for GitControls {}
 impl GitControls {
@@ -74,6 +78,7 @@ impl GitControls {
             caret: colors.text.into(),
             ..Default::default()
         };
+        let description = tr(cx, msg::projects::pr_pane_description);
         let mut field = |placeholder: &str| {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).placeholder(placeholder.to_owned());
@@ -81,25 +86,31 @@ impl GitControls {
                 input
             })
         };
-        let message = field("Commit message");
         let branch = field("Branch name");
         let pr_title = field("Title");
         let pr_base = field("Base branch (optional)");
         let pr_repository = field("owner/repo");
-        let pr_body = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx)
-                .placeholder(tr(cx, msg::projects::pr_pane_description))
-                .auto_grow(2, 5)
-                .submit_on_enter(false);
-            input.set_editor_style(style.clone());
-            input
-        });
-        let mut subscriptions: Vec<Subscription> =
-            [&message, &branch, &pr_title, &pr_base, &pr_repository]
-                .into_iter()
-                .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
-                .collect();
-        subscriptions.push(cx.observe(&pr_body, |_, _, cx| cx.notify()));
+        let mut area = |placeholder: SharedString, rows: (usize, usize)| {
+            cx.new(|cx| {
+                let mut input = TextareaState::new(window, cx)
+                    .placeholder(placeholder)
+                    .auto_grow(rows.0, rows.1)
+                    .submit_on_enter(false);
+                input.set_editor_style(style.clone());
+                input
+            })
+        };
+        let message = area("Commit message".into(), (1, 6));
+        let pr_body = area(description, (2, 5));
+        let subscriptions: Vec<Subscription> = [&branch, &pr_title, &pr_base, &pr_repository]
+            .into_iter()
+            .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
+            .chain(
+                [&message, &pr_body]
+                    .into_iter()
+                    .map(|input| cx.observe(input, |_, _, cx| cx.notify())),
+            )
+            .collect();
         Self {
             target: None,
             snapshot: None,
@@ -133,12 +144,15 @@ impl GitControls {
             deadline: None,
             updated_at: None,
             fetch_error: None,
+            can_write: false,
+            writing: Writing::Idle,
         }
     }
     pub fn set_target(&mut self, target: Option<Target>, cx: &mut Context<Self>) {
         if self.target == target {
             return;
         }
+        self.stop_writing(cx);
         self.target = target;
         self.clear_pr = true;
         self.creating_pr = false;
@@ -202,6 +216,7 @@ impl GitControls {
     }
     pub fn disconnected(&mut self, cx: &mut Context<Self>) {
         self.deadline = None;
+        self.stop_writing(cx);
         if self.pending.take().is_some() {
             self.error =
                 Some("Connection interrupted. Refresh Git before repeating an action.".into());
@@ -242,6 +257,10 @@ impl GitControls {
         self.pending_commit = matches!(operation.as_ref(), Some(GitOperation::Commit { .. }));
         if mutation {
             self.notice = None;
+        }
+        if self.pending_commit || self.pending_pr {
+            // Text about what is already on its way would arrive too late.
+            self.stop_writing(cx);
         }
         if let Some(operation) = operation {
             let Some(snapshot) = self.snapshot.as_ref().filter(|s| s.complete) else {
@@ -605,7 +624,6 @@ impl Render for GitControls {
                 ..Default::default()
             };
             for field in [
-                &self.message,
                 &self.branch,
                 &self.pr_title,
                 &self.pr_base,
@@ -613,8 +631,9 @@ impl Render for GitControls {
             ] {
                 field.update(cx, |input, _| input.set_editor_style(style.clone()));
             }
-            self.pr_body
-                .update(cx, |input, _| input.set_editor_style(style));
+            for area in [&self.message, &self.pr_body] {
+                area.update(cx, |input, _| input.set_editor_style(style.clone()));
+            }
         }
         if self.clear_pr {
             self.clear_pr = false;
@@ -635,6 +654,7 @@ impl Render for GitControls {
             self.branch
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.settle_writing(window, cx);
         let colors = self.colors;
         let target = self.target.as_ref();
         let archived = target.is_some_and(|t| t.archived);
@@ -824,8 +844,16 @@ impl Render for GitControls {
                         );
                     }));
                 return view
-                    .child(self.pr_title.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().flex_1().min_w_0().child(self.pr_title.clone()))
+                            .children(self.write_button(Field::PullRequest, true, cx)),
+                    )
                     .child(self.pr_body.clone())
+                    .children(self.writing_note(Field::PullRequest, cx))
                     .child(self.pr_base.clone())
                     .when(show_repository, |d| d.child(self.pr_repository.clone()))
                     .child(
@@ -867,7 +895,7 @@ impl Render for GitControls {
                                 cx.listener(|this, _, _, cx| {
                                     if this.pending.is_none() {
                                         this.creating_pr = false;
-                                        cx.notify();
+                                        this.stop_writing(cx);
                                     }
                                 }),
                             ))
@@ -982,9 +1010,10 @@ impl Render for GitControls {
                         div()
                             .pb(px(4.))
                             .flex()
-                            .items_center()
+                            .items_end()
                             .gap(px(6.))
                             .child(div().flex_1().min_w_0().child(self.message.clone()))
+                            .children(self.write_button(Field::Commit, staged_count > 0, cx))
                             .child(if can_commit {
                                 self.primary_button("git-commit", "Commit")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -994,7 +1023,8 @@ impl Render for GitControls {
                             } else {
                                 self.button("git-commit", "Commit").opacity(0.45)
                             }),
-                    );
+                    )
+                    .children(self.writing_note(Field::Commit, cx));
             }
         } else if self.error.is_none() {
             view = view.child(line("Loading…".to_owned(), colors.muted));

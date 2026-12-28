@@ -200,9 +200,43 @@ native-relay_url = Relay URL
 
 native-host_credential = Host credential
 
-native-thread_names = Thread names
-
 native-thread_naming = Thread naming
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = Write a message from the staged changes
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = Stage changes to write a message
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = Write the title and description
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = Replaced what you typed.
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = The text couldn’t be read. Try again.
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = Writing took too long. Try again.
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = Writing
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = Writing model
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = Names threads and writes commit messages and pull requests. By default, each thread’s own agent does it with a small model.
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = Commit and pull request instructions
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = Followed whenever Zuse writes a commit message or pull request on this computer.
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = For example: use Conventional Commits and keep descriptions short.
 
 native-refresh_saved_naming_choice = Refresh saved naming choice
 

@@ -129,6 +129,10 @@ name = "workflow-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
+name = "git-writing-fixture"
+required-features = ["appshots-fixture", "browser-fixture", "pull-request-fixture"]
+
+[[example]]
 name = "pull-request-fixture"
 required-features = ["pull-request-fixture"]
 

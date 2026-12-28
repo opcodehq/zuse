@@ -7,6 +7,7 @@ import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { Button, Menu, TextField, Toggle } from "@/ui/primitives";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createWriter, WriteButton, WritingNote } from "./git-writing";
 import { Banner, Empty, Loading, statusLetter, statusTone } from "./parts";
 import { emptyGit, errorText, gitPending, setGitSnapshot, setWorkspace, workspace, type Target } from "./store";
 import type { GitFileStatus, GitOperation, GitWorkspace } from "./types";
@@ -39,6 +40,23 @@ export function GitPanel(props: { target: Target }) {
   const [pr, setPr] = createSignal({ title: "", body: "", base: "", repository: "", draft: true, showRepository: false });
   const [created, setCreated] = createSignal<string | null>(null);
 
+  const messageWriter = createWriter({
+    target: () => props.target,
+    kind: () => ({ kind: "commitMessage" }),
+    read: () => ({ title: message(), body: "" }),
+    write: (text) => {
+      const title = text.body ? `${text.title}\n\n${text.body}` : text.title;
+      setMessage(title);
+      return { title, body: "" };
+    },
+  });
+  const prWriter = createWriter({
+    target: () => props.target,
+    kind: () => ({ kind: "pullRequest", base: pr().base.trim(), baseRepository: pr().repository.trim() || null }),
+    read: () => ({ title: pr().title, body: pr().body }),
+    write: (text) => (setPr({ ...pr(), title: text.title, body: text.body }), text),
+  });
+
   // Forms opened from the menu focus their first field; the menu hands focus back to its trigger as it
   // closes, so the trigger passes it on.
   let focusNext: HTMLElement | null = null;
@@ -70,6 +88,9 @@ export function GitPanel(props: { target: Target }) {
       setNotice(null);
       gitPending.add(chatId);
     }
+    // Text about what is already on its way would arrive too late.
+    if (operation?.action === "commit") messageWriter.stop();
+    if (operation?.action === "createPullRequest") prWriter.stop();
     setPending({ mutation, label });
     let settled = false;
     const deadline = setTimeout(
@@ -241,8 +262,12 @@ export function GitPanel(props: { target: Target }) {
                   }}
                 >
                   <div class="ws-form-title">Create pull request</div>
-                  <TextField placeholder="Title" aria-label="Pull request title" value={pr().title} onInput={(e) => setPr({ ...pr(), title: e.currentTarget.value })} ref={focusSoon} />
+                  <div class="ws-form-row">
+                    <TextField placeholder="Title" aria-label="Pull request title" value={pr().title} onInput={(e) => setPr({ ...pr(), title: e.currentTarget.value })} ref={focusSoon} />
+                    <WriteButton writer={prWriter} label="Write the title and description" />
+                  </div>
                   <textarea class="field ws-textarea" placeholder="Description" aria-label="Pull request description" rows={4} value={pr().body} onInput={(e) => setPr({ ...pr(), body: e.currentTarget.value })} />
+                  <WritingNote writer={prWriter} />
                   <TextField placeholder="Base branch (optional)" aria-label="Base branch" value={pr().base} onInput={(e) => setPr({ ...pr(), base: e.currentTarget.value })} />
                   <Show when={pr().showRepository}>
                     <TextField placeholder="owner/repo" aria-label="Base repository" value={pr().repository} onInput={(e) => setPr({ ...pr(), repository: e.currentTarget.value })} />
@@ -256,7 +281,7 @@ export function GitPanel(props: { target: Target }) {
                       <button type="button" class="ws-link" onClick={() => setPr({ ...pr(), showRepository: true })}>Other repository…</button>
                     </Show>
                     <div class="ws-grow" />
-                    <Button size="sm" variant="ghost" disabled={busy()} onClick={() => setForm(null)}>Cancel</Button>
+                    <Button size="sm" variant="ghost" disabled={busy()} onClick={() => (prWriter.stop(), setForm(null))}>Cancel</Button>
                     <Button size="sm" variant="primary" type="submit" disabled={busy() || !s().complete}>{pending()?.label === "Creating" ? "Creating…" : "Create"}</Button>
                   </div>
                 </form>
@@ -342,11 +367,25 @@ export function GitPanel(props: { target: Target }) {
                     if (canCommit()) send({ action: "commit", message: message() }, "Committing");
                   }}
                 >
-                  <TextField placeholder="Commit message" aria-label="Commit message" value={message()} onInput={(e) => setMessage(e.currentTarget.value)} />
+                  <textarea
+                    class="field ws-textarea ws-commit-message"
+                    placeholder="Commit message"
+                    aria-label="Commit message"
+                    rows={1}
+                    value={message()}
+                    onInput={(e) => setMessage(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+                      e.preventDefault();
+                      e.currentTarget.form?.requestSubmit();
+                    }}
+                  />
+                  <WriteButton writer={messageWriter} label={stagedPaths().length ? "Write a message from the staged changes" : "Stage changes to write a message"} disabled={!stagedPaths().length} />
                   <Button size="sm" variant={canCommit() ? "primary" : "default"} type="submit" disabled={!canCommit() || !s().complete}>
                     Commit
                   </Button>
                 </form>
+                <WritingNote writer={messageWriter} />
               </Show>
               <Show when={git().lastFetchAt}>
                 <div class="ws-small ws-faint">Fetched {timeAgo(git().lastFetchAt!)}</div>

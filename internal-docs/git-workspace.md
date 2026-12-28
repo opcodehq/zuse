@@ -12,6 +12,14 @@ Two real-Git RPC scenarios exercise literal filenames, initial staging/unstaging
 
 Status reads have a thirty-second UI deadline; mutations have a 150-second receipt deadline. A timeout preserves action uncertainty and reads current status instead of replaying the action. Late receipts cannot replace a newer target or request.
 
+## Written text
+
+`WriteGitText {chatId, cwd, text}` (`git-text-v1`) returns `{title, body}` for the staged changes or for the branch's commits since its base. It only reads the checkout. Unlike an action it isn't detached: cancelling the call, or losing the connection, stops the model, also through a relaying engine.
+
+`git_text.rs` reads the input: the branch, the last 20 subjects, and for a pull request its commits and the template on the base branch. `git_text/changes.rs` names every changed file and shows about 40,000 characters of the patch, shared so that one large file never hides the others. Lockfiles, generated files (also `linguist-generated`) and binary files are only named. Files that usually hold secrets are never read into the request, a file with a private key block is dropped, and recognisable vendor keys are masked.
+
+`text_generation.rs` is the one place that asks a model for short text; titles and Intern memory use it too. It picks the agent and model from `TitleSettings` (Settings → General → Writing), else the chat's agent and its cheapest model. In a team it applies the model policy, read at most every five minutes, and refuses when the policy has never been read. Requests run in an empty folder through `run_isolated`, which has no tools; a tool call fails the request. Someone waiting gets an answer or an error within a minute. The user's instructions (`TitleSettings.gitInstructions`) are the only part of the input the model is told to follow.
+
 ## Shared refresh ownership
 
 `source_control_refresh.rs` owns demand, retained snapshots, bounded entries, retry backoff, per-resource staggering, and generation fences. Native and browser Git panels consume `SourceControlFrame` updates with separate local and remote error/freshness fields. A screen has no status polling timer. Worktree subscriptions authorize their chat and checkout on entry and close if that chat is archived, removed, or moves. Watch registration runs on the blocking pool; shared watcher rescan events cover registration gaps. Large directory trees retain the existing watcher budget and reconciliation fallback.

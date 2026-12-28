@@ -456,6 +456,7 @@ export const M = {
   WATCH_WORKSPACE_FILES: "WatchWorkspaceFiles",
   WATCH_WORKSPACE_GIT_STATUS: "WatchWorkspaceGitStatus",
   WORKSPACE_SYNC_SNAPSHOT: "WorkspaceSyncSnapshot",
+  WRITE_GIT_TEXT: "WriteGitText",
   WRITE_PORT_TUNNEL: "WritePortTunnel",
   WRITE_TERMINAL: "WriteTerminal",
   WRITE_WORKSPACE_FILE: "WriteWorkspaceFile",

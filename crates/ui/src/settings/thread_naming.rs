@@ -1,5 +1,6 @@
-//! Settings → General → Thread naming: which agent and model title new
-//! threads, chosen with the composer's own model picker (title-bound mode).
+//! Settings → General → Writing: which agent and model name threads and write
+//! commit messages and pull requests, chosen with the composer's own model
+//! picker (title-bound mode), and the user's instructions for the Git text.
 
 use crate::localization::message as tr;
 use gpui::{AnyElement, Context, Entity, Subscription, Task, div, prelude::*, px};
@@ -12,6 +13,10 @@ use crate::popover::Loadable;
 use crate::settings::widgets;
 use crate::state::AppState;
 use crate::theme::Theme;
+use zuse_viewport::input::{Changed, TextInput};
+
+/// How long after the last key instructions are saved.
+const TYPING: std::time::Duration = std::time::Duration::from_millis(600);
 
 pub struct ThreadNamingCard {
     state: Entity<AppState>,
@@ -23,6 +28,8 @@ pub struct ThreadNamingCard {
     epoch: u64,
     confirmed: bool,
     attempt: Option<TitleSettings>,
+    instructions: Option<(Entity<TextInput>, Subscription)>,
+    typing: Option<Task<()>>,
     _picked: Subscription,
     _state: Subscription,
 }
@@ -55,6 +62,8 @@ impl ThreadNamingCard {
                 this.settings = Loadable::Idle;
                 this.error = None;
                 this.attempt = None;
+                this.instructions = None;
+                this.typing = None;
             }
             if matches!(this.settings, Loadable::Idle) && this.task.is_none() {
                 this.call(None, cx);
@@ -70,6 +79,8 @@ impl ThreadNamingCard {
             epoch: 0,
             confirmed: false,
             attempt: None,
+            instructions: None,
+            typing: None,
             _picked: picked,
             _state: state_sub,
         };
@@ -85,6 +96,12 @@ impl ThreadNamingCard {
             return;
         };
         let writing = save.is_some();
+        // Saving instructions leaves the picker alone.
+        let repicks = save.as_ref().is_none_or(|next| {
+            self.settings
+                .ready()
+                .is_none_or(|now| (now.harness, &now.model) != (next.harness, &next.model))
+        });
         if let Some(settings) = &save {
             self.attempt = Some(settings.clone());
             self.error = None;
@@ -101,9 +118,11 @@ impl ThreadNamingCard {
         if matches!(self.settings, Loadable::Idle) {
             self.settings = Loadable::Loading;
         }
-        self.picker.update(cx, |picker, cx| {
-            picker.set_settings_pending(Some(if writing { "Saving…" } else { "Loading…" }), cx)
-        });
+        if repicks {
+            self.picker.update(cx, |picker, cx| {
+                picker.set_settings_pending(Some(if writing { "Saving…" } else { "Loading…" }), cx)
+            });
+        }
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
@@ -122,7 +141,10 @@ impl ThreadNamingCard {
                     Ok(settings) => {
                         let attempt = card.attempt.take();
                         let reconciled = attempt.as_ref().is_some_and(|attempt| {
-                            attempt.harness == settings.harness && attempt.model == settings.model
+                            attempt.harness == settings.harness
+                                && attempt.model == settings.model
+                                && (attempt.git_instructions.is_none()
+                                    || attempt.git_instructions == settings.git_instructions)
                         });
                         card.confirmed = true;
                         card.picker.update(cx, |picker, cx| {
@@ -156,10 +178,60 @@ impl ThreadNamingCard {
         }));
         cx.notify();
     }
+
+    /// The instructions field, on a host that uses them.
+    fn instructions_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TextInput>> {
+        if self.instructions.is_none() {
+            let saved = self.settings.ready()?.git_instructions.clone()?;
+            let placeholder = tr(cx, msg::native::git_instructions_placeholder);
+            let input = cx.new(|cx| {
+                let mut input = TextInput::script(&placeholder, window, cx).proportional();
+                input.set_value(saved, cx);
+                input
+            });
+            let changed = cx.subscribe(&input, |card: &mut Self, _, _: &Changed, cx| {
+                card.save_instructions_soon(cx)
+            });
+            self.instructions = Some((input, changed));
+        }
+        self.instructions.as_ref().map(|(input, _)| input.clone())
+    }
+
+    fn save_instructions_soon(&mut self, cx: &mut Context<Self>) {
+        self.typing = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING).await;
+            let _ = this.update(cx, |card, cx| {
+                let Some((typed, saved)) = card
+                    .instructions
+                    .as_ref()
+                    .map(|(input, _)| input.read(cx).value(cx).trim().to_owned())
+                    .zip(card.settings.ready().cloned())
+                else {
+                    return;
+                };
+                if saved.git_instructions.as_deref() == Some(typed.as_str()) {
+                    return;
+                }
+                if card.task.is_some() {
+                    return card.save_instructions_soon(cx);
+                }
+                let next = TitleSettings {
+                    git_instructions: Some(typed),
+                    ..saved
+                };
+                card.call(Some(next), cx);
+            });
+        }));
+    }
 }
 
 impl Render for ThreadNamingCard {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let instructions = self.instructions_input(window, cx);
         let theme = Theme::of(cx).for_settings_surface();
         let follows_session = self
             .settings
@@ -206,12 +278,7 @@ impl Render for ThreadNamingCard {
                 .child(tr(cx, msg::common::loading))
                 .into_any_element(),
         };
-        let description = if follows_session {
-            "Each thread is named by its own agent."
-        } else {
-            "A small model keeps titles fast and cheap."
-        };
-        widgets::group(&theme, tr(cx, msg::native::thread_names), "").child(
+        widgets::group(&theme, tr(cx, msg::native::writing), "").child(
             widgets::section_card(&theme)
                 .mt_0()
                 .child(
@@ -222,15 +289,39 @@ impl Render for ThreadNamingCard {
                                 .min_w_0()
                                 .child(widgets::row_title(
                                     &theme,
-                                    tr(cx, msg::native::thread_naming),
+                                    tr(cx, msg::native::writing_model),
                                 ))
                                 .child(widgets::meta_line(
                                     &theme,
-                                    vec![div().child(description).into_any_element()],
+                                    vec![
+                                        div()
+                                            .child(tr(cx, msg::native::writing_model_description))
+                                            .into_any_element(),
+                                    ],
                                 )),
                         )
                         .child(control),
                 )
+                .when_some(instructions, |view, input| {
+                    view.child(
+                        widgets::card_row(&theme, false)
+                            .flex_col()
+                            .items_stretch()
+                            .child(widgets::row_title(
+                                &theme,
+                                tr(cx, msg::native::git_instructions),
+                            ))
+                            .child(widgets::meta_line(
+                                &theme,
+                                vec![
+                                    div()
+                                        .child(tr(cx, msg::native::git_instructions_description))
+                                        .into_any_element(),
+                                ],
+                            ))
+                            .child(input),
+                    )
+                })
                 .when_some(self.error.clone(), |view, error| {
                     view.child(
                         widgets::error_strip(&theme, error).child(

@@ -289,10 +289,43 @@ native-relay_url = リレー URL
 native-host_credential = ホストの認証情報
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-thread_names = スレッド名
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = スレッドの命名
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = ステージ済みの変更からメッセージを書く
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = メッセージを書くには変更をステージしてください
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = タイトルと説明を書く
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = 入力した内容を置き換えました。
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = テキストを読み取れませんでした。もう一度お試しください。
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = 時間がかかりすぎました。もう一度お試しください。
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = 文章作成
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = 文章作成モデル
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = スレッドに名前を付け、コミットメッセージとプルリクエストを書きます。既定では、各スレッドのエージェントが小さなモデルで行います。
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = コミットとプルリクエストの指示
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = このコンピュータで Zuse がコミットメッセージやプルリクエストを書くときに従います。
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = 例: Conventional Commits を使い、説明は短くする。
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-refresh_saved_naming_choice = 保存した命名設定を更新
