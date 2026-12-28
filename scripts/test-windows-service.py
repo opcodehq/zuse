@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise `zuse daemon` on a real Windows computer: install, crashes, stop,
-an update by Setup and removal.
+updates by Setup, also the one the app starts itself, and removal.
 
     test-windows-service.py ZUSE_EXE ISCC_EXE
 
@@ -194,6 +194,54 @@ def setup(iscc, program, version, root):
     return root / f'zuse-{version}-windows-x86_64-setup.exe'
 
 
+def own_update(iscc, zuse, program, root):
+    """What the app does for an update: `apply_setup` in crates/update/src/windows.rs.
+    The engine stands in for the app, and a script for the app that opens."""
+    reopened, reopen = root / 'reopened', root / 'reopen the app.cmd'
+    reopen.write_text(f'@echo %1> "{reopened}"\n')
+
+    def engine(name):
+        environment = dict(zuse.environment, ZUSE_DATA_DIR=str(root / name))
+        return subprocess.Popen([str(zuse.program), 'headless'], env=environment, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def update(version, app, relaunch=True):
+        reopened.unlink(missing_ok=True)
+        return subprocess.Popen([str(setup(iscc, program, version, root)), '/VERYSILENT', '/SUPPRESSMSGBOXES',
+                                 '/NORESTART', '/NOCLOSEAPPLICATIONS', f'/WaitFor={app.pid}',
+                                 f'/LOG={root / "setup.log"}', *([f'/Relaunch={reopen}'] if relaunch else [])],
+                                env=zuse.environment)
+
+    def installed(version):
+        return zuse.program.read_bytes().endswith(version.encode())
+
+    step("the app's own update waits for the app, replaces it and opens it again")
+    app = engine('app')
+    wait('the app', answers)
+    updating = update('0.0.4', app)
+    time.sleep(5)
+    assert updating.poll() is None and installed('0.0.3') and not reopened.exists()
+    app.kill()
+    assert updating.wait(120) == 0 and installed('0.0.4')
+    wait('the app to open again', lambda: reopened.exists() and reopened.read_text().strip() == 'app')
+
+    step('an update after quitting leaves the app closed')
+    app = engine('app')
+    updating = update('0.0.5', app, relaunch=False)
+    app.kill()
+    assert updating.wait(120) == 0 and installed('0.0.5')
+    assert not reopened.exists()
+
+    step('an update changes nothing while another Zuse runs, and opens the app again')
+    app, other = engine('app'), engine('other')
+    updating = update('0.0.6', app)
+    app.kill()
+    assert updating.wait(120) != 0 and installed('0.0.5') and other.poll() is None
+    wait('the app to open again', reopened.exists)
+    other.kill()
+    other.wait()
+
+
 def updates(iscc, program, profile, root):
     application = root / 'application'
     zuse = Zuse(application / 'zuse.exe', profile)
@@ -217,6 +265,8 @@ def updates(iscc, program, profile, root):
     zuse.run('daemon', 'stop')
     install('0.0.3')
     assert 'not running' in zuse.run('daemon', 'status')
+
+    own_update(iscc, zuse, program, root)
     zuse.run('daemon', 'start')
     zuse.talk()
 

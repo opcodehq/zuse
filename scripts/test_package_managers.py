@@ -59,7 +59,6 @@ class Definitions(unittest.TestCase):
 
     def test_the_app_the_installer_and_the_docs_name_the_same_packages(self):
         app = (ROOT / 'crates/update/src/package_manager.rs').read_text()
-        self.assertIn(f'winget upgrade {packages.WINGET_ID}"', app)
         self.assertIn(f'yay -Syu {packages.AUR_PACKAGE}"', app)
         setup = (ROOT / 'dist/windows/zuse.iss').read_text()
         self.assertIn('AppId={' + packages.WINDOWS_PRODUCT_CODE.removesuffix('_is1'), setup)

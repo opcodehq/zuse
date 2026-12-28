@@ -20,10 +20,13 @@
 //!   performs, natively.
 //! - **MacApp** (running out of an app bundle): download the app tarball, swap the
 //!   bundle directory, relaunch. Driven by the UI.
-//! - **WindowsPortable** (the Windows installer or portable zip — both carry
-//!   `zuse-update.json`): swap the executable in place. Driven by the UI.
-//! - **Package managers** (Homebrew, winget, AUR): [`PackageManager`] says
-//!   whether Zuse or the package manager installs the update.
+//! - **WindowsSetup** (installed by Setup, also through winget): download the
+//!   new Setup and run it without questions once the app has quit. Driven by
+//!   the UI.
+//! - **WindowsPortable** (a copy with its own feed in `zuse-update.json`):
+//!   swap the executable in place. Driven by the UI.
+//! - **Package managers** (Homebrew, AUR): [`PackageManager`] says whether
+//!   Zuse or the package manager installs the update.
 //! - **Unmanaged** (source builds, hand-copied binaries): report only — the
 //!   UI's advisory strip links to [`RELEASES_PAGE`].
 //!
@@ -576,8 +579,10 @@ pub enum InstallKind {
     Managed { app_root: PathBuf },
     /// Running out of a macOS `.app` bundle.
     MacApp { bundle: PathBuf },
-    /// Windows installer or portable package with an explicit update-feed
-    /// configuration.
+    /// Installed by the Windows Setup.
+    #[cfg(windows)]
+    WindowsSetup { directory: PathBuf },
+    /// Windows copy with an explicit update-feed configuration.
     #[cfg(windows)]
     WindowsPortable { directory: PathBuf },
     /// Source build or hand-copied binary — updates are report-only.
@@ -622,7 +627,7 @@ impl InstallKind {
             // is the managed install itself.
             Self::Managed { .. } => cfg!(target_os = "linux"),
             #[cfg(windows)]
-            Self::WindowsPortable { .. } => true,
+            Self::WindowsSetup { .. } | Self::WindowsPortable { .. } => true,
             Self::Unmanaged => false,
         }
     }
@@ -645,7 +650,7 @@ impl InstallKind {
                 (!dir_writable(app_root)).then(|| UpdateBlocker::NotWritable(app_root.clone()))
             }
             #[cfg(windows)]
-            Self::WindowsPortable { directory } => {
+            Self::WindowsSetup { directory } | Self::WindowsPortable { directory } => {
                 (!dir_writable(directory)).then(|| UpdateBlocker::NotWritable(directory.clone()))
             }
             Self::Unmanaged => None,
@@ -677,6 +682,8 @@ impl InstallKind {
             Self::Managed { app_root } if self.supports_desktop_update() => {
                 stage_headless(edge_url, manifest, app_root).await
             }
+            #[cfg(windows)]
+            Self::WindowsSetup { .. } => windows::stage_setup(edge_url, manifest, data_dir).await,
             #[cfg(windows)]
             Self::WindowsPortable { directory } => {
                 windows::stage(edge_url, manifest, directory).await
@@ -725,6 +732,8 @@ impl InstallKind {
                 }
                 Ok(())
             }
+            #[cfg(windows)]
+            Self::WindowsSetup { directory } => windows::apply_setup(staged, directory, relaunch),
             #[cfg(windows)]
             Self::WindowsPortable { directory } => windows::apply(staged, directory, relaunch),
             _ => bail!("this installation does not support desktop updates"),
@@ -793,6 +802,12 @@ fn detect_install_from_for_os(exe: &Path, home: Option<&Path>, os: &str) -> Inst
     #[cfg(windows)]
     if os == "windows" && windows::is_managed(exe) {
         return InstallKind::WindowsPortable {
+            directory: exe.parent().unwrap().to_owned(),
+        };
+    }
+    #[cfg(windows)]
+    if os == "windows" && windows::is_setup_executable(exe) {
+        return InstallKind::WindowsSetup {
             directory: exe.parent().unwrap().to_owned(),
         };
     }
