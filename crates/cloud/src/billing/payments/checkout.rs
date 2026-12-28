@@ -297,9 +297,7 @@ impl BillingControl {
         if !cloud && !boundless && offer != "persistent-standard-v1" {
             return Err(ApiError::bad_request("invalid_machine_offer"));
         }
-        if owner.starts_with("organization:")
-            && ((!cloud || offer == plans::CLOUD_TRIAL_OFFER) && !boundless)
-        {
+        if owner.starts_with("organization:") && !cloud && !boundless {
             return Err(ApiError::forbidden("workspace_scope_not_supported"));
         }
         if let Some(url) = self.native_checkout(owner, offer, now, key).await? {
@@ -345,7 +343,8 @@ impl BillingControl {
                 .execute(&mut *tx)
                 .await?;
             if offer == plans::CLOUD_TRIAL_OFFER {
-                // One trial per account: never for an account that had a trial or a plan.
+                // One trial per workspace, a person's or a team's: never for
+                // one that had a trial or a plan.
                 let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_trials WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_entitlements WHERE account_id=$1 AND kind='cloud-workspace')").bind(owner).fetch_one(&mut *tx).await?;
                 if used {
                     return Err(ApiError::conflict("cloud_trial_unavailable"));

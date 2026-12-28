@@ -3430,7 +3430,7 @@ fn the_process_that_asked() {
         }
         let left = serde_json::to_vec(&(&asked.chat, &*lock(&asked.fixture.seen))).unwrap();
         std::fs::write(root.join("asked.json"), left).unwrap();
-        let mut told = std::pin::pin!(crate::shutdown_signal());
+        let mut told = std::pin::pin!(crate::shutdown::requested());
         assert!(futures::poll!(&mut told).is_pending());
         println!("{ASKED}");
         if ending != Ending::Shutdown {

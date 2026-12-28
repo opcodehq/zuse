@@ -1460,3 +1460,31 @@ native-hide_sensitive_text_detail = Masque les clés, les mots de passe, les adr
 
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Afficher le texte sensible
+
+native-keep_awake_group = Veille
+
+native-keep_awake = Garder cet ordinateur éveillé
+
+native-keep_awake_detail = Empêche la mise en veille pendant qu'une discussion travaille. L'écran peut quand même s'éteindre. Fermer le capot ou choisir la mise en veille endort toujours l'ordinateur.
+
+native-keep_awake_plugged_in = Sur secteur
+
+native-keep_awake_always = Toujours
+
+native-keep_awake_never = Jamais
+
+native-keep_awake_for_chat = Gardé éveillé pour « { $chat } »
+
+native-keep_awake_for_chats_plural =
+    { $count ->
+        [one] Gardé éveillé pour 1 discussion
+       *[other] Gardé éveillé pour { $count } discussions
+    }
+
+native-keep_awake_elsewhere = Gardé éveillé pour une discussion d'un autre espace de travail
+
+native-keep_awake_on_battery = Une discussion travaille, mais cet ordinateur est sur batterie et peut se mettre en veille.
+
+native-keep_awake_no_login_session = Non disponible ici. Linux ne le permet que dans une session ouverte, et Zuse fonctionne sans session.
+
+native-keep_awake_unsupported = Non disponible ici. Le système de cet ordinateur ne le propose pas.

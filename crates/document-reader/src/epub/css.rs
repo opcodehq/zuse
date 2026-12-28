@@ -97,6 +97,7 @@ impl Look {
 pub(super) struct Css {
     /// By selector, with where the latest one stands among all of them.
     rules: HashMap<String, (usize, Look)>,
+    count: usize,
 }
 
 impl Css {
@@ -147,9 +148,9 @@ impl Css {
                     .chars()
                     .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
                 if is_simple {
-                    let position = self.rules.len();
+                    self.count += 1;
                     let rule = self.rules.entry(selector.to_owned()).or_default();
-                    *rule = (position, look.over(rule.1));
+                    *rule = (self.count, look.over(rule.1));
                 }
             }
         }
@@ -252,6 +253,8 @@ mod tests {
         assert_eq!(look(css, "p", &[("class", "b a")]).text.bold, Some(false));
         let again = format!("{css} .a {{ font-weight: bold }}");
         assert_eq!(look(&again, "p", &[("class", "a b")]).text.bold, Some(true));
+        let last = format!("{again} .c {{ font-weight: normal }}");
+        assert_eq!(look(&last, "p", &[("class", "c a")]).text.bold, Some(false));
     }
 
     #[test]

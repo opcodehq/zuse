@@ -1,0 +1,38 @@
+name: Keep awake
+
+# Whether the system calls that stop a computer from sleeping do that, asked
+# of each system's own tool: pmset, powercfg and systemd-inhibit. The rest of
+# the feature is tested with the engine.
+on:
+  pull_request:
+    paths: ['crates/keep-awake/**', '.github/workflows/keep-awake.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keep-awake-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  system:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: opcodehq/zkit
+          ref: 14d9b82fb65d86f63b6332cb3d616f1ab0ada103
+          path: vendor/zkit
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy -p zuse-keep-awake --all-targets -- -D warnings
+      # One at a time and with its output: the lists it prints are the proof.
+      - run: cargo test -p zuse-keep-awake -- --nocapture --test-threads 1

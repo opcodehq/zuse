@@ -72,6 +72,7 @@ mod actions_ui;
 mod activity;
 mod attention;
 mod automations;
+mod bug_report;
 mod chat_dropzone;
 mod chat_peek;
 mod chat_pull_requests;
@@ -85,6 +86,7 @@ mod files_panel;
 mod first_run;
 mod harness_updates;
 mod help_menu;
+mod keep_awake;
 mod keyboard_commands;
 mod main_tabs;
 mod missing_folder;
@@ -2884,6 +2886,7 @@ pub struct Shell {
     harness_update_scroll: settings::widgets::PageScroll,
     user_menu: popover::Popup<()>,
     help_menu: popover::Popup<()>,
+    bug_report: Option<bug_report::BugReport>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
     /// Cloud tasks with an archive request in flight (one per task).
@@ -3752,6 +3755,7 @@ impl Shell {
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             help_menu: popover::Popup::default(),
+            bug_report: None,
             sidebar_notice: None,
             update_restart: None,
             update_restart_task: None,
@@ -8193,11 +8197,14 @@ impl Shell {
                 }
                 match &self.shortcuts_page {
                     Some(page) => {
-                        page.update(cx, |page, _| {
+                        let computers = self.keep_awake_computers(cx);
+                        page.update(cx, |page, cx| {
                             page.show_section(
                                 section == SettingsSection::Appshots,
                                 section == SettingsSection::General,
-                            )
+                            );
+                            page.keep_awake
+                                .update(cx, |card, _| card.set_computers(computers));
                         });
                         page.clone().into_any_element()
                     }
@@ -8833,6 +8840,7 @@ impl Shell {
             || self.add_space.is_some()
             || self.snooze_dialog.is_some()
             || self.missing_folder.is_some()
+            || self.bug_report_open()
             || self
                 .chat(cx)
                 .composer()
@@ -13601,14 +13609,16 @@ impl Shell {
     fn render_sidebar_footer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         self.update_sidebar_controls(cx);
         let update = self.render_update_pill(theme, cx);
+        let awake = self.render_keep_awake_mark(theme, cx);
         let help = self.render_help_trigger(theme, cx);
         let settings = self.render_settings_trigger(theme, cx);
-        self.sidebar_footer_layout(update, help, settings)
+        self.sidebar_footer_layout(update, awake, help, settings)
     }
 
     fn sidebar_footer_layout(
         &self,
         update: Option<AnyElement>,
+        awake: Option<AnyElement>,
         help: AnyElement,
         settings: AnyElement,
     ) -> AnyElement {
@@ -13627,6 +13637,7 @@ impl Shell {
                     .child(crate::tour::anchor(crate::tour::Anchor::Workspace)),
             )
             .when_some(update, |el, update| el.child(update))
+            .children(awake)
             .child(help)
             .child(
                 div()
@@ -13882,6 +13893,10 @@ impl Shell {
         }
         if self.missing_folder.is_some() {
             self.close_missing_folder(cx);
+            return true;
+        }
+        if self.bug_report_open() {
+            self.close_bug_report(cx);
             return true;
         }
         if self
@@ -14636,6 +14651,7 @@ impl Shell {
         }
 
         overlays.extend(self.render_missing_folder_dialog(viewport, window, cx));
+        overlays.extend(self.render_bug_report(viewport, window, cx));
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);
         }

@@ -1,0 +1,46 @@
+# `zuse daemon` on a real Windows computer: scripts/test-windows-service.py.
+name: Windows background service
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-service.yml
+      - crates/commands/src/daemon.rs
+      - crates/commands/src/daemon/windows.rs
+      - crates/commands/src/daemon/windows/**
+      - crates/engine/src/shutdown.rs
+      - dist/windows/**
+      - scripts/test-windows-service.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-service-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python scripts/cargo_dev.py --github-env
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-service
+          cache-on-failure: true
+      - run: cargo test --locked --profile ci -p zuse-commands --lib daemon
+      - run: cargo build --locked --profile ci -p zuse-cli
+      - name: Install, crash, stop, update and remove the service
+        run: python scripts/test-windows-service.py target/ci/zuse-cli.exe "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"

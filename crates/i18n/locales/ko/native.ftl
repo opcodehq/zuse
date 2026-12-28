@@ -1459,3 +1459,30 @@ native-hide_sensitive_text_detail = 화면을 공유하거나 녹화하는 동�
 
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 민감한 텍스트 표시
+
+native-keep_awake_group = 절전
+
+native-keep_awake = 이 컴퓨터를 절전 모드로 전환하지 않기
+
+native-keep_awake_detail = 채팅이 작업하는 동안 절전 모드로 전환되지 않습니다. 화면은 꺼질 수 있습니다. 덮개를 닫거나 절전을 선택하면 절전 모드로 전환됩니다.
+
+native-keep_awake_plugged_in = 전원에 연결된 동안
+
+native-keep_awake_always = 항상
+
+native-keep_awake_never = 안 함
+
+native-keep_awake_for_chat = "{ $chat }" 때문에 절전 모드로 전환되지 않음
+
+native-keep_awake_for_chats_plural =
+    { $count ->
+       *[other] 채팅 { $count }개 때문에 절전 모드로 전환되지 않음
+    }
+
+native-keep_awake_elsewhere = 다른 워크스페이스의 채팅 때문에 절전 모드로 전환되지 않음
+
+native-keep_awake_on_battery = 채팅이 작업 중이지만 이 컴퓨터는 배터리로 작동 중이어서 절전 모드로 전환될 수 있습니다.
+
+native-keep_awake_no_login_session = 여기서는 사용할 수 없습니다. Linux는 로그인 세션에서만 이 기능을 제공하며 Zuse는 세션 없이 실행 중입니다.
+
+native-keep_awake_unsupported = 여기서는 사용할 수 없습니다. 이 컴퓨터의 시스템이 이 기능을 제공하지 않습니다.

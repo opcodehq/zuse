@@ -1459,3 +1459,30 @@ native-hide_sensitive_text_detail = 画面を共有または録画している�
 
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 機密テキストを表示
+
+native-keep_awake_group = スリープ
+
+native-keep_awake = このコンピューターをスリープさせない
+
+native-keep_awake_detail = チャットの作業中はスリープしません。画面は消えることがあります。ふたを閉じたり、スリープを選んだりするとスリープします。
+
+native-keep_awake_plugged_in = 電源に接続中のみ
+
+native-keep_awake_always = 常に
+
+native-keep_awake_never = しない
+
+native-keep_awake_for_chat = 「{ $chat }」のためスリープしません
+
+native-keep_awake_for_chats_plural =
+    { $count ->
+       *[other] { $count } 件のチャットのためスリープしません
+    }
+
+native-keep_awake_elsewhere = 別のワークスペースのチャットのためスリープしません
+
+native-keep_awake_on_battery = チャットが作業中ですが、このコンピューターはバッテリーで動作しているため、スリープすることがあります。
+
+native-keep_awake_no_login_session = ここでは使えません。Linux ではログインセッション内でのみ使えますが、Zuse はセッションなしで動作しています。
+
+native-keep_awake_unsupported = ここでは使えません。このコンピューターのシステムは対応していません。

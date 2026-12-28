@@ -11,9 +11,8 @@ case "$suite" in
   rust)
     packages=(zuse-analytics zuse-automations zuse-cli zuse-client zuse-commands zuse-control zuse-doc
       zuse-document-reader zuse-engine zuse-handoff zuse-harness zuse-harness-extensions zuse-i18n
-      zuse-markdown zuse-mcp zuse-model zuse-model-accounts zuse-orb zuse-plugins zuse-protocol
-      zuse-providers zuse-relay zuse-remote zuse-rpc zuse-sensitive zuse-serve zuse-sync zuse-tailnet
-      zuse-tray
+      zuse-keep-awake zuse-markdown zuse-mcp zuse-model zuse-model-accounts zuse-orb zuse-plugins zuse-protocol
+      zuse-providers zuse-relay zuse-remote zuse-rpc zuse-sensitive zuse-serve zuse-sync zuse-tailnet zuse-tray
       zuse-update zuse-voice-session)
     args=(--features zuse-providers/native-fixture,zuse-sync/mock-server)
     for package in "${packages[@]}"; do args+=(-p "$package"); done

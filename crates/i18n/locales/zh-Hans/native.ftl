@@ -1459,3 +1459,30 @@ native-hide_sensitive_text_detail = 在共享或录制屏幕时遮住密钥、�
 
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 显示敏感文本
+
+native-keep_awake_group = 睡眠
+
+native-keep_awake = 让这台电脑保持唤醒
+
+native-keep_awake_detail = 聊天工作时阻止电脑睡眠。屏幕仍可关闭。合上盖子或选择睡眠时，电脑仍会睡眠。
+
+native-keep_awake_plugged_in = 接通电源时
+
+native-keep_awake_always = 始终
+
+native-keep_awake_never = 从不
+
+native-keep_awake_for_chat = 因“{ $chat }”保持唤醒
+
+native-keep_awake_for_chats_plural =
+    { $count ->
+       *[other] 因 { $count } 个聊天保持唤醒
+    }
+
+native-keep_awake_elsewhere = 因另一个工作区中的聊天保持唤醒
+
+native-keep_awake_on_battery = 有聊天正在工作，但这台电脑正在使用电池，可能会睡眠。
+
+native-keep_awake_no_login_session = 此处不可用。Linux 仅在登录会话中提供此功能，而 Zuse 在没有会话的情况下运行。
+
+native-keep_awake_unsupported = 此处不可用。这台电脑的系统不提供此功能。
