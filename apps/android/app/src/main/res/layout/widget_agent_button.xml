@@ -3,7 +3,8 @@
     android:id="@+id/item"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:paddingVertical="4dp">
+    android:paddingTop="8dp"
+    android:paddingBottom="4dp">
 
     <TextView
         android:id="@+id/text"
@@ -15,7 +16,7 @@
         android:gravity="center"
         android:maxLines="1"
         android:paddingHorizontal="12dp"
-        android:paddingVertical="8dp"
+        android:paddingVertical="10dp"
         android:textColor="@color/widget_text"
         android:textSize="13sp" />
 </FrameLayout>

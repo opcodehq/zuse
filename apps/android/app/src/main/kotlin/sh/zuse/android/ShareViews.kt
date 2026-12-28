@@ -193,25 +193,22 @@ fun WaitingFiles(workspace: WorkspaceViewModel) {
     val waiting = workspace.sharing.here
     if (waiting.isEmpty()) return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp)) {
         waiting.forEach { item ->
             val sent = workspace.sharing.sending?.takeIf { it.first == item.file.id }?.second
             val problem = item.file.problem
             Row(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                    .padding(start = 10.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 when {
-                    problem != null -> Icon(ZuseIcons.DangerTriangle, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error)
-                    sent != null -> CircularProgressIndicator({ sent }, Modifier.size(14.dp), strokeWidth = 2.dp)
-                    else -> Icon(ZuseIcons.ClockCircle, null, Modifier.size(14.dp), tint = muted)
+                    problem != null -> Icon(ZuseIcons.DangerTriangle, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                    sent != null -> CircularProgressIndicator({ sent }, Modifier.size(16.dp), strokeWidth = 2.dp)
+                    else -> Icon(ZuseIcons.ClockCircle, null, Modifier.size(16.dp), tint = muted)
                 }
                 Column(Modifier.weight(1f).padding(vertical = 6.dp).semantics(mergeDescendants = true) {}) {
-                    Text(item.file.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    Text(item.file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     Text(
                         problem
                             ?: when {

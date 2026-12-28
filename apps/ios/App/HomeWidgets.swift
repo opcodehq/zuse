@@ -8,29 +8,27 @@ struct AgentWidgetCard: View {
   let json: Data
   #if os(iOS)
     @Environment(HomeWidgets.self) private var widgets: HomeWidgets?
-    @State private var adding = false
   #endif
   private var widget: AgentWidget? { try? JSONDecoder().decode(AgentWidget.self, from: json) }
 
   var body: some View {
     if let widget {
-      VStack(alignment: .leading, spacing: 10) {
-        AgentWidgetTile(widget: widget)
+      Group {
         #if os(iOS)
           if let widgets {
-            Button("Add to Home Screen", systemImage: "plus.square.on.square") {
-              widgets.choose(json)
-              adding = true
+            AgentWidgetTile(widget: widget) {
+              AddToHomeScreen(title: widget.title) { widgets.choose(json) }
             }
-            .buttonStyle(.bordered).controlSize(.small).tint(.primary)
-            .accessibilityIdentifier("add-widget")
-            .sheet(isPresented: $adding) { AddWidgetSteps(title: widget.title) }
             // One that is on the Home Screen already takes over what is new in it.
             .task(id: json) { widgets.saw(json) }
+          } else {
+            AgentWidgetTile(widget: widget) { EmptyView() }
           }
         #else
-          Label("Add it to your Home Screen in Zuse on your phone.", systemImage: "iphone")
-            .font(.caption).foregroundStyle(.secondary)
+          AgentWidgetTile(widget: widget) {
+            Label("Add it to your Home Screen in Zuse on your phone.", systemImage: "iphone")
+              .font(.caption).foregroundStyle(.secondary).padding(.vertical, 12)
+          }
         #endif
       }
       .frame(maxWidth: 360, alignment: .leading)
@@ -41,15 +39,23 @@ struct AgentWidgetCard: View {
   }
 }
 
-/// A widget as it looks on the Home Screen, at its full height.
-struct AgentWidgetTile: View {
+/// A widget as it looks on the Home Screen, at its full height, over a strip with what a person can
+/// do with the widget itself.
+struct AgentWidgetTile<Actions: View>: View {
   let widget: AgentWidget
+  var saved: Text?
+  @ViewBuilder let actions: Actions
   var body: some View {
-    AgentWidgetView(widget) { $0 }
-      .padding(16)
-      .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 22))
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("agent-widget")
+    VStack(alignment: .leading, spacing: 0) {
+      AgentWidgetView(widget, saved: saved, spacing: 14) { $0 }.padding(16)
+      if Actions.self != EmptyView.self {
+        Divider()
+        HStack(spacing: 0) { actions }.padding(.horizontal, 16)
+      }
+    }
+    .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("agent-widget")
   }
 }
 
@@ -94,6 +100,7 @@ struct AgentWidgetTile: View {
       let computer = workspace.focused.flatMap { $0.source.isCloud ? nil : $0.source.key }
       changed { try $0.choose(json, from: computer ?? AgentWidgetStore.cloud) }
     }
+    func choose(_ widget: AgentWidget) { changed { try $0.choose(widget.id) } }
     func saw(_ json: Data) { changed { try $0.update(json) } }
     func forget(_ computer: String) { changed { try $0.forget { $0 == computer } } }
     /// Computers paired with this phone itself stay, and so do their widgets.
@@ -123,6 +130,25 @@ struct AgentWidgetTile: View {
       guard let store, (try? change(store)) == true else { return }
       all = store.all()
       WidgetCenter.shared.reloadTimelines(ofKind: "agent")
+    }
+  }
+
+  private struct AddToHomeScreen: View {
+    let title: String
+    let choose: () -> Void
+    @State private var adding = false
+    var body: some View {
+      Button {
+        choose()
+        adding = true
+      } label: {
+        Label("Add to Home Screen", systemImage: "plus.circle").font(.subheadline.weight(.medium))
+          .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.borderless).tint(.primary)
+      .accessibilityIdentifier("add-widget")
+      .sheet(isPresented: $adding) { AddWidgetSteps(title: title) }
     }
   }
 
@@ -172,11 +198,15 @@ struct AgentWidgetTile: View {
       List {
         ForEach(widgets.all) { widget in
           Section {
-            AgentWidgetTile(widget: widget)
-              .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-            Button("Delete “\(widget.title)”", role: .destructive) { deleting = widget }
-          } footer: {
-            Text("Saved \(widget.updated, format: .relative(presentation: .named))")
+            AgentWidgetTile(
+              widget: widget, saved: Text(widget.updated, format: .relative(presentation: .named))
+            ) {
+              AddToHomeScreen(title: widget.title) { widgets.choose(widget) }
+              Button("Delete \(widget.title)", systemImage: "trash") { deleting = widget }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).tint(.secondary)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+            }
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
           }
         }
       }
@@ -192,13 +222,13 @@ struct AgentWidgetTile: View {
       }
       .navigationTitle("Widgets").compactNavigationTitle()
       .confirmationDialog(
-        "Delete this widget?",
+        "Delete “\(deleting?.title ?? "")”?",
         isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
         titleVisibility: .visible, presenting: deleting
       ) { widget in
         Button("Delete", role: .destructive) { Task { await widgets.delete(widget) } }
       } message: { _ in
-        Text("It’s also deleted on the computer that made it, and can’t show on your Home Screen any more.")
+        Text("It also goes from your Home Screen and the computer that made it.")
       }
       .alert(
         "The widget wasn’t deleted",

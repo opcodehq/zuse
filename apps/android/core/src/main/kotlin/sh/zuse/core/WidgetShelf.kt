@@ -61,6 +61,8 @@ data class WidgetShelf(
         return if (widget(widget.id) != null) updated else updated.copy(kept = updated.kept + Kept(source, json))
     }
 
+    fun choose(id: String): WidgetShelf = copy(chosen = id)
+
     fun remove(id: String): WidgetShelf = copy(kept = kept.filterNot { it.widget?.id == id })
 
     /** Computers were removed, or the account signed out. */

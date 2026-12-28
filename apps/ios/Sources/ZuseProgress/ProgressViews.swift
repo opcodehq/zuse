@@ -73,7 +73,7 @@
       HStack(spacing: 8) {
         Image(systemName: chat.state.symbol).foregroundStyle(chat.state.tint)
           .frame(width: 18).accessibilityHidden(true)
-        Text(chat.name(key)).fontWeight(.medium).lineLimit(1).privacySensitive()
+        Text(chat.name(key)).lineLimit(1).privacySensitive()
         Spacer(minLength: 8)
         ProgressDetail(chat, asOf: asOf).foregroundStyle(.secondary)
       }
@@ -100,11 +100,11 @@
       self.key = key
     }
     public var body: some View {
-      VStack(alignment: .leading, spacing: 9) {
+      VStack(alignment: .leading, spacing: 11) {
         HStack(spacing: 8) {
           Image("brand-mark").resizable().scaledToFit().frame(width: 18, height: 18)
             .accessibilityLabel("Zuse")
-          Text(picture.summary).font(.footnote.weight(.semibold))
+          Text(picture.summary).font(.subheadline.weight(.semibold))
           Spacer(minLength: 0)
           if picture.more > 0 {
             Text("+\(picture.more) more").font(.footnote).foregroundStyle(.secondary)

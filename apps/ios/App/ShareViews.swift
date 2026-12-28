@@ -227,15 +227,15 @@ struct WaitingFiles: View {
   var body: some View {
     let waiting = sharing.here
     if !waiting.isEmpty {
-      VStack(spacing: 6) { ForEach(waiting) { row($0) } }
-        .padding(.horizontal, 12).padding(.top, 10)
+      VStack(spacing: 10) { ForEach(waiting) { row($0) } }
+        .padding(.horizontal, 16).padding(.top, 12)
         .accessibilityIdentifier("waiting-files")
     }
   }
   private func row(_ waiting: Sharing.Waiting) -> some View {
     let part = sharing.sending.flatMap { $0.file == waiting.id ? $0.part : nil }
     let problem = waiting.file.problem
-    return HStack(spacing: 8) {
+    return HStack(spacing: 10) {
       if problem != nil {
         Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
       } else if let part {
@@ -244,8 +244,8 @@ struct WaitingFiles: View {
         Image(systemName: "clock").foregroundStyle(.secondary)
       }
       VStack(alignment: .leading, spacing: 1) {
-        Text(waiting.file.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-        Text(problem ?? status(part)).font(.caption2)
+        Text(waiting.file.name).font(.subheadline).lineLimit(1).truncationMode(.middle)
+        Text(problem ?? status(part)).font(.caption)
           .foregroundStyle(problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
       }
       .accessibilityElement(children: .combine)
@@ -256,9 +256,7 @@ struct WaitingFiles: View {
       Button("Remove \(waiting.file.name)", systemImage: "xmark") { sharing.remove(waiting) }
         .labelStyle(.iconOnly).foregroundStyle(.secondary).disabled(part != nil)
     }
-    .font(.caption).buttonStyle(.borderless)
-    .padding(.horizontal, 10).padding(.vertical, 7)
-    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .font(.footnote).buttonStyle(.borderless)
   }
   private func status(_ part: Double?) -> String {
     if let part { return "Adding · \(Int(part * 100))%" }

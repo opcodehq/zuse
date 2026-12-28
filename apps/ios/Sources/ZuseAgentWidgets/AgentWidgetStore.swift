@@ -77,6 +77,9 @@ public struct AgentWidgetStore: Sendable {
     }
     return newer || added
   }
+  @discardableResult public func choose(_ id: String) throws -> Bool {
+    try change { $0.chosen = id }
+  }
   @discardableResult public func remove(_ id: String) throws -> Bool {
     try change { $0.kept.removeAll { $0.widget?.id == id } }
   }

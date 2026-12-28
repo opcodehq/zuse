@@ -83,6 +83,9 @@ private func store() throws -> AgentWidgetStore {
   try store.update(json("a", title: "An old card further up", at: 2))
   #expect(store.widget("a")?.title == "Newer")
   #expect(store.source(of: "a") == AgentWidgetStore.cloud)
+  try store.choose("b")
+  #expect(store.chosen()?.id == "b")
+  try store.choose("a")
   try store.remove("a")
   #expect(store.chosen()?.id == "b")
 }

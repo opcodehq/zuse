@@ -61,10 +61,15 @@ class HomeWidgets(private val app: ZuseApplication) {
     val canAdd: Boolean
         get() = AppWidgetManager.getInstance(app)?.isRequestPinAppWidgetSupported == true
 
-    /** Asks the person to put this one on the Home Screen. */
-    fun add(json: JsonObject) {
+    /** Asks the person to put one from the open chat on the Home Screen. */
+    fun add(json: JsonObject) = pin { it.choose(json, openComputer() ?: WidgetShelf.CLOUD) }
+
+    /** The same for one this phone has. */
+    fun add(widget: AgentWidget) = pin { it.choose(widget.id) }
+
+    private fun pin(choose: (WidgetShelf) -> WidgetShelf) {
         scope.launch {
-            change { it.choose(json, openComputer() ?: WidgetShelf.CLOUD) }
+            change(change = choose)
             AppWidgetManager.getInstance(app)
                 ?.requestPinAppWidget(ComponentName(app, AgentHomeWidget::class.java), null, null)
         }

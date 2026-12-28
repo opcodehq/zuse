@@ -28,6 +28,10 @@ import sh.zuse.core.AgentWidget.Tone
 import sh.zuse.core.WidgetShelf
 import sh.zuse.core.WidgetShelf.Shown
 
+/** Before Android 12 a color stays as it was drawn when the phone goes dark. */
+internal fun RemoteViews.color(context: Context, view: Int, method: String, @ColorRes color: Int) =
+    if (Build.VERSION.SDK_INT >= 31) setColor(view, method, color) else setInt(view, method, context.getColor(color))
+
 /** A widget an agent made, on the Home Screen. It scrolls when it is taller than its place. */
 class AgentHomeWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = finish(widgets(context).redraw())
@@ -170,8 +174,7 @@ class AgentHomeWidget : AppWidgetProvider() {
                 color(context, R.id.text, "setTextColor", if (done == true) R.color.widget_quiet else R.color.widget_text)
                 setViewVisibility(R.id.detail, if (entry.detail == null) View.GONE else View.VISIBLE)
                 setTextViewText(R.id.detail, entry.detail)
-                color(context, R.id.detail, "setTextColor", entry.tone.color(R.color.widget_quiet))
-                setOnClickFillInIntent(R.id.item, target(widget, entry.link))
+                                setOnClickFillInIntent(R.id.item, target(widget, entry.link))
             }
 
         private fun draw(context: Context, item: Item): RemoteViews {
@@ -185,7 +188,7 @@ class AgentHomeWidget : AppWidgetProvider() {
                             R.id.item,
                             TypedValue.COMPLEX_UNIT_SP,
                             when (item.style) {
-                                Style.Title -> 17f
+                                Style.Title -> 18f
                                 Style.Body -> 14f
                                 Style.Caption -> 12f
                             },
@@ -225,11 +228,6 @@ class AgentHomeWidget : AppWidgetProvider() {
                 Tone.Warn -> R.color.widget_waiting
                 Tone.Bad -> R.color.widget_failed
             }
-
-        /** Before Android 12 a color stays as it was drawn when the phone goes dark. */
-        private fun RemoteViews.color(context: Context, view: Int, method: String, @ColorRes color: Int) =
-            if (Build.VERSION.SDK_INT >= 31) setColor(view, method, color)
-            else setInt(view, method, context.getColor(color))
 
         private fun String.spanned(span: Any) =
             SpannableString(this).also { it.setSpan(span, 0, length, Spanned.SPAN_INCLUSIVE_INCLUSIVE) }

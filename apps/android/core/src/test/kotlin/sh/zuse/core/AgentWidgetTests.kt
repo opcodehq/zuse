@@ -93,6 +93,7 @@ class AgentWidgetTests {
         val placed = shelf.placeNew(listOf(7)).choose(json("a", at = 1), "laptop").placeNew(listOf(7, 8))
         assertEquals("b", (placed.at(7) as Shown.Widget).widget.id)
         assertEquals("a", (placed.at(8) as Shown.Widget).widget.id)
+        assertEquals("b", (placed.choose("b").placeNew(listOf(9)).at(9) as Shown.Widget).widget.id)
         assertEquals("a", (placed.place(7, "a").at(7) as Shown.Widget).widget.id)
         assertEquals(Shown.Gone, placed.remove("b").at(7))
         assertEquals(Shown.Nothing, placed.clear(listOf(7)).at(7))

@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,20 +44,26 @@ internal fun AgentWidgetCard(json: JsonObject) {
         return
     }
     val widgets = (LocalContext.current.applicationContext as ZuseApplication).homeWidgets
-    var steps by remember { mutableStateOf(false) }
     // One that is on the Home Screen already takes over what is new in it.
     LaunchedEffect(json) { widgets.saw(json) }
-    Column(
-        Modifier.widthIn(max = 360.dp).padding(vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    AgentWidgetTile(widget, Modifier.widthIn(max = 360.dp).padding(vertical = 6.dp)) {
+        AddToHomeScreen(widget, widgets) { widgets.add(json) }
+    }
+}
+
+@Composable
+private fun RowScope.AddToHomeScreen(widget: AgentWidget, widgets: HomeWidgets, add: () -> Unit) {
+    var steps by remember { mutableStateOf(false) }
+    Row(
+        Modifier.weight(1f)
+            .clickable(role = Role.Button) { if (widgets.canAdd) add() else steps = true }
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        AgentWidgetTile(widget)
-        JoinedButton(
-            "Add to Home Screen",
-            Joined.Alone,
-            { if (widgets.canAdd) widgets.add(json) else steps = true },
-            icon = ZuseIcons.Widget,
-        )
+        Icon(ZuseIcons.AddCircle, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Line("Add to Home Screen", MaterialTheme.typography.labelLarge, MaterialTheme.colorScheme.onSurface)
     }
     if (steps)
         ZuseNotice(
@@ -69,24 +76,30 @@ internal fun AgentWidgetCard(json: JsonObject) {
 
 /**
  * A widget as it looks on the Home Screen, at its full height. A button without a link opens the
- * chat there; here it does nothing, like links when [openLink] is null.
+ * chat there; here it does nothing, like links when [openLink] is null. [actions] are what a person
+ * can do with the widget itself, in a strip below it.
  */
 @Composable
 internal fun AgentWidgetTile(
     widget: AgentWidget,
     modifier: Modifier = Modifier,
+    saved: String? = null,
     openLink: ((String) -> Unit)? = LocalUriHandler.current::openUri,
+    actions: (@Composable RowScope.() -> Unit)? = null,
 ) =
-    Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(groupFill).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            widget.title,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        widget.items.forEach { ItemView(it, openLink) }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(groupFill)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+                Line(widget.title, MaterialTheme.typography.labelLarge, quiet, Modifier.weight(1f))
+                if (saved != null) Line(saved, MaterialTheme.typography.bodySmall, quiet)
+            }
+            widget.items.forEach { ItemView(it, openLink) }
+        }
+        if (actions != null) {
+            HorizontalDivider(color = chromeFill)
+            Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+        }
     }
 
 @Composable
@@ -108,13 +121,17 @@ private fun ItemView(item: Item, openLink: ((String) -> Unit)?) {
             )
         is Item.Number ->
             Column(Modifier.semantics(mergeDescendants = true) {}) {
-                Line(item.value, type.titleLarge.copy(fontWeight = FontWeight.SemiBold), item.tone.color(text))
+                Line(
+                    item.value,
+                    type.headlineMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                    item.tone.color(text),
+                )
                 Line(item.label, type.bodySmall, quiet)
             }
         is Item.Gauge ->
             Column(
                 Modifier.clearAndSetSemantics { contentDescription = "${item.label}, ${item.text}" },
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Line(item.label, type.bodySmall, text, Modifier.weight(1f))
@@ -130,14 +147,14 @@ private fun ItemView(item: Item, openLink: ((String) -> Unit)?) {
                 }
             }
         is Item.Entries ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { item.entries.forEach { EntryView(it, openLink) } }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { item.entries.forEach { EntryView(it, openLink) } }
         is Item.Button ->
             Box(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(chromeFill)
                     .opens(item.link, openLink)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Line(item.label, type.labelLarge, text)
@@ -155,14 +172,14 @@ private fun EntryView(entry: Entry, openLink: ((String) -> Unit)?) {
     val done = entry.done
     Row(
         Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.opens(entry.link, openLink),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         when (done) {
-            null -> Box(Modifier.padding(horizontal = 4.dp).size(6.dp).clip(CircleShape).background(entry.tone.color(quiet)))
-            true -> Icon(ZuseIcons.CheckCircle, "Done", Modifier.size(14.dp), tint = quiet)
+            null -> Box(Modifier.padding(horizontal = 4.dp).size(8.dp).clip(CircleShape).background(entry.tone.color(quiet)))
+            true -> Icon(ZuseIcons.CheckCircle, "Done", Modifier.size(16.dp), tint = quiet)
             false ->
-                Box(Modifier.size(14.dp).border(1.5.dp, quiet, CircleShape).semantics { contentDescription = "Not done" })
+                Box(Modifier.size(16.dp).border(1.5.dp, quiet, CircleShape).semantics { contentDescription = "Not done" })
         }
         Text(
             entry.text,
@@ -174,7 +191,7 @@ private fun EntryView(entry: Entry, openLink: ((String) -> Unit)?) {
             overflow = TextOverflow.Ellipsis,
         )
         entry.detail?.let {
-            Line(it, MaterialTheme.typography.bodySmall, entry.tone.color(quiet), Modifier.widthIn(max = 140.dp))
+            Line(it, MaterialTheme.typography.bodySmall, quiet, Modifier.widthIn(max = 140.dp))
         }
     }
 }
@@ -205,18 +222,16 @@ internal fun WidgetsPage(widgets: HomeWidgets) {
     if (widgets.all.isEmpty()) NoAgentWidgets()
     widgets.all.forEach { widget ->
         key(widget.id) {
-            AgentWidgetTile(widget)
-            GroupedSection(footer = "Saved ${DateUtils.getRelativeTimeSpanString(widget.updatedAt)}") {
-                NavRow(ZuseIcons.TrashBinMinimalistic, "Delete “${widget.title}”", destructive = true, chevron = false) {
-                    deleting = widget
-                }
+            AgentWidgetTile(widget, saved = DateUtils.getRelativeTimeSpanString(widget.updatedAt).toString()) {
+                AddToHomeScreen(widget, widgets) { widgets.add(widget) }
+                SmallIcon(ZuseIcons.TrashBinMinimalistic, "Delete ${widget.title}", { deleting = widget })
             }
         }
     }
     deleting?.let { widget ->
         ZuseConfirm(
-            "Delete this widget?",
-            "It’s also deleted on the computer that made it, and can’t show on your Home Screen any more.",
+            "Delete “${widget.title}”?",
+            "It also goes from your Home Screen and the computer that made it.",
             "Delete",
             onConfirm = {
                 busy = true

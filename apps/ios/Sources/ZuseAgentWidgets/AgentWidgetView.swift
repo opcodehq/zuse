@@ -6,23 +6,26 @@
     private let widget: AgentWidget
     /// Shown next to the title: when it was last saved, so old news doesn't look new.
     private let saved: Text?
+    /// Between a widget's parts; the Home Screen has less room than a page.
+    private let spacing: CGFloat
     /// Links need more room than a small Home Screen widget has.
     private let buttons: Bool
     /// Where a tap on a link or a button goes; nil is a button for the chat.
     private let destination: (URL?) -> URL?
 
     public init(
-      _ widget: AgentWidget, saved: Text? = nil, buttons: Bool = true,
+      _ widget: AgentWidget, saved: Text? = nil, spacing: CGFloat = 8, buttons: Bool = true,
       destination: @escaping (URL?) -> URL?
     ) {
       self.widget = widget
       self.saved = saved
+      self.spacing = spacing
       self.buttons = buttons
       self.destination = destination
     }
 
     public var body: some View {
-      FittingStack(spacing: 8) {
+      FittingStack(spacing: spacing) {
         HStack(spacing: 8) {
           Text(widget.title).fontWeight(.medium).lineLimit(1)
           Spacer(minLength: 0)
@@ -82,14 +85,14 @@
           .fixedSize(horizontal: false, vertical: true)
       case .number(let value, let label, let tone):
         VStack(alignment: .leading, spacing: 0) {
-          Text(value).font(.title2.weight(.semibold)).monospacedDigit()
+          Text(value).font(.title.weight(.semibold)).monospacedDigit()
             .foregroundStyle(tone.color(.primary))
           Text(label).font(.caption).foregroundStyle(.secondary)
         }
         .lineLimit(1).minimumScaleFactor(0.7)
         .accessibilityElement(children: .combine)
       case .gauge(let label, let value, let text, let tone):
-        VStack(spacing: 4) {
+        VStack(spacing: 6) {
           HStack(spacing: 8) {
             Text(label).lineLimit(1)
             Spacer(minLength: 0)
@@ -107,8 +110,8 @@
         .accessibilityLabel(label).accessibilityValue(text)
       case .button(let label, let link):
         let title = Text(label).font(.footnote.weight(.medium)).lineLimit(1)
-          .frame(maxWidth: .infinity).padding(.vertical, 7).padding(.horizontal, 10)
-          .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+          .frame(maxWidth: .infinity).padding(.vertical, 9).padding(.horizontal, 12)
+          .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
         if let url = destination(link) {
           Link(destination: url) { title }.foregroundStyle(.primary)
         } else {
@@ -143,20 +146,20 @@
       }
     }
     private var row: some View {
-      HStack(spacing: 8) {
+      HStack(spacing: 10) {
         if let done = entry.done {
           Image(systemName: done ? "checkmark.circle.fill" : "circle").imageScale(.small)
             .foregroundStyle(.secondary)
             .accessibilityLabel(done ? "Done" : "Not done")
         } else {
-          Circle().fill(entry.tone.color(.secondary)).frame(width: 6, height: 6)
+          Circle().fill(entry.tone.color(.secondary)).frame(width: 8, height: 8)
             .accessibilityHidden(true)
         }
         Text(entry.text).strikethrough(entry.done == true)
           .foregroundStyle(entry.done == true ? .secondary : .primary)
         Spacer(minLength: 0)
         if let detail = entry.detail {
-          Text(detail).font(.caption).foregroundStyle(entry.tone.color(.secondary))
+          Text(detail).font(.caption).foregroundStyle(.secondary)
         }
       }
       .font(.footnote).lineLimit(1)

@@ -4,7 +4,8 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingVertical="4dp">
+    android:paddingTop="4dp"
+    android:paddingBottom="8dp">
 
     <TextView
         android:id="@+id/value"
@@ -15,7 +16,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/widget_text"
-        android:textSize="22sp" />
+        android:textSize="28sp" />
 
     <TextView
         android:id="@+id/text"

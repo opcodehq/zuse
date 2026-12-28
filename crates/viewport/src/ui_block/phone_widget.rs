@@ -52,7 +52,7 @@ pub(super) fn card(p: &UiBlockPalette, json: &str, path: &str) -> AnyElement {
                 .aria_label(SharedString::from(widget.title.clone()))
                 .flex()
                 .flex_col()
-                .gap(px(10.))
+                .gap(px(14.))
                 .min_w_0()
                 .p(px(16.))
                 .rounded(px(20.))
@@ -60,7 +60,7 @@ pub(super) fn card(p: &UiBlockPalette, json: &str, path: &str) -> AnyElement {
                 .border_color(p.border)
                 .bg(p.card)
                 .child(
-                    line(12., p.muted_foreground)
+                    line(13., p.muted_foreground)
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
                         .child(widget.title.clone()),
@@ -160,7 +160,7 @@ fn item(p: &UiBlockPalette, shown: &WidgetItem, path: &str) -> Option<AnyElement
         WidgetItem::List { items } => div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(10.))
             .min_w_0()
             .children(
                 items
@@ -216,7 +216,7 @@ fn list_item(p: &UiBlockPalette, item: &ListItem, path: &str) -> AnyElement {
             .into_any_element(),
         None => div()
             .flex_none()
-            .size(px(6.))
+            .size(px(8.))
             .rounded_full()
             .bg(tint(p, item.tone, p.muted_foreground))
             .into_any_element(),
@@ -243,7 +243,7 @@ fn list_item(p: &UiBlockPalette, item: &ListItem, path: &str) -> AnyElement {
         .child(text)
         .when_some(item.detail.clone(), |row, detail| {
             row.child(
-                line(12., tint(p, item.tone, p.muted_foreground))
+                line(12., p.muted_foreground)
                     .flex_none()
                     .max_w(relative(0.45))
                     .truncate()

@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.text.format.DateFormat
 import android.util.SizeF
+import android.view.Gravity
 import android.view.View
 import android.widget.RemoteViews
 import java.util.Date
@@ -43,8 +44,8 @@ class ProgressWidget : AppWidgetProvider() {
     ) = onUpdate(context, manager, intArrayOf(id))
 
     companion object {
-        private val SMALL = SizeF(110f, 48f)
-        private val TALL = SizeF(110f, 110f)
+        /** How many chats fit in a height. One has no room for the line that sums them up. */
+        private val ROWS = mapOf(48f to 1, 118f to 2, 151f to 3)
 
         suspend fun redraw(context: Context) {
             val manager = AppWidgetManager.getInstance(context) ?: return
@@ -57,10 +58,10 @@ class ProgressWidget : AppWidgetProvider() {
             ids.forEach { id ->
                 val views =
                     if (Build.VERSION.SDK_INT >= 31)
-                        RemoteViews(mapOf(SMALL to views(context, shown, false, now), TALL to views(context, shown, true, now)))
+                        RemoteViews(ROWS.entries.associate { (high, rows) -> SizeF(110f, high) to views(context, shown, rows, now) })
                     else {
                         val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
-                        views(context, shown, height >= TALL.height, now)
+                        views(context, shown, ROWS.entries.lastOrNull { height >= it.key }?.value ?: 1, now)
                     }
                 manager.updateAppWidget(id, views)
             }
@@ -82,11 +83,14 @@ class ProgressWidget : AppWidgetProvider() {
             if (at == null) alarms.cancel(redraw) else alarms.set(AlarmManager.RTC, at, redraw)
         }
 
-        internal fun views(context: Context, shown: Shown, tall: Boolean, now: Long): RemoteViews {
+        internal fun views(context: Context, shown: Shown, rows: Int, now: Long): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_progress)
             views.removeAllViews(R.id.chats)
             val picture = (shown as? Shown.Chats)?.picture
-            val first = picture?.chats?.firstOrNull()
+            val chats = picture?.chats?.take(rows).orEmpty()
+            val first = chats.firstOrNull()
+            val header = rows > 1 || first == null
+            views.setInt(R.id.widget, "setGravity", if (rows > 1 && first != null) Gravity.TOP else Gravity.CENTER_VERTICAL)
             views.setTextViewText(
                 R.id.summary,
                 when (shown) {
@@ -95,11 +99,11 @@ class ProgressWidget : AppWidgetProvider() {
                     Shown.Outdated -> "Open Zuse for the latest"
                 },
             )
-            views.setViewVisibility(R.id.header, if (tall || first == null) View.VISIBLE else View.GONE)
-            val more = picture?.more?.takeIf { tall && it > 0 }
-            views.setViewVisibility(R.id.more, if (more != null) View.VISIBLE else View.GONE)
-            if (more != null) views.setTextViewText(R.id.more, "+$more more")
-            picture?.chats?.take(if (tall) picture.chats.size else 1)?.forEach { chat ->
+            views.setViewVisibility(R.id.header, if (header) View.VISIBLE else View.GONE)
+            val more = (picture?.running ?: 0) - chats.count { it.state.live }
+            views.setViewVisibility(R.id.more, if (more > 0) View.VISIBLE else View.GONE)
+            views.setTextViewText(R.id.more, "+$more more")
+            chats.forEach { chat ->
                 views.addView(R.id.chats, row(context, chat, (shown as Shown.Chats).asOf, now))
             }
             views.setOnClickPendingIntent(R.id.widget, openChatIntent(context, first))
@@ -133,6 +137,8 @@ class ProgressWidget : AppWidgetProvider() {
                         ProgressState.Working -> "at " + DateFormat.getTimeFormat(context).format(Date(asOf ?: now))
                     },
                 )
+            val waits = chat.state == ProgressState.Waiting
+            row.color(context, R.id.detail, "setTextColor", if (waits) R.color.widget_waiting else R.color.widget_quiet)
             row.setOnClickPendingIntent(R.id.row, openChatIntent(context, chat))
             return row
         }

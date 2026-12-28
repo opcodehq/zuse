@@ -273,7 +273,7 @@ extension WorkspaceModel {
       if !signedIn { return "Sign in to see running chats on your lock screen." }
       if progress.offered == false { return "Zuse Cloud can’t send live progress yet." }
       return
-        "See what your agents are doing, for how long, and when they need you. It goes away when they are done. Chats on a computer show once that computer has been connected here."
+        "On your lock screen and in the widgets, while agents work. Connect a computer here once to include its chats."
     }
     var body: some View {
       List {
@@ -296,9 +296,7 @@ extension WorkspaceModel {
           Toggle("Show chat names", isOn: $progress.showsNames)
             .accessibilityIdentifier("progress-names")
         } footer: {
-          Text(
-            "Anyone who can see your lock screen can read them. Names of chats on your own computers are encrypted between that computer and this phone."
-          )
+          Text("Anyone who sees your lock screen can read them.")
         }
         .tint(AppTheme.accent)
         .disabled(!available || !progress.on)
