@@ -36,7 +36,7 @@ At the end of a metering run, leave the launcher running and run `python3 script
 
 ## The desktop gate's flows on this stack
 
-`scripts/fast-flows.sh [flows]` builds the stack and the gate's tests, starts the stack, seeds Alice (a plan, a connected agent, a Cloud project and the fixture chat app, personally; a plan, an agent and a project in the team) and runs the desktop release gate's flows against it, one test per flow, with a result and a wall time each. The `Fast flows` workflow runs all of them on every pull request.
+`scripts/fast-flows.sh [flows]` builds the stack and the gate's tests, starts the stack, seeds Alice (a plan, a connected agent, a Cloud project and the fixture chat app, personally; a plan, an agent and a project in the team) and runs the desktop release gate's flows against it, one test per flow, with a result and a wall time each. The `Fast flows` workflow runs all of them on every merge to main, and on a pull request that changes Cloud, Interns, sending a message, the server or the flows themselves (`gh workflow run fast-flows.yml --ref <branch>` for any other).
 
 The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). What differs between the two targets is described by `Target` there: `flows.py` writes the local one. Flows 18-24 need the fault switches in `faults.py` or the scripted model, which only this stack has:
 
