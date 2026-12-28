@@ -2144,6 +2144,9 @@ impl Composer {
             return;
         };
         let target = self.login_target(cx);
+        // This computer answers in place. Another one is asked over the
+        // network, for as long as the chat stays open.
+        let pause = Duration::from_secs(if target.is_some() { 30 } else { 2 });
         if self.tray.usage_recovery.as_ref().is_some_and(|r| {
             r.key == key && r.target == target && r.engine.same_connection(&engine)
         }) {
@@ -2190,7 +2193,7 @@ impl Composer {
                     })
                     .ok();
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                cx.background_executor().timer(pause).await;
             }
         });
         self.tray.usage_recovery = Some(UsageRecovery {

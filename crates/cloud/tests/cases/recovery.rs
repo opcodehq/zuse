@@ -259,6 +259,9 @@ impl zuse_cloud::runtime::allocation::AllocationProvider for RecoveryMachine {
         }
         Ok(machine)
     }
+    async fn remove(&self, _: &str) -> Result<(), ProviderError> {
+        panic!("a restored computer must not be removed")
+    }
     async fn launch(
         &self,
         id: &str,
