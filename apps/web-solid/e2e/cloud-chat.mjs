@@ -512,6 +512,46 @@ try {
     await page.waitFor(`!${above("Stop")} && !document.querySelector('.cmp-root').innerText.includes('make test')`);
     await shot("24-computer-done");
   });
+  const pill = "document.querySelector('.cmp-model').getAttribute('aria-label')";
+  const tabs = "[...document.querySelectorAll('.cmp-rail-tab')]";
+  const chooseAccount = async (name, model) => {
+    await page.eval("document.querySelector('.cmp-model').click()");
+    await page.waitFor(`${tabs}.some(tab => tab.title.startsWith(${JSON.stringify(name)}))`);
+    await page.eval(`${tabs}.find(tab => tab.title.startsWith(${JSON.stringify(name)})).click()`);
+    await page.waitFor("document.querySelectorAll('.cmp-model-row').length === 1");
+    await page.eval(`[...document.querySelectorAll('.cmp-model-row')].find(r => r.textContent.includes(${JSON.stringify(model)})).click()`);
+  };
+  await page.close();
+  await open("?chatgpt");
+  await step("a new chat starts on the picked ChatGPT account", async () => {
+    await page.waitFor(`${pill}.includes('Work')`);
+    await chooseAccount("Codex · Home", "GPT-6 Luna");
+    await page.waitFor(`${pill}.includes('Home')`);
+    await write("Fix the cart total");
+    await press("Send message");
+    await page.waitFor("chat.asked('CloudCreate').length === 1");
+    const [create] = await asked("CloudCreate");
+    assert.deepEqual([create.agent, create.model, create.agentConnectionId], ["codex", "chatgpt/gpt-6-luna", "connection_b"]);
+  });
+  await page.close();
+  await open(`?chatgpt&computer-frame=task-ws1#cloud=${encodeURIComponent(JSON.stringify({ workspaceId: "ws1", accountId: "user_ada", organizationId: "org_acme" }))}`);
+  await step("an open chat moves to another ChatGPT account, and credits name none", async () => {
+    const settings = async () => (await asked("SubmitMessage")).at(-1).submit.settings;
+    const say = async (text, count) => { await write(text); await page.key("Enter"); await page.waitFor(`chat.asked('SubmitMessage').length === ${count}`); };
+    await page.waitFor(`${pill}.includes('Work')`);
+    await chooseAccount("Codex · Home", "GPT-6 Luna");
+    await page.waitFor(`${pill}.includes('Home')`);
+    await page.eval("document.querySelector('.cmp-model').click()");
+    await page.waitFor("document.querySelectorAll('.cmp-model-row[aria-selected=true]').length === 1");
+    await shot("25-chatgpt-accounts");
+    await page.key("Escape", "Escape", 27);
+    await say("On the other account", 1);
+    assert.deepEqual([(await settings()).model, (await settings()).modelOptions.zuseAgentAccount], ["chatgpt/gpt-6-luna", "connection_b"]);
+    await chooseAccount("Zuse", "GLM 5");
+    await page.waitFor(`${pill}.includes('GLM 5') && !${pill}.includes('Home') && !${pill}.includes('unavailable')`);
+    await say("On credits", 2);
+    assert.deepEqual([(await settings()).model, (await settings()).modelOptions.zuseAgentAccount], ["managed/glm-5", undefined]);
+  });
   console.log(`Photographs in ${out}`);
 } catch (error) {
   await page?.screenshot(`${out}/failure.png`).catch(() => {});

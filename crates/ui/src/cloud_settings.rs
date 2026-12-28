@@ -18,7 +18,8 @@ use gpui::App;
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use zuse_protocol::{
-    AGENT_ACCOUNT_OPTION, ChatConfig, ChatConfigPatch,
+    AGENT_ACCOUNT_OPTION, ChatConfig, ChatConfigPatch, HarnessId,
+    cloud_launch::Billing,
     cloud_task_commands::RunSelection,
     messages::{MessageRecord, MessageState, SettingsView},
 };
@@ -120,6 +121,12 @@ fn in_its_agent(mut config: ChatConfig) -> ChatConfig {
     config
 }
 
+/// The agent whose account runs `config`; `None` when credits pay.
+fn payer(config: &ChatConfig) -> Option<HarnessId> {
+    let model = config.model.as_deref().unwrap_or_default();
+    Billing::of(config.harness, model).and_then(Billing::agent)
+}
+
 /// What the server's `view` of a conversation and its `records` say.
 pub(crate) fn read(view: &SettingsView, records: &[MessageRecord]) -> Observed {
     let mut settings = view.settings.clone().map(config);
@@ -206,9 +213,17 @@ impl CloudSettings {
     }
 
     /// The person's own pick. `config` is everything the picker shows; only
-    /// what changed is theirs.
-    pub(crate) fn pick(&self, config: ChatConfig) {
+    /// what changed is theirs. The account shown for one agent is no pick for
+    /// another, nor for credits.
+    pub(crate) fn pick(&self, mut config: ChatConfig) {
         let current = self.current();
+        let account = |config: &ChatConfig| config.model_options.get(AGENT_ACCOUNT_OPTION).cloned();
+        if let Some(current) = &current
+            && payer(current) != payer(&config)
+            && account(current) == account(&config)
+        {
+            config.model_options.remove(AGENT_ACCOUNT_OPTION);
+        }
         let mut state = self.0.borrow_mut();
         state
             .picked
@@ -253,7 +268,7 @@ impl State {
     /// the one its agent already runs on, as the server reads it.
     fn over(&self, saved: &ChatConfig) -> ChatConfig {
         let mut config = self.picked.apply_to(saved);
-        if config.harness == saved.harness
+        if payer(&config) == payer(saved)
             && !config.model_options.contains_key(AGENT_ACCOUNT_OPTION)
             && let Some(account) = saved.model_options.get(AGENT_ACCOUNT_OPTION)
         {
@@ -289,7 +304,7 @@ impl State {
 mod tests {
     use super::*;
     use serde_json::json;
-    use zuse_protocol::{HarnessId, SandboxLevel};
+    use zuse_protocol::SandboxLevel;
 
     fn chose(model: &str, sandbox: SandboxLevel) -> ChatConfig {
         ChatConfig {
@@ -424,6 +439,31 @@ mod tests {
         assert_eq!(account(settings.current()).as_deref(), Some("connection_b"));
         settings.observe(on(3, "two", "connection_b"));
         assert_eq!(settings.unsaved(), None);
+    }
+
+    /// Credits, and another agent's plan, never run on the ChatGPT account the
+    /// chat showed before, so the server naming none settles the pick.
+    #[test]
+    fn an_account_stays_behind_with_its_agent() {
+        let on = |revision: i64, model: &str, account: Option<&str>| {
+            let view = json!({"sessionId":"s","revision":revision,"account":account,
+                "settings":{"harness":"zuse","model":model,"sandbox":EDIT}});
+            read(&serde_json::from_value(view).unwrap(), &[])
+        };
+        for (model, account) in [
+            ("managed/glm-5", None),
+            ("supergrok/grok-4", Some("connection_g")),
+        ] {
+            let settings = CloudSettings::default();
+            settings.observe(on(1, "chatgpt/gpt-6-luna", Some("connection_a")));
+            let mut pick = settings.current().unwrap();
+            pick.model = Some(model.into());
+            settings.pick(pick);
+            let now = settings.current().unwrap();
+            assert_eq!(zuse_protocol::cloud_account(&now.model_options), None);
+            settings.observe(on(2, model, account));
+            assert_eq!(settings.unsaved(), None, "{model}");
+        }
     }
 
     /// A chat opened empty takes a pick before it has any settings.

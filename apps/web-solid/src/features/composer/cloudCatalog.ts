@@ -10,7 +10,7 @@ import { cloudController } from "@/features/connection/cloud";
 import { cloudAvailable } from "@/features/connection/cloud-availability";
 import { cloud, loadContext } from "@/features/plugins-cloud/cloud/state";
 import { createEffect, createMemo, createRoot, createSignal, untrack } from "solid-js";
-import { offersIn, parseOffers, pickerCatalog, selectProvider, type CloudCatalog } from "./cloudLaunch";
+import { offersIn, parseOffers, payingAgent, pickerCatalog, selectProvider, type CloudCatalog } from "./cloudLaunch";
 import { onAccount, type SavedConfig } from "./cloudSend";
 import { cloudParams, openCloud } from "./cloudTarget";
 import { conversation } from "./messages";
@@ -80,7 +80,10 @@ export function cloudSettings(chatId: string | undefined): SavedConfig | null {
   const base = sending.at(-1)?.settings ?? settings?.settings ?? state.chats[chatId]?.config;
   if (!base) return null;
   const now = applyPick(base as SavedConfig, pick);
-  return now.harness === settings?.settings?.harness ? onAccount(now, settings.account) : now;
+  const kept = settings?.settings;
+  // The account is the agent's that pays: a pick of another one, or of credits, leaves it behind.
+  const payer = payingAgent(now.harness, now.model ?? "");
+  return kept && payer && payer === payingAgent(kept.harness, kept.model ?? "") ? onAccount(now, settings.account) : now;
 }
 /** The parts of the chat's settings nobody can change, such as an Intern's access. */
 export const cloudFixed = (chatId: string | undefined) => (openCloud && chatId ? conversation(chatId).settings?.fixed ?? [] : []);
