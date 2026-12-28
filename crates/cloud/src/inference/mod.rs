@@ -517,7 +517,6 @@ struct Upstream<'a> {
     bearer: &'a Zeroizing<String>,
 }
 
-#[cfg(test)]
 pub(crate) use crate::billing::workspace_plan::{credit_eligible, require_credit_eligible};
 
 async fn workspace_allowed_models(
