@@ -63,7 +63,7 @@ pub(crate) fn windowless_tray_menu(state: &AppState, cx: &App) -> Vec<Item> {
         state,
         chats: state.sidebar_chats(Utc::now(), None),
         interns: interns
-            .map(|intern| (intern, intern_face_in(state, intern)))
+            .map(|intern| (intern, intern_face_in(state, state, intern, cx)))
             .collect(),
     };
     let clouds = awake_cloud_rows(state, cx)

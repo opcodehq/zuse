@@ -102,6 +102,48 @@ func (n *Node) Forward(targetAddr string) (int, error) {
 	return impl.Forward(targetAddr)
 }
 
+// Wake repairs the node's sockets if the app was suspended, and reports whether
+// it was. Call it on returning to the foreground, before dialing.
+func (n *Node) Wake() bool {
+	n.mu.Lock()
+	impl := n.impl
+	n.mu.Unlock()
+	if impl == nil {
+		return false
+	}
+	return impl.Wake()
+}
+
+// SetDefaultInterface records the interface the OS routes through ("en0",
+// "pdp_ip0"). Apple's cellular default route has no gateway, so tsnet cannot
+// find it alone and would never rebind after leaving Wi-Fi. It applies
+// process-wide and may be called before Start. No-op on other platforms.
+func SetDefaultInterface(name string) {
+	updateDefaultInterface(name)
+}
+
+// NetworkChanged has the node look at the network again after a path change.
+func (n *Node) NetworkChanged() {
+	n.mu.Lock()
+	impl := n.impl
+	n.mu.Unlock()
+	if impl != nil {
+		impl.NetworkChanged()
+	}
+}
+
+// LastDialError returns why the most recent forwarded connection to targetAddr
+// failed, or nothing if it worked.
+func (n *Node) LastDialError(targetAddr string) string {
+	n.mu.Lock()
+	impl := n.impl
+	n.mu.Unlock()
+	if impl == nil {
+		return ""
+	}
+	return impl.LastDialError(targetAddr)
+}
+
 // Logout signs out of Tailscale and stops the embedded node.
 func (n *Node) Logout() error {
 	n.mu.Lock()

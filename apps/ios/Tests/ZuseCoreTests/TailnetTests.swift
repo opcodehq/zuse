@@ -17,6 +17,30 @@ final class TailnetTests: XCTestCase {
     XCTAssertFalse(TailnetRouting.isTailnetHost("zuse.sh"))
   }
 
+  func testHoldsDialsOnlyWhileTheNodeIsAboutToBeUsable() {
+    func hold(
+      active: Bool = true, startingUp: Bool = false, waking: Bool = false, state: String
+    ) -> Bool {
+      TailnetManager.shouldHold(
+        active: active, startingUp: startingUp, waking: waking, state: state)
+    }
+    XCTAssertTrue(hold(state: "starting"))
+    XCTAssertTrue(hold(startingUp: true, state: "stopped"))
+    XCTAssertTrue(hold(waking: true, state: "running"))
+
+    XCTAssertFalse(hold(state: "running"))
+    // Waiting can't help until the user signs in or is approved.
+    XCTAssertFalse(hold(state: "needs_login"))
+    XCTAssertFalse(hold(state: "needs_approval"))
+    XCTAssertFalse(hold(state: "stopped"))
+    XCTAssertFalse(hold(active: false, startingUp: true, state: "starting"))
+  }
+
+  func testOtherAddressesAreNeverHeld() {
+    XCTAssertFalse(TailnetManager.shared.holds(URL(string: "ws://192.168.1.20:27657")!))
+    XCTAssertFalse(TailnetManager.shared.holds(URL(string: "wss://zuse.sh")!))
+  }
+
   func testDecodesTailnetStatusJSON() throws {
     let raw = """
       {"state":"needs_login","authUrl":"https://login.tailscale.com/a/abc","ips":["100.100.1.5"],"dnsName":"mac.tail1.ts.net"}
