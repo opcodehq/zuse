@@ -4,7 +4,7 @@ import { Icon } from "@/ui/Icon";
 import { dynamic } from "@solidjs/web";
 import type { Tokens } from "marked";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack, type Accessor } from "solid-js";
-import { keyNames } from "@/ui/markdown";
+import { keyNames } from "@/core/pastedKeyLinks";
 import { copyText } from "./clipboard";
 import { HtmlPreview } from "./HtmlPreview";
 import { VisualizationReference } from "./VisualizationReference";

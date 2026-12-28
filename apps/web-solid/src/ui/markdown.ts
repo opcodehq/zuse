@@ -1,4 +1,5 @@
 // The one sanitizer for markdown nobody here wrote: agent output and provider content (PR bodies, review comments).
+import { isKeyLink, keyNames } from "@/core/pastedKeyLinks";
 import DOMPurify from "dompurify";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -12,10 +13,6 @@ const unescapeHtml = (text: string) =>
     ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[entity]!,
   );
 
-/** The chip for a pasted key: its name, and where its value is. */
-export const KEY_LINK = /\[([\w-]+)\]\(zuse-secret:([^)\s]+)\)/g;
-export const keyNames = (text: string) => text.replace(KEY_LINK, "$1");
-
 export const untrustedRenderer: MarkedExtension = {
   renderer: {
     // Raw HTML is never trusted markup: it shows as text.
@@ -23,6 +20,8 @@ export const untrustedRenderer: MarkedExtension = {
     // Remote images would load third-party content (and report the viewer); show their alt text as a link.
     // Markdown has no links in code, so a pasted key there shows as its name.
     codespan: (token: Tokens.Codespan) => `<code>${escapeHtml(keyNames(token.text))}</code>`,
+    // A link to any file but a stored key would hide its path behind the name.
+    link: (token: Tokens.Link) => (token.href.startsWith("zuse-secret:") && !isKeyLink(token.raw) ? escapeHtml(token.raw) : false),
     image: (token: Tokens.Image) => `<a href="${escapeHtml(token.href)}">${escapeHtml(token.text || token.href)}</a>`,
   },
 };

@@ -371,7 +371,7 @@ mod tests {
             }
             self.0.lock().unwrap().push(params);
             RpcReply::value(&StoredPastedKey {
-                path: "/home/dev/.zuse/pasted-keys/a1".into(),
+                path: "/home/dev/.zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d".into(),
             })
         }
     }
@@ -440,7 +440,7 @@ mod tests {
         let host = Arc::new(Host::default());
         let composer = composer(&host, &[PASTED_KEYS_V1], cx);
         let sent = store(&composer, &runtime, cx).expect("the message goes on");
-        let chip = "[ANTHROPIC_API_KEY](zuse-secret:/home/dev/.zuse/pasted-keys/a1)";
+        let chip = "[ANTHROPIC_API_KEY](zuse-secret:/home/dev/.zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d)";
         assert_eq!(sent, format!("use {chip}"));
         let stored = host.0.lock().unwrap().clone();
         assert_eq!(

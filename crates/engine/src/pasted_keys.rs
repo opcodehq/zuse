@@ -11,7 +11,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use zeroize::Zeroizing;
-use zuse_protocol::pasted_keys::{KEPT_HOURS, MAX_VALUE};
+use zuse_protocol::pasted_keys::{KEPT_HOURS, MAX_VALUE, STORE_FOLDER};
 use zuse_providers::credentials::redaction::handed_over;
 
 const KEEP: Duration = Duration::from_secs(KEPT_HOURS * 60 * 60);
@@ -36,7 +36,7 @@ impl PastedKeys {
     /// long as the store is in use.
     pub fn open(data_dir: &Path) -> Arc<Self> {
         let store = Arc::new(Self {
-            dir: data_dir.join("pasted-keys"),
+            dir: data_dir.join(STORE_FOLDER),
         });
         store.tidy(SystemTime::now());
         store.hide_kept();
@@ -122,6 +122,7 @@ fn hide(value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zuse_protocol::pasted_keys::{KeyPlace, pasted_key_link, pasted_key_links};
 
     fn value(text: &str) -> Zeroizing<String> {
         Zeroizing::new(text.to_owned())
@@ -139,6 +140,9 @@ mod tests {
             "made-up-key-one\n"
         );
         assert!(handed_over().contains("printed made-up-key-one here"));
+        let place = KeyPlace::File(first.to_string_lossy().into_owned());
+        let chip = pasted_key_links(&pasted_key_link("API_KEY", &place)).remove(0);
+        assert_eq!(chip.place, place, "a chip takes the paths written here");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

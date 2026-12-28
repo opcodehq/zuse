@@ -28,7 +28,7 @@ const message = (id: string, role: string, text: string) => ({ id, role, created
 const replies: Record<string, (params: Row) => unknown> = {
   [M.STORE_PASTED_KEY]: () => {
     if (storageError) throw new RpcError(storageError);
-    return { path: `/home/dev (work)/.zuse/pasted-keys/${++files}` };
+    return { path: `/home/dev (work)/.zuse/pasted-keys/${String(++files).padStart(32, "0")}` };
   },
   [M.QUEUE_COMMAND]: params => {
     const command = params.command as { request?: { prompt: string } };

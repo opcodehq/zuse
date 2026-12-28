@@ -22,7 +22,9 @@ the chat never holds it.
    writes the value to a file of its own in `pasted-keys` in the data folder,
    readable by the owner only, and returns the path.
 3. The message is sent with `[NAME](zuse-secret:<path>)`. `harness_prompt` turns
-   that into the name and the path for the agent.
+   that into the name and the path for the agent. Only a path the store writes
+   counts, a file with 32 hex characters in a `pasted-keys` folder. A chip can come
+   from outside and shows only its name, so any other path stays visible text.
 4. The file is deleted after 24 hours. Until then, what an agent prints of the
    value shows as `[redacted]`.
 

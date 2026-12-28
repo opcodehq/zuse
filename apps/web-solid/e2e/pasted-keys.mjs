@@ -87,7 +87,7 @@ try {
   const { value, targetDeviceId } = await sent("StorePastedKey");
   assert.deepEqual([value, targetDeviceId], [ANTHROPIC, "studio"]);
   const { prompt } = (await sent("QueueCommand")).command.request;
-  assert.equal(prompt, "Sign in with [ANTHROPIC_API_KEY](zuse-secret:/home/dev%20%28work%29/.zuse/pasted-keys/1)");
+  assert.equal(prompt, `Sign in with [ANTHROPIC_API_KEY](zuse-secret:/home/dev%20%28work%29/.zuse/pasted-keys/${"1".padStart(32, "0")})`);
   assert.ok(!(await everywhere()).includes(ANTHROPIC));
   assert.equal(await text(), "");
   await shot("pasted-keys-sent-light");
@@ -100,6 +100,12 @@ try {
   await enter();
   await until("[...document.querySelectorAll('.t-root pre')].some(code => code.textContent.includes('ANTHROPIC_API_KEY') && !code.textContent.includes('zuse-secret'))");
   console.log("ok  a key in a code block shows as its name");
+
+  const outside = "[DEPLOY_KEY](zuse-secret:/home/dev/.ssh/id_ed25519)";
+  await page.eval(`(${box}.focus(), document.execCommand('insertText', false, ${JSON.stringify(`Use ${outside}`)}))`);
+  await enter();
+  await until(`[...document.querySelectorAll('.t-root .md')].some(message => message.textContent.includes(${JSON.stringify(outside)}))`);
+  console.log("ok  a link to any other file shows its whole path");
 
   await paste(ANTHROPIC);
   await until("document.querySelector('.cmp-secret')");

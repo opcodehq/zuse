@@ -2,9 +2,9 @@
 // memory, never in the stored draft. Sending first stores it in a private file on the computer that runs the chat.
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { replaceKeys } from "@/core/pastedKeyLinks";
 import { state } from "@/core/store";
 import { uuid } from "@/core/util";
-import { KEY_LINK } from "@/ui/markdown";
 import { targetDeviceId } from "./catalog";
 import { openCloud } from "./cloudTarget";
 import { canonicalText, encodePath } from "./completion";
@@ -82,16 +82,13 @@ export function keyLink(key: PastedKey) {
   return `[${key.name}](zuse-secret:${entry && "path" in entry ? encodePath(entry.path) : key.id})`;
 }
 
-/** An id has neither of these; an encoded absolute path always has one. */
-const isPath = (target: string) => /[%/]/.test(target);
-
 /** A sent message's key links as tokens again. The files last a day, so sending it again works until then. */
 export function readKeys(raw: string): { text: string; keys: PastedKey[] } {
   const keys: PastedKey[] = [];
-  const text = raw.replace(KEY_LINK, (link, name: string, target: string) => {
-    if (!isPath(target)) return link;
+  const text = replaceKeys(raw, (name, place, link) => {
+    if (!("path" in place)) return link;
     const key = { name, id: uuid(), token: freeToken(name, keys) };
-    held.set(key.id, { path: decodeURIComponent(target) });
+    held.set(key.id, place);
     keys.push(key);
     return key.token;
   });
@@ -100,7 +97,12 @@ export function readKeys(raw: string): { text: string; keys: PastedKey[] } {
 
 /** The ids and names of the keys in `text` that aren't in a file yet. */
 export function unstored(text: string) {
-  return [...text.matchAll(KEY_LINK)].flatMap(([, name, target]) => (isPath(target!) ? [] : [{ name: name!, id: target! }]));
+  const keys: { name: string; id: string }[] = [];
+  replaceKeys(text, (name, place, link) => {
+    if ("id" in place) keys.push({ name, id: place.id });
+    return link;
+  });
+  return keys;
 }
 
 let storing = false;

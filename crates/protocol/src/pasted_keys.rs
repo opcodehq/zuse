@@ -14,6 +14,9 @@ const MAX_NAME: usize = 128;
 /// The largest key a computer takes, in bytes.
 pub const MAX_VALUE: usize = 64 * 1024;
 
+/// The folder the private files are in, inside the data folder.
+pub const STORE_FOLDER: &str = "pasted-keys";
+
 /// How long the private file lasts, in hours.
 pub const KEPT_HOURS: u64 = 24;
 
@@ -100,10 +103,27 @@ fn place(target: &str) -> Option<KeyPlace> {
     if !target.is_empty() && target.len() <= 64 && target.bytes().all(id) {
         return Some(KeyPlace::Client(target.to_owned()));
     }
-    let path = percent_decode_path(target)?;
+    percent_decode_path(target)
+        .filter(|path| is_stored_file(path))
+        .map(KeyPlace::File)
+}
+
+/// Whether `path` is one the store writes. A chip can come from outside, in a
+/// pasted message or a link, and shows only its name: with any other path it
+/// would send the agent to a file nobody meant to share.
+fn is_stored_file(path: &str) -> bool {
     // `C:\…` on Windows.
-    let absolute = path.starts_with('/') || path.get(1..3) == Some(":\\");
-    (absolute && !path.chars().any(char::is_control)).then_some(KeyPlace::File(path))
+    let windows = path.get(1..3) == Some(":\\");
+    let absolute = windows || path.starts_with('/');
+    let mut parts = path.rsplit(|c| c == '/' || (windows && c == '\\'));
+    let named = parts
+        .next()
+        .is_some_and(|name| name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+    absolute
+        && named
+        && parts.next() == Some(STORE_FOLDER)
+        && parts.all(|part| part != "..")
+        && !path.chars().any(char::is_control)
 }
 
 /// What a variable is named with, so that a chip reads as one word.
@@ -156,16 +176,22 @@ mod tests {
         round_trip(KeyPlace::Client(
             "4f0c1f6e-6a2f-4a35-8a59-0f2f1f0a7a11".into(),
         ));
-        round_trip(KeyPlace::File("/home/dev/My Files/.zuse/keys/a1".into()));
-        round_trip(KeyPlace::File(r"C:\Users\dev\.zuse\keys\a1".into()));
+        round_trip(KeyPlace::File(
+            "/home/dev/My Files/.zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d".into(),
+        ));
+        round_trip(KeyPlace::File(
+            r"C:\Users\dev\.zuse\pasted-keys\0f9d3c1e5b7a48269c0d1e2f3a4b5c6d".into(),
+        ));
     }
 
     #[test]
     fn an_agent_reads_the_file_and_titles_read_the_name() {
-        let text = round_trip(KeyPlace::File("/home/dev/.zuse/keys/a1".into()));
+        let text = round_trip(KeyPlace::File(
+            "/home/dev/.zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d".into(),
+        ));
         let prompt = pasted_key_prompt(&text);
         assert!(prompt.starts_with("Use the secret OPENAI_API_KEY (its value is in"));
-        assert!(prompt.contains(" /home/dev/.zuse/keys/a1,"));
+        assert!(prompt.contains(" /home/dev/.zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d,"));
         assert!(prompt.ends_with(" here"));
         assert_eq!(
             crate::file_mentions::mention_display_text(&text),
@@ -184,6 +210,27 @@ mod tests {
         let chip = pasted_key_link("XAI_API_KEY", &KeyPlace::Client("a1".into()));
         let text = format!("```sh\ncurl -H 'Authorization: Bearer {chip}'\n```\n{chip}");
         assert_eq!(pasted_key_links(&text).len(), 2);
+    }
+
+    #[test]
+    fn a_chip_never_names_a_file_the_store_did_not_write() {
+        for path in [
+            "/home/dev/.ssh/id_ed25519",
+            "/home/dev/.zuse/pasted-keys/../../.ssh/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d",
+            "/home/dev/../other/.zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d",
+            "/home/dev/.zuse/pasted-keys/id_ed25519",
+            "/home/dev/.zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d/id_ed25519",
+            "/home/dev/.zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d0",
+            "/home/dev/.zuse/other/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d",
+            ".zuse/pasted-keys/0f9d3c1e5b7a48269c0d1e2f3a4b5c6d",
+            r"/home/dev\pasted-keys\0f9d3c1e5b7a48269c0d1e2f3a4b5c6d",
+            r"C:\Users\dev\.ssh\id_ed25519",
+            r"C:\Users\dev\..\other\pasted-keys\0f9d3c1e5b7a48269c0d1e2f3a4b5c6d",
+        ] {
+            let text = pasted_key_link("DEPLOY_KEY", &KeyPlace::File(path.into()));
+            assert!(pasted_key_links(&text).is_empty(), "{path}");
+            assert_eq!(pasted_key_prompt(&text), text);
+        }
     }
 
     #[test]
