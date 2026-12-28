@@ -8,7 +8,6 @@
 - Word documents, Excel spreadsheets and EPUB books open in the Files panel, read-only, from any connected computer. A spreadsheet has a tab for each sheet and shows its first 10,000 rows and 256 columns. A book has a list of its chapters.
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
-- Installed with winget or from the AUR, Zuse shows the command that updates it instead of a download link. Homebrew, winget and AUR packages are ready and will be published soon.
 - Zuse has a tray icon on Windows and Linux, with the same menu as in the macOS menu bar. The menu shows what needs you first, then the chats that are working, then three recent ones. Your Interns are in a submenu. When you close the last window on Windows or Linux, Zuse stays in the tray and your agents keep working until you choose Quit Zuse. On Linux this needs a desktop that shows tray icons, such as KDE Plasma or Ubuntu. On every system, Zuse now also alerts you about your agents while no window is open.
 
 ### Changed
