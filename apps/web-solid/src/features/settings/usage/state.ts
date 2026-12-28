@@ -2,6 +2,7 @@
 // engine scans its own agent logs. This asks every computer that is online, adds the answers up as they arrive
 // (merge.ts), and keeps the merged overview, a page of sessions and live plan allowances.
 import { rpc } from "@/core/connection";
+import { unsupported } from "@/core/rpc";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { projectKey } from "@/core/repository";
@@ -10,10 +11,13 @@ import { view } from "@/core/view";
 import { createStore, reconcile } from "solid-js";
 import type { AccountsSnapshot } from "../data";
 import { message } from "../data";
+import { t } from "../i18n";
+import type { CustomPrice, CustomPrices } from "./custom-prices";
 import { mergeAccounts, mergeOverviews, mergeSessions, SESSION_PAGE, type SessionRows, type UsageComputer } from "./merge";
 
 export const OVERVIEW = "UsageOverview";
 export const SESSIONS = "UsageSessions";
+export const SET_PRICE = "UsageSetPrice";
 
 export type CostStatus = "known" | "partial" | "unknown";
 export interface Summary {
@@ -57,6 +61,8 @@ export interface Overview {
   previousByModel: UsageGroup[];
   previousByProject: UsageGroup[];
   sources: SourceStatus[];
+  /** What the user says models cost, by model; missing from engines that cannot keep prices. */
+  customPrices?: CustomPrices | null;
 }
 export interface SessionsPage {
   rows: UsageGroup[];
@@ -331,6 +337,24 @@ async function loadLimits(force: boolean) {
       if (seq === limitsSeq) setUsage(draft => { Object.assign(draft, { limitsError: message(error) || "Usage limits are unavailable." }); });
     }
   }));
+}
+
+/** Tells every computer that is online, also those the report leaves out, what a model costs; null goes back to the
+ * published price. Reads the reports again, as every one so far was estimated with the old price. Returns what went wrong. */
+export async function setPrice(model: string, price: CustomPrice | null): Promise<string | null> {
+  if (unavailable()) return offline();
+  const failures = await Promise.all(accountComputers().filter((computer) => computer.online).map(async (computer) => {
+    try {
+      await rpc.call(SET_PRICE, { model, price, ...target(computer) });
+      return [];
+    } catch (error) {
+      const old = error instanceof Error && unsupported(error);
+      return [old ? t("usage-prices_outdated", "Update Zuse on { $computer } to set prices there.", { computer: computer.label }) : failure(computer, error)];
+    }
+  }));
+  cache.clear();
+  await refresh(false);
+  return failures.flat().join(" · ") || null;
 }
 
 /** Which computers the totals cover, when there are several. */

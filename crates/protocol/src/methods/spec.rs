@@ -9,6 +9,7 @@ use super::*;
 use crate::{
     automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
     external_chat, handoff, interns, machine_setup, permission, project_creation, t3_import, usage,
+    usage_prices,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -1179,6 +1180,9 @@ pub const METHODS: &[Method] = &[
         .feature("permission rule removed"),
     m(usage::OVERVIEW).device(),
     m(usage::SESSIONS).device(),
+    m(usage_prices::SET_PRICE)
+        .device()
+        .feature("model price changed"),
     m(creation_source::LIST).device(),
     m(creation_source::RESOLVE)
         .device()

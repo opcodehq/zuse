@@ -1,4 +1,5 @@
 //! Recorded usage is separate from context occupancy and live plan allowances.
+use crate::usage_prices::CustomPrices;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -120,6 +121,9 @@ pub struct Overview {
     pub previous_by_model: Vec<Group>,
     pub previous_by_project: Vec<Group>,
     pub sources: Vec<SourceStatus>,
+    /// Prices the user set. `None` from an engine that cannot keep any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_prices: Option<CustomPrices>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,6 +288,15 @@ impl Overview {
             previous_by_model: rows(|report| &report.previous_by_model),
             previous_by_project: projects(|report| &report.previous_by_project),
             sources: sources.into_values().collect(),
+            // The first computer's price stands for a model priced on several.
+            custom_prices: reports
+                .iter()
+                .rev()
+                .filter_map(|(_, report)| report.custom_prices.clone())
+                .reduce(|mut all, nearer| {
+                    all.extend(nearer);
+                    all
+                }),
         })
     }
 }
@@ -448,6 +461,7 @@ mod merge_tests {
             previous_by_model: vec![],
             previous_by_project: vec![],
             sources: vec![],
+            custom_prices: None,
         }
     }
 

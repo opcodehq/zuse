@@ -4012,6 +4012,13 @@ impl EngineRpc {
                     chrono::Utc::now(),
                 ))
             }
+            zuse_protocol::usage_prices::SET_PRICE => {
+                let usage = self.usage.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Recorded usage is unavailable on this host.".into())
+                })?;
+                usage.set_price(parse_params(params)?).await?;
+                RpcReply::value(&())
+            }
             zuse_protocol::usage::OVERVIEW | zuse_protocol::usage::SESSIONS => {
                 let usage = self.usage.as_ref().ok_or_else(|| {
                     RpcError::Failed("Recorded usage is unavailable on this host.".into())

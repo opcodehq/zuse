@@ -190,6 +190,7 @@ impl Data {
                 .map(|rows| by_project(rows))
                 .unwrap_or_default(),
             sources: self.sources.clone(),
+            custom_prices: Some(self.custom_prices.clone()),
         })
     }
     pub fn sessions(
