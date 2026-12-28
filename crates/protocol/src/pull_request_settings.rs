@@ -374,6 +374,13 @@ pub struct EffectiveGitPrSettings {
     pub policy: PullRequestPolicySettings,
 }
 
+impl EffectiveGitPrSettings {
+    /// `name` as a branch with the user's prefix.
+    pub fn branch(&self, name: &str) -> String {
+        prefixed_branch(&self.git.branch_prefix, name)
+    }
+}
+
 /// Cloud-backed settings payload returned to Desktop and Web settings UIs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -500,20 +507,94 @@ impl PullRequestSettings {
         self.review_bots.iter().map(|b| b.login.clone()).collect()
     }
 
-    /// `prefix/name`, or just `name` when the prefix is empty.
-    pub fn branch(&self, name: &str) -> String {
-        let prefix = normalize_prefix(&self.branch_prefix);
-        if prefix.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{prefix}/{name}")
+    /// What each engine needs to follow these settings.
+    pub fn git_defaults(&self) -> GitDefaults {
+        GitDefaults {
+            branch_prefix: normalize_prefix(&self.branch_prefix),
+            branch_naming: self.branch_naming,
+            open_as: self.open_as,
         }
     }
 }
 
-/// A prefix git accepts as a ref component: lowercase-insensitive ASCII
-/// letters, digits, `-`, `_`, `.` and inner `/`, with no leading/trailing
-/// separators, `..`, or `.lock` ending. Anything else is dropped.
+/// The part of the settings an engine acts on. The desktop app sends it to the
+/// user's computers; a cloud computer reads it with its GitHub grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GitDefaults {
+    /// Without the trailing `/`. Empty means branches carry no prefix.
+    pub branch_prefix: String,
+    pub branch_naming: BranchNaming,
+    pub open_as: PullRequestOpenAs,
+}
+
+impl Default for GitDefaults {
+    fn default() -> Self {
+        PullRequestSettings::default().git_defaults()
+    }
+}
+
+impl GitDefaults {
+    /// `prefix/name`, or just `name` when the prefix is empty.
+    pub fn branch(&self, name: &str) -> String {
+        prefixed_branch(&self.branch_prefix, name)
+    }
+
+    /// What an agent is told about them.
+    pub fn instructions(&self) -> String {
+        let prefix = normalize_prefix(&self.branch_prefix);
+        let branches = if prefix.is_empty() {
+            "new branches carry no prefix".to_owned()
+        } else {
+            format!("new branches start with `{prefix}/`")
+        };
+        let open = match self.open_as {
+            PullRequestOpenAs::Ready => "ready for review",
+            PullRequestOpenAs::Draft => "as drafts",
+        };
+        format!("The user's Git settings: {branches}; pull requests open {open}.")
+    }
+}
+
+/// `prefix/name`, or just `name` when the prefix is empty.
+pub fn prefixed_branch(prefix: &str, name: &str) -> String {
+    let prefix = normalize_prefix(prefix);
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}/{name}")
+    }
+}
+
+/// The page that opens a cloud chat in the browser. GitHub drops `zuse://`
+/// links from pull requests, so theirs is a web address.
+pub fn open_in_zuse_url(workspace_id: &str) -> Option<String> {
+    let valid = !workspace_id.is_empty()
+        && workspace_id.len() <= 128
+        && workspace_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    valid.then(|| format!("https://code.zuse.sh/app/?cloud-chat={workspace_id}"))
+}
+
+/// `body` ending with the Open in Zuse link, once.
+pub fn with_open_in_zuse(body: &str, url: &str) -> String {
+    if body.contains(url) {
+        return body.to_owned();
+    }
+    let link = format!("[Open in Zuse]({url})");
+    let body = body.trim_end();
+    if body.is_empty() {
+        link
+    } else {
+        format!("{body}\n\n{link}")
+    }
+}
+
+/// A prefix git accepts in a branch name: ASCII letters, digits, `-`, `_`,
+/// `.` and inner `/`, at most 40. Every `/`-separated part has to stand as a
+/// ref component: no `.` at either end, no `..`, no `.lock` ending. Anything
+/// else is dropped.
 pub fn normalize_prefix(raw: &str) -> String {
     let mut out = String::new();
     for c in raw.trim().chars() {
@@ -523,19 +604,21 @@ pub fn normalize_prefix(raw: &str) -> String {
             out.push('-');
         }
     }
-    while out.contains("//") {
-        out = out.replace("//", "/");
-    }
     while out.contains("..") {
         out = out.replace("..", ".");
     }
-    let mut out = out
-        .trim_matches(|c| matches!(c, '/' | '.' | '-'))
-        .to_owned();
-    if out.ends_with(".lock") {
-        out.truncate(out.len() - 5);
-    }
-    out.chars().take(40).collect()
+    out.truncate(40);
+    out.split('/')
+        .map(|part| {
+            let mut part = part.trim_matches(['.', '-']);
+            while let Some(rest) = part.strip_suffix(".lock") {
+                part = rest.trim_end_matches(['.', '-']);
+            }
+            part
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]
@@ -550,14 +633,50 @@ mod tests {
         assert_eq!(normalize_prefix("/feat/"), "feat");
         assert_eq!(normalize_prefix("x.lock"), "x");
         assert_eq!(normalize_prefix("~^:?*["), "");
+        assert_eq!(normalize_prefix("team/sub"), "team/sub");
+        assert_eq!(normalize_prefix("team/.hidden"), "team/hidden");
+        assert_eq!(normalize_prefix("team.lock/sub"), "team/sub");
+        assert_eq!(normalize_prefix("a.lock.lock/-/b."), "a/b");
+        let long = format!("{}/x", "a".repeat(39));
+        assert_eq!(normalize_prefix(&long), "a".repeat(39));
     }
 
     #[test]
     fn branch_joins_prefix() {
         let mut s = PullRequestSettings::default();
-        assert_eq!(s.branch("quiet-aspen"), "zuse/quiet-aspen");
+        assert_eq!(s.git_defaults().branch("quiet-aspen"), "zuse/quiet-aspen");
         s.branch_prefix = String::new();
-        assert_eq!(s.branch("quiet-aspen"), "quiet-aspen");
+        assert_eq!(s.git_defaults().branch("quiet-aspen"), "quiet-aspen");
+    }
+
+    #[test]
+    fn agents_are_told_the_branch_prefix_and_how_pull_requests_open() {
+        assert_eq!(
+            GitDefaults::default().instructions(),
+            "The user's Git settings: new branches start with `zuse/`; pull requests open ready for review."
+        );
+        let defaults = GitDefaults {
+            branch_prefix: String::new(),
+            open_as: PullRequestOpenAs::Draft,
+            ..Default::default()
+        };
+        assert_eq!(
+            defaults.instructions(),
+            "The user's Git settings: new branches carry no prefix; pull requests open as drafts."
+        );
+    }
+
+    #[test]
+    fn a_pull_request_body_gets_one_open_in_zuse_link() {
+        let url = open_in_zuse_url("ws_1").unwrap();
+        let body = with_open_in_zuse("Fixes login.\n", &url);
+        assert_eq!(
+            body,
+            "Fixes login.\n\n[Open in Zuse](https://code.zuse.sh/app/?cloud-chat=ws_1)"
+        );
+        assert_eq!(with_open_in_zuse(&body, &url), body);
+        assert_eq!(open_in_zuse_url("a&b=c"), None);
+        assert_eq!(open_in_zuse_url(""), None);
     }
 
     #[test]
