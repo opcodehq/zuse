@@ -25,6 +25,7 @@ zuse pair [--label <name>] [--app | --json]
 zuse link [--name <name>]
 zuse unlink
 zuse status
+zuse usage [--since <day>] [--until <day>] [--json]
 zuse login [--no-browser]
 zuse logout
 zuse sync
@@ -86,6 +87,18 @@ If only this computer can reach the engine, `pair` says the link only works here
 ## zuse status
 
 Show the data directory, sign-in mode, whether an engine is running, and, when one answers, its account, linked computer, routes, and browser address.
+
+## zuse usage
+
+Show the tokens, estimated cost and plan limits of this computer, by agent and by model. Requires a running engine; when none answers, the command says so and exits with code `1`.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--since <day>` | the week that ends with the last day | First day to count, as `YYYY-MM-DD`. |
+| `--until <day>` | today | Last day to count, as `YYYY-MM-DD`. Days are this computer's own. |
+| `--json` | off | Print JSON. See [Usage from scripts](/serve/agent-cli/#usage-from-scripts). |
+
+Plan limits are the ones Zuse read last, with the time it read them. The command does not ask the providers again; the usage dashboard does. Cloud computers and your other computers are not included.
 
 ## zuse login, logout, and sync
 

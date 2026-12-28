@@ -1,5 +1,5 @@
-//! English display rules shared by the overview, axes, tooltip and tables.
-pub(super) fn tokens(value: u64) -> String {
+//! English display rules shared by the usage dashboard and `zuse usage`.
+pub fn tokens(value: u64) -> String {
     let units = [
         (1_000_u64, "K"),
         (1_000_000, "M"),
@@ -41,7 +41,7 @@ fn grouped(digits: &str) -> String {
     }
     result
 }
-pub(super) fn share(value: f64) -> String {
+pub fn share(value: f64) -> String {
     // toFixed rounds the exactly representable .25 tie upward; Rust's formatter uses even ties.
     let value = if value.fract() == 0.25 {
         value + 0.05
@@ -50,7 +50,7 @@ pub(super) fn share(value: f64) -> String {
     };
     format!("{value:.1}%")
 }
-pub(super) fn money(value: Option<f64>) -> String {
+pub fn money(value: Option<f64>) -> String {
     let Some(value) = value.filter(|value| value.is_finite()) else {
         return "N/A".into();
     };

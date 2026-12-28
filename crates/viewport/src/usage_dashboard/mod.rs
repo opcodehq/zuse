@@ -1,7 +1,6 @@
 //! One recorded-usage controller and presentation for native and browser hosts.
 mod chart;
 mod computers;
-mod format;
 mod menu;
 mod scroll;
 mod table;
@@ -14,6 +13,7 @@ use menu::Menu;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use zuse_protocol::{
+    usage_format as format,
     AgentAccountsSnapshot, methods,
     usage::{Overview, Request, ScopedSummary, SessionSort, SessionsPage},
 };

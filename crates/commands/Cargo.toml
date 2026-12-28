@@ -18,10 +18,13 @@ zuse-serve.workspace = true
 zuse-update.workspace = true
 anyhow.workspace = true
 base64 = "0.22"
+chrono.workspace = true
 clap = { workspace = true, features = ["env"] }
 gethostname.workspace = true
+iana-time-zone = "0.1"
 libc.workspace = true
 qrcode = { version = "0.14", default-features = false }
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
@@ -29,6 +32,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 tempfile.workspace = true
+unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zuse-providers.workspace = true
