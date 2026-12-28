@@ -60,6 +60,10 @@ private struct CloudLaunch {
   private let noInterns = InternStore()
   /// What other apps shared, on its way into messages.
   @ObservationIgnored lazy var sharing = Sharing(self)
+  #if os(iOS)
+    /// Running chats on the lock screen and in widgets.
+    @ObservationIgnored lazy var progress = LiveProgress(self)
+  #endif
   @ObservationIgnored private lazy var noPullRequests = makePullRequestStore()
   func makePullRequestStore() -> PullRequestStore {
     PullRequestStore { [weak self] in
@@ -530,6 +534,7 @@ private struct CloudLaunch {
   var listedProjects: [ProjectRow] { merged(\.projects) }
   var listedSessions: [SessionRow] { merged(\.sessions) }
   var listedArchivedSessions: [SessionRow] { merged(\.archivedSessions) }
+  var listedAddedSessions: [SessionRow] { merged(\.addedSessions) }
   /// When each listed chat last had a message.
   var listedActivity: [String: Date] {
     listed.reduce(into: [:]) { dates, computer in
@@ -945,6 +950,10 @@ private struct CloudLaunch {
     ).first {
       PairedNetwork.setRoutesDirectory(support.appendingPathComponent("paired-routes").path)
     }
+    #if os(iOS)
+      // Started in the background too, when a Live Activity begins and has a token to pass on.
+      _ = progress
+    #endif
     #if DEBUG
       if ProcessInfo.processInfo.arguments.contains("--rpc-fixture"),
         let address = ProcessInfo.processInfo.environment["ZUSE_IOS_FIXTURE_URL"],
@@ -1016,6 +1025,10 @@ private struct CloudLaunch {
   #endif
   // The workspace picked on this device: a token's org_id claim is not a choice to work there.
   var cloud: CloudClient { cloud(in: selectedWorkspace.organizationID) }
+  /// For what is the account's own, whichever workspace is on screen.
+  var personalCloud: CloudClient { cloud(in: nil) }
+  /// Everything the app is connected to right now.
+  var connectedPlaces: [ComputerConnection] { places.values.filter(\.connected) }
   private func cloud(in organizationID: String?) -> CloudClient {
     #if DEBUG
       if CloudPreview.enabled || CloudPreview.inTests {
@@ -1717,6 +1730,9 @@ private struct CloudLaunch {
   /// A connection has its lists: the chat that was asked for, or open before, is checked and
   /// followed. Opening the app or a computer without one lands on the chat list.
   func connectionReady(_ place: ComputerConnection) async {
+    #if os(iOS)
+      progress.connected(place)
+    #endif
     guard place === focused, let client = place.rpc else { return }
     guard let sessionID = selectedSession?.id ?? openingSessionID else {
       if selectedProject == nil { selectedProject = projects.first }
@@ -3203,6 +3219,9 @@ private struct CloudLaunch {
       archiveRoot.appendingPathComponent(ArchiveStore.storageID($0))
     }
     let retiredArchives = Array(archives.values)
+    #if os(iOS)
+      await progress.signOut()
+    #endif
     await stopOutboxes()
     archives = [:]
     draftTask?.cancel()
@@ -3580,6 +3599,9 @@ private struct CloudLaunch {
       // stays as a retryable notice rather than a one-shot alert.
       for place in places.values { place.drive { $0.cameToForeground() } }
       Task { await refreshCloud(reportErrors: false) }
+      #if os(iOS)
+        progress.refresh()
+      #endif
     } else {
       persistDraft(immediate: true)
       finishCheckpoint()

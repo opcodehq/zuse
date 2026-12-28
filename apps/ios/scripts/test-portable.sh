@@ -14,7 +14,7 @@ done
 for source in CloudGatewayTests AccountTransportTests TranscriptTests MarkdownBlockTests ConnectionProfileTests ChatCreationTests NewChatChoicesTests CloudChatChoicesTests RPCTransportTests ProfileBindingTests LiveListTests ArchiveTests ConnectionTests ChatSessionTests CloudTaskCommandTests CloudMessageTests MessageOutboxTests MessageQueueTests CloudClientTests AccountWorkspaceTests CloudContractTests CloudStartupTests WorkspaceLocationTests AccountAuthorizationTests ConnectionOwnerTests ServeCommandTests RemoteSSHTests TailnetConnectTests TailnetTests DictatedTextTests UsageTests; do
   ln -sf "$root/Tests/ZuseCoreTests/$source.swift" "$portable_dir/Tests/ZuseCoreTests/$source.swift"
 done
-for folder in Sources/ZuseShare Tests/ZuseShareTests; do
+for folder in Sources/ZuseShare Tests/ZuseShareTests Sources/ZuseProgress Tests/ZuseProgressTests; do
   ln -sfn "$root/$folder" "$portable_dir/$folder"
 done
 cat > "$portable_dir/Package.swift" <<'MANIFEST'
@@ -31,7 +31,9 @@ let package = Package(name: "ZusePortableChecks", platforms: [.macOS(.v15)], dep
   .target(name: "ZuseCore", dependencies: crypto),
   .testTarget(name: "ZuseCoreTests", dependencies: ["ZuseCore"]),
   .target(name: "ZuseShare"),
-  .testTarget(name: "ZuseShareTests", dependencies: ["ZuseShare"])
+  .testTarget(name: "ZuseShareTests", dependencies: ["ZuseShare"]),
+  .target(name: "ZuseProgress", dependencies: crypto),
+  .testTarget(name: "ZuseProgressTests", dependencies: ["ZuseProgress"])
 ])
 MANIFEST
 export ZUSE_IOS_FIXTURES="$root/Tests/Fixtures"

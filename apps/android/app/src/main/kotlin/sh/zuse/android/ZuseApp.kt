@@ -239,6 +239,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                 workspace.resetSsh()
             },
         )
+    ProgressPermission(workspace.progress)
     SharePickerHost(workspace, onNewChat = startNewChat, onAddComputer = { computers = "add" })
     AccountDeletedAlert(workspace)
     AIConsentHost(openUri)

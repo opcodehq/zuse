@@ -1,4 +1,4 @@
-# Verifies Zuse.xcodeproj still matches App/, ShareExtension/ and config/ without regenerating it.
+# Verifies Zuse.xcodeproj still matches App/, the extensions and config/ without regenerating it.
 require 'xcodeproj'
 require 'json'
 require 'set'
@@ -6,7 +6,8 @@ root = File.expand_path('..', __dir__)
 project = Xcodeproj::Project.open(File.join(root, 'Zuse.xcodeproj'))
 profile = JSON.parse(File.read(File.join(root, 'config/deployment-profiles.json'))).fetch('production')
 regenerate = 'run ruby apps/ios/scripts/generate-project.rb'
-sources = { 'Zuse' => 'App', 'ZuseMac' => 'App', 'ZuseShareExtension' => 'ShareExtension' }
+sources = { 'Zuse' => 'App', 'ZuseMac' => 'App', 'ZuseShareExtension' => 'ShareExtension',
+            'ZuseWidgetExtension' => 'WidgetExtension' }
 sources.each do |name, folder|
   expected = Dir.glob(File.join(root, folder, '*.swift')).map { |path| File.basename(path) }.to_set
   target = project.targets.find { |item| item.name == name }

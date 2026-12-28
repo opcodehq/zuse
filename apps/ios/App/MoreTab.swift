@@ -4,6 +4,9 @@ import ZuseCore
 /// Pages pushed from the More tab.
 enum MoreRoute: Hashable {
   case account, workspace, issues, computers, usage, tailscale, appearance, archived, privacy, help
+  #if os(iOS)
+    case progress
+  #endif
 }
 
 /// The More tab: your account, everything across Interns, your computers and the app's settings.
@@ -105,6 +108,12 @@ struct MoreView: View {
           Text(appearance.capitalized).foregroundStyle(.secondary)
         }
       }
+      #if os(iOS)
+        NavigationLink(value: MoreRoute.progress) {
+          MoreRow(title: "Live progress", icon: "lock.iphone")
+        }
+        .accessibilityIdentifier("more-progress")
+      #endif
       NavigationLink(value: MoreRoute.archived) {
         MoreRow(title: "Archived chats", icon: "archivebox") {
           if archivedCount > 0 {

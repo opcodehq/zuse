@@ -1120,7 +1120,7 @@ fn verify_signature(secret: &[u8], signature: &str, body: &[u8]) -> Result<(), A
         .map_err(|_| ApiError::unauthorized("invalid_github_signature"))
 }
 
-fn signing_key(pem: &[u8]) -> anyhow::Result<jsonwebtoken::EncodingKey> {
+pub(crate) fn signing_key(pem: &[u8]) -> anyhow::Result<jsonwebtoken::EncodingKey> {
     use rsa::{
         pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey},
         pkcs8::DecodePrivateKey,

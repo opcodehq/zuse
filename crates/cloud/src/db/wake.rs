@@ -3,7 +3,8 @@
 //! Loops sleep until the earliest of:
 //! - a PostgreSQL `NOTIFY` saying matching work was created or rescheduled
 //!   (triggers from migrations `0043_work_wakeups.sql`,
-//!   `0045_auth_wakeups.sql` and `0124_delivery_wakeups.sql`),
+//!   `0045_auth_wakeups.sql`, `0124_delivery_wakeups.sql` and
+//!   `0125_phone_progress.sql`),
 //! - the next known due time of their work (`due_at`, `next_attempt_at`,
 //!   lease expiry), or
 //! - an idle fallback timer.
@@ -71,6 +72,8 @@ pub enum Work {
     Discord,
     /// An Intern's thread has something to report (migration 0124).
     InternReports,
+    /// What a person's phones show about their chats changed (migration 0125).
+    PhoneProgress,
     /// Notifications may have been missed (listener reconnected or lagged).
     All,
 }
@@ -93,6 +96,7 @@ impl Work {
             "slack" => Self::Slack,
             "discord" => Self::Discord,
             "intern_reports" => Self::InternReports,
+            "phone_progress" => Self::PhoneProgress,
             _ => return None,
         })
     }
@@ -113,6 +117,7 @@ impl Work {
             Self::Slack => "slack",
             Self::Discord => "discord",
             Self::InternReports => "intern_reports",
+            Self::PhoneProgress => "phone_progress",
             Self::All => "all",
         }
     }

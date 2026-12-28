@@ -1064,6 +1064,7 @@ pub const METHODS: &[Method] = &[
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
     m(SET_PULL_REQUEST_POLICY).device(),
+    m(FOLLOW_PHONE_PROGRESS),
     m(GET_PULL_REQUEST_STACK).device().read(),
     m(START_STACKED_PULL_REQUEST)
         .device()

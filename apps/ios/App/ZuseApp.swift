@@ -1,11 +1,15 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import ZuseCore
+import ZuseProgress
 import ZuseShare
 
 @main struct ZuseApp: App {
   @State private var workspace = WorkspaceModel()
   @AppStorage("native.appearance") private var appearance = "system"
+  #if os(iOS)
+    @UIApplicationDelegateAdaptor private var pushes: Pushes
+  #endif
   init() {
     #if os(iOS)
       HangReports.shared.start()
@@ -49,6 +53,8 @@ import ZuseShare
 struct WorkspaceView: View {
   @Bindable var workspace: WorkspaceModel
   @State private var linkedInvitation: String?
+  /// A chat opened from the lock screen or a widget, until the lists have it.
+  @State private var linkedChat: String?
   @State private var addingToMessage = false
   @State private var connectionMethod: ConnectionMethod?
   @State private var showDiff = false
@@ -181,8 +187,9 @@ struct WorkspaceView: View {
     chatsColumn = .detail
   }
   /// Opens the chat a share was picked for.
-  private func openSharedChat(_ chat: Sharing.Chat) {
-    switch chat.place {
+  private func openSharedChat(_ chat: Sharing.Chat) { open(chat.place) }
+  private func open(_ place: Sharing.Chat.Place) {
+    switch place {
     case .computer(let session): openChat(session)
     case .cloud(let chat):
       tab = .chats
@@ -240,6 +247,7 @@ struct WorkspaceView: View {
       }
       .onOpenURL { url in
         if url == ShareInbox.link { return workspace.sharing.refresh() }
+        if let chat = ProgressLink.chat(in: url) { return linkedChat = chat }
         if let invitation = PairingDeepLink.invitation(from: url) { linkedInvitation = invitation }
       }
       .confirmationDialog(
@@ -426,6 +434,9 @@ struct WorkspaceView: View {
         case "account": morePath.append(MoreRoute.account)
         case "workspace": morePath.append(MoreRoute.workspace)
         case "privacy": morePath.append(MoreRoute.privacy)
+        #if os(iOS)
+          case "progress": morePath.append(MoreRoute.progress)
+        #endif
         case "help": morePath.append(MoreRoute.help)
         default: break
         }
@@ -439,6 +450,9 @@ struct WorkspaceView: View {
         case "appearance": settingsPage = .appearance
         case "archived": settingsPage = .archived
         case "privacy": settingsPage = .privacy
+        #if os(iOS)
+          case "progress": settingsPage = .progress
+        #endif
         case "help": settingsPage = .help
         default: section = .settings
         }
@@ -592,7 +606,21 @@ struct WorkspaceView: View {
   // Split from the navigation above: one longer chain is more than the compiler can type-check.
   private var observedWorkspace: some View {
     navigatedWorkspace
+      .task(id: linkedChat) {
+        // By then something else is being done.
+        guard linkedChat != nil, (try? await Task.sleep(for: .seconds(20))) != nil else { return }
+        linkedChat = nil
+      }
+      .onChange(of: linkedChat.flatMap(workspace.linkedChat) != nil) { _, listed in
+        guard listed, let id = linkedChat, let place = workspace.linkedChat(id) else { return }
+        linkedChat = nil
+        closeSheets()
+        open(place)
+      }
       .onChange(of: workspace.account.generation) {
+        #if os(iOS)
+          workspace.progress.refresh()
+        #endif
         if !workspace.account.signedIn && newChat != nil { closeNewChat() }
         closeSheets()
       }
@@ -981,6 +1009,11 @@ struct WorkspaceView: View {
         case .appearance: AppearanceSettingsView()
         case .archived: ArchivedChatsView(workspace: workspace, open: openChat)
         case .privacy: PrivacySettingsView()
+        #if os(iOS)
+          case .progress:
+            LiveProgressSettingsView(
+              progress: workspace.progress, signedIn: workspace.account.signedIn)
+        #endif
         case .help: HelpSettingsView { morePath.append(MoreRoute.computers) }
         }
       }

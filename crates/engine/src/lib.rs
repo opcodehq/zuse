@@ -121,6 +121,7 @@ pub mod permission_rules;
 mod personal_migration;
 mod plugin_callback;
 pub mod plugins;
+pub mod phone_progress;
 pub mod pr_watch;
 pub mod profile;
 pub mod project_actions;
@@ -255,6 +256,7 @@ pub struct EngineCore {
     _memory_watchdog: Option<memory_watchdog::MemoryWatchdog>,
     slack_links: slack_links::SlackLinks,
     pull_request_links: pull_request_links::PullRequestLinks,
+    phone_progress: phone_progress::PhoneProgress,
     pub account: account::Account,
     pub managed_access: managed_access::AccountClient,
     pub managed_host: managed_access::host::Owner,
@@ -881,6 +883,12 @@ impl EngineCore {
             sessions.clone(),
             pr_watches.clone(),
         );
+        let phone_progress = phone_progress::PhoneProgress::new(
+            data_dir,
+            format!("{device_id}:{}", profile.workspace().organization_id().unwrap_or("personal")),
+            workspace.clone(),
+            sessions.clone(),
+        );
         let slack_links = slack_links::SlackLinks::new(
             profile.store_root(),
             interns.clone(),
@@ -909,6 +917,7 @@ impl EngineCore {
             _memory_watchdog: memory_watchdog,
             slack_links,
             pull_request_links,
+            phone_progress,
             interns,
             mcp_access,
             submit,
@@ -1000,6 +1009,10 @@ impl EngineCore {
                 old.abort();
             }
             self.pull_request_links.attach(
+                cloud::identity::CloudIdentity::workspace(auth.clone())
+                    .with_account(Some(self.account.clone())),
+            );
+            self.phone_progress.attach(
                 cloud::identity::CloudIdentity::workspace(auth.clone())
                     .with_account(Some(self.account.clone())),
             );
@@ -1163,6 +1176,7 @@ impl EngineCore {
         .with_submit(self.submit.clone())
         .with_slack_links(self.slack_links.clone())
         .with_pull_request_links(self.pull_request_links.clone())
+        .with_phone_progress(self.phone_progress.clone())
         .with_previews(self.previews.clone())
         .with_harness_updates(self.harness_updates.clone());
         if let Some(search) = &self.chat_search {

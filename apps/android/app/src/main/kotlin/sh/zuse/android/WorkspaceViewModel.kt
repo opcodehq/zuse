@@ -321,6 +321,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     val pullRequests = PullRequestStore(this)
 
     /** What other apps shared, on its way into a chat. */
+    val progress
+        get() = app.progress
+
     val sharing = Sharing(this, app.shares, viewModelScope)
 
     /** The open computer's Interns, their issues and Drive, and the commands that change them. */
@@ -409,6 +412,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 signedIn = account.signedIn
                 startOutbox()
                 refreshCloud()
+                app.progress.refresh()
             }
         else pairingLink = uri.toString()
     }
@@ -525,6 +529,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun signOut() = action { clearAccount() }
 
     private suspend fun clearAccount() {
+        app.progress.signOut()
         app.outbox.stop()
         if (source is Source.Cloud || source is Source.Computer) disconnect()
         val identity = account.identity
@@ -1745,7 +1750,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             override fun connected(connection: ComputerConnection) {
-                if (!connection.isCloud) markSeen(connection.key)
+                if (!connection.isCloud) {
+                    markSeen(connection.key)
+                    connection.client?.let(app.progress::connected)
+                }
             }
 
             override fun lastConnected(connection: ComputerConnection) {
@@ -2064,6 +2072,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun setForeground(value: Boolean) {
         if (foreground == value) return
         foreground = value
+        app.progress.foreground = value
         if (!value) {
             persistDraft()
             connectionJob?.cancel()
@@ -4828,6 +4837,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         releaseRpc()
         allConnections.forEach { it.close() }
+        app.progress.computers = { emptyList() }
         super.onCleared()
     }
 
@@ -4836,6 +4846,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         viewModelScope.launch { app.outbox.events.collect(::outboxChanged) }
         sharing.start()
+        app.progress.computers = { connections.values.mapNotNull { it.client } }
         action {
             vault.read("devices")?.let {
                 devices.addAll(WireJson.decodeFromString<List<SavedDevice>>(it))
@@ -4857,6 +4868,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             account.hydrate()
             signedIn = account.signedIn
+            app.progress.refresh()
             startOutbox()
             // Records from before the vault kept an index join it, so deleting the account can
             // tell them apart.

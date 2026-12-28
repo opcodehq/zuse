@@ -82,6 +82,9 @@ const REFUSE_MS: i64 = 30 * 86_400_000;
 /// new work for it.
 pub(crate) const ACCESS: &[(&str, &str)] = &[
     ("api_devices", "account_id"),
+    ("zuse_rust_progress_phones", "account_id"),
+    ("zuse_rust_progress_reports", "account_id"),
+    ("zuse_rust_progress_wakes", "account_id"),
     ("api_link_challenges", "account_id"),
     ("api_environment_credentials", "account_id"),
     ("api_bridge_tasks", "owner_id"),

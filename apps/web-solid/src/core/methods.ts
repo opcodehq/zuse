@@ -196,6 +196,7 @@ export const M = {
   FETCH_TOOL_BLOB: "FetchToolBlob",
   FINISH_QUEUED_MESSAGE_EDIT: "FinishQueuedMessageEdit",
   FOCUS_CHAT: "FocusChat",
+  FOLLOW_PHONE_PROGRESS: "FollowPhoneProgress",
   FORGET_ACCOUNT_ROUTE: "ForgetAccountRoute",
   FORGET_AGENT_ACCOUNT: "ForgetAgentAccount",
   FORK_SIDE_CHAT: "ForkSideChat",

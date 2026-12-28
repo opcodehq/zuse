@@ -1,4 +1,4 @@
-# Regenerates Zuse.xcodeproj, App/Info.plist, App/MacInfo.plist and ShareExtension/Info.plist.
+# Regenerates Zuse.xcodeproj, App/Info.plist, App/MacInfo.plist and the extensions' Info.plist.
 # Requires Ruby with the xcodeproj gem; run from any directory:
 #   ruby apps/ios/scripts/generate-project.rb
 # Object identifiers are derived from the project structure, so rerunning
@@ -38,7 +38,8 @@ citadel.requirement = { 'kind' => 'upToNextMinorVersion', 'minimumVersion' => '0
 project.root_object.package_references.push(core, textual, citadel)
 # The share extension links only what it needs: the system ends extensions that use much memory.
 SHARE = [['ZuseShare', core]].freeze
-PACKAGE_PRODUCTS = ([['ZuseCore', core], ['Textual', textual], ['Citadel', citadel]] + SHARE).freeze
+WIDGETS = [['ZuseProgress', core]].freeze
+PACKAGE_PRODUCTS = ([['ZuseCore', core], ['Textual', textual], ['Citadel', citadel]] + SHARE + WIDGETS).freeze
 
 def link_packages(project, target, products)
   products.each do |name, package|
@@ -110,34 +111,46 @@ mac = app_target(project, 'ZuseMac', :osx, '15.0', sources, resources, {
   'ENABLE_HARDENED_RUNTIME' => 'YES',
   'COMBINE_HIDPI_IMAGES' => 'YES'
 })
-# Zuse on the iPhone and iPad share sheet. It keeps what is shared in the app group and opens the app.
-share = project.new_target(:app_extension, 'ZuseShareExtension', :ios, '18.0')
-share_group = project.main_group.new_group('ShareExtension', 'ShareExtension')
-Dir.glob(File.join(ROOT, 'ShareExtension/*.swift')).sort.each do |path|
-  share.source_build_phase.add_file_reference(share_group.new_file(File.basename(path)))
+# An extension inside the iPhone app, with the sources in its own folder.
+def extension_target(project, app, name, folder, identifier, products, resources)
+  target = project.new_target(:app_extension, name, :ios, '18.0')
+  group = project.main_group.new_group(folder, folder)
+  Dir.glob(File.join(ROOT, folder, '*.swift')).sort.each do |path|
+    target.source_build_phase.add_file_reference(group.new_file(File.basename(path)))
+  end
+  resources.each { |file| target.resources_build_phase.add_file_reference(file) }
+  link_packages(project, target, products)
+  configure(target, {
+    'PRODUCT_BUNDLE_IDENTIFIER' => identifier,
+    'PRODUCT_NAME' => '$(TARGET_NAME)',
+    'INFOPLIST_FILE' => "#{folder}/Info.plist",
+    'CODE_SIGN_ENTITLEMENTS' => 'App/Extensions.entitlements',
+    'GENERATE_INFOPLIST_FILE' => 'NO',
+    'SWIFT_VERSION' => SWIFT_VERSION,
+    'CODE_SIGN_STYLE' => 'Automatic',
+    'DEVELOPMENT_TEAM' => TEAM,
+    'CURRENT_PROJECT_VERSION' => '1',
+    'MARKETING_VERSION' => MARKETING_VERSION,
+    'TARGETED_DEVICE_FAMILY' => '1,2',
+    'SKIP_INSTALL' => 'YES',
+    'APPLICATION_EXTENSION_API_ONLY' => 'YES'
+  })
+  app.add_dependency(target)
+  target
 end
 privacy = resources.find { |file| file.path == 'PrivacyInfo.xcprivacy' }
-share.resources_build_phase.add_file_reference(privacy)
-link_packages(project, share, SHARE)
-configure(share, {
-  'PRODUCT_BUNDLE_IDENTIFIER' => 'com.zuse.sh.share',
-  'PRODUCT_NAME' => '$(TARGET_NAME)',
-  'INFOPLIST_FILE' => 'ShareExtension/Info.plist',
-  'CODE_SIGN_ENTITLEMENTS' => 'App/Zuse.entitlements',
-  'GENERATE_INFOPLIST_FILE' => 'NO',
-  'SWIFT_VERSION' => SWIFT_VERSION,
-  'CODE_SIGN_STYLE' => 'Automatic',
-  'DEVELOPMENT_TEAM' => TEAM,
-  'CURRENT_PROJECT_VERSION' => '1',
-  'MARKETING_VERSION' => MARKETING_VERSION,
-  'TARGETED_DEVICE_FAMILY' => '1,2',
-  'SKIP_INSTALL' => 'YES',
-  'APPLICATION_EXTENSION_API_ONLY' => 'YES'
-})
-ios.add_dependency(share)
+assets = resources.find { |file| file.path == 'Assets.xcassets' }
+extensions = [
+  # Zuse on the iPhone and iPad share sheet. It keeps what is shared in the app group and opens the app.
+  extension_target(project, ios, 'ZuseShareExtension', 'ShareExtension', 'com.zuse.sh.share', SHARE, [privacy]),
+  # The Live Activity and the widgets.
+  extension_target(project, ios, 'ZuseWidgetExtension', 'WidgetExtension', 'com.zuse.sh.widgets', WIDGETS, [privacy, assets])
+]
 embed = ios.new_copy_files_build_phase('Embed Foundation Extensions')
 embed.symbol_dst_subfolder_spec = :plug_ins
-embed.add_file_reference(share.product_reference).settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
+extensions.each do |target|
+  embed.add_file_reference(target.product_reference).settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
+end
 # Both apps build "Zuse Native.app"; a distinct display name keeps their
 # product references from hashing to the same identifier.
 mac.product_reference.name = 'Zuse Native (Mac).app'
@@ -212,6 +225,11 @@ ios_info = {
       'ts.net' => { 'NSIncludesSubdomains' => true, 'NSExceptionAllowsInsecureHTTPLoads' => true }
     }
   },
+  'NSSupportsLiveActivities' => true,
+  # Running chats change more often than iOS lets an activity by default.
+  'NSSupportsLiveActivitiesFrequentUpdates' => true,
+  # The server's silent pushes keep the widgets current.
+  'UIBackgroundModes' => ['remote-notification'],
   # zuse://pair?link=… opens an invitation shared from a computer.
   'CFBundleURLTypes' => [{ 'CFBundleURLName' => 'sh.zuse.native.pairing', 'CFBundleURLSchemes' => ['zuse'] }],
   'UIApplicationSceneManifest' => { 'UIApplicationSupportsMultipleScenes' => false },
@@ -231,13 +249,15 @@ ios_info = {
   'ITSAppUsesNonExemptEncryption' => false
 }
 Xcodeproj::Plist.write_to_path(ios_info, File.join(ROOT, 'App/Info.plist'))
-Xcodeproj::Plist.write_to_path(
-  { 'com.apple.security.application-groups' => ['group.com.zuse.sh'] }, File.join(ROOT, 'App/Zuse.entitlements'))
-share_info = ios_info.slice(
+shared = { 'com.apple.security.application-groups' => ['group.com.zuse.sh'] }
+# An archive for the App Store is signed for the production service instead.
+Xcodeproj::Plist.write_to_path(shared.merge('aps-environment' => 'development'), File.join(ROOT, 'App/Zuse.entitlements'))
+Xcodeproj::Plist.write_to_path(shared, File.join(ROOT, 'App/Extensions.entitlements'))
+extension_info = ios_info.slice(
   'CFBundleDisplayName', 'CFBundleIdentifier', 'CFBundleExecutable', 'CFBundleName',
   'CFBundleShortVersionString', 'CFBundleVersion'
-).merge(
-  'CFBundlePackageType' => 'XPC!',
+).merge('CFBundlePackageType' => 'XPC!')
+share_info = extension_info.merge(
   'NSExtension' => {
     'NSExtensionPointIdentifier' => 'com.apple.share-services',
     'NSExtensionPrincipalClass' => 'ShareViewController',
@@ -253,7 +273,11 @@ share_info = ios_info.slice(
   }
 )
 Xcodeproj::Plist.write_to_path(share_info, File.join(ROOT, 'ShareExtension/Info.plist'))
-mac_info = ios_info.reject { |key, _| key.start_with?('UI') || %w[LSRequiresIPhoneOS CADisableMinimumFrameDurationOnPhone].include?(key) }
+Xcodeproj::Plist.write_to_path(
+  extension_info.merge('NSExtension' => { 'NSExtensionPointIdentifier' => 'com.apple.widgetkit-extension' }),
+  File.join(ROOT, 'WidgetExtension/Info.plist')
+)
+mac_info = ios_info.reject { |key, _| key.start_with?('UI', 'NSSupportsLive') || %w[LSRequiresIPhoneOS CADisableMinimumFrameDurationOnPhone].include?(key) }
 mac_info['NSPrincipalClass'] = 'NSApplication'
 mac_info['LSMinimumSystemVersion'] = '$(MACOSX_DEPLOYMENT_TARGET)'
 Xcodeproj::Plist.write_to_path(mac_info, File.join(ROOT, 'App/MacInfo.plist'))

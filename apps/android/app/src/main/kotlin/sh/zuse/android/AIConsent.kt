@@ -6,14 +6,12 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
@@ -191,24 +189,7 @@ internal fun PrivacyPage(
     deleteAccount: () -> Unit,
 ) {
     Group {
-        Row(
-            Modifier.fillMaxWidth()
-                .toggleable(AIConsent.allowed, role = Role.Switch) { AIConsent.allowed = it }
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "Share with AI services",
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Switch(
-                checked = AIConsent.allowed,
-                onCheckedChange = null,
-                colors = SwitchDefaults.colors(checkedTrackColor = brandFill),
-            )
-        }
+        SwitchSetting("Share with AI services", AIConsent.allowed) { AIConsent.allowed = it }
     }
     Text(
         "${AIConsentText.what} They go to the AI company behind the agent you choose. When this is off, Zuse asks before sending anything from this device. Chats already running on a computer keep going.",

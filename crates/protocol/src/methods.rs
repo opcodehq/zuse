@@ -575,6 +575,9 @@ pub const CLAIM_PULL_REQUEST: &str = "ClaimPullRequest";
 pub const RELEASE_PULL_REQUEST: &str = "ReleasePullRequest";
 /// Change which pull request events wake an owning chat (`{chatId, url, policy}`).
 pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
+/// A phone asks this computer to report its chats' progress for the lock
+/// screen, or to stop (`phone_progress::FollowPhone`).
+pub const FOLLOW_PHONE_PROGRESS: &str = "FollowPhoneProgress";
 /// A pull request's stack and whether it needs restacking (`PullRequestRequest`).
 pub const GET_PULL_REQUEST_STACK: &str = "GetPullRequestStack";
 /// Open a pull request on top of another, with its own branch, worktree and chat.

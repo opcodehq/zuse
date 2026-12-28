@@ -441,6 +441,7 @@ private fun MoreHome(
                         }
                     }
                     GroupedRow("Archived chats", ZuseIcons.ArchiveMinimalistic, chevron = true, onClick = archived)
+                    GroupedRow("Live progress", ZuseIcons.Smartphone, chevron = true, onClick = { settings("progress") })
                     GroupedRow("Privacy", ZuseIcons.AutomationSecurity, chevron = true, onClick = { settings("privacy") })
                     GroupedRow("Help", ZuseIcons.StatusQuestion, chevron = true, onClick = { settings("help") })
                     GroupedRow(

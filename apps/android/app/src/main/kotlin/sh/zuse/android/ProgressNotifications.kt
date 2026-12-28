@@ -1,0 +1,160 @@
+package sh.zuse.android
+
+import android.Manifest
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import sh.zuse.core.ProgressChat
+import sh.zuse.core.ProgressPicture
+import sh.zuse.core.ProgressState
+import sh.zuse.core.ProgressUpdate
+
+/** Opens a chat, or Zuse when there is none to open. */
+internal fun openChatIntent(context: Context, chat: ProgressChat?): PendingIntent {
+    val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+    if (chat != null) intent.data = chatLink(chat.id)
+    return PendingIntent.getActivity(
+        context,
+        0,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+}
+
+/**
+ * One silent notification for as long as chats run, a live update on Android 16, and an alert when
+ * one needs the person or is done.
+ */
+object ProgressNotifications {
+    private const val RUNNING = "progress"
+    private const val NEEDS_YOU = "needs-you"
+    private const val RESULTS = "results"
+    private const val ID = 1
+    private const val ALERT_ID = 2
+
+    /** False when Android doesn't let Zuse notify. */
+    fun show(context: Context, update: ProgressUpdate?, alert: Boolean): Boolean {
+        val manager = NotificationManagerCompat.from(context)
+        val now = System.currentTimeMillis()
+        val shown = (update?.shown(now) as? ProgressUpdate.Shown.Chats)?.takeIf { it.asOf == null }
+        val live = shown?.picture?.takeIf { it.live }
+        val ignored = ProgressDismissed.preferences(context)
+        if (live == null) {
+            manager.cancel(ID)
+            ignored.edit().clear().apply()
+        }
+        if (update == null) clearAlerts(context)
+        // Alerts whose question was answered elsewhere.
+        shown?.picture?.chats?.filter { it.state == ProgressState.Working }?.forEach { manager.cancel(it.id, ALERT_ID) }
+        val allowed =
+            Build.VERSION.SDK_INT < 33 ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+        if (!allowed) return false
+        channels(manager)
+        if (live != null && !ignored.contains(ProgressDismissed.KEY))
+            manager.notify(ID, running(context, live, update!!.at + ProgressUpdate.STALE_MS - now))
+        val chat = shown?.picture?.chats?.firstOrNull { it.id == update?.buzz }
+        if (alert && chat != null) manager.notify(chat.id, ALERT_ID, alert(context, chat))
+        return true
+    }
+
+    fun clearAlerts(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.activeNotifications.filter { it.id == ALERT_ID }.forEach { manager.cancel(it.tag, it.id) }
+    }
+
+    private fun channels(manager: NotificationManagerCompat) =
+        manager.createNotificationChannelsCompat(
+            listOf(
+                    Triple(RUNNING, "Running chats", NotificationManagerCompat.IMPORTANCE_LOW),
+                    Triple(NEEDS_YOU, "A chat needs you", NotificationManagerCompat.IMPORTANCE_HIGH),
+                    Triple(RESULTS, "A run finished", NotificationManagerCompat.IMPORTANCE_DEFAULT),
+                )
+                .map { (id, name, importance) -> NotificationChannelCompat.Builder(id, importance).setName(name).build() }
+        )
+
+    private fun builder(context: Context, channel: String, title: String, text: String?) =
+        NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.provider_zuse)
+            .setColor(ContextCompat.getColor(context, R.color.widget_accent))
+            .setContentTitle(title)
+            .setContentText(text)
+
+    internal fun running(context: Context, picture: ProgressPicture, lastsMs: Long): android.app.Notification {
+        val first = picture.chats.firstOrNull()
+        val single = first?.takeIf { picture.running == 1 }
+        val lines = picture.chats.filter { it.state.live }.map { "${it.name}: ${it.state.text}" }
+        val more = if (picture.more > 0) listOf("${picture.more} more") else emptyList()
+        val title = single?.name ?: picture.summary
+        val text = single?.state?.text ?: lines.firstOrNull()
+        return builder(context, RUNNING, title, text)
+            .apply {
+                if (single == null) setStyle(NotificationCompat.BigTextStyle().bigText((lines + more).joinToString("\n")))
+                if (single?.state == ProgressState.Working) setWhen(single.since).setUsesChronometer(true)
+                else setShowWhen(false).setShortCriticalText(chip(picture))
+                if (picture.waiting == 0) setProgress(0, 0, true)
+            }
+            // What the lock screen shows when it hides what is private.
+            .setPublicVersion(builder(context, RUNNING, picture.summary, null).build())
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setOngoing(true)
+            .setRequestPromotedOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openChatIntent(context, first))
+            .setDeleteIntent(ProgressDismissed.intent(context))
+            .setTimeoutAfter(lastsMs)
+            .build()
+    }
+
+    /** What fits in the status bar. */
+    private fun chip(picture: ProgressPicture) =
+        when {
+            picture.waiting > 0 -> "Needs you"
+            else -> "${picture.working} chats"
+        }
+
+    internal fun alert(context: Context, chat: ProgressChat): android.app.Notification {
+        val waits = chat.state == ProgressState.Waiting
+        val channel = if (waits) NEEDS_YOU else RESULTS
+        return builder(context, channel, chat.name, chat.state.text)
+            .setPublicVersion(builder(context, channel, "Zuse", chat.state.text).build())
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPriority(if (waits) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(openChatIntent(context, chat))
+            .build()
+    }
+}
+
+/** Someone who swiped the running chats away sees them again with the next run. */
+class ProgressDismissed : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        preferences(context).edit().putBoolean(KEY, true).apply()
+    }
+
+    companion object {
+        const val KEY = "dismissed"
+
+        fun preferences(context: Context) =
+            context.getSharedPreferences("zuse-progress-dismissed", Context.MODE_PRIVATE)
+
+        fun intent(context: Context): PendingIntent =
+            PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(context, ProgressDismissed::class.java).setData(Uri.parse("zuse://progress")),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+    }
+}

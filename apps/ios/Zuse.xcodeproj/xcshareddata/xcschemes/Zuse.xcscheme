@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "404B889CD082B6E4AF1411132DF11A74"
+               BlueprintIdentifier = "CB1FC0FA300E513B5928B041814467DC"
                BuildableName = "Zuse Native.app"
                BlueprintName = "Zuse"
                ReferencedContainer = "container:Zuse.xcodeproj">
@@ -30,7 +30,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "404B889CD082B6E4AF1411132DF11A74"
+            BlueprintIdentifier = "CB1FC0FA300E513B5928B041814467DC"
             BuildableName = "Zuse Native.app"
             BlueprintName = "Zuse"
             ReferencedContainer = "container:Zuse.xcodeproj">
@@ -41,7 +41,7 @@
             skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "9565A767E8E30AFCF36CCE2E232C7485"
+               BlueprintIdentifier = "115BCE022FCD4F66D28BCA0B41B6C39F"
                BuildableName = "ZuseUITests.xctest"
                BlueprintName = "ZuseUITests"
                ReferencedContainer = "container:Zuse.xcodeproj">
@@ -63,7 +63,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "404B889CD082B6E4AF1411132DF11A74"
+            BlueprintIdentifier = "CB1FC0FA300E513B5928B041814467DC"
             BuildableName = "Zuse Native.app"
             BlueprintName = "Zuse"
             ReferencedContainer = "container:Zuse.xcodeproj">
@@ -80,7 +80,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "404B889CD082B6E4AF1411132DF11A74"
+            BlueprintIdentifier = "CB1FC0FA300E513B5928B041814467DC"
             BuildableName = "Zuse Native.app"
             BlueprintName = "Zuse"
             ReferencedContainer = "container:Zuse.xcodeproj">

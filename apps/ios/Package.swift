@@ -26,11 +26,15 @@ let package = Package(
     .library(name: "ZuseCore", targets: ["ZuseCore"]),
     // What the app and its share extension have in common, small enough for the extension.
     .library(name: "ZuseShare", targets: ["ZuseShare"]),
+    // Running chats on the lock screen and in widgets, for the app and its widget extension.
+    .library(name: "ZuseProgress", targets: ["ZuseProgress"]),
   ],
   targets: [
     .target(name: "ZuseCore", dependencies: coreDependencies),
     .testTarget(name: "ZuseCoreTests", dependencies: ["ZuseCore"]),
     .target(name: "ZuseShare"),
     .testTarget(name: "ZuseShareTests", dependencies: ["ZuseShare"]),
+    .target(name: "ZuseProgress"),
+    .testTarget(name: "ZuseProgressTests", dependencies: ["ZuseProgress"]),
   ] + nativeTargets
 )
