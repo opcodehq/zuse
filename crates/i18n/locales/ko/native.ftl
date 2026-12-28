@@ -1385,6 +1385,41 @@ native-storage_confirm_limit = 큰 파일을 자동으로 제거할까요?
 # Context: Settings, Storage: dialog text. $size (string): what is removed right away.
 native-storage_confirm_limit_now = 지금 { $size }를 제거하고, 이후 보관 항목이 이 기간에 도달하면 더 제거합니다. 제거한 파일은 복구할 수 없습니다. 채팅, 코드, 작은 파일은 유지됩니다.
 
+# Context: menu of Zuse's icon in the macOS menu bar or the Windows or Linux tray.
+# Heading over the chats and Interns waiting for the user's answer or approval.
+native-tray_needs_you = 응답 필요
+
+# Context: tray menu, heading over the chats whose agent is running.
+native-tray_working = 작업 중
+
+# Context: tray menu, heading over the chats used last.
+native-tray_recent = 최근
+
+# Context: tray menu, last row under a heading, opens Zuse. $count (number): chats left out.
+native-tray_more_plural =
+    { $count ->
+        [one] 1개 더…
+       *[other] { $count }개 더…
+    }
+
+# Context: tray menu, a chat that has no title yet.
+native-tray_untitled_chat = 제목 없는 채팅
+
+# Context: tray menu, captures the window in front and adds it to a chat.
+native-tray_capture_appshot = 앱 스크린샷 찍기…
+
+# Context: tray menu while Appshots are turned off, opens their settings.
+native-tray_set_up_appshots = 앱 스크린샷 설정…
+
+# Context: tray menu, shows Zuse's window.
+native-tray_open_zuse = { -brand-name } 열기
+
+# Context: notification shown once, when the last window closes and Zuse stays in the tray.
+native-tray_still_running = { -brand-name }가 계속 실행 중입니다
+
+# Context: text of the same notification.
+native-tray_still_running_body = 에이전트가 계속 작업합니다. 트레이 아이콘에서 { -brand-name }를 열거나 종료하세요.
+
 # Context: Settings, Storage: kind of file, an application.
 native-storage_app = 앱
 
@@ -1414,6 +1449,33 @@ native-storage_measuring = 측정 중…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = 저장 공간을 보려면 이 컴퓨터의 Zuse를 업데이트하세요.
+
+native-keep_awake_group = 절전
+
+native-keep_awake = 이 컴퓨터를 절전 모드로 전환하지 않기
+
+native-keep_awake_detail = 채팅이 작업하는 동안 절전 모드로 전환되지 않습니다. 화면은 꺼질 수 있습니다. 덮개를 닫거나 절전을 선택하면 절전 모드로 전환됩니다.
+
+native-keep_awake_plugged_in = 전원에 연결된 동안
+
+native-keep_awake_always = 항상
+
+native-keep_awake_never = 안 함
+
+native-keep_awake_for_chat = "{ $chat }" 때문에 절전 모드로 전환되지 않음
+
+native-keep_awake_for_chats_plural =
+    { $count ->
+       *[other] 채팅 { $count }개 때문에 절전 모드로 전환되지 않음
+    }
+
+native-keep_awake_elsewhere = 다른 워크스페이스의 채팅 때문에 절전 모드로 전환되지 않음
+
+native-keep_awake_on_battery = 채팅이 작업 중이지만 이 컴퓨터는 배터리로 작동 중이어서 절전 모드로 전환될 수 있습니다.
+
+native-keep_awake_no_login_session = 여기서는 사용할 수 없습니다. Linux는 로그인 세션에서만 이 기능을 제공하며 Zuse는 세션 없이 실행 중입니다.
+
+native-keep_awake_unsupported = 여기서는 사용할 수 없습니다. 이 컴퓨터의 시스템이 이 기능을 제공하지 않습니다.
 
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = 허용

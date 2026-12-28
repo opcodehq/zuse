@@ -564,7 +564,8 @@ pub(crate) fn live_background_tasks(
         .filter(|task| task.get("ambient").and_then(Value::as_bool) != Some(true))
         .filter_map(|task| {
             let id = task.get("task_id").and_then(Value::as_str)?;
-            let kind = match task.get("task_type").and_then(Value::as_str) {
+            let task_type = task.get("task_type").and_then(Value::as_str);
+            let kind = match task_type {
                 Some("local_bash") => BackgroundTaskKind::Shell,
                 Some("local_agent") => BackgroundTaskKind::Agent,
                 _ => BackgroundTaskKind::Other,
@@ -580,6 +581,9 @@ pub(crate) fn live_background_tasks(
                     .then(|| commands.command(id))
                     .flatten(),
                 kind,
+                // A teammate stays in the list while it waits for its next
+                // message, so it does not count.
+                agents: matches!(task_type, Some("local_agent" | "local_workflow")),
                 stoppable: true,
             })
         })

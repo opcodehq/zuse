@@ -786,14 +786,11 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
             }];
             wrap_styled_runs(&runs, indent, out);
         }
-        Block::List {
-            ordered_start,
-            items,
-        } => {
+        Block::List { marker, items } => {
             // Tight rendering: no blank rows inside a list.
             for (ix, item) in items.iter().enumerate() {
-                let marker = match ordered_start {
-                    Some(start) => format!("{}. ", start + ix as u64),
+                let marker = match marker.label(ix) {
+                    Some(label) => format!("{label} "),
                     None => "• ".to_string(),
                 };
                 let inner = indent + marker.chars().count();

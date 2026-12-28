@@ -5,14 +5,20 @@ import type { Intent, RunSelection } from "./messages/contract";
 
 export interface SavedConfig { harness: string; model?: string | null; reasoning?: string | null; modelOptions?: Record<string, unknown> | null; sandbox?: string | null; plan?: boolean; payer?: Record<string, unknown> | null }
 
-/** Choices only this browser's own computers understand; a cloud computer's account is fixed. */
-const LOCAL_OPTIONS = ["zuseAgentAccount", "zuseClaudeConnection"];
+const ACCOUNT = "zuseAgentAccount";
+/** A connected Cloud account, which a cloud chat can run on. One saved on a computer never is. */
+const cloudAccount = (id: string, value: unknown) => id === ACCOUNT && typeof value === "string" && value.startsWith("connection_");
+/** Choices only a person's own computers understand. */
+const LOCAL_OPTIONS = [ACCOUNT, "zuseClaudeConnection"];
+/** `config` with the account the server says the chat runs on, unless it names one itself. */
+export const onAccount = <T extends SavedConfig>(config: T, account: string | null | undefined): T =>
+  account && !config.modelOptions?.[ACCOUNT] ? { ...config, modelOptions: { ...config.modelOptions, [ACCOUNT]: account } } : config;
 
 /** The agent settings a cloud message names, or null until an agent and a model are known. */
 export function runSelection(config: SavedConfig | null | undefined, model?: Model): RunSelection | null {
   if (!config?.harness || !config.model?.trim()) return null;
   const modelOptions = Object.fromEntries(Object.entries(config.modelOptions ?? {}).filter(([id, value]) =>
-    !LOCAL_OPTIONS.includes(id) && (!model || !!model.options?.some(option => option.id === id && option.choices.some(choice => choice.id === value)))));
+    cloudAccount(id, value) || !LOCAL_OPTIONS.includes(id) && (!model || !!model.options?.some(option => option.id === id && option.choices.some(choice => choice.id === value)))));
   const sandbox = !config.sandbox || config.sandbox === "read-only" ? "workspace-write" : config.sandbox;
   return { harness: config.harness, model: config.model, reasoning: config.reasoning ?? null, modelOptions, sandbox, plan: config.plan === true, ...(config.payer ? { payer: config.payer } : {}) };
 }
@@ -22,12 +28,12 @@ function normalized(selection: RunSelection, models: Model[]) {
   const model = models.find(row => row.id === selection.model);
   const options: Record<string, string> = {};
   for (const option of model?.options ?? []) options[option.id] = option.defaultChoice;
-  for (const [id, value] of Object.entries(selection.modelOptions)) options[id] = String(value);
+  for (const [id, value] of Object.entries(selection.modelOptions)) if (id !== ACCOUNT) options[id] = String(value);
   return JSON.stringify([selection.model, selection.reasoning ?? defaultLevel(model?.reasoningLevels), Object.entries(options).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
 }
 /**
  * Whether a message with these settings can join the running turn (cloud_task_commands.rs steers_into). An omitted
- * reasoning or option equals its default. Access is not compared: it applies to the next run.
+ * reasoning or option equals its default. Access and the account are not compared: they apply to the next run.
  */
 export const steersInto = (next: RunSelection, running: RunSelection, models: Model[] = []) =>
   next.harness === running.harness && normalized(next, models) === normalized(running, models);

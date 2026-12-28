@@ -23,6 +23,9 @@ pub(crate) struct MediaImage {
     pub width: f32,
     pub height: f32,
     pub bytes: usize,
+    /// Part of a document made for white paper. It is drawn on white, or
+    /// black lines on a transparent ground would vanish in dark appearances.
+    pub on_paper: bool,
     svg: Option<Arc<str>>,
     raster_size: Option<(u32, u32)>,
 }
@@ -91,6 +94,7 @@ impl MediaImage {
             width: self.width,
             height: self.height,
             bytes: svg_retained_bytes(svg, size),
+            on_paper: self.on_paper,
             svg: self.svg.clone(),
             raster_size: Some(size),
         }
@@ -189,13 +193,18 @@ impl gpui::RenderOnce for MediaPreview {
         use gpui::{InteractiveElement as _, IntoElement as _, StyledImage as _, prelude::*};
         gpui::div()
             .id(id)
+            .debug_selector(|| "media-preview".into())
+            .when(loaded.on_paper, |el| el.bg(gpui::white()))
             .when(fill, |el| el.size_full())
             .when(!fill, |el| {
+                let ratio = loaded.width / loaded.height;
                 el.w_full()
-                    .max_w(gpui::px(loaded.width))
+                    // The height follows from the width. With a limit of its
+                    // own it would follow from the column's width instead,
+                    // and leave a small picture in a large empty space.
+                    .max_w(gpui::px(loaded.width.min(480.0 * ratio)))
                     .mx_auto()
-                    .max_h(gpui::px(480.0))
-                    .aspect_ratio(loaded.width / loaded.height)
+                    .aspect_ratio(ratio)
             })
             .cursor_pointer()
             .role(gpui::Role::Button)
@@ -283,6 +292,7 @@ pub(crate) fn decode_image(mime: &str, bytes: Vec<u8>) -> Result<MediaImage, Str
             width,
             height,
             bytes: svg_retained_bytes(&svg, (0, 0)),
+            on_paper: false,
             svg: Some(Arc::from(svg)),
             raster_size: None,
         };
@@ -291,9 +301,14 @@ pub(crate) fn decode_image(mime: &str, bytes: Vec<u8>) -> Result<MediaImage, Str
     decode_raster_image(bytes, zuse_protocol::MAX_WORKSPACE_IMAGE_BYTES)
 }
 
-/// A single file preview can decode larger sources, retaining a small static image.
-/// Chat thumbnails and document images keep their stricter concurrent budgets.
-pub(crate) fn decode_file_preview_image(mime: &str, bytes: Vec<u8>) -> Result<MediaImage, String> {
+/// File previews can decode larger sources, retaining a static image of at
+/// most `max_side` pixels. Chat thumbnails and Markdown images keep their
+/// stricter concurrent budgets.
+pub(crate) fn decode_file_preview_image(
+    mime: &str,
+    bytes: Vec<u8>,
+    max_side: u32,
+) -> Result<MediaImage, String> {
     if mime == "image/svg+xml" {
         return decode_image(mime, bytes);
     }
@@ -304,7 +319,7 @@ pub(crate) fn decode_file_preview_image(mime: &str, bytes: Vec<u8>) -> Result<Me
     decode_raster_image_with_format(
         bytes,
         zuse_protocol::MAX_WORKSPACE_IMAGE_BYTES,
-        Some(2048),
+        Some(max_side),
         (mime == "image/x-tga").then_some(image::ImageFormat::Tga),
         limits,
     )
@@ -402,6 +417,7 @@ fn decode_raster_image_with_format(
         width,
         height,
         bytes: retained,
+        on_paper: false,
         svg: None,
         raster_size: None,
     })
@@ -426,6 +442,42 @@ mod tests {
                 .write_to(&mut png, image::ImageFormat::Png)
                 .unwrap();
             assert!(decode_image("image/png", png.into_inner()).is_err());
+        }
+    }
+
+    #[gpui::test]
+    fn a_picture_takes_only_the_room_it_is_drawn_in(cx: &mut gpui::TestAppContext) {
+        use gpui::{prelude::*, px, size};
+
+        struct Column(MediaImage);
+        impl Render for Column {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                gpui::div().w(px(800.0)).child(preview_element(
+                    &self.0,
+                    "picture".into(),
+                    |_, _| {},
+                ))
+            }
+        }
+
+        for (natural, drawn) in [
+            ((200, 100), (200.0, 100.0)),
+            ((1600, 400), (800.0, 200.0)),
+            ((600, 1200), (240.0, 480.0)),
+        ] {
+            let mut png = Cursor::new(Vec::new());
+            image::RgbaImage::new(natural.0, natural.1)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let media = decode_image("image/png", png.into_inner()).unwrap();
+            let (_, cx) = cx.add_window_view(|_, _| Column(media));
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("media-preview").expect("it is drawn");
+            assert_eq!(bounds.size, size(px(drawn.0), px(drawn.1)), "{natural:?}");
         }
     }
 

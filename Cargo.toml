@@ -34,6 +34,7 @@ members = [
     "crates/ui",
     "crates/syntax",
     "crates/markdown",
+    "crates/document-reader",
     "crates/client",
     "crates/mcp",
     "crates/mcp-apps",
@@ -54,12 +55,14 @@ members = [
     "crates/tailnet",
     "crates/web-link",
     "crates/wsl",
+    "crates/keep-awake",
     "crates/plugins",
     "crates/harness",
     "crates/harness-extensions",
     "crates/model-accounts",
     "crates/browser-page",
     "crates/message-trace",
+    "crates/tray",
 ]
 
 [workspace.package]
@@ -79,6 +82,7 @@ zuse-cloud-projection = { path = "crates/cloud-projection" }
 zuse-icons = { path = "crates/icons" }
 zuse-remote = { path = "crates/remote" }
 zuse-tailnet = { path = "crates/tailnet" }
+zuse-tray = { path = "crates/tray" }
 zuse-harness = { path = "crates/harness" }
 zuse-model-accounts = { path = "crates/model-accounts" }
 zuse-voice-session = { path = "crates/voice-session" }
@@ -97,6 +101,7 @@ zuse-update = { path = "crates/update" }
 zuse-ui = { path = "crates/ui" }
 zuse-syntax = { path = "crates/syntax" }
 zuse-markdown = { path = "crates/markdown" }
+zuse-document-reader = { path = "crates/document-reader" }
 zuse-theme = { path = "crates/theme" }
 zuse-mcp = { path = "crates/mcp" }
 zuse-mcp-apps = { path = "crates/mcp-apps" }
@@ -109,6 +114,7 @@ zuse-viewport = { path = "crates/viewport" }
 zuse-model = { path = "crates/model" }
 zuse-plugins = { path = "crates/plugins" }
 zuse-wsl = { path = "crates/wsl" }
+zuse-keep-awake = { path = "crates/keep-awake" }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["compression-gzip", "fs", "set-header"] }
 subtle = "2"

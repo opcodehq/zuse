@@ -1385,6 +1385,41 @@ native-storage_confirm_limit = 自动移除大文件？
 # Context: Settings, Storage: dialog text. $size (string): what is removed right away.
 native-storage_confirm_limit_now = 现在将移除 { $size }，之后归档达到此时间时会继续移除。移除的文件无法恢复。聊天、代码和小文件会保留。
 
+# Context: menu of Zuse's icon in the macOS menu bar or the Windows or Linux tray.
+# Heading over the chats and Interns waiting for the user's answer or approval.
+native-tray_needs_you = 等待你处理
+
+# Context: tray menu, heading over the chats whose agent is running.
+native-tray_working = 工作中
+
+# Context: tray menu, heading over the chats used last.
+native-tray_recent = 最近
+
+# Context: tray menu, last row under a heading, opens Zuse. $count (number): chats left out.
+native-tray_more_plural =
+    { $count ->
+        [one] 还有 1 个…
+       *[other] 还有 { $count } 个…
+    }
+
+# Context: tray menu, a chat that has no title yet.
+native-tray_untitled_chat = 未命名聊天
+
+# Context: tray menu, captures the window in front and adds it to a chat.
+native-tray_capture_appshot = 拍摄应用截图…
+
+# Context: tray menu while Appshots are turned off, opens their settings.
+native-tray_set_up_appshots = 设置应用截图…
+
+# Context: tray menu, shows Zuse's window.
+native-tray_open_zuse = 打开 { -brand-name }
+
+# Context: notification shown once, when the last window closes and Zuse stays in the tray.
+native-tray_still_running = { -brand-name } 仍在运行
+
+# Context: text of the same notification.
+native-tray_still_running_body = 智能体会继续工作。可从托盘图标打开或退出 { -brand-name }。
+
 # Context: Settings, Storage: kind of file, an application.
 native-storage_app = 应用
 
@@ -1414,6 +1449,33 @@ native-storage_measuring = 正在计算…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = 请更新这台电脑上的 Zuse 以查看其存储。
+
+native-keep_awake_group = 睡眠
+
+native-keep_awake = 让这台电脑保持唤醒
+
+native-keep_awake_detail = 聊天工作时阻止电脑睡眠。屏幕仍可关闭。合上盖子或选择睡眠时，电脑仍会睡眠。
+
+native-keep_awake_plugged_in = 接通电源时
+
+native-keep_awake_always = 始终
+
+native-keep_awake_never = 从不
+
+native-keep_awake_for_chat = 因“{ $chat }”保持唤醒
+
+native-keep_awake_for_chats_plural =
+    { $count ->
+       *[other] 因 { $count } 个聊天保持唤醒
+    }
+
+native-keep_awake_elsewhere = 因另一个工作区中的聊天保持唤醒
+
+native-keep_awake_on_battery = 有聊天正在工作，但这台电脑正在使用电池，可能会睡眠。
+
+native-keep_awake_no_login_session = 此处不可用。Linux 仅在登录会话中提供此功能，而 Zuse 在没有会话的情况下运行。
+
+native-keep_awake_unsupported = 此处不可用。这台电脑的系统不提供此功能。
 
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = 允许

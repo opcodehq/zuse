@@ -3,7 +3,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 use zuse_protocol::HarnessId;
 
-/// Preferences for a new draft only. Existing tasks keep server-owned bindings.
+/// Preferences for a new draft only. An open chat's account is one of its
+/// settings.
 #[derive(Default)]
 pub(super) struct ConnectionChoices {
     scope: Option<(String, Option<String>)>,
@@ -99,7 +100,7 @@ mod tests {
             pairs,
             [
                 ("a-key", "API key"),
-                ("b-sub", "Subscription"),
+                ("b-sub", "Account 3"),
                 ("c-work", "work@example.com"),
                 ("d-key", "API key 2"),
                 ("z-key", "Workspace · API key"),
@@ -170,25 +171,27 @@ pub(in crate::pickers) struct ConnectionChoice {
     pub label: String,
 }
 
-/// What the picker calls a connection: its account label, else how it
-/// signs in, marked when the workspace owns it.
-fn label(row: &Value, workspace: bool) -> String {
+/// What the picker calls a connection: its account label, else the name
+/// Settings lists it under ("API key", "Account 2" for the agent's second),
+/// marked when the workspace owns it.
+fn label(row: &Value, position: usize, workspace: bool) -> String {
     let base = row["accountLabel"]
         .as_str()
         .map(str::trim)
         .filter(|label| !label.is_empty())
-        .unwrap_or(match row["method"].as_str() {
-            Some("api-key") => "API key",
-            _ => "Subscription",
+        .map(str::to_owned)
+        .unwrap_or_else(|| match row["method"].as_str() {
+            Some("api-key") => "API key".into(),
+            _ => format!("Account {}", position + 1),
         });
     if workspace {
         format!("Workspace · {base}")
     } else {
-        base.to_owned()
+        base
     }
 }
 
-fn agent_name(harness: HarnessId) -> String {
+pub(super) fn agent_name(harness: HarnessId) -> String {
     if harness == HarnessId::ClaudeCode {
         "claude".into()
     } else {
@@ -268,9 +271,19 @@ impl ConnectionChoices {
         harness: HarnessId,
     ) -> Vec<ConnectionChoice> {
         let rows = eligible(context, account, organization, harness).unwrap_or_default();
+        let agent = agent_name(harness);
+        let listed: Vec<_> = context["agentConnections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["agent"] == agent.as_str() && row["state"] != "revoked")
+            .collect();
         let labels: Vec<String> = rows
             .iter()
-            .map(|(rank, _, row)| label(row, *rank == 1))
+            .map(|(rank, id, row)| {
+                let position = listed.iter().position(|row| row["connectionId"] == *id);
+                label(row, position.unwrap_or_default(), *rank == 1)
+            })
             .collect();
         rows.iter()
             .zip(&labels)
@@ -307,11 +320,6 @@ impl ConnectionChoices {
             self.agents.insert(harness, id.to_owned());
         }
         known
-    }
-
-    /// The connection last picked for `harness` in the current scope, if any.
-    pub(super) fn remembered(&self, harness: HarnessId) -> Option<String> {
-        self.agents.get(&harness).cloned()
     }
 
     pub(super) fn resolve(

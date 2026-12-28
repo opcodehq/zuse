@@ -76,57 +76,75 @@ impl Shell {
     }
 }
 
-impl Shell {
-    /// An Intern's face as the shell shows it, with its mood: what the
-    /// coordinator and its threads are doing right now.
-    pub(super) fn intern_face(&self, intern: &Intern, cx: &App) -> InternFace {
-        intern_face_in(self.state.read(cx), intern)
-    }
-}
-
-/// [`Shell::intern_face`] for an Intern on the computer whose state is `state`.
-pub(crate) fn intern_face_in(state: &AppState, intern: &Intern) -> InternFace {
+/// An Intern's face with its mood: what it and its threads are doing right
+/// now. `home` is the state of the computer it runs on, and `account` the
+/// state that lists it, whose account knows a cloud Intern's turns even while
+/// nothing here is connected to its computer.
+pub(super) fn intern_face_in(
+    home: &AppState,
+    account: &AppState,
+    intern: &Intern,
+    cx: &App,
+) -> InternFace {
+    use zuse_protocol::ChatIndicator as C;
     let now = chrono::Utc::now();
     let status = |chat: &str| {
-        state
-            .chats
+        home.chats
             .iter()
             .find(|c| c.id == chat)
-            .map(|row| state.display_status_for(row, now))
+            .map(|row| home.display_status_for(row, now))
     };
+    let (listed, listed_threads) = account.cloud_intern_turns(intern, cx);
     let workers: Vec<_> = intern
         .workers
         .iter()
         .filter_map(|w| status(&w.chat_id))
+        .chain(listed_threads)
         .collect();
     // A new Intern about to speak (its computer still starting included)
     // works, as its chat's thinking line says, and a computer still coming
     // up is not offline: starting is never a state of its own.
     let coordinator = match status(&intern.coordinator_chat_id) {
-        Some(
-            status @ (zuse_protocol::ChatIndicator::AwaitingInput
-            | zuse_protocol::ChatIndicator::Errored),
-        ) => Some(status),
+        Some(live @ (C::Working | C::AwaitingInput)) => Some(live),
+        _ if listed.is_some() => listed,
+        Some(C::Errored) => Some(C::Errored),
         status => {
             let thinking = matches!(
-                crate::turn_activity::TurnActivity::local(state, &intern.coordinator_chat_id, now)
+                crate::turn_activity::TurnActivity::local(home, &intern.coordinator_chat_id, now)
                     .line,
                 crate::turn_activity::Line::Working { .. }
                     | crate::turn_activity::Line::Sending { .. }
             );
-            if thinking {
-                Some(zuse_protocol::ChatIndicator::Working)
-            } else {
-                status
-            }
+            if thinking { Some(C::Working) } else { status }
         }
     };
-    InternFace::of(intern).with_mood(mood_of(
-        intern,
-        state.device_online(&intern.config.home_device_id, now) || state.computer_starting(),
-        coordinator,
-        &workers,
-    ))
+    let online = home.device_online(&intern.config.home_device_id, now)
+        || home.computer_starting()
+        || listed.is_some();
+    InternFace::of(intern).with_mood(mood_of(intern, online, coordinator, &workers))
+}
+
+/// The line under an Intern's name in the sidebar: its status when it isn't
+/// active, then what waits for the person, then what it is doing. A sleeping
+/// Intern has none, so a line always means something is going on.
+pub(super) fn row_news(intern: &Intern, needs: usize, mood: Mood) -> Option<SharedString> {
+    use zuse_protocol::interns::InternStatus;
+    if intern.status != InternStatus::Active {
+        return Some(format!("{:?}", intern.status).into());
+    }
+    match mood {
+        _ if needs > 0 => Some(waiting_label(needs)),
+        Mood::Resting | Mood::Awake => None,
+        _ => Some(mood.label().into()),
+    }
+}
+
+/// How many things wait for the person, in words.
+pub(super) fn waiting_label(needs: usize) -> SharedString {
+    match needs {
+        1 => "1 thing waiting for you".into(),
+        _ => format!("{needs} things waiting for you").into(),
+    }
 }
 
 /// What an Intern's mascot should show, from the same state the rest of the
@@ -142,7 +160,8 @@ pub(crate) fn intern_face_in(state: &AppState, intern: &Intern) -> InternFace {
 ///    because the session status doesn't tell them apart.
 /// 6. Only its threads running: delegating.
 /// 7. Its own turn finished and not seen yet: done.
-/// 8. Otherwise, including a coordinator chat not synced yet: awake.
+/// 8. Otherwise nothing runs, or nothing is known to: asleep, like a paused
+///    one, so a list tells at a glance who is working.
 ///
 /// A message just sent already reads as working (see
 /// `AppState::display_status_for`), so the mascot greets it with the hop
@@ -182,6 +201,121 @@ pub(super) fn mood_of(
     } else if coordinator == Some(C::Completed) {
         Mood::Done
     } else {
-        Mood::Awake
+        Mood::Resting
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+    use zuse_protocol::ChatIndicator as C;
+
+    fn intern(status: &str) -> Intern {
+        serde_json::from_value(serde_json::json!({
+            "id": "seo", "revision": 1,
+            "config": {"name": "SEO", "purpose": "", "homeDeviceId": "", "workerDeviceId": "",
+                "repositories": [], "coordinatorModel": {"harness": "codex", "model": null},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3},
+            "status": status, "coordinatorChatId": "intern-seo-0",
+            "previousCoordinatorChats": [], "decisions": [], "issues": [],
+            "workers": [{"chatId": "worker-1", "deviceId": "", "spaceId": "",
+                "objective": "Audit titles", "followups": 0}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_intern_sleeps_unless_something_is_going_on_and_then_its_row_says_what() {
+        let active = intern("active");
+        for (coordinator, workers, mood, news) in [
+            (None, vec![], Mood::Resting, None),
+            (Some(C::Idle), vec![C::Idle], Mood::Resting, None),
+            (Some(C::Working), vec![], Mood::Working, Some("Working")),
+            (
+                Some(C::Idle),
+                vec![C::Working],
+                Mood::Delegating,
+                Some("Threads working"),
+            ),
+            (
+                Some(C::AwaitingInput),
+                vec![],
+                Mood::NeedsYou,
+                Some("Needs you"),
+            ),
+            (
+                Some(C::Errored),
+                vec![],
+                Mood::Blocked,
+                Some("Needs attention"),
+            ),
+            (Some(C::Completed), vec![], Mood::Done, Some("Done")),
+        ] {
+            let shown = mood_of(&active, true, coordinator, &workers);
+            assert_eq!(shown, mood, "{coordinator:?} {workers:?}");
+            assert_eq!(row_news(&active, 0, shown).as_deref(), news);
+        }
+        let offline = mood_of(&active, false, Some(C::Working), &[]);
+        assert_eq!(row_news(&active, 0, offline).as_deref(), Some("Offline"));
+        let waiting = row_news(&active, 2, Mood::NeedsYou);
+        assert_eq!(waiting.as_deref(), Some("2 things waiting for you"));
+        // A paused one sleeps too; its row says why.
+        let paused = intern("paused");
+        let mood = mood_of(&paused, true, None, &[]);
+        assert_eq!(mood, Mood::Resting);
+        assert_eq!(row_news(&paused, 1, mood).as_deref(), Some("Paused"));
+    }
+
+    /// Nothing here is connected to its computers: the account's list alone
+    /// wakes it, for its own turn and for a thread's.
+    #[gpui::test]
+    fn a_cloud_intern_working_out_of_sight_is_not_asleep(cx: &mut gpui::TestAppContext) {
+        let z = intern("active");
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}));
+            state
+                .cloud_intern_workspaces
+                .insert(z.id.clone(), "home".into());
+            state.interns = vec![z.clone()];
+            state
+        });
+        for (own, thread, mood) in [
+            (None, None, Mood::Resting),
+            (Some("running"), None, Mood::Working),
+            (Some("waiting-input"), None, Mood::NeedsYou),
+            (None, Some("running"), Mood::Delegating),
+            (Some("running"), Some("running"), Mood::Working),
+            (None, None, Mood::Resting),
+        ] {
+            let row = |id: &str, turn: Option<&str>| {
+                let mut row = serde_json::json!({"workspaceId":id,"projectId":"p","state":"ready",
+                    "desiredState":"ready","createdAt":1,"updatedAt":2});
+                if let Some(turn) = turn {
+                    row["turn"] = turn.into();
+                }
+                row
+            };
+            let mut worker = row("w1", thread);
+            worker["computerPurpose"] = "zapper-thread".into();
+            worker["zapperThread"] = serde_json::json!({"zapperId":"seo",
+                "coordinatorChatId":"intern-seo-0","workerChatId":"worker-1","name":"Audit titles"});
+            // Somebody else's busy computer never wakes this Intern.
+            let other = row("other", Some("running"));
+            state.update(cx, |state, cx| {
+                assert!(state.apply_cloud_sidebar_catalog(
+                    &serde_json::json!({"accountId":"owner","organizationId":null,
+                        "ownerId":"owner","projects":[]}),
+                    &serde_json::json!({"accountId":"owner","organizationId":null,
+                        "workspaces":[row("home", own), worker, other]}),
+                    cx,
+                ));
+            });
+            state.read_with(cx, |state, cx| {
+                let face = intern_face_in(state, state, &z, cx);
+                assert_eq!(face.mood, mood, "{own:?} {thread:?}");
+            });
+        }
     }
 }

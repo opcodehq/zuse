@@ -17,6 +17,7 @@
 //! Every dying path must instead carry its own visible error (child crash with stderr,
 //! spawn failure, stream error, engine-restart recovery).
 
+mod at_work;
 mod handoff_fence;
 mod usage_resume;
 
@@ -184,6 +185,8 @@ impl RuntimeConfig {
 pub(crate) struct VoiceActivity {
     calls: std::sync::atomic::AtomicUsize,
     ended: tokio::sync::Notify,
+    /// Told when a call of any chat starts or ends.
+    changed: watch::Sender<()>,
 }
 impl VoiceActivity {
     pub(crate) fn live(&self) -> bool {
@@ -192,6 +195,7 @@ impl VoiceActivity {
     /// A live call until the returned guard drops.
     pub(crate) fn call(self: &Arc<Self>) -> VoiceCall {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.changed.send_replace(());
         VoiceCall(self.clone())
     }
 }
@@ -201,6 +205,7 @@ impl Drop for VoiceCall {
         self.0
             .calls
             .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        self.0.changed.send_replace(());
         // A stored permit: the reaper hears it even while busy elsewhere.
         self.0.ended.notify_one();
     }
@@ -539,6 +544,7 @@ struct Inner {
     /// registry. Nothing that holds `statuses` or the registry waits on it.
     publication: Mutex<()>,
     sessions_tx: watch::Sender<Vec<Session>>,
+    calls_changed: watch::Sender<()>,
     /// Last dispatched request per chat — the steer→new-turn fallback re-derives its
     /// run config from this (chat config rows land with the workspace doc in M4).
     last_requests: Mutex<HashMap<String, RunRequest>>,
@@ -813,6 +819,7 @@ impl SessionsEngine {
                 statuses: Mutex::new(HashMap::new()),
                 publication: Mutex::new(()),
                 sessions_tx,
+                calls_changed: watch::Sender::default(),
                 last_requests: Mutex::new(HashMap::new()),
                 harness_sessions: Mutex::new(HashMap::new()),
                 harness_mcp: Mutex::new(HashMap::new()),
@@ -1735,48 +1742,38 @@ impl SessionsEngine {
 
     /// Unarchived chats with a working turn.
     fn working_chats(&self) -> Vec<String> {
-        let working: Vec<String> = lock(&self.inner.statuses)
+        let working = lock(&self.inner.statuses)
             .iter()
             .filter(|(_, session)| is_working(session))
             .map(|(chat_id, _)| chat_id.clone())
             .collect();
-        if working.is_empty() {
-            return working;
+        self.unarchived(working)
+    }
+
+    fn unarchived(&self, mut chats: Vec<String>) -> Vec<String> {
+        if !chats.is_empty()
+            && let Some(workspace) = self.inner.workspace()
+        {
+            chats.retain(|chat_id| {
+                !workspace
+                    .chat(chat_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|chat| chat.archived)
+            });
         }
-        let workspace = self.inner.workspace();
-        working
-            .into_iter()
-            .filter(|chat_id| {
-                !workspace.as_ref().is_some_and(|workspace| {
-                    workspace
-                        .chat(chat_id)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|chat| chat.archived)
-                })
-            })
-            .collect()
+        chats
     }
 
     /// Unarchived chats with a turn working or waiting on the user, whether or
     /// not any sidebar shows them.
     pub fn active_turn_count(&self) -> usize {
-        let active: Vec<String> = lock(&self.inner.statuses)
+        let active = lock(&self.inner.statuses)
             .iter()
             .filter(|(_, session)| is_active(session))
             .map(|(chat_id, _)| chat_id.clone())
             .collect();
-        let workspace = self.inner.workspace();
-        let archived = |chat_id: &str| {
-            workspace.as_ref().is_some_and(|workspace| {
-                workspace
-                    .chat(chat_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|chat| chat.archived)
-            })
-        };
-        active.iter().filter(|chat_id| !archived(chat_id)).count()
+        self.unarchived(active).len()
     }
 
     /// A text prompt for `chat_id` would land in the mailbox of a live
@@ -2695,7 +2692,10 @@ impl SessionsEngine {
         let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let carried = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (voice_handle, realtime, _voice_events) = zuse_providers::codex::realtime::channel();
-        let voice_active = Arc::new(VoiceActivity::default());
+        let voice_active = Arc::new(VoiceActivity {
+            changed: self.inner.calls_changed.clone(),
+            ..Default::default()
+        });
         let controls = RunControls {
             realtime: (harness_id == HarnessId::Codex).then_some(realtime),
             execution_lease: None,

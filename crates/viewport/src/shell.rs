@@ -1900,21 +1900,17 @@ pub(super) fn markdown_block(block: &Block) -> AnyElement {
                     .children(children.iter().map(markdown_block)),
             )
             .into_any_element(),
-        Block::List {
-            ordered_start,
-            items,
-        } => column()
+        Block::List { marker, items } => column()
             .gap_2()
             .children(items.iter().enumerate().map(|(i, blocks)| {
                 row()
                     .items_start()
                     .gap_2()
                     .child(
-                        div().w(px(18.)).text_color(rgb(MUTED)).child(
-                            ordered_start
-                                .map(|n| format!("{}.", n + i as u64))
-                                .unwrap_or_else(|| "•".into()),
-                        ),
+                        div()
+                            .w(px(18.))
+                            .text_color(rgb(MUTED))
+                            .child(marker.label(i).unwrap_or_else(|| "•".into())),
                     )
                     .child(
                         column()

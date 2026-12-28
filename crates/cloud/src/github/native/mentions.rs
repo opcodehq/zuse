@@ -7,7 +7,7 @@
 //! [`NativeGithub::deliver_replies`] posts with the App installation.
 use super::*;
 use pull_requests::events::{bot, clip, login, mentions_zuse, positive, url};
-use zuse_protocol::pull_request_links::{PullRequestMention, valid_repository};
+use zuse_protocol::pull_request_links::{EventAction, PullRequestMention, valid_repository};
 
 const REQUEST_LIMIT: usize = 16_000;
 const CONTEXT_LIMIT: usize = 16_000;
@@ -72,6 +72,13 @@ pub(crate) struct Mention {
 pub(crate) struct Feedback {
     pub event_id: String,
     pub draft: pull_requests::events::Draft,
+    /// What the chat does with it once its author is known to have access.
+    #[serde(default = "wake")]
+    pub action: EventAction,
+}
+
+fn wake() -> EventAction {
+    EventAction::Wake
 }
 
 impl Mention {

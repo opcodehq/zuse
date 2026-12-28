@@ -2,7 +2,7 @@
 title: Navigate the desktop app
 icon: Compass
 navTitle: "Navigation"
-description: Move between projects, threads, conversations, side panels, and settings.
+description: Move between projects, threads, conversations, side panels, the tray menu, and settings.
 section: desktop
 order: 21
 platforms: [desktop]
@@ -10,7 +10,7 @@ providers: []
 prerequisites: [/desktop]
 related: [/reference/keybindings, /workspace/files-editor, /workspace/terminal-browser]
 next: /projects
-lastVerified: "2026-11-27"
+lastVerified: "2026-12-28"
 ---
 
 
@@ -51,6 +51,20 @@ The right pane holds the tools for the thread's checkout. Use **+** in its tab s
 File paths and terminal working directories follow the thread's checkout, including its worktree.
 
 Toggle the sidebar with `⌘B`, the right pane with `⌘⌥B`, the files panel with `⌘E`, and the terminal with `⌘J`. `⌘L` moves focus to the composer, and `⌘P` finds a file in the checkout.
+
+## Menu bar and tray
+
+Zuse has an icon in the menu bar on macOS and in the tray on Windows and Linux. Click it for its menu. On Windows, right-click it.
+
+- **Needs you** lists the Interns and chats that wait for your answer or approval.
+- **Working** lists the chats whose agent is working.
+- **Recent** lists the last three other chats you used.
+
+Select a chat to open it. The menu also starts a new chat, and captures an Appshot on macOS and Linux. **Interns** lists your Interns on macOS and Windows, and opens them in Zuse on Linux.
+
+On Windows and Linux, Zuse stays in the tray when you close its last window. Your agents keep working, and Zuse still alerts you when one finishes or needs you. Select **Open Zuse** to bring the window back, or **Quit Zuse** to stop.
+
+On Linux, your desktop has to show tray icons. KDE Plasma and Ubuntu do. GNOME on other distributions needs the AppIndicator extension. Without a tray icon, closing the last window quits Zuse.
 
 ## Settings
 

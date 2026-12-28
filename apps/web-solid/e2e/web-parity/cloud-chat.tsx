@@ -20,7 +20,14 @@ const frame = location.hash.startsWith("#cloud=");
 const levels = ["low", "medium", "high", "persistent"];
 const tier = { id: "service_tier", label: "Speed", defaultChoice: "standard", choices: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] };
 const codex = [{ id: "gpt-5.5", label: "GPT-5.5", reasoningLevels: levels, options: [tier] }, { id: "gpt-5.5-mini", label: "GPT-5.5 Mini", reasoningLevels: ["low", "medium"] }];
-const offers = [
+/** `?chatgpt`: two ChatGPT accounts whose models run on Zuse, next to the credit models. */
+const chatgpt = new URLSearchParams(location.search).has("chatgpt");
+const native = [{ id: "chatgpt/gpt-6-luna", label: "GPT-6 Luna", reasoningLevels: levels }];
+const offers = chatgpt ? [
+  { id: "codex:a", agent: "codex", name: "Codex", payer: { kind: "connection", connectionId: "connection_a", owner: "personal", label: "Work" }, models: native, defaultModel: "chatgpt/gpt-6-luna" },
+  { id: "codex:b", agent: "codex", name: "Codex", payer: { kind: "connection", connectionId: "connection_b", owner: "personal", label: "Home" }, models: native, defaultModel: "chatgpt/gpt-6-luna" },
+  { id: "zuse:credits", agent: "zuse", name: "Zuse", payer: { kind: "credits" }, models: [{ id: "managed/glm-5", label: "GLM 5", reasoningLevels: ["low", "high"] }], defaultModel: null },
+] : [
   { id: "codex:c1", agent: "codex", name: "Codex", payer: { kind: "connection", connectionId: "c1", owner: "personal", label: "ada@acme.dev" }, models: codex, defaultModel: "gpt-5.5" },
   { id: "codex:c2", agent: "codex", name: "Codex", payer: { kind: "connection", connectionId: "c2", owner: "workspace", label: "Acme" }, models: codex, defaultModel: "gpt-5.5" },
   { id: "zuse:credits", agent: "zuse", name: "Zuse", payer: { kind: "credits" }, models: [{ id: "managed/glm-5", label: "GLM 5", reasoningLevels: ["low", "high"] }], defaultModel: null },
@@ -33,6 +40,7 @@ const ACCOUNT = "user_ada";
 const row = (change: Row = {}) => ({ workspaceId: "ws1", chatId: "chat_c1", initialSessionId: "chat1", branch: "fix-cart", state: "provisioning", desiredState: "ready", statusCode: "", revision: 1, title: "Fix the cart total", projectId: "p-acme-storefront", createdAt: Date.now(), updatedAt: Date.now(), ...change });
 const sharing = { workspaceId: "ws1", revision: 1, audience: "private", permission: "view", canManage: true, yourPermission: "edit", workspaceName: "Acme", creator: { membershipId: "m1", displayName: "Ada Lovelace", email: "ada@acme.dev" }, grants: [{ membershipId: "m2", displayName: "Grace Hopper", email: "grace@acme.dev", permission: "view" }], candidates: [{ membershipId: "m3", displayName: "Alan Turing", email: "alan@acme.dev" }] };
 const server = { commands: { pending: [] as Row[], results: [] as { id: string; computer: string; command: string; state: string; result: Row }[] }, holdUploads: true, holdStop: false, status: row(), revision: 1, messages: [] as Row[], held: null as string | null, kept: null as string | null, refuse: null as Row | null, gone: null as Row | null, hang: false, settings: { sessionId: "chat1", revision: 1, settings: { harness: "codex", model: "gpt-5.5", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false } }, fail: {} as Record<string, string | undefined>, create: null as string | null, sharing, queue: { items: [] as Row[], queuePaused: false, queueError: null as string | null } };
+if (chatgpt) Object.assign(server.settings, { account: "connection_a", settings: { ...server.settings.settings, harness: "zuse", model: "chatgpt/gpt-6-luna" } });
 const bound = (extra: Row) => ({ accountId: ACCOUNT, organizationId: "org_acme", ...extra });
 /** Writes a record the way the server does: every change gets the next revision. */
 const pieces = new Map<string, Row[]>();

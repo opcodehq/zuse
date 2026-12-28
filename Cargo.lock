@@ -14959,6 +14959,7 @@ dependencies = [
  "gethostname",
  "libc",
  "qrcode",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -15005,6 +15006,17 @@ dependencies = [
  "tracing",
  "zuse-model",
  "zuse-protocol",
+]
+
+[[package]]
+name = "zuse-document-reader"
+version = "0.30.2"
+dependencies = [
+ "chrono",
+ "quick-xml",
+ "thiserror 2.0.20",
+ "zip",
+ "zuse-markdown",
 ]
 
 [[package]]
@@ -15064,6 +15076,7 @@ dependencies = [
  "zuse-handoff",
  "zuse-harness",
  "zuse-harness-extensions",
+ "zuse-keep-awake",
  "zuse-mcp",
  "zuse-mcp-apps",
  "zuse-message-trace",
@@ -15164,6 +15177,15 @@ dependencies = [
 [[package]]
 name = "zuse-icons"
 version = "0.30.2"
+
+[[package]]
+name = "zuse-keep-awake"
+version = "0.30.2"
+dependencies = [
+ "base64 0.22.1",
+ "core-foundation 0.10.1",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "zuse-markdown"
@@ -15604,6 +15626,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "zuse-tray"
+version = "0.30.2"
+dependencies = [
+ "chrono",
+ "enumflags2",
+ "futures",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "resvg",
+ "sha2 0.10.9",
+ "tempfile",
+ "tracing",
+ "windows 0.61.3",
+ "zbus",
+ "zuse-i18n",
+ "zuse-protocol",
+]
+
+[[package]]
 name = "zuse-ui"
 version = "0.30.2"
 dependencies = [
@@ -15685,6 +15727,7 @@ dependencies = [
  "zuse-analytics",
  "zuse-automations",
  "zuse-doc",
+ "zuse-document-reader",
  "zuse-engine",
  "zuse-i18n",
  "zuse-icons",
@@ -15703,6 +15746,7 @@ dependencies = [
  "zuse-sync",
  "zuse-syntax",
  "zuse-theme",
+ "zuse-tray",
  "zuse-update",
  "zuse-veil",
  "zuse-viewport",

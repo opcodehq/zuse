@@ -309,6 +309,7 @@ mod cloud_sidebar;
 pub(crate) mod connection_health;
 mod controller;
 mod foreground;
+mod keep_awake;
 pub(crate) use foreground::{status_in, workspace_name};
 mod conversation_end;
 pub(crate) use conversation_end::Ended;
@@ -1484,6 +1485,7 @@ pub struct AppState {
     /// chat's; see `composer::draft_disk`).
     pub(crate) draft_home: Option<crate::composer::draft_disk::Home>,
     pub sessions: Vec<Session>,
+    keep_awake: Option<zuse_protocol::keep_awake::KeepAwakeStatus>,
     /// Chats whose background work finished while they were not open: they
     /// read as done until opened, like a turn that finished out of sight.
     background_settled: HashSet<String>,
@@ -1806,6 +1808,7 @@ impl AppState {
             unsaved_side_chat: false,
             draft_home: None,
             sessions: Vec::new(),
+            keep_awake: None,
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
             attention_overlay: std::collections::HashMap::new(),
@@ -3070,6 +3073,19 @@ impl AppState {
             && self
                 .interns_watching_since
                 .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(30))
+    }
+
+    /// This state's Interns, archived ones left out, while its computer can run
+    /// them.
+    pub(crate) fn listed_interns(&self) -> impl Iterator<Item = &zuse_protocol::interns::Intern> {
+        use zuse_protocol::interns::{CAPABILITY, InternStatus};
+        let supported = self.replacing_foreground()
+            || self
+                .engine()
+                .is_some_and(|engine| engine.engine_info().supports(CAPABILITY));
+        self.interns
+            .iter()
+            .filter(move |intern| supported && intern.status != InternStatus::Archived)
     }
 
     /// Whether this state's Intern list is complete, so an empty list means
@@ -5829,6 +5845,7 @@ impl AppState {
         self.chat_changes.clear();
         self.unsaved_side_chat = false;
         self.sessions.clear();
+        self.keep_awake = None;
         self.background_settled.clear();
         self.clear_sidebar_preferences();
         self.session_presentation = None;
@@ -6684,6 +6701,7 @@ impl AppState {
     fn rebuild_connection_watches(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
         self.intern_watches.clear();
         self.reconcile_intern_watches(cx);
+        self.keep_awake = None;
         self.watch_tasks = vec![
             spawn_watch(
                 cx,
@@ -6733,6 +6751,12 @@ impl AppState {
                     handle.clone(),
                     methods::AUTH_STATUS,
                     AppState::apply_auth_value,
+                ),
+                spawn_watch(
+                    cx,
+                    handle.clone(),
+                    methods::WATCH_KEEP_AWAKE,
+                    AppState::apply_keep_awake,
                 ),
             ]);
         }

@@ -1026,6 +1026,41 @@ native-storage_confirm_limit = Remove large files automatically?
 # Context: Settings, Storage: dialog text. $size (string): what is removed right away.
 native-storage_confirm_limit_now = { $size } will be removed now, and more as archives reach this age. Removed files can't be recovered. The chat, its code and small files stay.
 
+# Context: menu of Zuse's icon in the macOS menu bar or the Windows or Linux tray.
+# Heading over the chats and Interns waiting for the user's answer or approval.
+native-tray_needs_you = Needs you
+
+# Context: tray menu, heading over the chats whose agent is running.
+native-tray_working = Working
+
+# Context: tray menu, heading over the chats used last.
+native-tray_recent = Recent
+
+# Context: tray menu, last row under a heading, opens Zuse. $count (number): chats left out.
+native-tray_more_plural =
+    { $count ->
+        [one] 1 more…
+       *[other] { $count } more…
+    }
+
+# Context: tray menu, a chat that has no title yet.
+native-tray_untitled_chat = Untitled chat
+
+# Context: tray menu, captures the window in front and adds it to a chat.
+native-tray_capture_appshot = Capture Appshot…
+
+# Context: tray menu while Appshots are turned off, opens their settings.
+native-tray_set_up_appshots = Set Up Appshots…
+
+# Context: tray menu, shows Zuse's window.
+native-tray_open_zuse = Open { -brand-name }
+
+# Context: notification shown once, when the last window closes and Zuse stays in the tray.
+native-tray_still_running = { -brand-name } is still running
+
+# Context: text of the same notification.
+native-tray_still_running_body = Your agents keep working. Open or quit { -brand-name } from its icon in the tray.
+
 # Context: Settings, Storage: kind of file, an application.
 native-storage_app = App
 
@@ -1055,6 +1090,46 @@ native-storage_measuring = Measuring…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Update Zuse on this computer to see its storage.
+
+# Context: Settings, General: heading of the keep awake setting, about the computer going to sleep.
+native-keep_awake_group = Sleep
+
+# Context: Settings, General: when chats at work keep the computer from sleeping.
+native-keep_awake = Keep this computer awake
+
+# Context: Settings, General: under "Keep this computer awake".
+native-keep_awake_detail = Stops it from sleeping while a chat works. The screen can still turn off. Closing the lid or choosing Sleep still puts it to sleep.
+
+# Context: Choice of "Keep this computer awake": not on battery.
+native-keep_awake_plugged_in = While plugged in
+
+# Context: Choice of "Keep this computer awake": also on battery.
+native-keep_awake_always = Always
+
+# Context: Choice of "Keep this computer awake".
+native-keep_awake_never = Never
+
+# Context: Settings and sidebar tooltip: the computer does not sleep because of this chat. $chat (string): its title.
+native-keep_awake_for_chat = Kept awake for "{ $chat }"
+
+# Context: Settings and sidebar tooltip: the computer does not sleep because of these chats. $count (number): chats at work.
+native-keep_awake_for_chats_plural =
+    { $count ->
+        [one] Kept awake for 1 chat
+       *[other] Kept awake for { $count } chats
+    }
+
+# Context: Settings and sidebar tooltip: the computer does not sleep because of a chat in a Zuse workspace that is not on screen.
+native-keep_awake_elsewhere = Kept awake for a chat in another workspace
+
+# Context: Settings: under "Keep this computer awake" when it is set to "While plugged in".
+native-keep_awake_on_battery = A chat is working, but this computer is on battery and may sleep.
+
+# Context: Settings: under "Keep this computer awake" on a Linux server.
+native-keep_awake_no_login_session = Not available here. Linux offers it only in a login session, and Zuse runs without one.
+
+# Context: Settings: under "Keep this computer awake".
+native-keep_awake_unsupported = Not available here. This computer's system doesn't offer it.
 
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = Allow

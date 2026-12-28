@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Model } from "./catalog";
-import { goalPill, queueHeader, rowRevision, runSelection, sendIntent, steersInto, filesBack } from "./cloudSend";
+import { goalPill, onAccount, queueHeader, rowRevision, runSelection, sendIntent, steersInto, filesBack, type SavedConfig } from "./cloudSend";
 
 const models: Model[] = [{ id: "m", label: "M", reasoningLevels: ["low", "high"], options: [{ id: "serviceTier", label: "Tier", defaultChoice: "standard", choices: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] }] }];
 const selection = { harness: "codex", model: "m", reasoning: "high", modelOptions: {}, sandbox: "danger-full-access" };
@@ -11,6 +11,14 @@ test("settings name only what the cloud computer offers", () => {
   assert.deepEqual(runSelection(config, models[0])?.modelOptions, { serviceTier: "fast" });
   assert.equal(runSelection(config)?.sandbox, "workspace-write");
   assert.equal(runSelection({ harness: "codex", model: " " }), null);
+});
+
+test("a message names the connected account it runs on, and a new one never holds it back", () => {
+  const config = { harness: "claude-code", model: "m", modelOptions: { zuseAgentAccount: "connection_b" } };
+  assert.deepEqual(runSelection(config, models[0])?.modelOptions, { zuseAgentAccount: "connection_b" });
+  assert.deepEqual(onAccount(config, "connection_a"), config, "the pick stays");
+  assert.deepEqual(onAccount<SavedConfig>({ harness: "claude-code", model: "m" }, "connection_a").modelOptions, { zuseAgentAccount: "connection_a" });
+  assert.equal(steersInto({ ...selection, modelOptions: { zuseAgentAccount: "connection_b" } }, selection, models), true, "the account applies to the next run");
 });
 
 test("mid-turn text steers unless files or other settings need their own turn", () => {

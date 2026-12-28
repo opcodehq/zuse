@@ -1,4 +1,5 @@
 //! Pin a permitted connection on its first agent use; revocation never selects another identity.
+//! Only a person's pick moves a chat to another connection ([`RuntimeControl::switch_account_tx`]).
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -98,7 +99,23 @@ fn initial_agent(config: &Value) -> Option<&str> {
         }
     })
 }
-fn binding(config: &Value, agent: &str) -> Result<Option<ModelBinding>, ApiError> {
+/// The connection `agent`'s turns use on this computer now: the pinned or
+/// picked one, else the one the computer was launched with.
+pub(in crate::runtime) fn in_use(
+    config: &Value,
+    agent: &str,
+    account: &str,
+) -> Result<Option<ModelBinding>, ApiError> {
+    if initial_agent(config) == Some(agent) {
+        return selected(config, agent, account);
+    }
+    binding(config, agent)
+}
+/// The connection pinned or picked for `agent` on this computer.
+pub(in crate::runtime) fn binding(
+    config: &Value,
+    agent: &str,
+) -> Result<Option<ModelBinding>, ApiError> {
     if config
         .get("agentConnectionBindings")
         .is_some_and(|map| !map.is_object())
@@ -165,18 +182,118 @@ impl RuntimeControl {
         row: &Value,
         agent: &str,
     ) -> Result<Option<ModelBinding>, ApiError> {
-        self.bind_agent_tx(tx, row, agent, None, true).await
+        self.bind_agent_tx(tx, row, agent, true).await
     }
 
-    pub(in crate::runtime) async fn bind_task_agent_with_payer_tx(
+    /// `picked` becomes the connection `agent`'s turns use on this computer
+    /// from here on, in the row returned and in the database; the threads its
+    /// Intern starts follow it. `None` when nothing changes: it is the one in
+    /// use, or it is another agent's. One the chat may not use, or that is
+    /// signed out, is refused; no other is taken in its place.
+    pub(in crate::runtime) async fn switch_account_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         agent: &str,
-        preferred_connection_id: Option<&str>,
-    ) -> Result<Option<ModelBinding>, ApiError> {
-        self.bind_agent_tx(tx, row, agent, preferred_connection_id, true)
-            .await
+        picked: &str,
+        now: i64,
+    ) -> Result<Option<Value>, ApiError> {
+        let account = required(row, "account_id")?;
+        let config = &row["request_config"];
+        let used = in_use(config, agent, account)?;
+        if used
+            .as_ref()
+            .is_some_and(|used| used.connection_id == picked)
+        {
+            return Ok(None);
+        }
+        let of: Option<String> = sqlx::query_scalar(
+            "SELECT agent FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2",
+        )
+        .bind(account)
+        .bind(picked)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if of.is_some_and(|of| of != agent) {
+            return Ok(None);
+        }
+        let actor = config["rustActorId"].as_str().unwrap_or(account);
+        let usable = self
+            .usable_connections_tx(tx, row, agent, Some(picked))
+            .await?;
+        let (owner, id) = unbound_connection(usable, agent, account, actor)
+            .ok_or_else(|| ApiError::unavailable("agent_connection_reconnect_required"))?;
+        // An agent that already ran here would keep its old login, or fail on
+        // the new one.
+        let capability = zuse_protocol::cloud_task_commands::CHAT_ACCOUNT_CAPABILITY;
+        if used.is_some()
+            && !crate::runtime::capabilities::RuntimeCapabilities::of(&mut **tx, row)
+                .await?
+                .has(capability)
+        {
+            return Err(self.demand_runtime_update(tx, row, capability, now).await);
+        }
+        let connection = ModelBinding::new(&owner, &id);
+        self.require_shared_model_tx(tx, row, &connection).await?;
+        self.pin_tx(tx, row, agent, &connection).await?;
+        let mut row = row.clone();
+        let bindings = &mut row["request_config"]["agentConnectionBindings"];
+        if !bindings.is_object() {
+            *bindings = json!({});
+        }
+        bindings[agent] = json!(connection);
+        Ok(Some(row))
+    }
+
+    async fn pin_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        agent: &str,
+        connection: &ModelBinding,
+    ) -> Result<(), ApiError> {
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{agentConnectionBindings}',COALESCE(request_config->'agentConnectionBindings','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)) WHERE workspace_id=$1")
+            .bind(required(row,"workspace_id")?).bind(agent).bind(json!(connection)).execute(&mut **tx).await?;
+        Ok(())
+    }
+
+    /// The connections a chat may run `agent` on: the chat starter's own in
+    /// this workspace, and shared ones. With `only`, that one or none.
+    async fn usable_connections_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        agent: &str,
+        only: Option<&str>,
+    ) -> Result<Vec<(String, String, Option<String>)>, ApiError> {
+        let account = required(row, "account_id")?;
+        let actor = row["request_config"]["rustActorId"]
+            .as_str()
+            .unwrap_or(account);
+        let shared = crate::access::WorkspaceChat::from_row(row)?
+            .revision()?
+            .is_some_and(|policy| policy.has_other_editors());
+        // Same rule as the model proxy: a workspace that turned off personal
+        // API keys never pins one, or the proxy would refuse it later.
+        let personal_keys_off = match account.strip_prefix("organization:") {
+            Some(org)
+                if sqlx::query_scalar::<_, bool>(
+                    "SELECT to_regclass('zuse_workspace_model_policy') IS NOT NULL",
+                )
+                .fetch_one(&mut **tx)
+                .await? =>
+            {
+                sqlx::query_scalar::<_, bool>("SELECT NOT allow_personal_keys FROM zuse_workspace_model_policy WHERE organization_id=$1")
+                    .bind(org)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                    .unwrap_or(false)
+            }
+            _ => false,
+        };
+        // A member's own API key counts as a personal key for the policy.
+        Ok(sqlx::query_as("SELECT owner_id,connection_id,member_id FROM cloud_agent_connections WHERE owner_id=$1 AND (member_id=$2 OR member_id IS NULL) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (member_id IS NOT NULL OR method='api-key') AND (NOT $4 OR (member_id IS NULL AND method='api-key')) AND NOT ($5 AND member_id IS NOT NULL AND method='api-key') AND ($6::text IS NULL OR connection_id=$6) ORDER BY CASE WHEN member_id=$2 THEN 1 ELSE 2 END,connection_id LIMIT 2")
+            .bind(account).bind(actor).bind(agent).bind(shared).bind(personal_keys_off).bind(only).fetch_all(&mut **tx).await?)
     }
 
     /// The connection a new computer started from `row`'s chat uses for
@@ -189,7 +306,7 @@ impl RuntimeControl {
         row: &Value,
         agent: &str,
     ) -> Result<Option<ModelBinding>, ApiError> {
-        self.bind_agent_tx(tx, row, agent, None, false).await
+        self.bind_agent_tx(tx, row, agent, false).await
     }
 
     /// `here`: the turn runs on this computer, so the agent must be installed
@@ -199,7 +316,6 @@ impl RuntimeControl {
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         agent: &str,
-        preferred_connection_id: Option<&str>,
         here: bool,
     ) -> Result<Option<ModelBinding>, ApiError> {
         let config = &row["request_config"];
@@ -225,7 +341,9 @@ impl RuntimeControl {
             .fetch_optional(&mut **tx)
             .await?,
         };
+        let bound = binding(config, agent)?;
         if let Some(initial_id) = initial_id
+            && bound.is_none()
             && known_agent.as_deref() == Some(agent)
         {
             // Creation already checked the launch connection; a member-only
@@ -261,7 +379,7 @@ impl RuntimeControl {
             };
             policy.catalog_for(&harness)?;
         }
-        if let Some(connection) = binding(config, agent)? {
+        if let Some(connection) = bound {
             let ModelBinding {
                 owner_id: owner,
                 connection_id: id,
@@ -291,54 +409,23 @@ impl RuntimeControl {
             self.require_shared_model_tx(tx, row, &connection).await?;
             return Ok(Some(connection));
         }
-        let shared = crate::access::WorkspaceChat::from_row(row)?
-            .revision()?
-            .is_some_and(|policy| policy.has_other_editors());
-        // Same rule as the model proxy: a workspace that turned off personal
-        // API keys never pins one, or the proxy would refuse it later.
-        let personal_keys_off = match account.strip_prefix("organization:") {
-            Some(org)
-                if sqlx::query_scalar::<_, bool>(
-                    "SELECT to_regclass('zuse_workspace_model_policy') IS NOT NULL",
-                )
-                .fetch_one(&mut **tx)
-                .await? =>
-            {
-                sqlx::query_scalar::<_, bool>("SELECT NOT allow_personal_keys FROM zuse_workspace_model_policy WHERE organization_id=$1")
-                    .bind(org)
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .unwrap_or(false)
-            }
-            _ => false,
-        };
-        // The chat starter's own row in this workspace, else a shared one.
-        // A member's own API key counts as a personal key for the policy.
-        let candidates: Vec<(String,String,Option<String>)> = sqlx::query_as("SELECT owner_id,connection_id,member_id FROM cloud_agent_connections WHERE owner_id=$1 AND (member_id=$2 OR member_id IS NULL) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (member_id IS NOT NULL OR method='api-key') AND (NOT $4 OR (member_id IS NULL AND method='api-key')) AND NOT ($5 AND member_id IS NOT NULL AND method='api-key') ORDER BY CASE WHEN $6::text IS NOT NULL AND connection_id=$6 THEN 0 WHEN member_id=$2 THEN 1 ELSE 2 END,connection_id LIMIT 2")
-            .bind(account).bind(actor).bind(agent).bind(shared).bind(personal_keys_off).bind(preferred_connection_id).fetch_all(&mut **tx).await?;
-        let missing = if shared {
-            "workspace_model_connection_required_for_shared_edit"
-        } else {
-            "agent_connection_required"
-        };
-        let (owner, id) = if let Some(preferred) = preferred_connection_id {
-            candidates
-                .iter()
-                .find(|(_, cid, _)| cid == preferred)
-                .map(|(o, c, _)| (o.clone(), c.clone()))
-                .or_else(|| unbound_connection(candidates, agent, account, actor))
-                .ok_or_else(|| ApiError::conflict(missing))?
-        } else {
-            unbound_connection(candidates, agent, account, actor)
-                .ok_or_else(|| ApiError::conflict(missing))?
-        };
+        let candidates = self.usable_connections_tx(tx, row, agent, None).await?;
+        let (owner, id) =
+            unbound_connection(candidates, agent, account, actor).ok_or_else(|| {
+                let shared = crate::access::WorkspaceChat::from_row(row)
+                    .and_then(|chat| chat.revision())
+                    .is_ok_and(|policy| policy.is_some_and(|policy| policy.has_other_editors()));
+                ApiError::conflict(if shared {
+                    "workspace_model_connection_required_for_shared_edit"
+                } else {
+                    "agent_connection_required"
+                })
+            })?;
         let connection = ModelBinding::new(&owner, &id);
         self.require_shared_model_tx(tx, row, &connection).await?;
-        if !here {
-            return Ok(Some(connection));
+        if here {
+            self.pin_tx(tx, row, agent, &connection).await?;
         }
-        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{agentConnectionBindings}',COALESCE(request_config->'agentConnectionBindings','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)) WHERE workspace_id=$1")
-            .bind(required(row,"workspace_id")?).bind(agent).bind(json!(connection)).execute(&mut **tx).await?;
         Ok(Some(connection))
     }
 }

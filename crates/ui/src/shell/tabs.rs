@@ -1347,7 +1347,12 @@ impl Shell {
                                     .text_color(theme.text)
                                     .child(
                                         intern_avatar::intern_mascot(
-                                            &intern_avatar::intern_face_in(source, owner),
+                                            &intern_avatar::intern_face_in(
+                                                source,
+                                                self.state.read(cx),
+                                                owner,
+                                                cx,
+                                            ),
                                             22.,
                                         )
                                         .flex_none(),
@@ -1411,7 +1416,12 @@ impl Shell {
                         }))
                         .child(
                             intern_avatar::intern_mascot(
-                                &intern_avatar::intern_face_in(source, owner),
+                                &intern_avatar::intern_face_in(
+                                    source,
+                                    self.state.read(cx),
+                                    owner,
+                                    cx,
+                                ),
                                 24.,
                             )
                             .flex_none(),
@@ -1759,7 +1769,7 @@ impl Shell {
     /// A new chat (New thread, ⌘N, `+`): it starts on this computer. Only
     /// the composer's Run on picker, or a project only another computer
     /// holds, starts one elsewhere (`open_new_session_on_front`).
-    pub(super) fn open_new_session(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn open_new_session(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         self.with_chat(cx, |chat, cx| {
             chat.show_local(cx);
             chat.open_new_session(project, cx)
