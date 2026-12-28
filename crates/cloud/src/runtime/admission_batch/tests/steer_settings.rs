@@ -500,11 +500,21 @@ async fn a_picked_account_is_the_one_every_later_turn_runs_on() {
     assert_eq!(accounts(&f).await, (b.clone(), b));
     runs(&f, "send:three", now + 1).await;
 
-    // A message that waits runs on the account picked after it.
+    // A message that waits runs on the account picked after it, and so does
+    // the one that brought the pick, which stays behind it.
     submit(&f, "waits", "queue", Some(on("connection_b")), now + 2).await;
     submit(&f, "again", "join-turn", Some(on("connection_c")), now + 3).await;
-    next_runs_with(&f, &["send:three", "send:again"], "waits", &codex, now + 4).await;
+    next_runs_with(&f, &["send:three"], "waits", &codex, now + 4).await;
     assert_eq!(named(&f, "waits:1").await, "connection_c");
+    drain(&f, now + 80_000).await;
+    execute(
+        &f.control,
+        "again:1",
+        &[E::Starting, E::Completed],
+        now + 80_001,
+    )
+    .await;
+    assert_eq!(named(&f, "again:1").await, "connection_c");
     let c = json!("connection_c");
     assert_eq!(accounts(&f).await, (c.clone(), c.clone()));
 
