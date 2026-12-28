@@ -262,8 +262,8 @@ impl Shell {
         if let Some(on) = self.row_computer(key, cx) {
             self.schedule_attention_wake(&on, cx);
             self.close_stale_snooze_dialog(&on, cx);
-            let client = on.source.client(cx);
-            self.notify_sessions(key, &client, cx);
+            self.alerts
+                .update(key, on.source.read(cx), &self.settings, cx);
         }
         // Its remote conversation is in front: the active chat follows its
         // stream, as this computer's state changes are followed.
