@@ -89,10 +89,10 @@ impl PullRequestDetailPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let desk = self.desk.read(cx);
-        let review = desk.review()?;
+        let review = desk.review()?.clone();
         let waiting = desk.count(cx) + desk.misplaced().count();
         let open = self.review_panel.open;
-        let panel = open.then(|| self.panel_body(review, theme, cx));
+        let panel = open.then(|| self.panel_body(&review, theme, cx));
         Some(
             div()
                 .relative()
@@ -174,6 +174,7 @@ impl PullRequestDetailPage {
     ) -> AnyElement {
         let desk = self.desk.read(cx);
         let access = desk.access().cloned();
+        let misplaced: Vec<ReviewDraft> = desk.misplaced().cloned().collect();
         let muted = |label: String| {
             div()
                 .text_size(crate::typography::text_xs())
@@ -226,7 +227,6 @@ impl PullRequestDetailPage {
                 .child(widgets::inline_warning(theme, label))
                 .child(div().flex().child(import));
         }
-        let misplaced: Vec<ReviewDraft> = desk.misplaced().cloned().collect();
         if !misplaced.is_empty() {
             panel = panel.child(self.misplaced_comments(&misplaced, theme, cx));
         }

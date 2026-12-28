@@ -1,3 +1,4 @@
+// @ts-expect-error The project has no types for bun:test; `bun test` provides the module.
 import { describe, expect, test } from "bun:test";
 import type { PullRequestReview, ReviewEdit, ReviewReply } from "./pull-request-review";
 import { ReviewDesk, type PickedLines } from "./review-desk";
