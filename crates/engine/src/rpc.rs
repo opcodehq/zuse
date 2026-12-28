@@ -3689,7 +3689,7 @@ impl EngineRpc {
             progress
                 .follow(request)
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
-            return RpcReply::value(&json!({}));
+            return RpcReply::value(&serde_json::json!({}));
         }
         if crate::pull_request_links::handles(method) {
             let links = self.pull_request_links.as_ref().ok_or_else(|| {
