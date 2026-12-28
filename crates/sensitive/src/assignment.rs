@@ -46,9 +46,14 @@ impl Name {
         if is(last, &["password", "passwd", "passphrase", "passcode"]) {
             return Some(Self::Password);
         }
-        // Alone, `PWD` is the working directory.
-        if is(last, &["pwd"]) && !kind.is_empty() {
+        // Alone, `PWD` is the working directory. In code, a pass is a step:
+        // `render_pass`.
+        if !kind.is_empty() && (is(last, &["pwd"]) || last == "PASS") {
             return Some(Self::Password);
+        }
+        // `SECRET_KEY_BASE`, which Rails and Phoenix sign with.
+        if is(last, &["base"]) {
+            return Self::of(qualifiers);
         }
         if is(last, &["authorization"]) {
             return Some(Self::Authorization);
@@ -70,9 +75,10 @@ fn last_word(name: &str) -> (&str, &str) {
     let name = name.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
     let lower = run::start(name, name.len(), |byte| byte.is_ascii_lowercase());
     let capital = run::start(name, lower, |byte| byte.is_ascii_uppercase());
-    let start = match lower == name.len() {
-        true => capital,
-        false => lower - usize::from(capital < lower),
+    let start = if lower == name.len() {
+        capital
+    } else {
+        lower - usize::from(capital < lower)
     };
     name.split_at(start)
 }
@@ -85,7 +91,7 @@ pub(crate) fn value(line: &str, at: usize) -> Option<Match> {
     let behind = separator_end(line, at)?;
     let (name, joined) = name_before(line, at)?;
     let kind = Name::of(name)?;
-    let value = Value::at(line, behind);
+    let mut value = Value::at(line, behind);
     if kind == Name::Amount {
         return value.is_number(line).then(|| Match {
             range: value.range,
@@ -95,6 +101,9 @@ pub(crate) fn value(line: &str, at: usize) -> Option<Match> {
     // `NAME=value` in a shell or an env file can only be a value.
     let joined = joined && line.as_bytes()[at] == b'=' && value.start == behind;
     let environment = joined && !name.bytes().any(|byte| byte.is_ascii_lowercase());
+    if environment {
+        value.take_rest_of_line(line, at - name.len());
+    }
     let range = match kind {
         Name::Authorization => value.credentials(line)?,
         // `MAX_TOKEN=4096` counts tokens.
@@ -188,7 +197,13 @@ impl Value {
             let end = run::end(line, start, |byte| {
                 !byte.is_ascii_whitespace() && !b",;&|\"'`()[]{}<>\\".contains(&byte)
             });
-            let text = line[start..end].trim_end_matches(['.', ':']);
+            let text = &line[start..end];
+            // `sk_live_...` stands for a key. Any other dot ends a sentence.
+            let text = if text.ends_with("...") {
+                text
+            } else {
+                text.trim_end_matches(['.', ':'])
+            };
             return Self {
                 start,
                 range: start..start + text.len(),
@@ -211,18 +226,29 @@ impl Value {
         }
     }
 
+    /// Alone on its line, as in an env file, an assignment that starts at
+    /// `name` gives the value all that is left, whatever characters it has.
+    fn take_rest_of_line(&mut self, line: &str, name: usize) {
+        let before = line[..name].trim_matches(['+', '-', ' ', '\t']);
+        let rest = line[self.start..].trim_end();
+        if before.is_empty() && !self.quoted && !rest.contains(char::is_whitespace) {
+            self.range = self.start..self.start + rest.len();
+        }
+    }
+
     fn text<'a>(&self, line: &'a str) -> &'a str {
         &line[self.range.clone()]
     }
 
     /// Whether an unquoted value is code: `getToken(…)`, `Vec<u8>`,
-    /// `*mut c_char`, `keys::Signing`, `form.password2.data`.
+    /// `keys::Signing`, `form.password2.data`.
     fn is_code(&self, line: &str) -> bool {
         let text = self.text(line);
         let next = line.as_bytes().get(self.range.end);
+        let brackets = text.contains(['(', '<', '[', '{']) && text.ends_with([')', '>', ']', '}']);
         !self.quoted
             && (next.is_some_and(|byte| b"(<[{".contains(byte))
-                || text.starts_with(['*', '!', '@', '?'])
+                || brackets
                 || text.contains("::")
                 || is_member_access(text.split('=').next().unwrap_or(text)))
     }
@@ -245,7 +271,9 @@ impl Value {
     fn is_secret(&self, line: &str, name: Name, joined: bool) -> bool {
         let text = self.text(line);
         let sentence = text.contains(|c: char| c.is_ascii_whitespace());
-        if sentence || !self.is_literal(line) {
+        // `*mut c_char`, `?string`, `!password1`.
+        let operator = !self.quoted && text.starts_with(['*', '!', '@', '?']);
+        if sentence || operator || !self.is_literal(line) {
             return false;
         }
         let digits = text.bytes().filter(u8::is_ascii_digit).count();
@@ -269,9 +297,7 @@ impl Value {
     /// scheme, or the only word.
     fn credentials(&self, line: &str) -> Option<Range<usize>> {
         let word = |start| {
-            let end = run::end(line, start, |byte| {
-                run::url_safe(byte) || b".~+/=".contains(&byte)
-            });
+            let end = run::end(line, start, run::credential);
             start..end
         };
         let first = word(self.range.start);
@@ -379,5 +405,9 @@ fn is_random(text: &str) -> bool {
             .iter()
             .all(|wanted| count(text, *wanted) > 0)
         && count(text, lower) * 2 <= groups(text, lower) * 5;
-    text.len() >= 8 && (scattered || mixed)
+    // Names, versions and paths have no such signs: `7*&_x0(3k=5v!`.
+    let signs = text.len() >= 16
+        && groups(text, digit) > 2
+        && count(text, |byte| b"!@#$%^&*(=+)".contains(byte)) > 2;
+    text.len() >= 8 && (scattered || mixed || signs)
 }

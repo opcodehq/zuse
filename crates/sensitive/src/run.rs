@@ -33,6 +33,12 @@ pub(crate) fn url_safe(byte: u8) -> bool {
     word(byte) || byte == b'-'
 }
 
+/// The characters of a credential that is not a single word: dots join the
+/// parts of newer tokens, and base64 has `+`, `/` and `=`.
+pub(crate) fn credential(byte: u8) -> bool {
+    url_safe(byte) || matches!(byte, b'.' | b'~' | b'+' | b'/' | b'=')
+}
+
 /// Whether a word, or an option such as `--token`, starts at `at`. The sign
 /// that a patch puts before a removed line belongs to no word.
 pub(crate) fn starts_word(text: &str, at: usize) -> bool {

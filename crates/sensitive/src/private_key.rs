@@ -75,7 +75,8 @@ impl Block {
     }
 }
 
-/// Where `-----BEGIN … PRIVATE KEY-----`, or its `END`, is.
+/// Where `-----BEGIN … PRIVATE KEY-----`, or its `END`, is. PGP writes
+/// `PRIVATE KEY BLOCK`.
 fn marker(line: &str, side: &str) -> Option<Range<usize>> {
     const DASHES: &str = "-----";
     let label = line
@@ -84,7 +85,7 @@ fn marker(line: &str, side: &str) -> Option<Range<usize>> {
         .find(|label| line[*label..].starts_with(side))?;
     let length = line[label..].find(DASHES)?;
     line[label..label + length]
-        .ends_with("PRIVATE KEY")
+        .contains("PRIVATE KEY")
         .then_some(label - DASHES.len()..label + length + DASHES.len())
 }
 

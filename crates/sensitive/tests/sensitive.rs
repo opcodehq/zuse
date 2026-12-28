@@ -13,8 +13,8 @@ fn tokens_with_a_known_prefix() {
         "sk-proj-",
         "sk-svcacct-",
         "sk-or-v1-",
+        "sk-kimi-",
         "sk-",
-        "AIza",
         "gsk_",
         "xai-",
         "pplx-",
@@ -28,10 +28,23 @@ fn tokens_with_a_known_prefix() {
         "ghr_",
         "github_pat_",
         "glpat-",
+        "gldt-",
+        "glrt-",
+        "glcbt-",
+        "glptt-",
+        "gloas-",
+        "glagent-",
         "npm_",
         "xoxb-",
         "xoxp-",
-        "xapp-",
+        "xoxe-1-",
+        "xoxe.xoxb-1-",
+        "xoxe.xoxp-1-",
+        "xapp-1-",
+        "ABSK",
+        "bedrock-api-key-",
+        "AIza",
+        "AQ.Ab",
         "ya29.",
         "GOCSPX-",
         "sk_live_",
@@ -48,6 +61,14 @@ fn tokens_with_a_known_prefix() {
     expect("aws configure: «AKIAIOSFODNN7EXAMPLE»");
     expect("clone https://x-access-token:«ghs_#»@github.com/o/r");
     expect("curl -d '{\"key\":\"«sk-ant-api03-ab_#-Zz»\"}'");
+    expect("https://«hooks.slack.com/services/T0A1B2C3D/B0A1B2C3D/#»");
+}
+
+#[test]
+fn a_token_of_several_parts_is_hidden_as_one() {
+    expect("the job gets «ghs_123456_eyJ#.eyJ#.a-b_c».");
+    expect("the token is «glpat-#.01.1a2b3c4d5», keep it");
+    expect("signed with «whsec_#/a+b=»");
 }
 
 #[test]
@@ -58,6 +79,7 @@ fn a_token_that_breaks_off_is_hidden_from_its_first_character() {
     // Shortened by whoever printed it.
     expect("using «sk-ant-api03-a1B…Qz9A» for this chat");
     expect("using «sk-proj-...Qz9A» for this chat");
+    expect("using «hf_#...» for this chat");
 }
 
 #[test]
@@ -96,6 +118,13 @@ fn private_keys_line_by_line() {
     expect(
         "const key = \"-----BEGIN PRIVATE KEY-----\\n\" +\n  \
          \"«MIIEvQIBADANBgkqhkiG9w0BAQEF»\\n\" +",
+    );
+    expect(
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\
+         \n\
+         «lQOYBGNxW3IBCADQ7nXq2lqk5o0yR1vUe3mXc8a9f0ZkT6iYw4sJ2hBvLpNqEoRd»\n\
+         «=aB3d»\n\
+         -----END PGP PRIVATE KEY BLOCK-----",
     );
 }
 
@@ -169,6 +198,9 @@ fn values_a_name_calls_secret() {
         "client_secret => \"«a1b2c3d4e5f6»\"",
         "token := \"«a1b2c3d4e5f6»\"",
         "API_KEY_2=«abc»",
+        "SMTP_PASS=«hunter2»",
+        "SECRET_KEY_BASE=«whatever-it-is»",
+        "SECRET_KEY = '«django-insecure-a1!b2@c3%d4»'",
         "db: postgres://app:«s3cret»@db.internal:5432/app",
     ] {
         expect(line);
@@ -178,12 +210,9 @@ fn values_a_name_calls_secret() {
 #[test]
 fn a_hidden_value_leaves_no_character_behind() {
     expect("password=«pässwörd1»");
-    expect(
-        "password: \"«a \\\" b»\""
-            .replace(" b", "b2")
-            .replace("a ", "a1")
-            .as_str(),
-    );
+    expect(r#"password: "«a1\"b2»""#);
+    // An env file gives a value the rest of its line.
+    expect("DB_PASSWORD=«!a&b;c(d»\n+DB_PASSWORD=«x7)K)»\n  - DB_PASSWORD=«a|b»");
 }
 
 #[test]

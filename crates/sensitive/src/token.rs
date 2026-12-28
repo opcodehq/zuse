@@ -51,12 +51,12 @@ const FORMATS: &[Format] = &[
     own("sk-svcacct-"),
     own("sk-admin-"),
     own("sk-or-v1-"),
+    own("sk-kimi-"),
     shared("sk-", alphanumeric, 20),
-    shared("AIza", url_safe, 30),
     shared("gsk_", alphanumeric, 20),
     shared("xai-", alphanumeric, 20),
     shared("pplx-", alphanumeric, 20),
-    own("nvapi-"),
+    shared("nvapi-", url_safe, 30),
     shared("r8_", alphanumeric, 20),
     shared("hf_", alphanumeric, 20),
     // Code hosts and package registries.
@@ -67,6 +67,12 @@ const FORMATS: &[Format] = &[
     own("ghr_"),
     own("github_pat_"),
     own("glpat-"),
+    own("gldt-"),
+    own("glrt-"),
+    own("glcbt-"),
+    own("glptt-"),
+    own("gloas-"),
+    own("glagent-"),
     shared("npm_", alphanumeric, 20),
     // Slack.
     own("xoxb-"),
@@ -75,10 +81,21 @@ const FORMATS: &[Format] = &[
     own("xoxs-"),
     own("xoxe-"),
     own("xoxr-"),
-    own("xapp-"),
+    own("xoxe.xoxb-"),
+    own("xoxe.xoxp-"),
+    own("xapp-1-"),
+    // Whoever has the address of a webhook can post to it.
+    Format {
+        least: 8,
+        ..own("hooks.slack.com/services/")
+    },
     // AWS and Google.
     shared("AKIA", upper_alphanumeric, 16),
     shared("ASIA", upper_alphanumeric, 16),
+    shared("ABSK", alphanumeric, 20),
+    shared("bedrock-api-key-", alphanumeric, 20),
+    shared("AIza", url_safe, 30),
+    own("AQ.Ab"),
     own("ya29."),
     own("GOCSPX-"),
     // Stripe.
@@ -106,17 +123,26 @@ fn prefixed(line: &str, at: usize) -> Option<Range<usize>> {
         prefix[0] == word[0] && word.starts_with(prefix)
     })?;
     let start = at + format.prefix.len();
-    let end = run::end(line, start, url_safe);
-    let rest = &line[end..];
-    if let Some(dots) = ["...", "…"].iter().find(|dots| rest.starts_with(**dots)) {
+    let mut end = run::end(line, start, url_safe);
+    let mut shown = end - start;
+    let dots = ["...", "…"]
+        .iter()
+        .find(|dots| line[end..].starts_with(**dots));
+    if let Some(dots) = dots {
         // "sk-ant-api03-x1…Qz9A" shows parts of a key, "sk-ant-..." none.
         let tail = end + dots.len();
-        let tail_end = run::end(line, tail, url_safe);
-        return (format.unmistakable && end - start + tail_end - tail > 0).then_some(at..tail_end);
+        end = run::end(line, tail, url_safe);
+        shown += end - tail;
     }
     let long_enough = run::end(line, start, format.body) - start >= format.least;
-    let breaks_off = format.unmistakable && rest.is_empty() && end > start;
-    (long_enough || breaks_off).then_some(at..end)
+    let breaks_off = shown > 0 && (dots.is_some() || end == line.len());
+    (long_enough || format.unmistakable && breaks_off).then(|| at..credential_end(line, end))
+}
+
+/// Where the credential around `at` ends. A dot behind it ends a sentence.
+fn credential_end(line: &str, at: usize) -> usize {
+    let end = run::end(line, at, run::credential);
+    at + line[at..end].trim_end_matches('.').len()
 }
 
 /// `header.payload.signature`, each part base64url. The header is a JSON
@@ -125,8 +151,7 @@ fn web_token(line: &str, at: usize) -> Option<Range<usize>> {
     if !line[at..].starts_with("eyJ") {
         return None;
     }
-    let end = run::end(line, at, |byte| url_safe(byte) || byte == b'.');
-    let token = line[at..end].trim_end_matches('.');
+    let token = &line[at..credential_end(line, at)];
     let mut parts = token.split('.');
     let (header, payload) = (parts.next()?, parts.next()?);
     (header.len() >= 10 && payload.len() >= 10).then_some(at..at + token.len())
@@ -140,10 +165,7 @@ fn bearer(line: &str, at: usize) -> Option<Range<usize>> {
         return None;
     }
     let start = at + SCHEME.len();
-    let end = run::end(line, start, |byte| {
-        url_safe(byte) || matches!(byte, b'.' | b'~' | b'+' | b'/' | b'=')
-    });
-    let value = line[start..end].trim_end_matches('.');
+    let value = &line[start..credential_end(line, start)];
     // "Bearer authentication" and "Bearer YOUR_API_KEY" name no credential.
     let credential = value.len() >= 8 && value.bytes().any(|byte| byte.is_ascii_digit());
     credential.then_some(start..start + value.len())

@@ -2,11 +2,13 @@
 
 mod common;
 
-use common::expect;
+use common::{expect, mark};
+use zuse_sensitive::find;
 
+/// Not through [`expect`], which reads the `#` of a color as a key.
 fn unchanged(lines: &[&str]) {
     for line in lines {
-        expect(line);
+        assert_eq!(mark(line, &find(line)), *line);
     }
 }
 
@@ -94,7 +96,7 @@ fn an_at_sign_without_a_mailbox() {
         "@app.route(\"/\") @Override @zusehq",
         "this@MainActivity.finish()",
         "ssh://deploy@build.example.com/repo",
-        "swaraj@laptop:~/zuse$ ",
+        "jane@laptop:~/zuse$ ",
     ]);
 }
 
@@ -109,6 +111,9 @@ fn names_that_start_like_a_token() {
         "task-runner-for-everything-1234567890abcdef",
         "https://github.com/xai-org/grok-1",
         "let AKIA_LIKE = 1",
+        "GTK_MODULES=xapp-gtk3-module",
+        "cargo add nvapi-sys",
+        "post to https://hooks.slack.com/services/",
     ]);
 }
 
@@ -136,6 +141,10 @@ fn code_next_to_a_secret_name() {
         "if token == \"abc123def456\" {",
         "match token { Token::Plus => 1 }",
         "secret = secret2",
+        "TOKEN=get_token()",
+        "TOKEN=args[0]",
+        "RENDER_PASS: RenderPass, render_pass: pass_2",
+        "key_base: usize",
     ]);
 }
 
@@ -155,6 +164,8 @@ fn values_that_stand_for_a_secret() {
         "SECRET=op://vault/item/field",
         "GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json",
         "${TOKEN:?set a token first}",
+        "STRIPE_SECRET_KEY=sk_live_...",
+        "set API_KEY=abc... first",
     ]);
 }
 
