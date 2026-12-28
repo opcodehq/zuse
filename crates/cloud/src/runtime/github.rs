@@ -191,7 +191,12 @@ impl RuntimeControl {
             return Err(ApiError::conflict("github_account_changed"));
         }
         let grant = grant?;
-        let effective_settings = effective_settings.unwrap_or_default();
+        // The grant still goes out, but on defaults: say so, or every setting
+        // looks ignored.
+        let effective_settings = effective_settings.unwrap_or_else(|error| {
+            tracing::warn!(code = error.code, "Git settings unavailable for a grant");
+            Default::default()
+        });
         let bot_identity = bot_identity.ok();
         let app_grant = if want_app {
             Some(

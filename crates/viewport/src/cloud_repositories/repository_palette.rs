@@ -320,8 +320,8 @@ pub(super) fn arrivals_message(arrivals: &[(String, usize)]) -> Option<String> {
 
 /// The palette surface follows the app's command palette: a neutral card
 /// whose input and footer sit on a faintly lifted layer around an inset
-/// results panel.
-mod look {
+/// results panel. The allowed-models picker shares it.
+pub(super) mod look {
     use super::*;
     pub fn chrome() -> Hsla {
         palette::tone(hsla(0., 0., 0.122, 1.), hsla(0., 0., 0.975, 1.))

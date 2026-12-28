@@ -220,6 +220,7 @@ pub(crate) async fn snapshot(
         complete,
         revision: crate::repos::hex(&hash.finalize()),
         created_pull_request_url: None,
+        open_as: repos.git_defaults().open_as,
     })
 }
 pub(crate) async fn apply(

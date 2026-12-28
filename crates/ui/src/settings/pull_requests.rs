@@ -1270,7 +1270,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Open pull requests as",
-                        "Drafts stay unpublished until you ask for a ready pull request",
+                        "How chats open new pull requests",
                     ),
                     org_open_as.into_any_element(),
                     !can_edit_org,
@@ -1280,7 +1280,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Open in Zuse button",
-                        "Adds an Open in Zuse button to pull requests Zuse opens",
+                        "Pull requests from cloud chats link back to the chat",
                     ),
                     org_open_btn.into_any_element(),
                     !can_edit_org,
@@ -1498,7 +1498,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Commit author",
-                        "Who authors and co-authors Zuse's commits and opens pull requests; comments & edits default to Zuse",
+                        "Who authors commits and opens pull requests in cloud chats. On your own computers, Git and GitHub use your sign-in there",
                     ),
                     commit_author.into_any_element(),
                     false,
@@ -1515,7 +1515,7 @@ impl Render for PullRequestsPage {
                 ))
                 .child(row(
                     false,
-                    copy(&theme, "Branch prefix", "Prefix for new Zuse branches"),
+                    copy(&theme, "Branch prefix", "For new branches, in the cloud and on your computers"),
                     prefix_field.into_any_element(),
                     false,
                 ))
@@ -1524,7 +1524,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Branch name",
-                        format!("For example {}", s.branch(example)),
+                        format!("For example {}", s.git_defaults().branch(example)),
                     ),
                     naming.into_any_element(),
                     false,
@@ -1762,7 +1762,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Open pull requests as",
-                        "Drafts stay unpublished until you ask for a ready pull request",
+                        "How chats open new pull requests",
                     ),
                     open_as.into_any_element(),
                     false,
@@ -1772,7 +1772,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Open in Zuse button",
-                        "Adds an Open in Zuse button to pull requests Zuse opens",
+                        "Pull requests from cloud chats link back to the chat",
                     ),
                     open_in_zuse.into_any_element(),
                     false,

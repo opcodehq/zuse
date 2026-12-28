@@ -250,6 +250,7 @@ impl EngineRpc {
                                 "Push this branch before creating its pull request.".into(),
                             ));
                         }
+                        let body = &this.repos.pull_request_body(body);
                         let resolver = crate::source_control::ChangeRequestResolver::new()
                             .with_github(this.github.clone());
                         let source = resolver

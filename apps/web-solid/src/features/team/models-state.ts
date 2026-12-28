@@ -5,7 +5,7 @@ import { bound, errorText, owner, ownerKey } from "@/features/plugins-cloud/acco
 import { createEffect, createRoot, createStore } from "solid-js";
 import { friendly } from "./changes";
 import {
-  contextCatalogs, keysOf, modelGroups, modelList, moveKey, parseMinutes, policyChanged, readLimits, readPolicy, routingProblem, withOverride,
+  contextCatalogs, keysOf, modelGroups, modelList, moveKey, parseMinutes, policyChanged, readLimits, readPolicy, routingProblem, toggleAll, withOverride,
   type KeyRow, type KeyScope, type KeyUpdate, type MemberLimits, type ModelPolicy, type Protocol,
 } from "./routing";
 import { call } from "./state";
@@ -78,7 +78,8 @@ export async function loadCatalog() {
 }
 export const setAllowPersonal = (value: boolean) => setModels(draft => { draft.allowPersonal = value; });
 export const allowEveryModel = () => setModels(draft => { draft.allowed = []; });
-export const toggleModel = (id: string) => setModels(draft => { draft.allowed = draft.allowed.includes(id) ? draft.allowed.filter(row => row !== id) : [...draft.allowed, id]; });
+/** One model, or all of a provider's. */
+export const toggleModels = (ids: readonly string[]) => setModels(draft => { draft.allowed = toggleAll(draft.allowed, ids); });
 export const resetPolicy = () => setModels(draft => {
   draft.policyError = null;
   if (draft.policy) { draft.allowPersonal = draft.policy.allowPersonalKeys; draft.allowed = [...draft.policy.allowedModels]; }

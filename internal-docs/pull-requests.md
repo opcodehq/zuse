@@ -91,3 +91,14 @@ Progress shows in two places. Both clients list what is waiting as the first gro
 ## Conversation PR list
 
 The right pane’s + menu offers Pull requests as a searchable picker, including when a PR tab is already open. Each choice opens its detail directly; native details remain separate tabs. Direct PR links still open details immediately. The full PR list remains available from the pane launcher with single-line rows and no extra header. Branch discovery remains a fallback for PRs not yet claimed. Local lists match the owning chat, while cloud lists match the workspace across its session tabs. PRs is offered without local Git detection and native opening skips the cloud computer wake flow; GitHub metadata uses the existing PR route and cached summary reads. Both clients limit background reads to four at a time, retain every loaded summary, and refresh on a sixty-second cadence without occupying foreground watch slots. Browser metadata is keyed by URL and execution device; remote chats read through their owning device, while cloud summaries do not wake their computer. Sidebar line counts use these PR summaries, never the checkout’s uncommitted diff, and sum distinct linked PRs once all counts are available.
+
+## Git & pull request settings
+
+Settings → Git & pull requests reaches chats two ways.
+
+- **Your computers.** The app pushes the branch prefix, branch naming and how pull requests open to every connected host with `SetGitDefaults` (`git-defaults-v1`). The engine keeps them in `git-defaults.json`. New worktree branches use them, the Git panel's draft switch starts from them, and `zuse mcp` tells each agent about them. Zuse marks the branches it makes with `branch.<name>.zuseworktree` in the repository's Git config, so it can rename and delete its own branches under any prefix. A prefix that is already a branch name falls back to `zuse`. Commit author and the pull request's opener don't apply here: Git and `gh` use the computer's own sign-in.
+- **Cloud computers.** Every GitHub grant carries the settings. The runtime applies the commit identity and the engine's defaults at startup and again as each turn starts; a grant is reused for five minutes, so a change can take that long. The managed `gh` rewrites `gh pr create`: it adds or drops `--draft` as set, adds the Open in Zuse link to a body it is given (`--fill` bodies have none), and says on stderr what it changed.
+
+When Zuse's GitHub App has no token for a repository, the work goes through as the user. `gh pr create` tells the agent, and the runtime and server log the reason.
+
+The link is `https://code.zuse.sh/app/?cloud-chat=<workspace>`, because GitHub drops `zuse://` links. Chats on your own computers have no web address, so their pull requests carry no link.

@@ -19,6 +19,7 @@ use futures::{StreamExt, stream};
 use sha2::{Digest, Sha256};
 
 use zuse_protocol::presentation::git_history::{compact_commits_to_visible, git_history_matches};
+use zuse_protocol::pull_request_settings::prefixed_branch;
 use zuse_protocol::{
     DriveEntry, FileSearchMatch, FolderEntry, FolderInspection, FolderListing, GitHistoryCommit,
     GitHistoryComparison, GitHistoryPage, GitHistoryRef, GitHistoryRefKind, HomeFolderMatch,
@@ -227,6 +228,7 @@ struct ReposInner {
     data_dir: PathBuf,
     device_id: String,
     worktrees: crate::worktree_settings::WorktreePreferences,
+    git_defaults: crate::git_defaults::GitDefaultsStore,
     http: reqwest::Client,
     github_avatars: std::sync::Mutex<HashMap<String, String>>,
     github_avatar_pages: std::sync::Mutex<HashSet<String>>,
@@ -244,6 +246,9 @@ struct ReposInner {
 pub struct Repos {
     inner: std::sync::Arc<ReposInner>,
 }
+
+/// `branch.<name>.zuseworktree` holds the worktree Zuse made the branch for.
+const CREATED_BRANCH_KEY: &str = "zuseworktree";
 
 impl Repos {
     pub(crate) async fn git_workspace_gate(
@@ -308,6 +313,7 @@ impl Repos {
                     worktrees_root,
                     environment_override,
                 ),
+                git_defaults: crate::git_defaults::GitDefaultsStore::open(data_dir),
                 http: reqwest::Client::builder()
                     .timeout(GITHUB_AVATAR_TIMEOUT)
                     .user_agent("Zuse-Git-History")
@@ -331,6 +337,27 @@ impl Repos {
         settings: zuse_protocol::WorktreeSettings,
     ) -> Result<zuse_protocol::WorktreeSettingsStatus, EngineError> {
         self.inner.worktrees.set(settings).await
+    }
+
+    /// The user's branch and pull request settings on this device.
+    pub fn git_defaults(&self) -> zuse_protocol::pull_request_settings::GitDefaults {
+        self.inner.git_defaults.get()
+    }
+
+    pub fn set_git_defaults(
+        &self,
+        defaults: zuse_protocol::pull_request_settings::GitDefaults,
+    ) -> Result<zuse_protocol::pull_request_settings::GitDefaults, EngineError> {
+        self.inner.git_defaults.set(defaults)
+    }
+
+    /// Link pull requests opened from this computer to its chat's web page.
+    pub fn set_chat_url(&self, url: Option<String>) {
+        self.inner.git_defaults.set_chat_url(url);
+    }
+
+    pub(crate) fn pull_request_body(&self, body: &str) -> String {
+        self.inner.git_defaults.pull_request_body(body)
     }
 
     // ── registry (repos.json) ───────────────────────────────────────────────
@@ -2121,6 +2148,8 @@ impl Repos {
             .collect();
         // An archived chat keeps its folder name: its files come back there.
         let archives = crate::archives::Archives::new(self.data_dir());
+        let prefix =
+            crate::git_defaults::usable_prefix(&self.git_defaults().branch_prefix, &existing);
         let mut name = None;
         for attempt in 0..200u64 {
             let seed = std::time::SystemTime::now()
@@ -2138,7 +2167,7 @@ impl Repos {
                 candidate = format!("{candidate}-{}", 2 + (seed / 7) % 9998);
             }
             if !base.join(&candidate).exists()
-                && !existing.contains(&format!("zuse/{candidate}"))
+                && !existing.contains(&prefixed_branch(&prefix, &candidate))
                 && !archives.holds(&base.join(&candidate))
             {
                 name = Some(candidate);
@@ -2151,7 +2180,7 @@ impl Repos {
         #[cfg(windows)]
         validate_windows_worktree_path(&path.to_string_lossy())?;
         std::fs::create_dir_all(&base)?;
-        let branch_name = format!("zuse/{name}");
+        let branch_name = prefixed_branch(&prefix, &name);
         #[cfg(windows)]
         self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
             .await?;
@@ -2168,6 +2197,22 @@ impl Repos {
             Some(repo_path),
         )
         .await?;
+        // Git moves this with a rename and drops it with the branch, so Zuse
+        // knows its own branches whatever prefix they carry. The checkout is
+        // usable without it.
+        if let Err(error) = self
+            .git(
+                &[
+                    "config",
+                    &format!("branch.{branch_name}.{CREATED_BRANCH_KEY}"),
+                    &name,
+                ],
+                Some(repo_path),
+            )
+            .await
+        {
+            tracing::warn!(%error, "new branch could not be marked as made by Zuse");
+        }
         let checkout = self.checkout_identity(&path).await?;
         crate::archives::Archives::new(self.data_dir())
             .register_managed(repo_path, &path)
@@ -2310,10 +2355,20 @@ impl Repos {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        if current != expected_branch || expected_branch != format!("zuse/{folder}") {
+        // Only a branch Zuse made, still under its first name.
+        let Some(prefix) = current
+            .strip_suffix(&folder)
+            .filter(|prefix| prefix.is_empty() || prefix.ends_with('/'))
+        else {
+            return Ok(current);
+        };
+        if folder.is_empty()
+            || current != expected_branch
+            || !self.created_branch(worktree_path, &current).await
+        {
             return Ok(current);
         }
-        let preferred = worktree_branch_from_title(title);
+        let preferred = format!("{prefix}{}", branch_name_from_title(title));
         if preferred == current {
             return Ok(current);
         }
@@ -2338,8 +2393,26 @@ impl Repos {
         self.current_branch(worktree_path).await
     }
 
+    /// Whether Zuse made `branch`. Branches from before the prefix could be
+    /// chosen carry no mark, only `zuse/`.
+    async fn created_branch(&self, repo_path: &Path, branch: &str) -> bool {
+        branch.starts_with("zuse/")
+            || (!branch.is_empty()
+                && self
+                    .git(
+                        &[
+                            "config",
+                            "--get",
+                            &format!("branch.{branch}.{CREATED_BRANCH_KEY}"),
+                        ],
+                        Some(repo_path),
+                    )
+                    .await
+                    .is_ok_and(|value| !value.is_empty()))
+    }
+
     /// Best-effort worktree removal (if it still exists), then prune stale refs.
-    /// Deletes the worktree's branch ONLY when zuse created it (`zuse/…`) — the
+    /// Deletes the worktree's branch ONLY when Zuse created it — the
     /// user may have checked out their own branch inside the worktree.
     pub async fn delete_worktree(
         &self,
@@ -2369,7 +2442,7 @@ impl Repos {
             }
         }
         let _ = self.git(&["worktree", "prune"], Some(repo_path)).await;
-        if branch.starts_with("zuse/") {
+        if self.created_branch(repo_path, &branch).await {
             let _ = self.git(&["branch", "-D", &branch], Some(repo_path)).await;
         }
         Ok(())
@@ -3006,6 +3079,10 @@ fn canonical_search_root(root: &Path) -> Result<PathBuf, EngineError> {
 /// letters first; native keeps it ASCII-only (generated titles are Title Case
 /// English), so non-ASCII characters collapse into the `-` separator.
 pub fn worktree_branch_from_title(title: &str) -> String {
+    format!("zuse/{}", branch_name_from_title(title))
+}
+
+fn branch_name_from_title(title: &str) -> String {
     let mut slug = String::new();
     for c in title.trim().chars() {
         if matches!(c, '\'' | '"' | '`') {
@@ -3019,7 +3096,7 @@ pub fn worktree_branch_from_title(title: &str) -> String {
     }
     slug.truncate(48);
     let slug = slug.trim_matches('-');
-    format!("zuse/{}", if slug.is_empty() { "update" } else { slug })
+    if slug.is_empty() { "update" } else { slug }.to_owned()
 }
 
 fn bounded_field(value: &str, max_chars: usize) -> String {

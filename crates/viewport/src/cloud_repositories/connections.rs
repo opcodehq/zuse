@@ -2,6 +2,7 @@
 //! connections run first, then the workspace's, then Zuse credits. Keys are
 //! added through the connection form in `agents`; this orders them, edits
 //! their routing and holds the workspace's model policy.
+mod allowed_models;
 mod policy;
 use super::form;
 use super::presentation::MenuItem;
@@ -32,6 +33,9 @@ pub(super) struct ConnectionsView {
     /// workspace's cloud chats can run (`CLOUD_CONTEXT`'s catalogs).
     model_menu: bool,
     model_search: Entity<TextInput>,
+    /// The picker's highlighted row; `None` is its first match.
+    model_active: Option<allowed_models::Item>,
+    model_scroll: ScrollHandle,
     catalog: Vec<ModelGroup>,
     /// `CLOUD_MODEL_POLICY`'s `creditCatalog`: every Zuse-credit model, sent
     /// to policy editors because `CLOUD_CONTEXT` lists only the ones the saved
@@ -67,6 +71,8 @@ impl ConnectionsView {
             allowed: Vec::new(),
             model_menu: false,
             model_search,
+            model_active: None,
+            model_scroll: ScrollHandle::new(),
             catalog: Vec::new(),
             credit_catalog: Value::Null,
             catalog_error: None,
@@ -84,6 +90,7 @@ impl ConnectionsView {
         self.allow_personal = true;
         self.allowed.clear();
         self.model_menu = false;
+        self.model_active = None;
         self.catalog.clear();
         self.credit_catalog = Value::Null;
         self.catalog_error = None;

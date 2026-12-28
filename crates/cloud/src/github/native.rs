@@ -826,11 +826,34 @@ impl NativeGithub {
         let grant = self
             .scoped_git(&access.owner_id, &access.actor.account_id, repository)
             .await?;
+        let as_app = self
+            .effective_pr_settings(&access.owner_id, &access.actor.account_id)
+            .await?
+            .git
+            .commit_author
+            .authors_as_app();
+        let token = if as_app {
+            match self
+                .scoped_app_git(&access.owner_id, &access.actor.account_id, repository)
+                .await
+            {
+                Ok(app) => app.token,
+                Err(error) => {
+                    tracing::warn!(
+                        code = error.code,
+                        "Zuse's GitHub App has no token here; opening the pull request as the user"
+                    );
+                    grant.token
+                }
+            }
+        } else {
+            grant.token
+        };
         let (status, value) = self
             .response(
                 self.http
                     .post(self.api(&format!("/repos/{repository}/pulls")))
-                    .bearer_auth(grant.token.as_str())
+                    .bearer_auth(token.as_str())
                     .json(
                         &json!({"title":title,"head":head,"base":base,"body":body,"draft":draft}),
                     ),

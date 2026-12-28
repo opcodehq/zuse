@@ -395,6 +395,35 @@ impl NativeGithub {
         Ok(())
     }
 
+    /// The part of `wanted` this installation has approved.
+    async fn approved_permissions(
+        &self,
+        installation: i64,
+        wanted: &Value,
+    ) -> Result<Value, ApiError> {
+        let (status, value) = self
+            .response(
+                self.http
+                    .get(self.api(&format!("/app/installations/{installation}")))
+                    .bearer_auth(self.app_token()?),
+            )
+            .await?;
+        if status != 200 {
+            return Err(unavailable());
+        }
+        let approved = &value["permissions"];
+        Ok(wanted
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, level)| {
+                approved[name.as_str()] == **level || approved[name.as_str()] == "write"
+            })
+            .map(|(name, level)| (name.clone(), level.clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into())
+    }
+
     /// Mint a short-lived repository-scoped GitHub App installation token for
     /// a cloud computer after verifying the initiating member's own access to
     /// `repository`.
@@ -414,9 +443,28 @@ impl NativeGithub {
             "checks": "read",
             "statuses": "read"
         });
-        let token = self
-            .scoped_installation_token(grant.installation_id, repository, permissions)
-            .await?;
+        let token = match self
+            .scoped_installation_token(grant.installation_id, repository, permissions.clone())
+            .await
+        {
+            Ok(token) => token,
+            // GitHub refuses the whole token when the installation has not
+            // approved one of these. Ask again for those it has.
+            Err(error) => {
+                let granted = self
+                    .approved_permissions(grant.installation_id, &permissions)
+                    .await?;
+                if granted == permissions
+                    || ["contents", "pull_requests"]
+                        .iter()
+                        .any(|needed| granted[needed] != "write")
+                {
+                    return Err(error);
+                }
+                self.scoped_installation_token(grant.installation_id, repository, granted)
+                    .await?
+            }
+        };
         let bot = match self.bot_identity().await {
             Ok(bot) => bot,
             Err(_) => {

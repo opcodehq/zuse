@@ -39,6 +39,8 @@ export interface GitWorkspace {
   complete: boolean;
   revision: string;
   createdPullRequestUrl?: string | null;
+  /** How the user's settings open a new pull request. */
+  openAs?: "ready" | "draft";
 }
 
 export interface SourceControlFrame {

@@ -32,6 +32,23 @@ export function allowedSummary(groups: readonly ModelGroup[], allowed: readonly 
   if (!allowed.length) return "Every model";
   return allowed.slice(0, 2).map(id => modelLabel(groups, id)).join(", ") + (allowed.length > 2 ? ` +${allowed.length - 2}` : "");
 }
+/** The groups a search leaves, by provider, model name or id; saved ids no catalog lists follow under "Other". */
+export function shownGroups(groups: readonly ModelGroup[], allowed: readonly string[], query: string): ModelGroup[] {
+  const wanted = query.trim().toLowerCase();
+  const has = (text: string) => text.toLowerCase().includes(wanted);
+  return [...groups, { provider: "", name: "Other", models: unlisted(groups, allowed).map(id => ({ id, label: id })) }]
+    .map(group => ({ ...group, models: has(group.name) ? group.models : group.models.filter(model => has(model.id) || has(model.label)) }))
+    .filter(group => group.models.length);
+}
+/** Checks all of `ids`, or unchecks them when every one already is. */
+export const toggleAll = (allowed: readonly string[], ids: readonly string[]): string[] =>
+  ids.every(id => allowed.includes(id)) ? allowed.filter(id => !ids.includes(id)) : [...allowed, ...ids.filter(id => !allowed.includes(id))];
+/** The picker's footer: "All models allowed", or "3 of 14 allowed". */
+export function allowedCount(groups: readonly ModelGroup[], allowed: readonly string[]): string {
+  if (!allowed.length) return "All models allowed";
+  const known = new Set([...groups.flatMap(group => group.models.map(model => model.id)), ...allowed]);
+  return `${allowed.length} of ${known.size} allowed`;
+}
 export function policyChanged(saved: ModelPolicy, allowPersonalKeys: boolean, allowed: readonly string[]): boolean {
   return saved.allowPersonalKeys !== allowPersonalKeys || [...saved.allowedModels].sort().join("\n") !== [...allowed].sort().join("\n");
 }

@@ -120,7 +120,7 @@ impl GitControls {
             pr_base,
             pr_repository,
             pr_body,
-            draft_pr: true,
+            draft_pr: false,
             creating_pr: false,
             clear_pr: false,
             pending_pr: false,
@@ -568,6 +568,10 @@ impl GitControls {
                             this.menu_open = false;
                             this.branch_form = None;
                             this.creating_pr = true;
+                            this.draft_pr = this.snapshot.as_ref().is_some_and(|s| {
+                                s.open_as
+                                == zuse_protocol::pull_request_settings::PullRequestOpenAs::Draft
+                            });
                             cx.notify();
                         })),
                 )

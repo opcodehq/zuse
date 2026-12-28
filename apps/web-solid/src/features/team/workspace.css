@@ -35,10 +35,24 @@
 .ws-role-copy { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
 .ws-role-copy small { font-size: 11px; line-height: 15px; color: var(--text-muted); white-space: normal; }
 .ws-models-trigger { width: 220px; max-width: 100%; }
-.ws-models { width: 280px; }
-.ws-models .model-select-list { padding-top: 4px; }
-.model-select-row.ws-every { height: 40px; padding: 0 7px; }
-.ws-every small { display: block; font-size: 11px; line-height: 14px; color: var(--text-muted); }
+.ws-models { width: 320px; }
+.ws-models .model-select-list { padding: 6px; }
+.ws-models .model-select-footer { font-size: 11px; color: var(--text-muted); }
+.ws-pick-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--hairline); }
+.ws-pick-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.ws-pick { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 12px; text-align: left; cursor: pointer; }
+.ws-pick:hover, .ws-pick:focus-visible { outline: none; background: var(--hover); }
+.ws-pick strong { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ws-pick small { flex: 1; font-size: 11px; color: var(--text-muted); }
+.ws-pick .ws-pick-count { text-align: right; font-variant-numeric: tabular-nums; }
+.ws-pick-model { height: 30px; }
+.ws-pick-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-pick-icon { display: grid; place-items: center; flex: none; width: 16px; height: 16px; }
+.ws-pick-model .ws-pick-icon { color: var(--text-muted); }
+.ws-pick-every { flex: none; color: var(--accent); }
+.ws-pick-check { display: grid; place-items: center; flex: none; box-sizing: border-box; width: 16px; height: 16px; border: 1px solid color-mix(in srgb, var(--text-muted) 60%, transparent); border-radius: 4px; color: var(--bg); }
+.ws-pick-check:is([data-state="on"], [data-state="mixed"]) { border-color: var(--text); background: var(--text); }
+.ws-pick-check[data-state="mixed"]::after { content: ""; width: 8px; height: 2px; border-radius: 1px; background: var(--bg); }
 
 .ws-blank { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 28px 24px; border-top: 1px solid var(--hairline); text-align: center; font-size: var(--text-xs); line-height: 18px; color: var(--text-muted); }
 .pc-card > .ws-blank:first-child { border-top: 0; }

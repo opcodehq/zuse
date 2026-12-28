@@ -356,7 +356,7 @@ pub(crate) fn classify_cli_identity(args: &[OsString]) -> &'static str {
             .any(|a| a == "--attach" || a.starts_with("--attach="))
     };
     match (first, second) {
-        (Some("pr"), Some("create")) => "commit",
+        (Some("pr"), Some("create" | "new")) => "commit",
         (Some("auth"), _) => "user",
         (Some("pr" | "issue"), _) if attaches() => "user",
         _ => "app",
@@ -382,6 +382,19 @@ pub fn run_cli(socket: &Path, repository: &str, args: &[OsString]) -> Result<i32
             eprintln!("{message}");
         }
     })?;
+    let opening = super::open_pull_request::is_create(args).then(|| {
+        let settings = super::open_pull_request::Settings::read(&response);
+        super::open_pull_request::arguments(args, &settings, super::open_pull_request::read_body)
+    });
+    let args = match &opening {
+        Some((args, notes)) => {
+            for note in notes {
+                eprintln!("{note}");
+            }
+            args.as_slice()
+        }
+        None => args,
+    };
     exec_child(
         &managed_binary()?.0,
         args,

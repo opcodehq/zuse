@@ -33,6 +33,9 @@ pub struct GitWorkspace {
     pub revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_pull_request_url: Option<String>,
+    /// How the user's settings open a new pull request.
+    #[serde(default)]
+    pub open_as: crate::pull_request_settings::PullRequestOpenAs,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
