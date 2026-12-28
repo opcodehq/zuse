@@ -200,6 +200,9 @@ pub const LIST_FOLDERS: &str = "ListFolders";
 pub const INSPECT_FOLDER: &str = "InspectFolder";
 pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
 pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
+/// Whether the device stays awake while agents work ([`crate::keep_awake`]).
+pub const WATCH_KEEP_AWAKE: &str = "WatchKeepAwake";
+pub const SET_KEEP_AWAKE: &str = "SetKeepAwake";
 /// What Zuse keeps on the device's disk ([`crate::storage`]).
 pub const GET_STORAGE_USAGE: &str = "GetStorageUsage";
 pub const SET_STORAGE_SETTINGS: &str = "SetStorageSettings";

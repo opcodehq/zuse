@@ -3,6 +3,7 @@
 import { hostedBrowser } from "@/core/auth";
 import { formatKeys } from "@/core/keys";
 import { navigate, view } from "@/core/view";
+import { keptAwakeFor } from "@/features/settings/keepAwake";
 import { WorkspaceSwitcher } from "@/features/switcher/WorkspaceSwitcher";
 import { Icon } from "@/ui/Icon";
 import { Tooltip } from "@/ui/primitives";
@@ -161,6 +162,15 @@ export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean;
           <Icon name="bot" size={14} />
           {workingAvailable() ? working() : "—"}
         </span>
+        <Show when={keptAwakeFor()}>
+          {(why) => (
+            <Tooltip content={why()}>
+              <button type="button" class="sb-fbtn" aria-label={why()} onClick={() => navigate({ kind: "settings", section: "general" })}>
+                <Icon name="coffee" size={14} />
+              </button>
+            </Tooltip>
+          )}
+        </Show>
       </Show>
       <Tooltip content={`${settingsOpen() ? "Close settings" : "Settings"} · ${formatKeys("mod+,")}`}>
         <button type="button" class="sb-fbtn" data-tour="settings" aria-label={settingsOpen() ? "Close settings" : "Settings"} aria-pressed={(settingsOpen()) ? "true" : "false"} onClick={() => props.onSettings ? props.onSettings() : toggleSettings()}>

@@ -1,0 +1,106 @@
+// Keeping the computer awake, against a disposable engine: a stand-in for `systemd-inhibit` says when it is held.
+// Usage: node e2e/keep-awake.mjs   (ZUSE_SHOTS=/dir saves screenshots, ZUSE_ASSETS reuses a build)
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agentPath, writeComposerAgent } from "./composer-fixture.mjs";
+import { buildApp, openBrowser, startEngine } from "./harness.mjs";
+
+const scratch = mkdtempSync(join(tmpdir(), "zuse-awake-"));
+const bin = join(scratch, "bin");
+const held = join(scratch, "held");
+const refuse = join(scratch, "refuse");
+mkdirSync(bin);
+mkdirSync(join(scratch, "home"));
+// Zuse ends it by closing its input or by killing it; either way the pipe it reads closes.
+writeFileSync(join(bin, "systemd-inhibit"), `#!/bin/sh
+[ -e '${refuse}' ] && { echo 'Failed to inhibit: Access denied' >&2; exit 1; }
+echo $$ > '${held}'
+echo held
+exec cat
+`);
+chmodSync(join(bin, "systemd-inhibit"), 0o700);
+
+const assets = process.env.ZUSE_ASSETS ?? buildApp();
+const MARK = `document.querySelector('.sb-foot [aria-label^="Kept awake"]')`;
+const ROW = `document.querySelector('[aria-label^="Keep this computer awake"]')`;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A connected page on its own engine. */
+async function open(check) {
+  const engine = await startEngine({ assets, env: { HOME: join(scratch, "home"), PATH: `${bin}:/usr/bin:/bin` } });
+  writeComposerAgent(agentPath(engine.root));
+  let page;
+  try {
+    page = await openBrowser(engine.url, { width: 1280, height: 820 });
+    await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.localDeviceId`);
+    await check(page, engine);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page?.close();
+    await engine.close();
+  }
+}
+const shot = async (page, name) => {
+  if (!process.env.ZUSE_SHOTS) return;
+  for (const scheme of ["dark", "light"]) {
+    await page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    await sleep(300);
+    await page.screenshot(join(process.env.ZUSE_SHOTS, `web-${name}-${scheme}.png`));
+  }
+};
+const settings = async (page) => {
+  await page.click('[aria-label="Settings"]');
+  await page.waitFor(`!!${ROW}`);
+  await page.eval(`(${ROW}.scrollIntoView({ block: "center" }), true)`);
+};
+/** The stand-in runs, so the system would hold. */
+const holding = () => {
+  try { process.kill(Number(readFileSync(held, "utf8")), 0); return true; } catch { return false; }
+};
+
+try {
+  await open(async (page, engine) => {
+    const deviceId = await page.eval(`window.__zuse.state.localDeviceId`);
+    mkdirSync(join(scratch, "demo"));
+    await engine.rpc("Mutate", { op: "createSpace", spaceId: "awake-space", deviceId, path: join(scratch, "demo"), name: "demo", gitDetected: false });
+    await engine.rpc("Mutate", { op: "createChat", chatId: "awake-chat", spaceId: "awake-space", branch: null, config: { harness: "claude-code", model: "claude-sonnet-5", reasoning: null, sandbox: "workspace-write" } });
+    await engine.rpc("Mutate", { op: "renameChat", chatId: "awake-chat", title: "Refactor the importer" });
+    const row = '[data-chat-id="awake-chat"] .sb-row-open';
+    await page.waitFor(`!!document.querySelector('${row}')`);
+    assert.equal(await page.eval(`!!${MARK}`), false, "an idle computer may sleep");
+    await page.press(row);
+    await page.waitFor(`window.__zuse.view.selectedChatId === "awake-chat" && !!document.querySelector(".cmp-input")`);
+    await page.eval(`(document.querySelector(".cmp-input").focus(), true)`);
+    await page.type("Move the importer to the new parser, slowly");
+    await page.key("Enter", "Enter", 13);
+    await page.waitFor(`${MARK}?.getAttribute("aria-label") === 'Kept awake for "Refactor the importer"'`);
+    assert.equal(holding(), true);
+    await shot(page, "working");
+    await settings(page);
+    await page.waitFor(`document.querySelector(".st-row-text [role=status]")?.textContent === 'Kept awake for "Refactor the importer"'`);
+    await shot(page, "settings");
+    await page.waitFor(`!${MARK}`);
+    assert.equal(holding(), false, "the system may put the computer to sleep again");
+    assert.equal(await page.eval(`!!document.querySelector(".st-row-text [role=status]")`), false, "nothing to say once the turn ended");
+
+    await page.press(`button[aria-label^="Keep this computer awake"]`);
+    await page.waitFor(`[...document.querySelectorAll("[role=option]")].some((e) => e.innerText === "Never")`);
+    await shot(page, "choices");
+    await page.eval(`([...document.querySelectorAll("[role=option]")].find((e) => e.innerText === "Never").setAttribute("data-pick", ""), true)`);
+    await page.press("[data-pick]");
+    await page.waitFor(`${ROW}.innerText.includes("Never")`);
+  });
+
+  writeFileSync(refuse, "");
+  await open(async (page) => {
+    await settings(page);
+    await page.waitFor(`document.querySelector(".st-row-text [role=status]")?.textContent.startsWith("Not available here. Linux offers it only in a login session")`);
+    assert.equal(await page.eval(`document.querySelector('button[aria-label^="Keep this computer awake"]').disabled`), true);
+    await shot(page, "unavailable");
+  });
+  console.log("keep-awake: ok");
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

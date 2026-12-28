@@ -155,6 +155,9 @@ pub struct TurnControl {
 pub struct LiveBackgroundTask {
     pub id: String,
     pub kind: BackgroundTaskKind,
+    /// Agents do this work (a detached agent, a workflow), so it ends by
+    /// itself. A shell or a monitor may run for as long as the runtime lives.
+    pub agents: bool,
     pub description: String,
     /// The shell command a background process runs, when the driver knows it.
     pub command: Option<String>,
@@ -370,6 +373,15 @@ impl TurnControl {
                 .borrow()
                 .iter()
                 .any(|record| record.ended.is_none())
+    }
+
+    /// Host: agents work in the runtime's background.
+    pub fn background_agents_live(&self) -> bool {
+        self.background_tasks
+            .records
+            .borrow()
+            .iter()
+            .any(|record| record.ended.is_none() && record.task.agents)
     }
 
     /// Driver: the runtime's complete live set of background tasks (replace

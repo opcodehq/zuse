@@ -555,6 +555,8 @@ pub const METHODS: &[Method] = &[
     m(INSPECT_FOLDER).device().read(),
     m(GET_WORKTREE_SETTINGS).device(),
     m(SET_WORKTREE_SETTINGS).device(),
+    m(WATCH_KEEP_AWAKE).device().stream().read(),
+    m(SET_KEEP_AWAKE).device(),
     m(GET_STORAGE_USAGE).device().read().deadline(5 * 60),
     m(SET_STORAGE_SETTINGS).device().deadline(5 * 60),
     m(CLEAR_ARCHIVE_FILES).device().deadline(5 * 60),

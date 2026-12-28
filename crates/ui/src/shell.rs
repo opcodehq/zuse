@@ -84,6 +84,7 @@ mod files_panel;
 mod first_run;
 mod harness_updates;
 mod help_menu;
+mod keep_awake;
 mod keyboard_commands;
 mod main_tabs;
 mod missing_folder;
@@ -8186,11 +8187,14 @@ impl Shell {
                 }
                 match &self.shortcuts_page {
                     Some(page) => {
-                        page.update(cx, |page, _| {
+                        let computers = self.keep_awake_computers(cx);
+                        page.update(cx, |page, cx| {
                             page.show_section(
                                 section == SettingsSection::Appshots,
                                 section == SettingsSection::General,
-                            )
+                            );
+                            page.keep_awake
+                                .update(cx, |card, _| card.set_computers(computers));
                         });
                         page.clone().into_any_element()
                     }
@@ -13583,14 +13587,16 @@ impl Shell {
     fn render_sidebar_footer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         self.update_sidebar_controls(cx);
         let update = self.render_update_pill(theme, cx);
+        let awake = self.render_keep_awake_mark(theme, cx);
         let help = self.render_help_trigger(theme, cx);
         let settings = self.render_settings_trigger(theme, cx);
-        self.sidebar_footer_layout(update, help, settings)
+        self.sidebar_footer_layout(update, awake, help, settings)
     }
 
     fn sidebar_footer_layout(
         &self,
         update: Option<AnyElement>,
+        awake: Option<AnyElement>,
         help: AnyElement,
         settings: AnyElement,
     ) -> AnyElement {
@@ -13609,6 +13615,7 @@ impl Shell {
                     .child(crate::tour::anchor(crate::tour::Anchor::Workspace)),
             )
             .when_some(update, |el, update| el.child(update))
+            .children(awake)
             .child(help)
             .child(
                 div()
