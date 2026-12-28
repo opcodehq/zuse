@@ -156,6 +156,11 @@ jobs:
           winget validate --manifest $manifests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install, start and uninstall
+        timeout-minutes: 10
+        env:
+          # winget trusts its own source, but marks what a local manifest
+          # downloads as from the internet. Windows would ask before running it.
+          SEE_MASK_NOZONECHECKS: '1'
         run: |
           $manifests = "definitions/winget/manifests/o/OpcodeHQ/Zuse/$env:VERSION"
           $app = "$env:LOCALAPPDATA\Programs\Zuse\zuse.exe"
