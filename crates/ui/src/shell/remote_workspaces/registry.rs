@@ -537,6 +537,7 @@ impl Shell {
                 connection: self.state.read(cx).connection.clone(),
                 only: true,
                 fell_back: None,
+                unlisted: false,
             });
         }
         // Chosen, but this launch runs on Windows.
@@ -557,6 +558,7 @@ impl Shell {
             }),
             only: chosen.is_some(),
             fell_back,
+            unlisted: self.foreground_organization.is_some(),
         })
     }
 

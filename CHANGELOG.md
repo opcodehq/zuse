@@ -20,6 +20,7 @@
 
 - A pasted token or key is shown as connected only once it has been tried. The window said so before.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
+- In a team workspace, Import from T3 Code now names the connected computers it leaves out, such as WSL, and says to switch to your personal workspace to import from them. The dialog closes when you switch, so its list is never the other workspace's. The WSL settings say where its projects and chats are too.
 
 ## 0.30.2 - 2026-12-27
 
@@ -32,6 +33,10 @@
 
 - When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
 - Antigravity in a cloud chat says when its quota is used up or a request failed, and shows its background agents. A turn that stopped on an error used to look finished.
+
+### Fixed
+
+- A connected computer on slow Wi-Fi no longer drops and reconnects every half minute while it's still answering.
 
 ## 0.30.1 - 2026-12-27
 
