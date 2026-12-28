@@ -4402,6 +4402,67 @@ fn short_drop_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// A chat moved to another account: the first is out of usage, the picked one
+/// carries the same chat on.
+const SWITCH_ACCOUNT_WIDTH: f32 = 320.0;
+const SWITCH_ACCOUNT_HEIGHT: f32 = 132.0;
+const SWITCH_ACCOUNT_ROW_HEIGHT: f32 = 36.0;
+const SWITCH_ACCOUNT_PAD: f32 = 12.0;
+
+fn switch_account_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let rows = [
+        (icons::CLAUDE_MARK, "Work", Some("Limit reached"), false),
+        (icons::CLAUDE_MARK, "Home", None, true),
+        (icons::AGENT, "Going on with the tests", Some("0:08"), true),
+    ];
+    let panel = scene_panel(theme, k, SWITCH_ACCOUNT_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(SWITCH_ACCOUNT_HEIGHT))
+        .px(k.px(14.0))
+        .py(k.px(SWITCH_ACCOUNT_PAD))
+        .flex_col()
+        .overflow_hidden()
+        .children(rows.map(|(glyph, label, note, on)| {
+            let color = if on {
+                theme.text_strong
+            } else {
+                theme.text_muted
+            };
+            let end = match note {
+                Some(note) => div()
+                    .text_size(k.px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(note)
+                    .into_any_element(),
+                None => icon(icons::CHECK)
+                    .size(k.px(13.0))
+                    .text_color(color)
+                    .into_any_element(),
+            };
+            div()
+                .flex_none()
+                .h(k.px(SWITCH_ACCOUNT_ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(k.px(9.0))
+                .text_size(k.px(12.0))
+                .text_color(color)
+                .child(icon(glyph).flex_none().size(k.px(13.0)).text_color(color))
+                .child(label)
+                .child(div().flex_1())
+                .child(div().flex_none().child(end))
+        }));
+    div()
+        .w(k.px(SWITCH_ACCOUNT_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// Interns in a Slack thread: a teammate asks an Intern by name, it answers in
 /// the thread with Slack's own formatting, and its running threads sit in the
 /// strip above the Intern's composer.
@@ -5053,6 +5114,10 @@ fn stage(
         ),
         "short-drop" => (
             short_drop_scene(theme, fit_scale(k, height, SHORT_DROP_HEIGHT)),
+            None,
+        ),
+        "switch-account" => (
+            switch_account_scene(theme, fit_scale(k, height, SWITCH_ACCOUNT_HEIGHT)),
             None,
         ),
         "slack-interns" => (
@@ -5765,7 +5830,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 28] = [
+    const SCENES: [&str; 29] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -5790,6 +5855,7 @@ mod tests {
         "zuse-in-browser",
         "localhost-here",
         "short-drop",
+        "switch-account",
         "slack-interns",
         "intern-ready",
         "automation-created",
@@ -5894,6 +5960,20 @@ mod tests {
         assert!((SHORT_DROP_HEIGHT + APPROVAL_MARGIN) * compact.0 <= CARD_THUMB_HEIGHT);
         assert!(SHORT_DROP_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(SHORT_DROP_ROW_HEIGHT * 3.0 + SHORT_DROP_PAD * 2.0 <= SHORT_DROP_HEIGHT);
+    }
+
+    #[test]
+    fn switch_account_scene_fits_short_stages_and_its_width() {
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            SWITCH_ACCOUNT_HEIGHT,
+        );
+        assert!((SWITCH_ACCOUNT_HEIGHT + APPROVAL_MARGIN) * compact.0 <= CARD_THUMB_HEIGHT);
+        assert!(SWITCH_ACCOUNT_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            SWITCH_ACCOUNT_ROW_HEIGHT * 3.0 + SWITCH_ACCOUNT_PAD * 2.0 <= SWITCH_ACCOUNT_HEIGHT
+        );
     }
 
     #[test]

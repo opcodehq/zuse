@@ -1,4 +1,31 @@
 {
+	"0.30.3": {
+		"summary": "Switch accounts in the middle of a chat",
+		"scene": "switch-account",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "refresh",
+				"title": "Move a cloud chat to another account",
+				"body": "Out of usage on one subscription? Pick another connected account in the model picker. The chat or Intern goes on with its history."
+			},
+			{
+				"icon": "folder",
+				"title": "Attach files of any size",
+				"body": "In chats on your own computers, the 24 MB limit is gone. The other computer needs this version too."
+			},
+			{
+				"icon": "monitor",
+				"title": "Zuse in the tray",
+				"body": "On Windows and Linux, agents keep working after you close the window. The menu shows what needs you first."
+			},
+			{
+				"icon": "chat",
+				"title": "Help in one place",
+				"body": "The button next to Settings has every way to reach us, the docs and the keyboard shortcuts."
+			}
+		]
+	},
 	"0.30.2": {
 		"summary": "Agents ride out a dropped connection",
 		"scene": "short-drop",
