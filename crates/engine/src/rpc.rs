@@ -880,6 +880,7 @@ pub struct EngineRpc {
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<zuse_update::Updater>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
+    on_device_speech: crate::dictation::OnDevice,
     engine_info: EngineInfo,
     desktop_import_profile: Option<std::path::PathBuf>,
 }
@@ -980,6 +981,7 @@ impl EngineRpc {
             links: None,
             updater: None,
             harness_updates: None,
+            on_device_speech: Default::default(),
             engine_info,
             desktop_import_profile: None,
         }
@@ -1312,6 +1314,11 @@ impl EngineRpc {
         coordinator: crate::harness_updates::HarnessUpdateCoordinator,
     ) -> Self {
         self.harness_updates = Some(coordinator);
+        self
+    }
+
+    pub(crate) fn with_speech(mut self, speech: crate::dictation::OnDevice) -> Self {
+        self.on_device_speech = speech;
         self
     }
 
@@ -3739,6 +3746,15 @@ impl EngineRpc {
         }
         if method == "PrepareDictation" {
             return self.prepare_dictation().await;
+        }
+        if matches!(
+            method,
+            methods::WATCH_DICTATION
+                | methods::CHANGE_DICTATION_MODEL
+                | methods::WARM_DICTATION
+                | methods::DICTATE
+        ) {
+            return self.dictation(method, params).await;
         }
         if voice_remote::handles(method) {
             return self.voice_remote(method, params).await;

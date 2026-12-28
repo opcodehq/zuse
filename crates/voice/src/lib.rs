@@ -1,4 +1,4 @@
-//! In-memory microphone capture for Codex-authenticated dictation.
+//! In-memory microphone capture for dictation.
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::BTreeMap;

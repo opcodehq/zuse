@@ -335,7 +335,7 @@ pub const ENTRIES: &[SettingEntry] = &[
         section: SettingsSection::Voice,
         group: "Voice",
         title: "Voice & dictation",
-        description: "Configure microphone input, speech-to-text dictation, and voice mode.",
+        description: "Choose who transcribes your voice, the microphone and the shortcut.",
         keywords: &[
             "microphone",
             "mic",
@@ -343,6 +343,8 @@ pub const ENTRIES: &[SettingEntry] = &[
             "speech",
             "audio",
             "transcribe",
+            "offline",
+            "codex",
         ],
     },
     // ---- Shortcuts ----

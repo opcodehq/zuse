@@ -32,6 +32,7 @@ pub mod control;
 pub mod creation_source;
 pub mod custom_acp;
 pub mod device_paths;
+pub mod dictation;
 pub mod discord;
 pub mod doctor;
 pub mod entities;

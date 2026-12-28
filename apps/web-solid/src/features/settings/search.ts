@@ -199,6 +199,14 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
     description: "Run agents on cloud computers that keep working after you close the browser.",
     keywords: ["cloud", "workspaces", "vm", "remote", "repositories"],
   },
+  // ---- Voice ----
+  {
+    section: "voice",
+    group: "Dictation",
+    title: "Transcribe with",
+    description: "Choose who turns your voice into text.",
+    keywords: ["voice", "dictation", "microphone", "speech", "transcribe", "audio", "offline", "codex"],
+  },
   // ---- Shortcuts ----
   {
     section: "shortcuts",

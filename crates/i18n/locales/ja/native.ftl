@@ -884,12 +884,6 @@ native-no_saved_permissions_yet_choose_always_allow_on_an_approval_prompt_to_sav
 native-only_allow_once_is_available_for_this_request = このリクエストでは「今回のみ許可」だけを選択できます。
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-dictate_prompts_using_your_codex_account = Codex アカウントを使ってプロンプトを音声入力します。
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed = モデルの横のマイクを押し続けて録音し、離すと下書きに文字起こしされます。音声は Codex のサインインを使って ChatGPT に送信されます。API キーやモデルのダウンロードは不要です。
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-large_file_preview_is_truncated_and_read_only = 大きなファイルのプレビューは省略され、読み取り専用です。
 
 # Context: application-owned interface text; do not translate paths or product names.
@@ -1726,3 +1720,183 @@ native-prompt_link_use = プロンプトを使う
 
 # Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
 native-prompt_link_unavailable = { $name } は使えないため既定を使います
+
+# Context: Settings, Voice: page subtitle.
+native-dictation_about = 入力する代わりに話します。
+
+# Context: Settings, Voice: label of the choice of who turns speech into text.
+native-dictation_listener = 文字起こしの方法
+
+# Context: A choice under "Transcribe with": the speech recognition built into macOS.
+native-dictation_system = Appleの音声認識
+
+# Context: Under "Apple speech recognition".
+native-dictation_system_note = 音声はこのMacの外に出ません。
+
+# Context: A choice under "Transcribe with": Zuse’s own speech model.
+native-dictation_local = このコンピューター
+
+# Context: Under "This computer".
+native-dictation_local_note = 高速、14言語。音声はこのコンピューターの外に出ません。
+
+# Context: A choice under "Transcribe with": a slower speech model that knows about 100 languages.
+native-dictation_multilingual = このコンピューター（多言語）
+
+# Context: Under "This computer, more languages".
+native-dictation_multilingual_note = 低速、約100言語。音声はこのコンピューターの外に出ません。
+
+# Context: Under the choice "Codex".
+native-dictation_codex_note = Codexのサインインを使って音声をOpenAIに送信します。
+
+# Context: Settings, Voice: Codex was chosen but nobody is signed in to it on this computer.
+native-dictation_codex_missing = 使うには「エージェント」でCodexにサインインしてください。
+
+# Context: Settings, Voice: row about the downloaded speech model.
+native-dictation_model = 音声モデル
+
+# Context: Settings, Voice: how large the downloaded speech model is.
+native-dictation_model_size = このコンピューターで{ $size }を使用
+
+# Context: Settings, Voice: the speech model has to be downloaded before dictating.
+native-dictation_model_missing = 必要なのは一度だけ。以降はオフラインで使えます。
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_title = このコンピューターで音声入力
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_body = 一度ダウンロードすればオフラインで使えます。話した内容はこのコンピューターの外に出ません。
+
+# Context: Button that downloads the speech model.
+native-dictation_download = { $size }をダウンロード
+
+# Context: Button that lets macOS download its own speech model.
+native-dictation_download_system = ダウンロード
+
+# Context: Button that opens the other ways to dictate in Settings.
+native-dictation_other = その他のオプション
+
+# Context: While the speech model downloads.
+native-dictation_downloading = 音声モデルをダウンロード中
+
+# Context: While macOS downloads its own speech model and gives no size.
+native-dictation_downloading_note = 数分かかることがあります。
+
+# Context: How much of the speech model has arrived, such as "120 MB of 335 MB".
+native-dictation_progress = { $received } / { $total }
+
+# Context: The download arrived and its checksum is compared.
+native-dictation_checking = ダウンロードを確認中…
+
+# Context: Heading of the card above the microphone once the speech model is there.
+native-dictation_ready_title = 音声入力の準備ができました
+
+# Context: The speech model is ready and the card above the microphone is still open.
+native-dictation_ready = マイクを押したまま話してください。
+
+# Context: The card above the microphone when the person had turned dictation off.
+native-dictation_off = 音声入力はオフです
+
+# Context: Under "Dictation is off".
+native-dictation_off_body = オンにすると、入力する代わりに話せます。
+
+# Context: Button that turns dictation on again.
+native-dictation_turn_on = オンにする
+
+# Context: Heading of the card above the microphone when the speech model could not be downloaded.
+native-dictation_failed_title = ダウンロードが完了しませんでした
+
+# Context: The speech model download failed.
+native-dictation_problem_connection = 接続を確認して、もう一度お試しください。
+
+# Context: The speech model download failed.
+native-dictation_problem_disk = ディスクの空き容量が足りません。
+
+# Context: The speech model download failed its checksum.
+native-dictation_problem_checksum = ファイルが破損しています。もう一度ダウンロードしてください。
+
+# Context: The speech model download failed.
+native-dictation_problem_other = 音声モデルを保存できませんでした。もう一度お試しください。
+
+# Context: Heading of the card above the microphone on a computer that can't run the speech model.
+native-dictation_none_title = Codexで音声入力
+
+# Context: Nothing on this computer can turn speech into text.
+native-dictation_none = このコンピューターでは音声モデルを実行できません。代わりに「エージェント」でCodexにサインインしてください。
+
+# Context: Heading of the card above the microphone when this computer's Zuse is too old.
+native-dictation_outdated_title = Zuseの更新が必要です
+
+# Context: The app is newer than the Zuse running on this computer.
+native-dictation_outdated = アカウントなしで音声入力するには、このコンピューターのZuseを更新してください。
+
+# Context: Settings, Voice: how the microphone in the message box works.
+native-dictation_hold = メッセージ欄のマイクを押したまま話します。離すとテキストが追加されます。
+
+# Context: Stands in for the computer’s name, in the middle of a sentence.
+native-dictation_your_computer = お使いのコンピューター
+
+# Context: Web, Settings, Voice: where dictated audio goes.
+native-dictation_web_note = 音声は{ $computer }にだけ送られます。
+
+# Context: Web, Settings, Voice: under the choice named after the computer.
+native-dictation_web_local_note = 高速、14言語。音声は{ $computer }にだけ送られます。
+
+# Context: Web: a slower speech model on the named computer.
+native-dictation_web_multilingual = { $computer }（多言語）
+
+# Context: Web, Settings, Voice: under the slower model.
+native-dictation_web_multilingual_note = 低速、約100言語。音声は{ $computer }にだけ送られます。
+
+# Context: Web, Settings, Voice: under the choice "Codex".
+native-dictation_web_codex_note = { $computer }がCodexのサインインを使って音声をOpenAIに送信します。
+
+# Context: Web: title of the card above the microphone before the first dictation.
+native-dictation_web_setup_title = { $computer }で音声入力
+
+# Context: Web: card above the microphone before the first dictation.
+native-dictation_web_setup = 一度ダウンロードすればオフラインで使えます。音声は{ $computer }にだけ送られます。
+
+# Context: Web: the speech model is ready and the card above the microphone is still open.
+native-dictation_web_ready = マイクを選択して話してください。
+
+# Context: Web: the browser app is newer than the Zuse on the computer.
+native-dictation_web_outdated = ここで音声入力するには、{ $computer }のZuseを更新してください。
+
+# Context: Web: nothing on the computer can turn speech into text.
+native-dictation_web_none = { $computer }では音声モデルを実行できません。そこでCodexにサインインすると音声入力できます。
+
+# Context: Web, Settings, Voice: how large the downloaded speech model is.
+native-dictation_web_model_size = { $computer }で{ $size }を使用
+
+# Context: Web, Settings, Voice: how the microphone works.
+native-dictation_web_how = メッセージ欄のマイクを選択して話します。もう一度選択するとテキストがメッセージに追加されます。
+
+# Context: Web: the microphone button at rest.
+native-dictation_web_start = 音声入力
+
+# Context: Web: the browser opens the microphone.
+native-dictation_web_opening = マイクを準備中…
+
+# Context: Web: the microphone button while listening.
+native-dictation_web_stop = 停止してテキストを追加
+
+# Context: Web: the microphone button while the computer transcribes.
+native-dictation_web_cancel = 文字起こし中です。選択するとキャンセルします。
+
+# Context: Web: the recording had no words.
+native-dictation_web_no_speech = 音声が聞き取れませんでした。
+
+# Context: Web: the person or browser refused the microphone.
+native-dictation_web_denied = ブラウザーでこのサイトのマイクを許可してから、もう一度お試しください。
+
+# Context: Web: the device has no microphone.
+native-dictation_web_no_microphone = マイクが見つかりません。
+
+# Context: Web: the microphone could not be opened.
+native-dictation_web_microphone_failed = マイクを開けませんでした。もう一度お試しください。
+
+# Context: Web: the page was opened over plain HTTP.
+native-dictation_web_insecure = マイクを使えるのは、HTTPSで開いた場合か、そのコンピューター自体で開いた場合だけです。
+
+# Context: Web: the transcription failed without a reason.
+native-dictation_web_failed = 音声入力できませんでした。メッセージは変更されていません。

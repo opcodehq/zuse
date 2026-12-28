@@ -884,12 +884,6 @@ native-no_saved_permissions_yet_choose_always_allow_on_an_approval_prompt_to_sav
 native-only_allow_once_is_available_for_this_request = Seule l’option Autoriser une fois est disponible pour cette demande.
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-dictate_prompts_using_your_codex_account = Dictez vos instructions avec votre compte Codex.
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed = Maintenez le microphone près du modèle pour enregistrer. Relâchez pour transcrire dans le brouillon. L’audio est envoyé à ChatGPT avec votre connexion Codex, sans clé API ni téléchargement de modèle.
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-large_file_preview_is_truncated_and_read_only = L’aperçu du fichier volumineux est tronqué et en lecture seule.
 
 # Context: application-owned interface text; do not translate paths or product names.
@@ -1728,3 +1722,183 @@ native-prompt_link_use = Utiliser le prompt
 
 # Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
 native-prompt_link_unavailable = { $name } indisponible, choix par défaut
+
+# Context: Settings, Voice: page subtitle.
+native-dictation_about = Parlez au lieu de taper.
+
+# Context: Settings, Voice: label of the choice of who turns speech into text.
+native-dictation_listener = Transcrire avec
+
+# Context: A choice under "Transcribe with": the speech recognition built into macOS.
+native-dictation_system = Reconnaissance vocale d’Apple
+
+# Context: Under "Apple speech recognition".
+native-dictation_system_note = L’audio reste sur ce Mac.
+
+# Context: A choice under "Transcribe with": Zuse’s own speech model.
+native-dictation_local = Cet ordinateur
+
+# Context: Under "This computer".
+native-dictation_local_note = Rapide, 14 langues. L’audio reste sur cet ordinateur.
+
+# Context: A choice under "Transcribe with": a slower speech model that knows about 100 languages.
+native-dictation_multilingual = Cet ordinateur, plus de langues
+
+# Context: Under "This computer, more languages".
+native-dictation_multilingual_note = Plus lent, environ 100 langues. L’audio reste sur cet ordinateur.
+
+# Context: Under the choice "Codex".
+native-dictation_codex_note = Envoie l’audio à OpenAI avec votre connexion Codex.
+
+# Context: Settings, Voice: Codex was chosen but nobody is signed in to it on this computer.
+native-dictation_codex_missing = Connectez-vous à Codex dans Agents pour l’utiliser.
+
+# Context: Settings, Voice: row about the downloaded speech model.
+native-dictation_model = Modèle vocal
+
+# Context: Settings, Voice: how large the downloaded speech model is.
+native-dictation_model_size = { $size } sur cet ordinateur
+
+# Context: Settings, Voice: the speech model has to be downloaded before dictating.
+native-dictation_model_missing = Nécessaire une seule fois. Fonctionne ensuite hors ligne.
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_title = Dicter sur cet ordinateur
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_body = Fonctionne hors ligne après un téléchargement. Ce que vous dites reste sur cet ordinateur.
+
+# Context: Button that downloads the speech model.
+native-dictation_download = Télécharger { $size }
+
+# Context: Button that lets macOS download its own speech model.
+native-dictation_download_system = Télécharger
+
+# Context: Button that opens the other ways to dictate in Settings.
+native-dictation_other = Autres options
+
+# Context: While the speech model downloads.
+native-dictation_downloading = Téléchargement du modèle vocal
+
+# Context: While macOS downloads its own speech model and gives no size.
+native-dictation_downloading_note = Cela peut prendre quelques minutes.
+
+# Context: How much of the speech model has arrived, such as "120 MB of 335 MB".
+native-dictation_progress = { $received } sur { $total }
+
+# Context: The download arrived and its checksum is compared.
+native-dictation_checking = Vérification du téléchargement…
+
+# Context: Heading of the card above the microphone once the speech model is there.
+native-dictation_ready_title = Prêt pour la dictée
+
+# Context: The speech model is ready and the card above the microphone is still open.
+native-dictation_ready = Maintenez le micro et parlez.
+
+# Context: The card above the microphone when the person had turned dictation off.
+native-dictation_off = La dictée est désactivée
+
+# Context: Under "Dictation is off".
+native-dictation_off_body = Activez-la pour parler au lieu de taper.
+
+# Context: Button that turns dictation on again.
+native-dictation_turn_on = Activer
+
+# Context: Heading of the card above the microphone when the speech model could not be downloaded.
+native-dictation_failed_title = Le téléchargement n’a pas abouti
+
+# Context: The speech model download failed.
+native-dictation_problem_connection = Vérifiez votre connexion et réessayez.
+
+# Context: The speech model download failed.
+native-dictation_problem_disk = Il n’y a pas assez d’espace sur ce disque.
+
+# Context: The speech model download failed its checksum.
+native-dictation_problem_checksum = Le fichier est arrivé endommagé. Téléchargez-le à nouveau.
+
+# Context: The speech model download failed.
+native-dictation_problem_other = Impossible d’enregistrer le modèle vocal. Réessayez.
+
+# Context: Heading of the card above the microphone on a computer that can't run the speech model.
+native-dictation_none_title = Dictez avec Codex
+
+# Context: Nothing on this computer can turn speech into text.
+native-dictation_none = Cet ordinateur ne peut pas exécuter le modèle vocal. Connectez-vous plutôt à Codex dans Agents.
+
+# Context: Heading of the card above the microphone when this computer's Zuse is too old.
+native-dictation_outdated_title = Zuse a besoin d’une mise à jour
+
+# Context: The app is newer than the Zuse running on this computer.
+native-dictation_outdated = Mettez à jour Zuse sur cet ordinateur pour dicter sans compte.
+
+# Context: Settings, Voice: how the microphone in the message box works.
+native-dictation_hold = Maintenez le micro dans la zone de message et parlez. Relâchez pour ajouter le texte.
+
+# Context: Stands in for the computer’s name, in the middle of a sentence.
+native-dictation_your_computer = votre ordinateur
+
+# Context: Web, Settings, Voice: where dictated audio goes.
+native-dictation_web_note = L’audio va uniquement à { $computer }.
+
+# Context: Web, Settings, Voice: under the choice named after the computer.
+native-dictation_web_local_note = Rapide, 14 langues. L’audio va uniquement à { $computer }.
+
+# Context: Web: a slower speech model on the named computer.
+native-dictation_web_multilingual = { $computer }, plus de langues
+
+# Context: Web, Settings, Voice: under the slower model.
+native-dictation_web_multilingual_note = Plus lent, environ 100 langues. L’audio va uniquement à { $computer }.
+
+# Context: Web, Settings, Voice: under the choice "Codex".
+native-dictation_web_codex_note = { $computer } envoie l’audio à OpenAI avec sa connexion Codex.
+
+# Context: Web: title of the card above the microphone before the first dictation.
+native-dictation_web_setup_title = Dicter avec { $computer }
+
+# Context: Web: card above the microphone before the first dictation.
+native-dictation_web_setup = Fonctionne hors ligne après un téléchargement. L’audio va uniquement à { $computer }.
+
+# Context: Web: the speech model is ready and the card above the microphone is still open.
+native-dictation_web_ready = Sélectionnez le micro et parlez.
+
+# Context: Web: the browser app is newer than the Zuse on the computer.
+native-dictation_web_outdated = Mettez à jour Zuse sur { $computer } pour dicter ici.
+
+# Context: Web: nothing on the computer can turn speech into text.
+native-dictation_web_none = { $computer } ne peut pas exécuter le modèle vocal. Vous pourrez dicter avec Codex dès qu’il y sera connecté.
+
+# Context: Web, Settings, Voice: how large the downloaded speech model is.
+native-dictation_web_model_size = { $size } sur { $computer }
+
+# Context: Web, Settings, Voice: how the microphone works.
+native-dictation_web_how = Sélectionnez le micro dans la zone de message et parlez. Sélectionnez-le à nouveau pour ajouter le texte à votre message.
+
+# Context: Web: the microphone button at rest.
+native-dictation_web_start = Dicter
+
+# Context: Web: the browser opens the microphone.
+native-dictation_web_opening = Ouverture du micro…
+
+# Context: Web: the microphone button while listening.
+native-dictation_web_stop = Arrêter et ajouter le texte
+
+# Context: Web: the microphone button while the computer transcribes.
+native-dictation_web_cancel = Transcription en cours. Sélectionnez pour annuler.
+
+# Context: Web: the recording had no words.
+native-dictation_web_no_speech = Aucune parole entendue.
+
+# Context: Web: the person or browser refused the microphone.
+native-dictation_web_denied = Autorisez le micro pour ce site dans votre navigateur, puis réessayez.
+
+# Context: Web: the device has no microphone.
+native-dictation_web_no_microphone = Aucun micro trouvé.
+
+# Context: Web: the microphone could not be opened.
+native-dictation_web_microphone_failed = Le micro ne s’est pas ouvert. Réessayez.
+
+# Context: Web: the page was opened over plain HTTP.
+native-dictation_web_insecure = Votre navigateur ne partage le micro qu’en HTTPS ou sur l’ordinateur lui-même.
+
+# Context: Web: the transcription failed without a reason.
+native-dictation_web_failed = La dictée n’a pas fonctionné. Votre message est inchangé.

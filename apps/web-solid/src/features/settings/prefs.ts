@@ -10,6 +10,9 @@ export type ReduceMotion = "system" | "on" | "off";
 /** What a plain Enter does in the composer. "auto" inserts a newline only on a software keyboard. */
 export type EnterKeyMode = "auto" | "send" | "newline";
 
+/** "auto" is the connected computer itself. */
+export type DictationChoice = "auto" | "system" | "local" | "local-multilingual" | "codex";
+
 export interface SettingsPrefs {
   /** Master switch for every session sound (desktop "Session sounds"). */
   sessionSounds: boolean;
@@ -26,6 +29,8 @@ export interface SettingsPrefs {
   mascotStyle: MascotStyle;
   enterKey: EnterKeyMode;
   promptSuggestions: boolean;
+  /** Who turns speech into text (features/dictation/sources.ts). */
+  dictation: DictationChoice;
 }
 
 const DEFAULTS: SettingsPrefs = {
@@ -41,6 +46,7 @@ const DEFAULTS: SettingsPrefs = {
   mascotStyle: "flat",
   enterKey: "auto",
   promptSuggestions: true,
+  dictation: "auto",
 };
 
 const CHOICES: Partial<Record<keyof SettingsPrefs, readonly string[]>> = {
@@ -48,6 +54,7 @@ const CHOICES: Partial<Record<keyof SettingsPrefs, readonly string[]>> = {
   reduceMotion: ["system", "on", "off"],
   mascotStyle: ["flat", "solid"],
   enterKey: ["auto", "send", "newline"],
+  dictation: ["auto", "system", "local", "local-multilingual", "codex"],
 };
 
 export function pref<K extends keyof SettingsPrefs>(key: K): SettingsPrefs[K] {

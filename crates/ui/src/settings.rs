@@ -1249,6 +1249,9 @@ pub struct UiSettings {
     pub tour_completed: bool,
     pub display_name: String,
     pub dictation_enabled: bool,
+    /// Who turns speech into text; `None` until the person chose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dictation_source: Option<zuse_protocol::dictation::DictationSource>,
     /// Dictation microphone as a `zuse_voice::InputDevice` id; `None`
     /// follows the system default.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1561,6 +1564,7 @@ impl Default for UiSettings {
             onboarding_completed_workspaces: Default::default(),
             tour_completed: false,
             dictation_enabled: false,
+            dictation_source: None,
             dictation_input: None,
             window_geometry: None,
             sidebar_width: SIDEBAR_DEFAULT,
@@ -2509,6 +2513,7 @@ impl UiSettings {
             tour_completed,
             display_name,
             dictation_enabled,
+            dictation_source,
             dictation_input,
             window_geometry,
             composer_send_behavior,

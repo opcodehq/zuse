@@ -25,9 +25,10 @@ const BillingPage = lazy(() => import("@/features/plugins-cloud/cloud/BillingPag
 const MachineSettings = lazy(() => import("@/features/plugins-cloud/cloud/MachineSettings").then((m) => ({ default: m.MachineSettings })));
 const AgentAccounts = lazy(() => import("@/features/plugins-cloud/cloud/AgentAccounts").then((m) => ({ default: m.AgentAccounts })));
 const Environments = lazy(() => import("@/features/plugins-cloud/cloud/Environments").then((m) => ({ default: m.Environments })));
+const Voice = lazy(() => import("./pages/Voice").then((m) => ({ default: m.Voice })));
 const Shortcuts = lazy(() => import("./pages/Shortcuts").then((m) => ({ default: m.Shortcuts })));
 
-export type SectionId = "general" | "pull-requests" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "shortcuts" | "experimental" | "archived"
+export type SectionId = "general" | "pull-requests" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "voice" | "shortcuts" | "experimental" | "archived"
   // Workspace and cloud pages of the hosted app, which has no computer of its own to set up.
   | "workspace" | "billing" | "slack" | "machine" | "subscriptions" | "environments";
 
@@ -44,6 +45,7 @@ const SECTIONS: Section[] = [
   { id: "general", icon: "settings", label: () => t("settings-settings_page_general", "General"), group: "App" },
   { id: "appearance", icon: "pen", label: () => t("settings-settings_page_appearance", "Appearance") },
   { id: "notifications", icon: "bell", label: () => t("settings-settings_page_notifications", "Notifications") },
+  { id: "voice", icon: "microphone", label: () => t("native-voice", "Voice") },
   { id: "pull-requests", icon: "git-branch", label: () => "Pull requests" },
   { id: "shortcuts", icon: "keyboard", label: () => t("settings-settings_page_keyboard_shortcuts", "Keyboard shortcuts") },
   { id: "experimental", icon: "flag", label: () => t("settings-experimental", "Experimental") },
@@ -96,6 +98,7 @@ const ALIASES: Record<string, SectionId> = {
   appearance: "appearance",
   notifications: "notifications",
   shortcuts: "shortcuts",
+  voice: "voice",
   experimental: "experimental",
   archived: "archived",
 };
@@ -356,6 +359,7 @@ export function Settings() {
             <Match when={section() === "defaults"}><Scroll><Defaults /></Scroll></Match>
             <Match when={section() === "appearance"}><Scroll><Appearance /></Scroll></Match>
             <Match when={section() === "notifications"}><Scroll><Notifications /></Scroll></Match>
+            <Match when={section() === "voice"}><Scroll><Voice /></Scroll></Match>
             <Match when={section() === "shortcuts"}><Scroll><Shortcuts /></Scroll></Match>
             <Match when={section() === "experimental"}><Scroll><Experimental /></Scroll></Match>
             <Match when={section() === "devices"}><Scroll><DevicesSettings /></Scroll></Match>

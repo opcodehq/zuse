@@ -7130,6 +7130,8 @@ pub struct Composer {
     /// it fades on its own.
     dictation_hint: Option<SharedString>,
     dictation_hint_task: Option<Task<()>>,
+    /// What this computer needs before it can listen, above the microphone.
+    dictation_setup: crate::popover::Popup<()>,
     dictation_button_focus: FocusHandle,
     dictation_button_focused: Option<Subscription>,
     /// Live drag over the queue panel: which row, and where it would land.
@@ -7550,6 +7552,13 @@ impl Composer {
             }
             _ => {}
         }
+        cx.notify();
+    }
+
+    /// Review fixtures: the dictation setup card, open.
+    #[cfg(feature = "browser-fixture")]
+    pub fn fixture_dictation_setup(&mut self, cx: &mut Context<Self>) {
+        self.dictation_setup.open(());
         cx.notify();
     }
 
@@ -7985,6 +7994,8 @@ impl Composer {
             this.on_sign_in_landed(cx);
         })
         .detach();
+        let sources = crate::dictation::sources::shared(cx);
+        cx.observe(&sources, |_, _, cx| cx.notify()).detach();
         let dictation_events = cx.subscribe(&input, |this: &mut Self, _, event, cx| match event {
             DictationInputEvent::Press => this.press_dictation(HoldSource::Key, cx),
             DictationInputEvent::Release => this.release_dictation(HoldSource::Key, cx),
@@ -8156,6 +8167,7 @@ impl Composer {
             dictation_ready_task: None,
             dictation_hint: None,
             dictation_hint_task: None,
+            dictation_setup: Default::default(),
             dictation_button_focus: cx.focus_handle(),
             dictation_button_focused: None,
             voice_last: None,
@@ -13554,6 +13566,7 @@ impl Composer {
             && !input.mention_open
             && input.marked_range.is_none()
             && !input.dictation.phase.active()
+            && !self.dictation_setup.is_open()
     }
 
     fn on_interrupt_agent(
@@ -14209,9 +14222,6 @@ impl Composer {
     /// focused microphone keeps focus there so its key-up ends the hold.
     fn toggle_dictation(&mut self, refocus: bool, cx: &mut Context<Self>) {
         use crate::dictation::Phase;
-        if !crate::dictation::enabled(cx) && !self.input.read(cx).dictation.phase.active() {
-            return;
-        }
         // A queue row still acquiring its edit lease is about to replace the
         // draft, which would discard the dictation.
         if self.wizard.is_some()
@@ -14222,7 +14232,7 @@ impl Composer {
         {
             return;
         }
-        let engine = crate::computers::serving_engine(self.state.read(cx), cx);
+        let mut set_up = false;
         self.input
             .update(cx, |input, cx| match input.dictation.phase {
                 Phase::Requesting => {
@@ -14241,13 +14251,15 @@ impl Composer {
                     );
                     cx.emit(DictationInputEvent::Changed);
                 }
-                _ => {
-                    if let Some(service) = crate::dictation::start(engine.clone(), cx) {
-                        input.begin_dictation(service, cx);
-                    }
-                }
+                _ => match crate::dictation::start(cx) {
+                    Some(service) => input.begin_dictation(service, cx),
+                    None => set_up = true,
+                },
             });
-        self.focus_pending |= refocus;
+        if set_up && !self.dictation_setup.take_press_was_open() {
+            self.dictation_setup.open(());
+        }
+        self.focus_pending |= refocus && !set_up;
         cx.notify();
     }
 
@@ -14343,34 +14355,15 @@ impl Composer {
         if self.wizard.is_some() {
             return None;
         }
-        if !crate::dictation::enabled(cx) {
-            let theme = Theme::of(cx).clone();
-            return Some(
-                div()
-                    .id("composer-setup-dictation")
-                    .debug_selector(|| "composer-microphone".into())
-                    .role(gpui::Role::Button)
-                    .aria_label(tr(cx, msg::native::set_up_dictation))
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .tip("Set up voice input")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(SetupDictation), cx))
-                    .child(
-                        crate::icons::icon(crate::icons::MICROPHONE)
-                            .size(px(14.0))
-                            .text_color(theme.text_muted),
-                    )
-                    .into_any_element(),
-            );
-        }
+        crate::dictation::sources::refresh(cx);
         let theme = Theme::of(cx).clone();
         let phase = self.input.read(cx).dictation.phase.clone();
         let active = phase.active();
-        let label = phase.action_label().to_owned();
+        let label = if crate::dictation::enabled(cx) {
+            phase.action_label().to_owned()
+        } else {
+            tr(cx, msg::native::set_up_dictation)
+        };
         let live = frame.is_some_and(|f| f.mode == Mode::Live);
         let glow = frame.map_or(0.0, |f| f.level * f.level.sqrt());
         // Spinner while the microphone opens or the model transcribes; the
@@ -14432,10 +14425,16 @@ impl Composer {
             })
             .focus_visible(|style| style.border_1().border_color(theme.accent))
             // The hint already sits where the hover tooltip would.
-            .when(self.dictation_hint.is_none(), |el| el.tip(tooltip))
+            .when(
+                self.dictation_hint.is_none() && self.dictation_setup.get().is_none(),
+                |el| el.tip(tooltip),
+            )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.press_dictation(HoldSource::Pointer, cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.dictation_setup.note_trigger_press();
+                    this.press_dictation(HoldSource::Pointer, cx);
+                }),
             )
             .on_mouse_up(
                 MouseButton::Left,
@@ -14503,6 +14502,27 @@ impl Composer {
                     ),
                 )
             });
+        if self.dictation_setup.get().is_some() {
+            let other = cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                this.close_dictation_setup(cx);
+                window.dispatch_action(Box::new(SetupDictation), cx);
+            });
+            let card = crate::dictation::setup::card(&theme, other, cx)
+                .id("dictation-setup")
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_dictation_setup(cx)));
+            return Some(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(button)
+                    .child(crate::popover::anchored_menu_above_end(
+                        "dictation-setup-menu",
+                        card.into_any_element(),
+                        self.dictation_setup.closing_since(),
+                    ))
+                    .into_any_element(),
+            );
+        }
         let Some(hint) = self.dictation_hint.clone() else {
             return Some(button.into_any_element());
         };
@@ -14532,13 +14552,23 @@ impl Composer {
         )
     }
 
-    /// Confirms the account while the pointer is on its way to the
+    fn close_dictation_setup(&mut self, cx: &mut Context<Self>) {
+        if self.dictation_setup.begin_close() {
+            crate::popover::reap_popup(cx, |this: &mut Self| &mut this.dictation_setup);
+            cx.notify();
+        }
+    }
+
+    /// Confirms the Codex account while the pointer is on its way to the
     /// microphone, so the engine has it ready when the first phrase uploads.
     fn prepare_dictation(&mut self, cx: &mut Context<Self>) {
-        if !crate::dictation::enabled(cx) || self.input.read(cx).dictation.phase.active() {
+        let codex = crate::dictation::enabled(cx)
+            && crate::dictation::sources::chosen(cx)
+                == Some(zuse_protocol::dictation::DictationSource::Codex);
+        if !codex || self.input.read(cx).dictation.phase.active() {
             return;
         }
-        let Some(engine) = crate::computers::serving_engine(self.state.read(cx), cx) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         if !self.dictation_ready.begin(Instant::now()) {
@@ -15253,6 +15283,15 @@ impl Render for Composer {
                     && this.slash.token.is_none()
                     && this.cancel_queue_edit(cx)
                 {
+                    cx.stop_propagation();
+                }
+            }))
+        });
+
+        let container = container.when(self.dictation_setup.is_open(), |el| {
+            el.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_dictation_setup(cx);
                     cx.stop_propagation();
                 }
             }))

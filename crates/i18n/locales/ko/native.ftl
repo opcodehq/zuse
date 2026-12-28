@@ -884,12 +884,6 @@ native-no_saved_permissions_yet_choose_always_allow_on_an_approval_prompt_to_sav
 native-only_allow_once_is_available_for_this_request = 이 요청에서는 한 번만 허용을 선택할 수 있습니다.
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-dictate_prompts_using_your_codex_account = Codex 계정으로 프롬프트를 받아씁니다.
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed = 모델 옆 마이크를 길게 눌러 녹음하고 놓으면 초안에 텍스트로 변환됩니다. 음성은 Codex 로그인으로 ChatGPT에 전송되며 API 키나 모델 다운로드는 필요하지 않습니다.
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-large_file_preview_is_truncated_and_read_only = 큰 파일의 미리 보기는 잘려 표시되며 읽기 전용입니다.
 
 # Context: application-owned interface text; do not translate paths or product names.
@@ -1726,3 +1720,183 @@ native-prompt_link_use = 프롬프트 사용
 
 # Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
 native-prompt_link_unavailable = { $name } 사용 불가, 기본값 사용
+
+# Context: Settings, Voice: page subtitle.
+native-dictation_about = 입력하는 대신 말하세요.
+
+# Context: Settings, Voice: label of the choice of who turns speech into text.
+native-dictation_listener = 텍스트 변환 방식
+
+# Context: A choice under "Transcribe with": the speech recognition built into macOS.
+native-dictation_system = Apple 음성 인식
+
+# Context: Under "Apple speech recognition".
+native-dictation_system_note = 오디오는 이 Mac을 벗어나지 않습니다.
+
+# Context: A choice under "Transcribe with": Zuse’s own speech model.
+native-dictation_local = 이 컴퓨터
+
+# Context: Under "This computer".
+native-dictation_local_note = 빠름, 14개 언어. 오디오는 이 컴퓨터를 벗어나지 않습니다.
+
+# Context: A choice under "Transcribe with": a slower speech model that knows about 100 languages.
+native-dictation_multilingual = 이 컴퓨터, 더 많은 언어
+
+# Context: Under "This computer, more languages".
+native-dictation_multilingual_note = 느림, 약 100개 언어. 오디오는 이 컴퓨터를 벗어나지 않습니다.
+
+# Context: Under the choice "Codex".
+native-dictation_codex_note = Codex 로그인으로 오디오를 OpenAI에 보냅니다.
+
+# Context: Settings, Voice: Codex was chosen but nobody is signed in to it on this computer.
+native-dictation_codex_missing = 사용하려면 에이전트에서 Codex에 로그인하세요.
+
+# Context: Settings, Voice: row about the downloaded speech model.
+native-dictation_model = 음성 모델
+
+# Context: Settings, Voice: how large the downloaded speech model is.
+native-dictation_model_size = 이 컴퓨터에서 { $size } 사용
+
+# Context: Settings, Voice: the speech model has to be downloaded before dictating.
+native-dictation_model_missing = 한 번만 필요합니다. 이후에는 오프라인으로 작동합니다.
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_title = 이 컴퓨터에서 받아쓰기
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_body = 한 번 내려받으면 오프라인으로 작동합니다. 말한 내용은 이 컴퓨터를 벗어나지 않습니다.
+
+# Context: Button that downloads the speech model.
+native-dictation_download = { $size } 다운로드
+
+# Context: Button that lets macOS download its own speech model.
+native-dictation_download_system = 다운로드
+
+# Context: Button that opens the other ways to dictate in Settings.
+native-dictation_other = 다른 옵션
+
+# Context: While the speech model downloads.
+native-dictation_downloading = 음성 모델 다운로드 중
+
+# Context: While macOS downloads its own speech model and gives no size.
+native-dictation_downloading_note = 몇 분 걸릴 수 있습니다.
+
+# Context: How much of the speech model has arrived, such as "120 MB of 335 MB".
+native-dictation_progress = { $received } / { $total }
+
+# Context: The download arrived and its checksum is compared.
+native-dictation_checking = 다운로드 확인 중…
+
+# Context: Heading of the card above the microphone once the speech model is there.
+native-dictation_ready_title = 받아쓰기 준비 완료
+
+# Context: The speech model is ready and the card above the microphone is still open.
+native-dictation_ready = 마이크를 누른 채 말하세요.
+
+# Context: The card above the microphone when the person had turned dictation off.
+native-dictation_off = 받아쓰기가 꺼져 있습니다
+
+# Context: Under "Dictation is off".
+native-dictation_off_body = 켜면 입력하는 대신 말할 수 있습니다.
+
+# Context: Button that turns dictation on again.
+native-dictation_turn_on = 켜기
+
+# Context: Heading of the card above the microphone when the speech model could not be downloaded.
+native-dictation_failed_title = 다운로드가 완료되지 않았습니다
+
+# Context: The speech model download failed.
+native-dictation_problem_connection = 연결을 확인하고 다시 시도하세요.
+
+# Context: The speech model download failed.
+native-dictation_problem_disk = 디스크 공간이 부족합니다.
+
+# Context: The speech model download failed its checksum.
+native-dictation_problem_checksum = 파일이 손상되었습니다. 다시 다운로드하세요.
+
+# Context: The speech model download failed.
+native-dictation_problem_other = 음성 모델을 저장할 수 없습니다. 다시 시도하세요.
+
+# Context: Heading of the card above the microphone on a computer that can't run the speech model.
+native-dictation_none_title = Codex로 받아쓰기
+
+# Context: Nothing on this computer can turn speech into text.
+native-dictation_none = 이 컴퓨터에서는 음성 모델을 실행할 수 없습니다. 대신 에이전트에서 Codex에 로그인하세요.
+
+# Context: Heading of the card above the microphone when this computer's Zuse is too old.
+native-dictation_outdated_title = Zuse 업데이트가 필요합니다
+
+# Context: The app is newer than the Zuse running on this computer.
+native-dictation_outdated = 계정 없이 받아쓰려면 이 컴퓨터의 Zuse를 업데이트하세요.
+
+# Context: Settings, Voice: how the microphone in the message box works.
+native-dictation_hold = 메시지 입력란의 마이크를 누른 채 말하세요. 놓으면 텍스트가 추가됩니다.
+
+# Context: Stands in for the computer’s name, in the middle of a sentence.
+native-dictation_your_computer = 내 컴퓨터
+
+# Context: Web, Settings, Voice: where dictated audio goes.
+native-dictation_web_note = 오디오는 { $computer }(으)로만 전송됩니다.
+
+# Context: Web, Settings, Voice: under the choice named after the computer.
+native-dictation_web_local_note = 빠름, 14개 언어. 오디오는 { $computer }(으)로만 전송됩니다.
+
+# Context: Web: a slower speech model on the named computer.
+native-dictation_web_multilingual = { $computer }, 더 많은 언어
+
+# Context: Web, Settings, Voice: under the slower model.
+native-dictation_web_multilingual_note = 느림, 약 100개 언어. 오디오는 { $computer }(으)로만 전송됩니다.
+
+# Context: Web, Settings, Voice: under the choice "Codex".
+native-dictation_web_codex_note = { $computer }에서 Codex 로그인으로 오디오를 OpenAI에 보냅니다.
+
+# Context: Web: title of the card above the microphone before the first dictation.
+native-dictation_web_setup_title = { $computer }(으)로 받아쓰기
+
+# Context: Web: card above the microphone before the first dictation.
+native-dictation_web_setup = 한 번 내려받으면 오프라인으로 작동합니다. 오디오는 { $computer }(으)로만 전송됩니다.
+
+# Context: Web: the speech model is ready and the card above the microphone is still open.
+native-dictation_web_ready = 마이크를 선택하고 말하세요.
+
+# Context: Web: the browser app is newer than the Zuse on the computer.
+native-dictation_web_outdated = 여기서 받아쓰려면 { $computer }의 Zuse를 업데이트하세요.
+
+# Context: Web: nothing on the computer can turn speech into text.
+native-dictation_web_none = { $computer }에서는 음성 모델을 실행할 수 없습니다. 그곳에서 Codex에 로그인하면 받아쓰기를 할 수 있습니다.
+
+# Context: Web, Settings, Voice: how large the downloaded speech model is.
+native-dictation_web_model_size = { $computer }에서 { $size } 사용
+
+# Context: Web, Settings, Voice: how the microphone works.
+native-dictation_web_how = 메시지 입력란의 마이크를 선택하고 말하세요. 다시 선택하면 텍스트가 메시지에 추가됩니다.
+
+# Context: Web: the microphone button at rest.
+native-dictation_web_start = 받아쓰기
+
+# Context: Web: the browser opens the microphone.
+native-dictation_web_opening = 마이크 여는 중…
+
+# Context: Web: the microphone button while listening.
+native-dictation_web_stop = 중지하고 텍스트 추가
+
+# Context: Web: the microphone button while the computer transcribes.
+native-dictation_web_cancel = 텍스트로 변환 중입니다. 취소하려면 선택하세요.
+
+# Context: Web: the recording had no words.
+native-dictation_web_no_speech = 들린 말이 없습니다.
+
+# Context: Web: the person or browser refused the microphone.
+native-dictation_web_denied = 브라우저에서 이 사이트의 마이크를 허용한 다음 다시 시도하세요.
+
+# Context: Web: the device has no microphone.
+native-dictation_web_no_microphone = 마이크를 찾을 수 없습니다.
+
+# Context: Web: the microphone could not be opened.
+native-dictation_web_microphone_failed = 마이크를 열지 못했습니다. 다시 시도하세요.
+
+# Context: Web: the page was opened over plain HTTP.
+native-dictation_web_insecure = 브라우저는 HTTPS 또는 해당 컴퓨터에서 직접 열었을 때만 마이크를 공유합니다.
+
+# Context: Web: the transcription failed without a reason.
+native-dictation_web_failed = 받아쓰기가 되지 않았습니다. 메시지는 그대로입니다.

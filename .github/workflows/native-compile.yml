@@ -109,6 +109,9 @@ jobs:
           ln -sf "$py" "$bin/python3"
           echo "$bin" >> "$GITHUB_PATH"
           "$py" --version
+      - if: inputs.os == 'zuse-mac'
+        name: Use the Mac's CMake
+        run: scripts/ci-mac-cmake.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ inputs.target }}

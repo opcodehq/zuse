@@ -92,6 +92,7 @@ pub mod tailscale_access;
 pub(crate) mod workspace_authority;
 mod workspace_models;
 pub use cloud::hosted as hosted_cloud;
+mod dictation;
 mod external_chats;
 mod fs_watch;
 mod git_defaults;
@@ -105,6 +106,7 @@ mod http_error;
 pub mod instance_lock;
 pub mod managed_access;
 pub mod relay_access;
+pub use dictation::host as speech_host;
 pub use zuse_harness::processes::supervisor as command_host;
 mod acp_catalog;
 pub mod github_graphql;
@@ -320,6 +322,7 @@ pub struct EngineCore {
     runtime_phones: std::sync::atomic::AtomicBool,
     pub agent_accounts: AgentAccounts,
     pub harness_updates: harness_updates::HarnessUpdateCoordinator,
+    speech: dictation::OnDevice,
     pub device_id: String,
     workspace_scope: WorkspaceScope,
     /// The selection this runtime's folder answers (see [`EngineProfile::selection`]).
@@ -1011,6 +1014,7 @@ impl EngineCore {
             ),
             agent_accounts,
             harness_updates,
+            speech: dictation::OnDevice::new(data_dir),
             device_id,
             workspace_scope: profile.scope(),
             workspace_account_profile: profile
@@ -1240,7 +1244,8 @@ impl EngineCore {
         .with_phone_progress(self.phone_progress.clone())
         .with_phone_widgets(self.phone_widgets.clone())
         .with_previews(self.previews.clone())
-        .with_harness_updates(self.harness_updates.clone());
+        .with_harness_updates(self.harness_updates.clone())
+        .with_speech(self.speech.clone());
         if let Some(keep_awake) = &self.keep_awake {
             rpc = rpc.with_keep_awake(keep_awake.clone());
         }

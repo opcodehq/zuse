@@ -884,12 +884,6 @@ native-no_saved_permissions_yet_choose_always_allow_on_an_approval_prompt_to_sav
 native-only_allow_once_is_available_for_this_request = 此请求仅支持“允许一次”。
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-dictate_prompts_using_your_codex_account = 使用你的 Codex 账户听写提示词。
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed = 按住模型旁的麦克风录音，松开后转写到草稿。音频将通过你的 Codex 登录发送至 ChatGPT，无需 API 密钥或下载模型。
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-large_file_preview_is_truncated_and_read_only = 大文件预览已截断且为只读。
 
 # Context: application-owned interface text; do not translate paths or product names.
@@ -1726,3 +1720,183 @@ native-prompt_link_use = 使用提示词
 
 # Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
 native-prompt_link_unavailable = { $name } 不可用，使用默认设置
+
+# Context: Settings, Voice: page subtitle.
+native-dictation_about = 用说话代替打字。
+
+# Context: Settings, Voice: label of the choice of who turns speech into text.
+native-dictation_listener = 转写方式
+
+# Context: A choice under "Transcribe with": the speech recognition built into macOS.
+native-dictation_system = Apple 语音识别
+
+# Context: Under "Apple speech recognition".
+native-dictation_system_note = 音频只留在这台 Mac 上。
+
+# Context: A choice under "Transcribe with": Zuse’s own speech model.
+native-dictation_local = 这台电脑
+
+# Context: Under "This computer".
+native-dictation_local_note = 速度快，支持 14 种语言。音频只留在这台电脑上。
+
+# Context: A choice under "Transcribe with": a slower speech model that knows about 100 languages.
+native-dictation_multilingual = 这台电脑，更多语言
+
+# Context: Under "This computer, more languages".
+native-dictation_multilingual_note = 速度较慢，支持约 100 种语言。音频只留在这台电脑上。
+
+# Context: Under the choice "Codex".
+native-dictation_codex_note = 使用你的 Codex 登录将音频发送给 OpenAI。
+
+# Context: Settings, Voice: Codex was chosen but nobody is signed in to it on this computer.
+native-dictation_codex_missing = 请在“智能体”中登录 Codex 后使用。
+
+# Context: Settings, Voice: row about the downloaded speech model.
+native-dictation_model = 语音模型
+
+# Context: Settings, Voice: how large the downloaded speech model is.
+native-dictation_model_size = 占用这台电脑 { $size }
+
+# Context: Settings, Voice: the speech model has to be downloaded before dictating.
+native-dictation_model_missing = 只需下载一次，之后可离线使用。
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_title = 在这台电脑上听写
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_body = 下载一次后即可离线使用。你说的话只留在这台电脑上。
+
+# Context: Button that downloads the speech model.
+native-dictation_download = 下载 { $size }
+
+# Context: Button that lets macOS download its own speech model.
+native-dictation_download_system = 下载
+
+# Context: Button that opens the other ways to dictate in Settings.
+native-dictation_other = 其他选项
+
+# Context: While the speech model downloads.
+native-dictation_downloading = 正在下载语音模型
+
+# Context: While macOS downloads its own speech model and gives no size.
+native-dictation_downloading_note = 可能需要几分钟。
+
+# Context: How much of the speech model has arrived, such as "120 MB of 335 MB".
+native-dictation_progress = { $received } / { $total }
+
+# Context: The download arrived and its checksum is compared.
+native-dictation_checking = 正在检查下载内容…
+
+# Context: Heading of the card above the microphone once the speech model is there.
+native-dictation_ready_title = 可以开始听写
+
+# Context: The speech model is ready and the card above the microphone is still open.
+native-dictation_ready = 按住麦克风说话。
+
+# Context: The card above the microphone when the person had turned dictation off.
+native-dictation_off = 听写已关闭
+
+# Context: Under "Dictation is off".
+native-dictation_off_body = 开启后可以用说话代替打字。
+
+# Context: Button that turns dictation on again.
+native-dictation_turn_on = 开启
+
+# Context: Heading of the card above the microphone when the speech model could not be downloaded.
+native-dictation_failed_title = 下载未完成
+
+# Context: The speech model download failed.
+native-dictation_problem_connection = 请检查网络连接后重试。
+
+# Context: The speech model download failed.
+native-dictation_problem_disk = 磁盘空间不足。
+
+# Context: The speech model download failed its checksum.
+native-dictation_problem_checksum = 文件已损坏，请重新下载。
+
+# Context: The speech model download failed.
+native-dictation_problem_other = 无法保存语音模型，请重试。
+
+# Context: Heading of the card above the microphone on a computer that can't run the speech model.
+native-dictation_none_title = 使用 Codex 听写
+
+# Context: Nothing on this computer can turn speech into text.
+native-dictation_none = 这台电脑无法运行语音模型。请改为在“智能体”中登录 Codex。
+
+# Context: Heading of the card above the microphone when this computer's Zuse is too old.
+native-dictation_outdated_title = Zuse 需要更新
+
+# Context: The app is newer than the Zuse running on this computer.
+native-dictation_outdated = 更新这台电脑上的 Zuse，即可无需账号听写。
+
+# Context: Settings, Voice: how the microphone in the message box works.
+native-dictation_hold = 按住消息框中的麦克风说话。松开后即会添加文字。
+
+# Context: Stands in for the computer’s name, in the middle of a sentence.
+native-dictation_your_computer = 你的电脑
+
+# Context: Web, Settings, Voice: where dictated audio goes.
+native-dictation_web_note = 音频只会发送到{ $computer }。
+
+# Context: Web, Settings, Voice: under the choice named after the computer.
+native-dictation_web_local_note = 速度快，支持 14 种语言。音频只会发送到{ $computer }。
+
+# Context: Web: a slower speech model on the named computer.
+native-dictation_web_multilingual = { $computer }，更多语言
+
+# Context: Web, Settings, Voice: under the slower model.
+native-dictation_web_multilingual_note = 速度较慢，支持约 100 种语言。音频只会发送到{ $computer }。
+
+# Context: Web, Settings, Voice: under the choice "Codex".
+native-dictation_web_codex_note = { $computer }会使用其 Codex 登录将音频发送给 OpenAI。
+
+# Context: Web: title of the card above the microphone before the first dictation.
+native-dictation_web_setup_title = 用{ $computer }听写
+
+# Context: Web: card above the microphone before the first dictation.
+native-dictation_web_setup = 下载一次后即可离线使用。音频只会发送到{ $computer }。
+
+# Context: Web: the speech model is ready and the card above the microphone is still open.
+native-dictation_web_ready = 选择麦克风后说话。
+
+# Context: Web: the browser app is newer than the Zuse on the computer.
+native-dictation_web_outdated = 更新{ $computer }上的 Zuse，即可在此听写。
+
+# Context: Web: nothing on the computer can turn speech into text.
+native-dictation_web_none = { $computer }无法运行语音模型。在那里登录 Codex 后即可听写。
+
+# Context: Web, Settings, Voice: how large the downloaded speech model is.
+native-dictation_web_model_size = 占用{ $computer } { $size }
+
+# Context: Web, Settings, Voice: how the microphone works.
+native-dictation_web_how = 选择消息框中的麦克风并说话。再次选择即可将文字添加到消息中。
+
+# Context: Web: the microphone button at rest.
+native-dictation_web_start = 听写
+
+# Context: Web: the browser opens the microphone.
+native-dictation_web_opening = 正在打开麦克风…
+
+# Context: Web: the microphone button while listening.
+native-dictation_web_stop = 停止并添加文字
+
+# Context: Web: the microphone button while the computer transcribes.
+native-dictation_web_cancel = 正在转写。选择即可取消。
+
+# Context: Web: the recording had no words.
+native-dictation_web_no_speech = 没有听到语音。
+
+# Context: Web: the person or browser refused the microphone.
+native-dictation_web_denied = 请在浏览器中允许此网站使用麦克风，然后重试。
+
+# Context: Web: the device has no microphone.
+native-dictation_web_no_microphone = 未找到麦克风。
+
+# Context: Web: the microphone could not be opened.
+native-dictation_web_microphone_failed = 麦克风未能打开，请重试。
+
+# Context: Web: the page was opened over plain HTTP.
+native-dictation_web_insecure = 浏览器仅在通过 HTTPS 或在该电脑本机上打开时才会共享麦克风。
+
+# Context: Web: the transcription failed without a reason.
+native-dictation_web_failed = 听写未成功。你的消息没有变化。

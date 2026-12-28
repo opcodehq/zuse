@@ -1,3 +1,7 @@
+use super::{
+    setup,
+    sources::{self, Offer},
+};
 use crate::localization::message as tr;
 use crate::{
     popover,
@@ -10,16 +14,22 @@ use std::{
     time::{Duration, Instant},
 };
 use zuse_i18n::messages as msg;
+use zuse_protocol::dictation::DictationSource;
 struct VoiceGlobal {
     card: Entity<VoiceCard>,
 }
 impl Global for VoiceGlobal {}
 pub(crate) fn init(_root: PathBuf, cx: &mut App) {
-    let card = cx.new(|_| VoiceCard {
-        scroll: widgets::PageScroll::default(),
-        inputs: Inputs::default(),
-        input_select: widgets::SelectState::default(),
-        shortcut: None,
+    let sources = super::sources::shared(cx);
+    let card = cx.new(|cx| {
+        cx.observe(&sources, |_, _, cx| cx.notify()).detach();
+        VoiceCard {
+            scroll: widgets::PageScroll::default(),
+            inputs: Inputs::default(),
+            input_select: widgets::SelectState::default(),
+            source_select: widgets::SelectState::default(),
+            shortcut: None,
+        }
     });
     cx.set_global(VoiceGlobal { card });
 }
@@ -36,6 +46,7 @@ pub(crate) struct VoiceCard {
     scroll: widgets::PageScroll,
     inputs: Inputs,
     input_select: widgets::SelectState,
+    source_select: widgets::SelectState,
     shortcut: Option<Entity<settings::shortcuts::ShortcutField>>,
 }
 /// Microphones as last enumerated, refreshed off the UI thread while the page
@@ -48,15 +59,6 @@ struct Inputs {
     task: Option<Task<()>>,
 }
 const INPUT_REFRESH: Duration = Duration::from_secs(3);
-impl VoiceCard {
-    fn primary(&mut self, cx: &mut Context<Self>) {
-        settings::update(settings::SavePolicy::Immediate, cx, |s| {
-            s.dictation_enabled = !s.dictation_enabled
-        });
-        cx.refresh_windows();
-        cx.notify();
-    }
-}
 impl popover::ScrollRailHost for VoiceCard {
     fn rail_bar(&mut self) -> &mut popover::MenuScrollbarState {
         self.scroll.rail_bar()
@@ -66,6 +68,75 @@ impl popover::ScrollRailHost for VoiceCard {
     }
 }
 impl VoiceCard {
+    /// "Transcribe with": off, or who listens, with where the audio goes.
+    fn source_row(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let chosen = enabled(cx).then(|| sources::chosen(cx)).flatten();
+        let mut listed: Vec<DictationSource> = sources::options(cx)
+            .map(|options| options.options.iter().map(|option| option.source).collect())
+            .unwrap_or_default();
+        listed.retain(|source| *source != DictationSource::Unknown);
+        // A choice that isn't available now stays visible.
+        listed.extend(chosen.filter(|source| !listed.contains(source)));
+        let selected = chosen.and_then(|source| listed.iter().position(|item| *item == source));
+        let mut options = vec![widgets::SelectOption::new(tr(
+            cx,
+            msg::settings::settings_page_off,
+        ))];
+        options.extend(listed.iter().map(|source| {
+            let (name, note) = setup::describe(*source, cx);
+            widgets::SelectOption::new(name).note(note)
+        }));
+        let note = match (chosen, &sources::shared(cx).read(cx).offer) {
+            (Some(DictationSource::Codex), Offer::Options(options))
+                if options.get(DictationSource::Codex).is_none() =>
+            {
+                Some(tr(cx, msg::native::dictation_codex_missing))
+            }
+            (Some(source), Offer::Options(options))
+                if source.on_device() && options.get(source).is_none() =>
+            {
+                Some(tr(cx, msg::native::dictation_none))
+            }
+            (Some(source), _) => Some(setup::describe(source, cx).1),
+            (None, Offer::Outdated) => Some(tr(cx, msg::native::dictation_outdated)),
+            (None, Offer::Options(options)) if options.options.is_empty() => {
+                Some(tr(cx, msg::native::dictation_none))
+            }
+            (None, _) => None,
+        };
+        let label = tr(cx, msg::native::dictation_listener);
+        let control = widgets::select(
+            "voice-transcribe-with",
+            label.clone(),
+            theme,
+            |card: &mut Self| &mut card.source_select,
+        )
+        .options(options, selected.map_or(0, |ix| ix + 1))
+        .width(200.0)
+        .menu_width(320.0)
+        .on_select(move |_, ix, _, cx| {
+            match ix.checked_sub(1).and_then(|ix| listed.get(ix)) {
+                Some(source) => sources::choose(*source, cx),
+                None => sources::turn_off(cx),
+            }
+            cx.refresh_windows();
+        })
+        .render(&self.source_select, cx);
+        widgets::card_row(theme, true)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(160.0))
+                    .flex()
+                    .flex_col()
+                    .child(widgets::row_title(theme, label))
+                    .children(
+                        note.map(|note| widgets::meta_line(theme, vec![note.into_any_element()])),
+                    ),
+            )
+            .child(control)
+    }
+
     fn refresh_inputs(&mut self, cx: &mut Context<Self>) {
         if self.inputs.task.is_some()
             || self
@@ -143,45 +214,13 @@ impl VoiceCard {
 impl Render for VoiceCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).for_settings_surface();
-        let enabled = settings::current(cx).dictation_enabled;
-        let on = enabled;
-        let weak = cx.entity().downgrade();
-        let switch = widgets::toggle_switch(&theme, on, "voice-dictation")
-            .id("voice-enable")
-            .cursor_pointer()
-            .tab_index(0)
-            .role(gpui::Role::Switch)
-            .aria_label(tr(cx, msg::native::dictation))
-            .aria_toggled(if on {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .focus_visible(|s| s.border_2().border_color(theme.accent).opacity(1.0))
-            .on_click(cx.listener(|this, _, _, cx| this.primary(cx)))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    this.primary(cx);
-                }
-            }))
-            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                weak.update(cx, |this, cx| this.primary(cx)).ok();
-            });
-        let dictation_row = widgets::card_row(&theme, true)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(160.0))
-                    .flex()
-                    .flex_col()
-                    .child(widgets::row_title(&theme, tr(cx, msg::native::dictation)))
-                    .child(widgets::meta_line(
-                        &theme,
-                        vec!["Uses your Codex sign-in".into_any_element()],
-                    )),
-            )
-            .child(switch);
+        sources::refresh(cx);
+        let source_row = self.source_row(&theme, cx);
+        let enabled = enabled(cx);
+        let model_row = sources::chosen(cx)
+            .filter(|_| enabled)
+            .and_then(|source| sources::options(cx)?.get(source).copied())
+            .and_then(|option| setup::row(&theme, option, cx));
         let microphone_row = enabled.then(|| {
             self.refresh_inputs(cx);
             let saved = settings::current(cx).dictation_input.clone();
@@ -268,21 +307,24 @@ impl Render for VoiceCard {
                                 .child(widgets::section_title(
                                     &theme,
                                     &tr(cx, msg::native::voice),
-                                    &tr(cx, msg::native::dictate_prompts_using_your_codex_account),
+                                    &tr(cx, msg::native::dictation_about),
                                 ))
                                 .child(
-                                    widgets::section_stack()
-
-                                        .child(
-                                            widgets::group(&theme, tr(cx, msg::native::dictation), tr(cx, msg::native::hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed)).child(
-                                                widgets::section_card(&theme)
-                                                    .mt_0()
-                                                    .child(dictation_row)
-                                                    .children(microphone_row)
-                                                    .child(shortcut_row),
-                                            ),
+                                    widgets::section_stack().child(
+                                        widgets::group(
+                                            &theme,
+                                            tr(cx, msg::native::dictation),
+                                            tr(cx, msg::native::dictation_hold),
                                         )
-
+                                        .child(
+                                            widgets::section_card(&theme)
+                                                .mt_0()
+                                                .child(source_row)
+                                                .children(model_row)
+                                                .children(microphone_row)
+                                                .child(shortcut_row),
+                                        ),
+                                    ),
                                 ),
                         ),
                 )

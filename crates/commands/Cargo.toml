@@ -8,7 +8,7 @@ publish.workspace = true
 # The `zuse` command tree, shared by the desktop app and the standalone CLI.
 # Nothing here may depend on the windowed UI.
 [dependencies]
-zuse-engine.workspace = true
+zuse-engine = { workspace = true, features = ["speech"] }
 zuse-i18n.workspace = true
 zuse-mcp.workspace = true
 zuse-protocol.workspace = true
