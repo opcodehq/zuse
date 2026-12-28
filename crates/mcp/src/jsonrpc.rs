@@ -34,12 +34,17 @@ const CLOUD_COMPUTER_INSTRUCTIONS: &str = "\n\n\
 In a cloud chat, \"my computer\" or \"my Mac\" means the user's own computer: run commands there with \
 `run_on_computer` (pass its name as `computer`, or omit for primary); `list_attached_computers` lists online ones.";
 
-fn instructions_for(tools: &Tools) -> String {
+/// `git` is what the agent is told about the user's Git settings.
+fn instructions_for(tools: &Tools, git: Option<&str>) -> String {
+    let mut text = BASE_INSTRUCTIONS.to_owned();
     if tools.cloud_computers() {
-        format!("{BASE_INSTRUCTIONS}{CLOUD_COMPUTER_INSTRUCTIONS}")
-    } else {
-        BASE_INSTRUCTIONS.to_owned()
+        text.push_str(CLOUD_COMPUTER_INSTRUCTIONS);
     }
+    if let Some(git) = git {
+        text.push_str("\n\n");
+        text.push_str(git);
+    }
+    text
 }
 
 const PARSE_ERROR: i64 = -32700;
@@ -179,7 +184,7 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                         "name": "zuse",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": instructions_for(tools),
+                    "instructions": instructions_for(tools, tools.git_instructions().await.as_deref()),
                 }),
             )
         }

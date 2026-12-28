@@ -1,4 +1,5 @@
 use super::*;
+use crate::pull_request_links::CreatedPullRequest;
 use zuse_protocol::git_workspace::{GitAction, GitTarget};
 impl EngineRpc {
     /// The chat and the checkout it still owns on this device.
@@ -299,6 +300,7 @@ impl EngineRpc {
                                 "Push this branch before creating its pull request.".into(),
                             ));
                         }
+                        let body = &this.repos.pull_request_body(body);
                         let resolver = crate::source_control::ChangeRequestResolver::new()
                             .with_github(this.github.clone());
                         let source = resolver
@@ -324,7 +326,7 @@ impl EngineRpc {
                         // Prefer Zuse Cloud's GitHub App endpoint for verified same-repo PRs
                         // (after resolving fork parents and verifying the published remote SHA),
                         // falling back seamlessly to direct GitHub HTTP / `gh`.
-                        let cloud_url = if let Some(links) = &this.pull_request_links
+                        let created_in_cloud = if let Some(links) = &this.pull_request_links
                             && let Some((canonical_repo, resolved_base)) = this
                                 .github
                                 .preflight_same_repo_pull_request(
@@ -354,24 +356,27 @@ impl EngineRpc {
                         } else {
                             None
                         };
-                        let url = match cloud_url {
-                            Some(url) => url,
-                            None => this
-                                .github
-                                .create_pull_request(crate::source_control::NewPullRequest {
-                                    head_repository: &repository,
-                                    head_branch: &source.branch.head_branch,
-                                    head_sha,
-                                    title,
-                                    body,
-                                    base,
-                                    base_repository: base_repo,
-                                    draft: *draft,
-                                })
-                                .await
-                                .map_err(change_request_rpc_error)?,
+                        let created = match created_in_cloud {
+                            Some(created) => created,
+                            None => CreatedPullRequest {
+                                note: None,
+                                url: this
+                                    .github
+                                    .create_pull_request(crate::source_control::NewPullRequest {
+                                        head_repository: &repository,
+                                        head_branch: &source.branch.head_branch,
+                                        head_sha,
+                                        title,
+                                        body,
+                                        base,
+                                        base_repository: base_repo,
+                                        draft: *draft,
+                                    })
+                                    .await
+                                    .map_err(change_request_rpc_error)?,
+                            },
                         };
-                        Some(url)
+                        Some(created)
                     } else {
                         let result = crate::git_workspace::apply(
                             &this.repos,
@@ -393,12 +398,15 @@ impl EngineRpc {
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                 // A PR opened from the conversation is followed through like
                 // one its agent opened.
-                if let (Some(url), Some(watches)) = (&created, &this.pr_watches)
-                    && let Err(error) = watches.adopt(&target.chat_id, url, true)
+                if let (Some(created), Some(watches)) = (&created, &this.pr_watches)
+                    && let Err(error) = watches.adopt(&target.chat_id, &created.url, true)
                 {
                     tracing::debug!(%error, "created pull request not watched");
                 }
-                updated.created_pull_request_url = created;
+                if let Some(created) = created {
+                    updated.created_pull_request_url = Some(created.url);
+                    updated.created_pull_request_note = created.note;
+                }
                 this.change_requests.invalidate();
                 this.github.invalidate_watches();
                 this.workspace

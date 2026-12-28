@@ -1789,7 +1789,7 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(args);
         crate::compose_child_path(&mut cmd, &exe);
-        self.configure_adapter_environment(&mut cmd, &exe);
+        self.configure_adapter_environment(&mut cmd, &exe).await?;
         if let Some(home) = std::env::var_os("HOME") {
             cmd.current_dir(home);
         }
@@ -2108,9 +2108,19 @@ impl AcpHarness {
         Ok(cmd)
     }
 
-    fn configure_adapter_environment(&self, cmd: &mut Command, executable: &Path) {
+    async fn configure_adapter_environment(
+        &self,
+        cmd: &mut Command,
+        executable: &Path,
+    ) -> Result<(), HarnessError> {
         if let Some(config) = &self.custom {
-            cmd.envs(&config.env);
+            let env = crate::onepassword::resolve_all(config.env.clone()).await;
+            let env = env.map_err(|(name, problem)| {
+                HarnessError::NotStarted(format!("{name}: {problem}"))
+            })?;
+            for (name, value) in &env {
+                cmd.env(name, value.as_str());
+            }
         }
         if self.spec.id == HarnessId::Antigravity
             && let Some(parent) = executable.parent()
@@ -2121,6 +2131,7 @@ impl AcpHarness {
                 cmd.env("PYTHONUNBUFFERED", "1");
             }
         }
+        Ok(())
     }
 
     fn adapter_scratch(&self) -> Result<Option<ScratchDir>, HarnessError> {
@@ -2152,7 +2163,7 @@ impl AcpHarness {
         cmd.args(extra_args);
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
-        self.configure_adapter_environment(&mut cmd, &exe);
+        self.configure_adapter_environment(&mut cmd, &exe).await?;
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
         }
@@ -3867,6 +3878,7 @@ fn usage_limit_from_refusal(
     *error = Some("Limit reached".into());
     Some(AgentEvent::UsageLimit {
         resets_at: notice.resets_at,
+        window: None,
     })
 }
 
@@ -6516,6 +6528,7 @@ async fn run_session(session: Session) {
                                 &event_tx,
                                 AgentEvent::UsageLimit {
                                     resets_at: failure.resets_at,
+                                    window: None,
                                 },
                             )
                             .await
@@ -7568,7 +7581,8 @@ mod tests {
         assert!(matches!(
             usage_limit_from_refusal(&mut error, notice, 1000),
             Some(AgentEvent::UsageLimit {
-                resets_at: Some(9_061_000)
+                resets_at: Some(9_061_000),
+                ..
             })
         ));
         assert_eq!(error.as_deref(), Some("Limit reached"));

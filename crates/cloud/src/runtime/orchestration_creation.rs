@@ -129,9 +129,8 @@ fn inherited_request(
         reasoning: launch.reasoning,
         model_options: launch.model_options.clone().into_iter().collect(),
         idempotency_key: idempotency.clone(),
-        branch: Some(
-            branch.unwrap_or_else(|| format!("zuse/agent-{}", &super::hash(&idempotency)[..12])),
-        ),
+        // Creation names one with the user's branch prefix.
+        branch,
         size_id: Some(
             config["computerSizeId"]
                 .as_str()
@@ -456,13 +455,7 @@ mod tests {
             request.secret_bindings,
             Some(vec!["approved_secret".into()])
         );
-        assert!(
-            request
-                .branch
-                .as_deref()
-                .unwrap()
-                .starts_with("zuse/agent-")
-        );
+        assert!(request.branch.is_none());
         assert!(request.fork_source.is_none());
         assert!(request.purpose.is_none());
         let retry =

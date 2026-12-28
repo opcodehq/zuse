@@ -75,6 +75,9 @@ pub const LIST_COMMANDS: &str = "ListCommands";
 /// Transient secret submission; never enqueue or persist its parameters.
 pub const REQUEST_PRIVATE_OPERATION: &str = "RequestPrivateOperation";
 pub const SUBMIT_PRIVATE_SECRET: &str = "SubmitPrivateSecret";
+/// Read a 1Password reference on this computer and say what went wrong, if
+/// anything. `CheckSecretReference` → `SecretReferenceCheck`, never the value.
+pub const CHECK_SECRET_REFERENCE: &str = "CheckSecretReference";
 pub const QUEUE_COMMAND: &str = "QueueCommand";
 pub const TAKE_PROJECT_ACTION_SETUP: &str = "TakeProjectActionSetup";
 /// Peer-to-peer delivery fallback: the SENDER's engine forwards a queued
@@ -575,6 +578,10 @@ pub const WATCH_PR_WATCHES: &str = "WatchPrWatches";
 /// Host-wide auto-fix defaults for new watches (`PrWatchDefaults`).
 pub const GET_PR_WATCH_DEFAULTS: &str = "GetPrWatchDefaults";
 pub const SET_PR_WATCH_DEFAULTS: &str = "SetPrWatchDefaults";
+/// Branch prefix, branch naming and how pull requests open on this host
+/// (`pull_request_settings::GitDefaults`).
+pub const GET_GIT_DEFAULTS: &str = "GetGitDefaults";
+pub const SET_GIT_DEFAULTS: &str = "SetGitDefaults";
 /// Pull requests owned by chats on this engine (`{chatId?}`); streams updates.
 pub const WATCH_PULL_REQUEST_LINKS: &str = "WatchPullRequestLinks";
 /// Make a chat the owner of a pull request (`{chatId, url}` or

@@ -14,6 +14,7 @@
 		"resume-with-another-provider",
 		"local-configure-settings",
 		"local-configure-mcp",
+		"local-use-1password",
 		"---Other devices---",
 		"remote-connect-device",
 		"remote-local-browser",

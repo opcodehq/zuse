@@ -37,8 +37,9 @@ export function GitPanel(props: { target: Target }) {
   const [message, setMessage] = createSignal("");
   const [form, setForm] = createSignal<null | "create" | "switch" | "pr">(null);
   const [branchName, setBranchName] = createSignal("");
-  const [pr, setPr] = createSignal({ title: "", body: "", base: "", repository: "", draft: true, showRepository: false });
+  const [pr, setPr] = createSignal({ title: "", body: "", base: "", repository: "", draft: false, showRepository: false });
   const [created, setCreated] = createSignal<string | null>(null);
+  const [createdNote, setCreatedNote] = createSignal<string | null>(null);
 
   const messageWriter = createWriter({
     target: () => props.target,
@@ -118,8 +119,9 @@ export function GitPanel(props: { target: Target }) {
           setWorkspace(draft => { draft["git"]![chatId]!["error"] = null; });
           if (value.createdPullRequestUrl) {
             setCreated(value.createdPullRequestUrl);
+            setCreatedNote(value.createdPullRequestNote ?? null);
             setForm(null);
-            setPr({ title: "", body: "", base: "", repository: "", draft: true, showRepository: false });
+            setPr({ title: "", body: "", base: "", repository: "", draft: false, showRepository: false });
           }
           if (operation?.action === "commit") setMessage("");
           if (operation?.action === "createBranch" || operation?.action === "switchBranch") setBranchName("");
@@ -161,7 +163,7 @@ export function GitPanel(props: { target: Target }) {
       ...(publish ? [] : [{ label: "Pull", icon: "arrow-down", disabled: busy(), onSelect: () => send({ action: "pull" }, "Pulling") }]),
       { label: publish ? "Publish branch" : "Push", icon: "arrow-up", disabled: busy(), onSelect: () => send({ action: "push" }, publish ? "Publishing" : "Pushing") },
       { label: "", separator: true },
-      { label: "Create pull request…", icon: "pull-request", onSelect: () => setForm("pr") },
+      { label: "Create pull request…", icon: "pull-request", onSelect: () => { setPr(value => ({ ...value, draft: snapshot()?.openAs === "draft" })); setForm("pr"); } },
       { label: "New branch…", icon: "git-branch", onSelect: () => (setBranchName(""), setForm("create")) },
       { label: "Switch branch…", icon: "git-merge", onSelect: () => (setBranchName(""), setForm("switch")) },
       { label: "", separator: true },
@@ -242,7 +244,7 @@ export function GitPanel(props: { target: Target }) {
         <Show when={created()}>
           {(url) => (
             <Banner tone="info" actions={<Button size="sm" variant="ghost" onClick={() => window.open(url(), "_blank", "noopener")}>Open</Button>}>
-              Pull request created.
+              Pull request created. {createdNote()}
             </Banner>
           )}
         </Show>

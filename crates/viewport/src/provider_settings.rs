@@ -386,7 +386,10 @@ impl WorkspaceView {
                     if value["status"] == "done" {
                         login["status"] = json!("done");
                         self.provider_login_tasks.remove(&provider);
-                        self.call(methods::LIST_AGENT_ACCOUNTS, json!({"forceUsage":true}));
+                        self.call(
+                            methods::LIST_AGENT_ACCOUNTS,
+                            json!({"forceUsage":true,"manual":true}),
+                        );
                         self.call(methods::LIST_HARNESSES, json!({}));
                     } else if value["status"] == "error" {
                         login["status"] = json!("failed");
@@ -409,7 +412,10 @@ impl WorkspaceView {
                 if let Some(input) = self.provider_codes.get(&provider) {
                     input.update(cx, |input, cx| input.set_value(String::new(), cx));
                 }
-                self.call(methods::LIST_AGENT_ACCOUNTS, json!({"forceUsage":true}));
+                self.call(
+                    methods::LIST_AGENT_ACCOUNTS,
+                    json!({"forceUsage":true,"manual":true}),
+                );
                 self.call(methods::LIST_HARNESSES, json!({}));
             }
             methods::CANCEL_AGENT_LOGIN => {
@@ -435,7 +441,10 @@ impl WorkspaceView {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.call(methods::LIST_HARNESSES, json!({}));
-                    this.call(methods::LIST_AGENT_ACCOUNTS, json!({"forceUsage":true}));
+                    this.call(
+                        methods::LIST_AGENT_ACCOUNTS,
+                        json!({"forceUsage":true,"manual":true}),
+                    );
                     this.check_provider_updates(cx);
                     this.refresh_custom_acp(cx);
                     cx.notify();

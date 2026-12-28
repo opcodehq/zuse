@@ -2,6 +2,7 @@
 import { onConnected, refreshHarnesses, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { createStore } from "solid-js";
+import { referenceRefusal } from "./ReferenceCheck";
 import { type Catalog, type CustomAcpAgent, type CustomAcpAgents, data, loadCustomAgents, loadModels, message, type RegistryAgent, setData, uncertain } from "./data";
 
 export type Probe = { kind: "testing" } | { kind: "ready" } | { kind: "error"; message: string };
@@ -118,6 +119,15 @@ export const fieldsFor = (agent: CustomAcpAgent | null): AgentFields =>
     ? { id: agent.id, name: agent.name, command: agent.command, args: argumentsLine(agent.args), env: "", models: agent.modelIds.join("\n") }
     : { id: `acp-${crypto.randomUUID().replace(/-/g, "")}`, name: "", command: "", args: "", env: "", models: "" };
 
+/** The values of the `NAME=value` pairs typed so far. */
+export function environmentValues(line: string): string[] {
+  try {
+    return words(line).flatMap((pair) => (pair.includes("=") ? [pair.slice(pair.indexOf("=") + 1)] : []));
+  } catch {
+    return []; // A quote is still open.
+  }
+}
+
 /** A blank environment field keeps the saved values unless they were cleared. */
 export function definition(fields: AgentFields, preserved: Record<string, string> | null): CustomAcpAgent {
   const pairs = words(fields.env);
@@ -211,6 +221,8 @@ async function mutate(label: string, method: string, params: Record<string, unkn
 export async function saveAgent(agent: CustomAcpAgent): Promise<string | null> {
   const revision = data.custom?.revision;
   if (revision === undefined) return "Custom agents are still loading. Try again in a moment.";
+  const refused = referenceRefusal(Object.values(agent.env));
+  if (refused) return refused;
   const ok = await mutate("Saving…", M.SET_CUSTOM_ACP_AGENT, { agent, expectedRevision: revision });
   if (!ok) return custom.error;
   setCustom(draft => { delete draft["probes"]![agent.id]; });

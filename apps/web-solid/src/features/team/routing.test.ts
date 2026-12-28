@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allowedSummary, contextCatalogs, keysOf, keySubtitle, limitRows, modelGroups, moveKey, parseMinutes, policyChanged, routingProblem, unlisted, withOverride, type KeyRow } from "./routing";
+import { allowedCount, allowedSummary, contextCatalogs, keysOf, keySubtitle, limitRows, modelGroups, moveKey, parseMinutes, policyChanged, routingProblem, shownGroups, toggleAll, unlisted, withOverride, type KeyRow } from "./routing";
 
 const context = {
   agentCatalog: { providers: [{ id: "claude-code", name: "Claude Code", models: [{ id: "claude-opus-5", label: "Opus 5" }] }] },
@@ -15,6 +15,17 @@ test("the picker lists each provider's models once", () => {
   assert.equal(allowedSummary(groups, ["claude-opus-5", "gpt-5.5", "custom"]), "Opus 5, GPT-5.5 +1");
   assert.deepEqual(unlisted(groups, ["gpt-5.5", "custom"]), ["custom"]);
   assert.deepEqual(modelGroups([null, undefined, { providers: null }]), []);
+});
+test("the picker searches providers and models, and a heading toggles its whole group", () => {
+  const groups = modelGroups(contextCatalogs(context));
+  const found = (query: string, allowed: string[] = []) => shownGroups(groups, allowed, query).map(group => [group.name, group.models.length]);
+  assert.deepEqual(found("opus"), [["Claude Code", 1]]);
+  assert.deepEqual(found(" CODEX "), [["Codex", 1]]);
+  assert.deepEqual(found("", ["custom"]).at(-1), ["Other", 1]);
+  assert.deepEqual(toggleAll(["gpt-5.5", "b"], ["a", "b"]), ["gpt-5.5", "b", "a"]);
+  assert.deepEqual(toggleAll(["gpt-5.5", "b", "a"], ["a", "b"]), ["gpt-5.5"]);
+  assert.equal(allowedCount(groups, []), "All models allowed");
+  assert.equal(allowedCount(groups, ["gpt-5.5", "custom"]), "2 of 4 allowed");
 });
 test("a policy is unsaved only when its models or keys differ", () => {
   const saved = { revision: 3, allowPersonalKeys: true, allowedModels: ["a", "b"] };

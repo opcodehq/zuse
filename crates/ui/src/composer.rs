@@ -6966,7 +6966,7 @@ pub struct Composer {
     attachment_limit_note: Option<(String, String, usize)>,
     wizard: Option<Wizard>,
     intern_prompt: intern_prompt::Prompt,
-    pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
+    private_input: Option<private_secrets::PrivateInput>,
     website: Option<Entity<website::Panel>>,
     website_scope: Option<website::Scope>,
     website_results: Vec<website::Delivery>,
@@ -8243,7 +8243,7 @@ impl Composer {
             || self
                 .private_input
                 .as_ref()
-                .is_some_and(|(_, input)| !input.read(cx).value(cx).is_empty())
+                .is_some_and(|private| !private.input.read(cx).value(cx).is_empty())
             || matches!(&self.list, Some(ComposerList::History { origin, .. }) if !origin.is_empty())
             || self.cloud_holds_unsent();
         if borrowed {
