@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use zuse_protocol::pull_request_review::{
-    DraftLines, ReviewProblemKind, SendPullRequestReview, SentReview,
+    DraftLines, ReviewProblemKind, SendPullRequestReview, SentReview, SetPullRequestFilesViewed,
 };
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 
@@ -86,6 +86,13 @@ impl Host {
         })
     }
 
+    fn set_files(&self, paths: &[String], state: FileViewed) -> ReviewReply {
+        self.change(|review| {
+            let files = review.files.get_or_insert_default();
+            files.extend(paths.iter().map(|path| (path.clone(), state)));
+        })
+    }
+
     fn post(&self, what: ReviewSend) -> ReviewReply {
         self.posted.lock().unwrap().push(what);
         self.change(|review| {
@@ -120,6 +127,11 @@ impl RpcService for Host {
                 let request: SendPullRequestReview = serde_json::from_value(params).unwrap();
                 assert_eq!(request.head_ref_oid, "head");
                 RpcReply::value(&self.post(request.what))
+            }
+            methods::SET_PULL_REQUEST_FILES_VIEWED => {
+                let request: SetPullRequestFilesViewed = serde_json::from_value(params).unwrap();
+                assert!(request.viewed);
+                RpcReply::value(&self.set_files(&request.paths, FileViewed::Viewed))
             }
             other => panic!("unexpected request: {other}"),
         }
@@ -365,4 +377,27 @@ fn a_problem_stays_until_it_is_dismissed(cx: &mut TestAppContext) {
     });
     desk.update(cx, |desk, cx| desk.dismiss(cx));
     assert_eq!(desk.read_with(cx, |desk, _| desk.notice()), None);
+}
+
+#[gpui::test]
+fn a_file_marked_here_still_shows_what_github_says_later(cx: &mut TestAppContext) {
+    let runtime = fixture::runtime();
+    let _guard = runtime.enter();
+    fixture::init(cx);
+    let host = Host::new();
+    let (desk, cx) = cx.add_window_view(|_, cx| Holder(Some(desk(&host, cx))));
+    let desk = desk.read_with(cx, |holder, _| holder.0.clone().unwrap());
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |d, _| d.can_comment())
+    });
+    let path = "src/checkout.ts".to_owned();
+    desk.update(cx, |desk, cx| desk.set_viewed(path.clone(), true, cx));
+    let shown = |cx: &mut gpui::VisualTestContext| desk.read_with(cx, |d, _| d.viewed(&path));
+    // It shows at once, before the engine has answered.
+    assert_eq!(shown(cx), Some(FileViewed::Viewed));
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |d, _| d.review().unwrap().revision == 1)
+    });
+    host.set_files(std::slice::from_ref(&path), FileViewed::Changed);
+    until(cx, &runtime, |cx| shown(cx) == Some(FileViewed::Changed));
 }

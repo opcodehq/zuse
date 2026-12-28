@@ -81,7 +81,7 @@ export class ReviewDesk {
     const summary = this.summaryField;
     // The other end has it now: sent from here, or changed elsewhere.
     if (current && this.isSaved(summary) && summary.saved !== review.summary) summary.text = summary.saved = review.summary;
-    for (const [path, told] of this.viewedFiles) if (told.confirmed && review.files && (review.files[path] === "viewed") === told.value) this.viewedFiles.delete(path);
+    for (const [path, told] of this.viewedFiles) if (told.confirmed) this.viewedFiles.delete(path);
     for (const field of [...this.fields]) {
       const draft = before?.drafts.find((known) => known.id === field.id);
       if (!draft || this.draft(field.id)) continue;
@@ -299,7 +299,8 @@ export class ReviewDesk {
     this.viewedFiles.set(path, told);
     this.host.changed();
     if (await this.run(this.host.call(M.SET_PULL_REQUEST_FILES_VIEWED, { paths: [path], viewed }))) told.confirmed = true;
-    else if (this.viewedFiles.get(path) === told) this.viewedFiles.delete(path);
+    // Refused, or the review already says so: it often arrives before the answer.
+    if ((!told.confirmed || (this.review?.files?.[path] === "viewed") === viewed) && this.viewedFiles.get(path) === told) this.viewedFiles.delete(path);
     this.host.changed();
   }
 

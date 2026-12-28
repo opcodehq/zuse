@@ -92,7 +92,7 @@ Progress shows in two places. Both clients list what is waiting as the first gro
 
 The engine that serves the pull request owns the review (`crates/engine/src/pull_request_review`, protocol types in `pull_request_review.rs`, capability `pull-request-review-v1`). Clients render `WatchPullRequestReview` and send edits. Without the capability they show threads as before, and Viewed lasts only as long as the page.
 
-**Drafts** are saved in `pull-request-reviews.sqlite` while they are typed. Every edit names the revision it was made on, and a frame older than the last answer never replaces text a client has since changed. Only `SendPullRequestReview` posts anything: one comment, or the whole review.
+**Drafts** are saved in `pull-request-reviews.sqlite` while they are typed. Every edit raises the review's revision and returns it, so a client knows a frame older than the last answer from a newer one, and never lets it replace what was typed since. Only `SendPullRequestReview` posts anything: one comment, or the whole review.
 
 **Where a draft belongs.** A draft keeps the lines it is on, some lines around them and the file's blob id. While the blob is the same, so are the lines. After that, the one best match by content wins. A tie or no match makes the draft misplaced: it keeps its text and is left out when the review is sent. Lines stay inside one hunk and on one side of the file, since GitHub accepts nothing else.
 

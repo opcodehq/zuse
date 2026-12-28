@@ -57,23 +57,11 @@ impl PullRequestReview {
         self.drafts.iter().find(|draft| draft.id == id)
     }
 
-    /// The comments sending the review now would post.
-    pub fn ready(&self) -> impl Iterator<Item = &ReviewDraft> {
-        self.drafts.iter().filter(|draft| draft.ready())
-    }
-
     /// The reply being written to a thread.
     pub fn reply(&self, thread: &str) -> Option<&ReviewDraft> {
         self.drafts.iter().find(
             |draft| matches!(&draft.place, DraftPlace::Reply { thread_id } if thread_id == thread),
         )
-    }
-
-    /// Whether `id` is on its way to GitHub, and can't be changed anymore.
-    pub fn is_sending(&self, id: &str) -> bool {
-        self.sending
-            .as_ref()
-            .is_some_and(|sending| sending.drafts.iter().any(|draft| draft == id))
     }
 }
 
@@ -125,12 +113,6 @@ pub struct ReviewDraft {
     /// its text, and isn't sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub misplaced: bool,
-}
-
-impl ReviewDraft {
-    pub fn ready(&self) -> bool {
-        !self.misplaced && !self.body.trim().is_empty()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

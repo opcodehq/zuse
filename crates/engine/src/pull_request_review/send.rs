@@ -153,7 +153,7 @@ impl PullRequestReviews {
                 let ready: Vec<_> = saved
                     .drafts
                     .iter()
-                    .filter(|draft| draft.view().ready())
+                    .filter(|draft| !draft.misplaced && !draft.body.trim().is_empty())
                     .map(|draft| draft.id.clone())
                     .collect();
                 if ready.is_empty()

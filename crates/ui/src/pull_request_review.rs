@@ -259,10 +259,7 @@ impl ReviewDesk {
                 .input
                 .update(cx, |input, cx| input.set_text(summary, cx));
         }
-        if let Some(files) = &review.files {
-            self.viewed
-                .retain(|path, told| !told.confirmed || files.contains_key(path) != told.value);
-        }
+        self.viewed.retain(|_, told| !told.confirmed);
         let review = review.clone();
         let gone = |editor: &Editor| {
             before
@@ -369,12 +366,10 @@ impl ReviewDesk {
         }
         let id = id.to_owned();
         let editor = self.editors.iter().find(|editor| editor.id == id)?;
-        let exists = !editor.typing.saved.is_empty();
+        let new = editor.typing.saved.is_empty();
+        let blank = text.trim().is_empty();
         match &editor.place {
-            _ if exists => Some(ReviewEdit::Text { id, body: text }),
-            Place::Kept => Some(ReviewEdit::Text { id, body: text }),
-            _ if text.trim().is_empty() => None,
-            Place::Lines(lines) => Some(ReviewEdit::Comment {
+            Place::Lines(lines) if new && !blank => Some(ReviewEdit::Comment {
                 id,
                 body: text,
                 path: lines.path.clone(),
@@ -384,11 +379,12 @@ impl ReviewDesk {
                 head_ref_oid: lines.head.clone(),
                 base_ref_oid: lines.base.clone(),
             }),
-            Place::Reply(thread_id) => Some(ReviewEdit::Reply {
+            Place::Reply(thread_id) if new && !blank => Some(ReviewEdit::Reply {
                 id,
                 thread_id: thread_id.clone(),
                 body: text,
             }),
+            place => (!new || *place == Place::Kept).then_some(ReviewEdit::Text { id, body: text }),
         }
     }
 
@@ -924,12 +920,15 @@ impl ReviewDesk {
         cx.spawn(async move |this, cx| {
             let result = request.await;
             let _ = this.update(cx, |desk, cx| {
-                if desk.answer(result, cx) {
-                    if let Some(told) = desk.viewed.get_mut(&path) {
-                        told.confirmed = true;
-                    }
-                } else {
+                let done = desk.answer(result, cx);
+                let files = desk.review().and_then(|review| review.files.as_ref());
+                let shown = files.and_then(|files| files.get(&path)) == Some(&FileViewed::Viewed);
+                // Refused, or the review already says so: it often arrives
+                // before the answer.
+                if !done || shown == viewed {
                     desk.viewed.remove(&path);
+                } else if let Some(told) = desk.viewed.get_mut(&path) {
+                    told.confirmed = true;
                 }
             });
         })

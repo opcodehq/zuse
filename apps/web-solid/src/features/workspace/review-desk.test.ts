@@ -180,6 +180,14 @@ describe("GitHub's own state", () => {
     expect(desk.viewed("a.ts")).toBe("changed");
   });
 
+  test("it wins as well when the review said so before the answer came", async () => {
+    const { desk, frame, answers } = setUp();
+    answers.push(async () => (frame({ files: { "a.ts": "viewed" } }), { revision: 0 }));
+    await desk.setViewed("a.ts", true);
+    frame({ files: { "a.ts": "changed" } });
+    expect(desk.viewed("a.ts")).toBe("changed");
+  });
+
   test("a resolved thread stays resolved until the threads are read again", async () => {
     const { desk, posted } = setUp();
     await desk.resolve("T1", true);
