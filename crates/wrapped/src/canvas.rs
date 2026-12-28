@@ -1,14 +1,12 @@
 //! One poster: an SVG put together shape by shape, then drawn to a PNG on
 //! this computer.
+use crate::fonts::{self, Run, database, runs};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use resvg::{
     tiny_skia::{Pixmap, Transform},
-    usvg::{self, fontdb},
+    usvg,
 };
-use std::{
-    fmt::Write as _,
-    sync::{Arc, OnceLock},
-};
+use std::fmt::Write as _;
 use zuse_i18n::Locale;
 use zuse_protocol::{
     interns::{InternAvatar, avatar_image_ok},
@@ -30,8 +28,6 @@ pub const ACROSS: f32 = WIDTH - 2. * MARGIN;
 /// `0xrrggbb`.
 pub type Color = u32;
 
-const REGULAR: &[u8] = include_bytes!("../../ui/assets/fonts/Geist.ttf");
-const MEDIUM: &[u8] = include_bytes!("../../ui/assets/fonts/Geist-Medium.ttf");
 const MARK: &str = include_str!("../../ui/assets/icons/zuse-logo.svg");
 
 #[derive(Clone, Copy)]
@@ -142,6 +138,8 @@ pub struct Canvas {
     svg: String,
     locale: Locale,
     clips: usize,
+    /// Whether Geist has every letter so far.
+    geist: bool,
 }
 
 impl Canvas {
@@ -149,11 +147,11 @@ impl Canvas {
     pub fn new(locale: Locale, name: &str, ground: Color, ink: Color) -> Self {
         let mut canvas = Self {
             svg: format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" font-family="{}">"#,
-                families(locale)
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" font-family="Geist">"#
             ),
             locale,
             clips: 0,
+            geist: true,
         };
         canvas.rect(area(0., 0., WIDTH, HEIGHT), 0., ground);
         canvas.mark(area(MARGIN, 66., 44., 44.), ink);
@@ -201,30 +199,47 @@ impl Canvas {
         self.svg.push_str("</g>");
     }
 
+    /// `size`, or the largest below it at which `text` stays within `width`.
+    pub fn fit(&self, text: &str, size: f32, width: f32) -> f32 {
+        fit(&runs(&plain(text), self.locale), size, width)
+    }
+
     pub fn write(&mut self, line: Line) {
         let mut text = plain(line.text);
         if text.is_empty() {
             return;
         }
-        while fit(&text, line.size, line.width) < SMALLEST.min(line.size) {
+        let mut runs = runs(&text, self.locale);
+        while fit(&runs, line.size, line.width) < SMALLEST.min(line.size) {
             text = shorter(&text);
+            runs = fonts::runs(&text, self.locale);
         }
-        let size = fit(&text, line.size, line.width);
-        let spacing = spacing(&text, line.size);
-        let anchor = match line.align {
-            Align::Start => "start",
-            Align::Middle => "middle",
-            Align::End => "end",
+        let size = fit(&runs, line.size, line.width);
+        let spacing = size * spacing(&runs, line.size);
+        let across = size * runs.iter().map(|run| run.width).sum::<f32>();
+        let (before, anchor) = match line.align {
+            Align::Start => (0., "start"),
+            Align::Middle => (across / 2., "middle"),
+            Align::End => (across, "end"),
         };
-        self.put(format_args!(
-            r##"<text x="{}" y="{}" font-size="{size}" font-weight="500" letter-spacing="{}" text-anchor="{anchor}" fill="#{:06x}" fill-opacity="{}">{}</text>"##,
-            line.at.0,
-            line.at.1,
-            size * spacing,
-            line.color,
-            if line.quiet { 0.78 } else { 1. },
-            escape(&text),
-        ));
+        // The library knows best how wide a single run is.
+        let (mut x, anchor) = match runs.len() {
+            1 => (line.at.0, anchor),
+            _ => (line.at.0 - before, "start"),
+        };
+        for run in &runs {
+            let family = run.family.as_deref().unwrap_or("Geist");
+            self.geist &= run.family.is_none();
+            self.put(format_args!(
+                r##"<text x="{x}" y="{}" xml:space="preserve" font-family="'{}'" font-size="{size}" font-weight="500" letter-spacing="{spacing}" text-anchor="{anchor}" fill="#{:06x}" fill-opacity="{}">{}</text>"##,
+                line.at.1,
+                escape(family),
+                line.color,
+                if line.quiet { 0.78 } else { 1. },
+                escape(&run.text),
+            ));
+            x += size * run.width;
+        }
     }
 
     fn mark(&mut self, at: Area, color: Color) {
@@ -283,17 +298,38 @@ impl Canvas {
     }
 
     /// The poster as a base64 PNG, or nothing if it cannot be drawn.
-    pub fn png(mut self) -> Option<String> {
+    pub fn png(self) -> Option<String> {
+        let mut pixels = Pixmap::new(WIDTH as u32, HEIGHT as u32)?;
+        let tree = self.laid_out()?;
+        resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
+        encode(&pixels).ok()
+    }
+
+    fn laid_out(mut self) -> Option<usvg::Tree> {
         self.svg.push_str("</svg>");
         let options = usvg::Options {
             font_family: "Geist".into(),
-            fontdb: fonts(self.locale),
+            fontdb: database(!self.geist),
             ..usvg::Options::default()
         };
-        let tree = usvg::Tree::from_str(&self.svg, &options).ok()?;
-        let mut pixels = Pixmap::new(WIDTH as u32, HEIGHT as u32)?;
-        resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
-        encode(&pixels).ok()
+        usvg::Tree::from_str(&self.svg, &options).ok()
+    }
+
+    /// How many letters are drawn as a box, for want of a font.
+    #[cfg(test)]
+    pub fn boxes(self) -> usize {
+        fn within(group: &usvg::Group) -> usize {
+            let boxes = group.children().iter().map(|node| match node {
+                usvg::Node::Group(group) => within(group),
+                usvg::Node::Text(text) => {
+                    let glyphs = text.layouted().iter().flat_map(|s| &s.positioned_glyphs);
+                    glyphs.filter(|glyph| glyph.id.0 == 0).count()
+                }
+                _ => 0,
+            });
+            boxes.sum()
+        }
+        within(self.laid_out().unwrap().root())
     }
 }
 
@@ -313,11 +349,11 @@ fn encode(pixels: &Pixmap) -> Result<String, png::EncodingError> {
     Ok(STANDARD.encode(file))
 }
 
-/// `size`, or the largest below it at which `text` stays within `width`.
-pub fn fit(text: &str, size: f32, width: f32) -> f32 {
-    let text = plain(text);
-    let wide = advance(&text) + text.chars().count() as f32 * spacing(&text, size);
-    size.min(width / wide.max(0.01))
+/// `size`, or the largest below it at which `runs` stay within `width`.
+fn fit(runs: &[Run], size: f32, width: f32) -> f32 {
+    let letters: usize = runs.iter().map(|run| run.text.chars().count()).sum();
+    let ems: f32 = runs.iter().map(|run| run.width).sum();
+    size.min(width / (ems + letters as f32 * spacing(runs, size)).max(0.01))
 }
 
 /// One letter less, and dots in its place.
@@ -337,57 +373,6 @@ pub fn mix(from: Color, to: Color, share: f32) -> Color {
     })
 }
 
-/// Whether this computer has the letters of `sample`. Geist covers the Latin
-/// languages; the rest come from the system, which may lack them.
-pub fn can_write(locale: Locale, sample: &str) -> bool {
-    let fonts = fonts(locale);
-    sample
-        .chars()
-        .filter(|letter| !letter.is_ascii())
-        .all(|letter| {
-            fonts.faces().any(|face| {
-                fonts
-                    .with_face_data(face.id, |data, index| {
-                        ttf_parser::Face::parse(data, index)
-                            .ok()?
-                            .glyph_index(letter)
-                    })
-                    .flatten()
-                    .is_some()
-            })
-        })
-}
-
-fn fonts(locale: Locale) -> Arc<fontdb::Database> {
-    static LATIN: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
-    static ALL: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
-    let load = |system: bool| {
-        let mut fonts = fontdb::Database::new();
-        fonts.load_font_data(REGULAR.to_vec());
-        fonts.load_font_data(MEDIUM.to_vec());
-        if system {
-            fonts.load_system_fonts();
-        }
-        Arc::new(fonts)
-    };
-    if matches!(locale, Locale::En | Locale::Fr | Locale::De) {
-        LATIN.get_or_init(|| load(false)).clone()
-    } else {
-        ALL.get_or_init(|| load(true)).clone()
-    }
-}
-
-/// Geist first, then the fonts that draw this language's own letter forms.
-fn families(locale: Locale) -> &'static str {
-    match locale {
-        Locale::En | Locale::Fr | Locale::De => "Geist",
-        Locale::ZhHans => "Geist, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, Noto Sans SC",
-        Locale::ZhHant => "Geist, PingFang TC, Microsoft JhengHei, Noto Sans CJK TC, Noto Sans TC",
-        Locale::Ja => "Geist, Hiragino Sans, Yu Gothic, Noto Sans CJK JP, Noto Sans JP",
-        Locale::Ko => "Geist, Apple SD Gothic Neo, Malgun Gothic, Noto Sans CJK KR, Noto Sans KR",
-    }
-}
-
 /// Without the invisible direction marks messages put around their values.
 pub fn plain(text: &str) -> String {
     text.replace(['\u{2068}', '\u{2069}'], "")
@@ -399,8 +384,8 @@ fn escape(text: &str) -> String {
 
 /// Between letters, in ems: large Latin type is set tighter, as on the
 /// website. Square letters have no room to lose.
-fn spacing(text: &str, size: f32) -> f32 {
-    if text.chars().any(|letter| width(letter).is_none()) {
+fn spacing(runs: &[Run], size: f32) -> f32 {
+    if runs.iter().any(|run| run.family.is_some()) {
         0.
     } else if size > 100. {
         -0.055
@@ -409,21 +394,6 @@ fn spacing(text: &str, size: f32) -> f32 {
     } else {
         -0.01
     }
-}
-
-/// How wide `text` is in ems, without the spacing. Letters Geist lacks are
-/// taken as square.
-fn advance(text: &str) -> f32 {
-    text.chars().map(|letter| width(letter).unwrap_or(1.)).sum()
-}
-
-fn width(letter: char) -> Option<f32> {
-    static FACE: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
-    let face = FACE
-        .get_or_init(|| ttf_parser::Face::parse(MEDIUM, 0).ok())
-        .as_ref()?;
-    let units = face.glyph_hor_advance(face.glyph_index(letter)?)?;
-    Some(f32::from(units) / f32::from(face.units_per_em()))
 }
 
 #[cfg(test)]
@@ -439,10 +409,11 @@ mod tests {
 
     #[test]
     fn long_text_shrinks_until_it_has_to_be_cut() {
-        assert_eq!(fit("Scout", 48., 214.), 48.);
-        assert!(fit("Bartholomew the Third", 48., 214.) < SMALLEST);
+        let size = |name: &str| fit(&runs(name, Locale::En), 48., 214.);
+        assert_eq!(size("Scout"), 48.);
+        assert!(size("Bartholomew the Third") < SMALLEST);
         let mut name = String::from("Bartholomew the Third");
-        while fit(&name, 48., 214.) < SMALLEST {
+        while size(&name) < SMALLEST {
             name = shorter(&name);
         }
         assert!(

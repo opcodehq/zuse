@@ -306,6 +306,31 @@ fn every_language_tells_the_same_cards() {
 }
 
 #[test]
+fn no_letter_becomes_a_box() {
+    let mut year = busy(day(1, 2), 30, 4);
+    let names = ["さくら 3", "Αλέξης", "👩‍💻 Dev", "प्रिया QA"];
+    let interns = names.iter().enumerate().map(|(at, name)| InternYear {
+        id: at.to_string(),
+        ..scout(20, Some(name))
+    });
+    year.interns = interns.collect();
+    let told = told::Told::of(2026, &[year]);
+    for locale in Locale::ALL {
+        let words = words::Words(zuse_i18n::Localizer::new(locale));
+        let artist = cards::Artist {
+            words: &words,
+            told: &told,
+            style: style::style(&told, &words),
+            name: "Zuse".into(),
+        };
+        for poster in artist.posters() {
+            let boxes = poster.canvas.boxes();
+            assert_eq!(boxes, 0, "{} in {}", poster.name, locale.code());
+        }
+    }
+}
+
+#[test]
 fn a_huge_year_still_fits_and_stays_small_enough_to_send() {
     let mut year = busy(day(1, 1), 365, 900);
     year.interns = (0..9)

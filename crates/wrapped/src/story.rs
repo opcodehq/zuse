@@ -1,7 +1,8 @@
 //! Several computers' years, told as one story.
 use crate::{
-    canvas::{can_write, plain},
+    canvas::plain,
     cards::{Artist, Poster},
+    fonts::can_write,
     style::style,
     told::Told,
     words::Words,
@@ -45,7 +46,7 @@ pub fn tell(request: &StoryRequest) -> Story {
 fn localizer(language: Option<&str>) -> Localizer {
     let locale = language.and_then(Locale::from_language).unwrap_or_default();
     let words = Localizer::new(locale);
-    if can_write(locale, &text::share_streak(&words)) {
+    if can_write(&text::share_streak(&words), locale) {
         words
     } else {
         Localizer::new(Locale::En)

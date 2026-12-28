@@ -58,7 +58,7 @@ struct Head {
 
 impl Head {
     fn draw(&self, canvas: &mut Canvas, ink: Color, size: f32) {
-        let size = fit(&self.figure, size, ACROSS);
+        let size = canvas.fit(&self.figure, size, ACROSS);
         let figure = LEAD + size * 0.78 + 24.;
         canvas.write(line(&self.lead, (MARGIN, LEAD), 50., ink).within(ACROSS));
         // The first letter's own margin grows with it.

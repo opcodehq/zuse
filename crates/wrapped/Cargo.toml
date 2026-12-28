@@ -14,7 +14,7 @@ chrono.workspace = true
 chrono-tz = "0.10"
 png = "0.18"
 resvg = { version = "0.46", default-features = false, features = ["raster-images", "system-fonts", "text"] }
-ttf-parser = "0.25"
+rustybuzz = "0.20"
 
 [dev-dependencies]
 serde_json.workspace = true
