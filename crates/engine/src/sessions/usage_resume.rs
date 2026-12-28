@@ -1,8 +1,13 @@
-//! Durable, opt-in usage-limit continuations. Only provider-supplied reset
-//! times are scheduled; an unknown reset always requires a manual resume.
+//! Durable usage-limit continuations, on unless turned off. Only
+//! provider-supplied reset times are scheduled; an unknown reset always
+//! requires a manual resume.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+/// Wait past the reset, so a clock running slightly fast does not retry into
+/// the same limit.
+const RESET_BUFFER_MS: i64 = 2_000;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,7 +24,9 @@ pub(super) struct Pending {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
-    enabled: bool,
+    /// Replaces `enabled`, whose saved `false` was only the old default.
+    #[serde(default)]
+    opted_out: bool,
     pending: HashMap<String, Pending>,
 }
 
@@ -29,6 +36,13 @@ impl Pending {
             && self.message_id == other.message_id
             && self.connection == other.connection
             && self.resets_at == other.resets_at
+    }
+
+    fn is_due(&self, now: i64) -> bool {
+        self.enabled
+            && self
+                .resets_at
+                .is_some_and(|at| at.saturating_add(RESET_BUFFER_MS) <= now)
     }
 }
 
@@ -43,7 +57,7 @@ impl Store {
     pub(super) fn open(path: PathBuf) -> Self {
         let saved = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                tracing::warn!(%error, "invalid usage resume store; auto-resume disabled");
+                tracing::warn!(%error, "invalid usage resume store; starting empty");
                 Saved::default()
             }),
             Err(_) => Saved::default(),
@@ -131,7 +145,7 @@ impl SessionsEngine {
         let store = lock(&self.inner.usage_resume);
         let pending = chat.and_then(|id| store.saved.pending.get(id));
         serde_json::json!({
-            "enabled": store.saved.enabled,
+            "enabled": !store.saved.opted_out,
             "pending": pending.map(|p| serde_json::json!({
                 "resetsAt": p.resets_at, "enabled": p.enabled,
             })),
@@ -145,7 +159,7 @@ impl SessionsEngine {
                     pending.enabled = enabled;
                 }
             } else {
-                saved.enabled = enabled;
+                saved.opted_out = !enabled;
                 // Turning the preference off also cancels existing schedules.
                 for pending in saved.pending.values_mut() {
                     pending.enabled = enabled;
@@ -187,7 +201,7 @@ impl SessionsEngine {
         connection: Option<(String, i64)>,
     ) -> Result<(), EngineError> {
         let mut store = lock(&self.inner.usage_resume);
-        let enabled = store.saved.enabled
+        let enabled = !store.saved.opted_out
             && (self.inner.usage_resume_connection.get().is_none() || connection.is_some());
         store.record(
             chat,
@@ -250,7 +264,7 @@ impl SessionsEngine {
                     .saved
                     .pending
                     .get(chat)
-                    .is_some_and(|p| p.enabled && p.resets_at.is_some_and(|at| at <= now_ms()))
+                    .is_some_and(|p| p.is_due(now_ms()))
             {
                 return Ok(());
             }
@@ -357,11 +371,12 @@ impl SessionsEngine {
                 if !engine.agent_preparation_ready() || engine.inner.doc_host().is_none() {
                     continue;
                 }
+                let now = now_ms();
                 let due: Vec<String> = lock(&engine.inner.usage_resume)
                     .saved
                     .pending
                     .iter()
-                    .filter(|(_, p)| p.enabled && p.resets_at.is_some_and(|at| at <= now_ms()))
+                    .filter(|(_, p)| p.is_due(now))
                     .map(|(id, _)| id.clone())
                     .collect();
                 for chat in due {
@@ -467,5 +482,17 @@ mod tests {
             .record("chat", "replacement-run", pending("replacement"))
             .unwrap();
         assert!(store.saved.pending.contains_key("chat"));
+    }
+
+    #[test]
+    fn auto_resume_is_on_until_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume.json");
+        // Saved when auto-resume was off by default.
+        std::fs::write(&path, r#"{"enabled":false,"pending":{}}"#).unwrap();
+        let mut store = Store::open(path.clone());
+        assert!(!store.saved.opted_out);
+        store.update(|saved| saved.opted_out = true).unwrap();
+        assert!(Store::open(path).saved.opted_out);
     }
 }
