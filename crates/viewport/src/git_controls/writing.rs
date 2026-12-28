@@ -249,13 +249,12 @@ impl GitControls {
                 .tip(label)
                 .map(|button| {
                     if enabled {
-                        button
-                            .cursor_pointer()
-                            .hover(hover)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        button.cursor_pointer().hover(hover).on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 this.stop_writing(cx);
                                 this.start_writing(field, cx)
-                            }))
+                            },
+                        ))
                     } else {
                         button.opacity(0.45)
                     }

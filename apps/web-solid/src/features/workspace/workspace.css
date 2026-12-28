@@ -429,7 +429,7 @@
 .ws-text-box > :is(input, textarea)::placeholder { color: var(--text-faint); }
 .ws-text-box > .ws-text-title { padding-bottom: 8px; border-bottom: 1px solid var(--border); font-weight: 500; }
 .ws-text-actions { display: flex; align-items: center; gap: 6px; padding: 4px; }
-.ws-write { gap: 6px; padding: 0 6px; color: var(--text-muted); }
+.ws-text-actions > .btn.ws-write { gap: 6px; padding: 0 6px; color: var(--text-muted); }
 
 /* History */
 .ws-history-bar { padding-right: 8px; }
