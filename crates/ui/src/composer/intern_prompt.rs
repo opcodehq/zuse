@@ -51,16 +51,15 @@ impl Composer {
                     .any(|q| q.id.starts_with("private-secret:"))
             })
         {
+            self.close_intern_question();
             self.intern_prompt = Prompt::default();
             return pending;
         }
         if let Some((id, questions)) = pending {
-            let prompt = &mut self.intern_prompt;
-            if prompt
-                .wizard
-                .as_ref()
-                .is_none_or(|wizard| wizard.request_id != id)
-            {
+            let shown = self.intern_prompt.wizard.as_ref();
+            if shown.is_none_or(|wizard| wizard.request_id != id) {
+                self.close_intern_question();
+                let prompt = &mut self.intern_prompt;
                 prompt.reset_editor();
                 prompt.decision = None;
                 prompt.use_composer = self.input.read(cx).text().is_empty()
@@ -73,6 +72,8 @@ impl Composer {
                 prompt.wizard = Some(Wizard::new(id, questions));
             }
         } else if !state.transcript.is_empty() || self.intern_prompt.wizard.is_none() {
+            let had_question = self.intern_prompt.wizard.is_some();
+            self.close_intern_question();
             let prompt = &mut self.intern_prompt;
             prompt.use_composer = false;
             let decision = state
@@ -85,7 +86,7 @@ impl Composer {
                         .find(|d| d.answer.is_none() && !prompt.dismissed.contains(&d.id))
                         .map(|d| (z.id.clone(), d.clone()))
                 });
-            if prompt.wizard.take().is_some() || prompt.decision != decision {
+            if had_question || prompt.decision != decision {
                 prompt.reset_editor();
                 prompt.decision = decision;
             }

@@ -482,6 +482,8 @@ impl Route {
             }
             Self::Cloud(target) => target,
         };
+        let attachments = zuse_engine::cloud::task_commands::answer_assets(&command)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
         let request = wire::Request {
             command_id: id.to_owned(),
             session_id: chat.to_owned(),
@@ -492,7 +494,7 @@ impl Route {
             action: wire::Action::Submit {
                 message_id: message.to_owned(),
                 payload: command,
-                attachments: vec![],
+                attachments,
                 based_on: None,
             },
         };

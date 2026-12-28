@@ -67,6 +67,7 @@ impl Dialogs {
             multi_select: false,
             prefill: frame["prefill"].as_str().map(str::to_owned),
             multiline: method == "editor",
+            takes_files: matches!(method.as_str(), "input" | "editor"),
         };
         let question_id = question.id.clone();
         let answer = (input)(vec![question]);
@@ -106,6 +107,39 @@ impl Dialogs {
 #[cfg(test)]
 mod approval_tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[tokio::test]
+    async fn only_dialogs_for_words_take_files_and_pi_reads_where_they_are() {
+        let (writer, peer) = tokio::io::duplex(4096);
+        let (_peer_writer, reader) = tokio::io::duplex(4096);
+        let transport = super::super::rpc::Transport::new(writer, reader);
+        let mut replies = BufReader::new(peer).lines();
+        let mut dialogs = Dialogs::default();
+        dialogs.input = Some(Arc::new(|asked| {
+            let answer = UserInputAnswer {
+                question_id: asked[0].id.clone(),
+                labels: vec!["Yes".into()],
+                attachments: vec!["/up/sketch.png".into()],
+            };
+            let answers = zuse_protocol::answer_files::accepted(&asked, vec![answer]);
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(zuse_protocol::answer_files::for_agent(&asked, &answers));
+            rx
+        }));
+        for (method, files) in [("input", true), ("editor", true), ("select", false)] {
+            dialogs.request(
+                transport.client.clone(),
+                &json!({"id":"i","method":method,"title":"Which one?","options":["Yes","No"]}),
+            );
+            let reply = replies.next_line().await.unwrap().unwrap();
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            let said = reply["value"].as_str().unwrap();
+            assert!(said.starts_with("Yes"), "{method}");
+            assert_eq!(said.ends_with("- /up/sketch.png"), files, "{method}");
+        }
+    }
+
     #[tokio::test]
     async fn saved_approval_authority_requires_the_owned_confirm_nonce() {
         let (writer, _peer) = tokio::io::duplex(4096);

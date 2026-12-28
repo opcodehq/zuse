@@ -374,6 +374,18 @@ const attachmentDisplayName = (name: string) => {
   return dash === 8 && /^[0-9a-f]{8}$/i.test(name.slice(0, 8)) ? name.slice(9) : name;
 };
 
+/** Files as the transcript shows them, from their paths on the chat's computer. */
+export const attachmentsAt = (paths: string[]): MessageAttachment[] => paths.map(path => ({ path, name: attachmentDisplayName(path.split(/[/\\]/).pop() ?? path) }));
+
+/**
+ * What was said to each question of a request that got files, and the files. Empty for a request without them: its
+ * answers are read from the question tool's output, which names files by their paths.
+ */
+export function answersWithFiles({ answers = [] }: Extract<MessagePart, { kind: "input" }>) {
+  if (!answers.some(answer => answer.attachments?.length)) return [];
+  return answers.map(({ questionId, labels, attachments }) => ({ questionId, text: labels.join("\n"), files: attachmentsAt(attachments ?? []) }));
+}
+
 /** `message_attachments::parse`: split the attachment trailer off a sent prompt. */
 export function parseAttachments(content: string): { text: string; attachments: MessageAttachment[] } {
   const plain = { text: content, attachments: [] };
@@ -395,7 +407,7 @@ export function parseAttachments(content: string): { text: string; attachments: 
       if (!trimmed.startsWith("- ")) return plain;
       const path = trimmed.slice(2).trim();
       if (!path) return plain;
-      attachments.push({ path, name: attachmentDisplayName(path.split(/[/\\]/).pop() ?? path) });
+      attachments.push(...attachmentsAt([path]));
     }
     if (!attachments.length) return plain;
     const body = content.slice(0, gap).trimEnd();

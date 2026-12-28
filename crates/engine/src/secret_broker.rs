@@ -348,6 +348,7 @@ where
         multi_select: false,
         prefill: None,
         multiline: false,
+        takes_files: false,
     };
     let Some(token) = approve(scope, context.clone(), question, ask).await? else {
         return Ok("Secret request declined".into());

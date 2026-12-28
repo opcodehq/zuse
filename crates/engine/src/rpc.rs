@@ -3920,6 +3920,7 @@ impl EngineRpc {
                         vec![zuse_protocol::UserInputAnswer {
                             question_id: format!("private-secret:{id}"),
                             labels: vec![if saved { "saved" } else { "declined" }.into()],
+                            attachments: Vec::new(),
                         }],
                     )
                     .map_err(|_| unavailable())?;

@@ -17,7 +17,7 @@ import { Dialog } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { copyText } from "./clipboard";
 import { FileIcon } from "@/features/workspace/parts";
-import { agentBrand, agentLabel, fileBadgeName, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
+import { agentBrand, agentLabel, answersWithFiles, fileBadgeName, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
 import { blobState, fetchBlob, imageState, loadImage } from "./resources";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
@@ -48,9 +48,11 @@ export function ErrorChip(props: { part: Part<"error"> }) {
 }
 
 /** A marker for a question the agent asked; the controls live in the docked panel. Once answered, it opens to the question and the answer. */
-export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool"> }) {
+export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool">; device: string | null }) {
+  const given = () => answersWithFiles(props.part);
+  const files = () => given().flatMap(answer => answer.files);
   const [open, setOpen] = createSignal(false);
-  const questions = () => props.part.questions as { header?: string; question?: string; options?: string[] }[];
+  const questions = () => props.part.questions as { id?: string; header?: string; question?: string; options?: string[] }[];
   const header = () => questions()[0]?.header ?? "";
   const ref = () => props.answerTool?.outputRef;
   // The fold keeps only a summary inline; the full answer sits in a blob fetched on first open.
@@ -82,16 +84,22 @@ export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool"
         <div class="t-qa">
           <For each={questions()}>
             {(q) => (
-              <Show when={q.question}>
-                <div class="t-qa-question">{q.header ? <strong>{q.header}: </strong> : null}{q.question}</div>
-              </Show>
+              <>
+                <Show when={q.question}>
+                  <div class="t-qa-question">{q.header ? <strong>{q.header}: </strong> : null}{q.question}</div>
+                </Show>
+                <Show when={given().find(answer => answer.questionId === q.id)}>
+                  {(own) => <div class="t-qa-answer">{own().text || own().files.map(file => file.name).join(", ")}</div>}
+                </Show>
+              </>
             )}
           </For>
-          <Show when={answer()} fallback={<Show when={ref() && blobState(ref()!)?.status === "loading"}><div class="t-qa-question">Loading answer…</div></Show>}>
+          <Show when={!given().length && answer()} fallback={<Show when={!given().length && ref() && blobState(ref()!)?.status === "loading"}><div class="t-qa-question">Loading answer…</div></Show>}>
             <div class="t-qa-answer">{answer()}</div>
           </Show>
         </div>
       </Show>
+      <Show when={files().length}><div class="t-answer-files"><Attachments items={files()} device={props.device} /></div></Show>
     </div>
   );
 }

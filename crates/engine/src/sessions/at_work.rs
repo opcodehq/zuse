@@ -129,6 +129,7 @@ mod tests {
                                     approval: None,
                                     prefill: None,
                                     multiline: false,
+                                    takes_files: false,
                                 }]));
                             }
                         }

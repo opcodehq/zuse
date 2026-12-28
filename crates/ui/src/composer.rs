@@ -12,6 +12,7 @@ use crate::settings::keybindings::Command;
 use crate::tooltip::TooltipExt as _;
 use zuse_i18n::messages as msg;
 mod add_menu;
+pub(crate) mod answer_files;
 mod archive;
 mod background_tray;
 pub(crate) mod file_preview;
@@ -656,13 +657,15 @@ pub enum WizardStep {
 
 /// Paged question state ("1/3"): single-select auto-advances, multi-select and
 /// typed answers advance explicitly, number keys 1-9 select, Back pages back.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Wizard {
     pub request_id: String,
     pub questions: Vec<UserInputQuestion>,
     pub page: usize,
     picked: Vec<Vec<usize>>,
     typed: Vec<String>,
+    /// The files on each question ([`answer_files`]).
+    files: Vec<Vec<StagedAttachment>>,
 }
 
 impl Wizard {
@@ -678,6 +681,7 @@ impl Wizard {
             page: 0,
             picked: vec![Vec::new(); n],
             typed,
+            files: vec![Vec::new(); n],
         }
     }
 
@@ -697,6 +701,7 @@ impl Wizard {
 
     pub fn holds_answers(&self) -> bool {
         self.picked.iter().any(|picked| !picked.is_empty())
+            || self.has_files()
             || self
                 .typed
                 .iter()
@@ -760,15 +765,17 @@ impl Wizard {
     }
 
     /// Whether the current page has an answer once `typed` is in its input:
-    /// text or a picked option. Nothing else can be sent.
+    /// text, a picked option or a file. Nothing else can be sent.
     pub fn can_answer(&self, typed: &str) -> bool {
-        !typed.trim().is_empty() || self.page_has_pick()
+        !typed.trim().is_empty()
+            || self.page_has_pick()
+            || self.files.get(self.page).is_some_and(|f| !f.is_empty())
     }
 
     /// Explicit submit / auto-advance landing. A page without an answer
     /// stays.
     pub fn advance(&mut self) -> WizardStep {
-        if self.text(self.page).is_none() && !self.page_has_pick() {
+        if !self.can_answer(self.typed.get(self.page).map_or("", String::as_str)) {
             return WizardStep::Stay;
         }
         if self.page + 1 < self.questions.len() {
@@ -790,7 +797,8 @@ impl Wizard {
     }
 
     /// Answers per question: what was typed, else the picked option. Where
-    /// several can be picked, the typed text is one more of them.
+    /// several can be picked, the typed text is one more of them. Their files
+    /// are named once they are placed ([`Composer::place_answer_files`]).
     pub fn answers(&self) -> Vec<UserInputAnswer> {
         let questions = self.questions.iter().enumerate();
         questions
@@ -811,6 +819,7 @@ impl Wizard {
                 UserInputAnswer {
                     question_id: q.id.clone(),
                     labels,
+                    attachments: Vec::new(),
                 }
             })
             .collect()
@@ -6913,6 +6922,8 @@ struct AttachmentDestination {
     profile_epoch: u64,
     account: Option<String>,
     organization: Option<String>,
+    /// The question that was open, when it takes files.
+    question: Option<answer_files::QuestionPage>,
 }
 /// Drafts belong to the immutable authenticated profile, including its membership.
 #[derive(Default)]
@@ -6920,6 +6931,7 @@ struct ProfileDrafts {
     sending: bool,
     cloud: cloud::Launch,
     drafts: draft_store::DraftStore,
+    kept_questions: answer_files::KeptQuestions,
     kept: draft_disk::Kept,
     appshot_entrances: HashMap<String, Instant>,
     cleared_drafts: Vec<editing::RecallEntry>,
@@ -7050,6 +7062,7 @@ pub struct Composer {
     /// that changes).
     attachment_limit_note: Option<(String, String, usize)>,
     wizard: Option<Wizard>,
+    kept_questions: answer_files::KeptQuestions,
     intern_prompt: intern_prompt::Prompt,
     private_input: Option<private_secrets::PrivateInput>,
     website: Option<Entity<website::Panel>>,
@@ -7969,7 +7982,7 @@ impl Composer {
                 if this.input.read(cx).dictation.generation == *generation
                     && composer_has_content(
                         this.input.read(cx).text(),
-                        this.staged().len() + this.staged_appshots().len(),
+                        this.attached(cx).len() + this.staged_appshots().len(),
                         this.staged_note_count(cx),
                     )
                 {
@@ -8028,6 +8041,7 @@ impl Composer {
             launching_new_chat: false,
             failure: None,
             wizard: None,
+            kept_questions: Default::default(),
             intern_prompt: Default::default(),
             private_input: None,
             website: None,
@@ -8335,6 +8349,9 @@ impl Composer {
         if borrowed {
             return Some(self.current_key.clone());
         }
+        if let Some(chat) = self.kept_questions.unsent_chat(&self.answered_requests) {
+            return Some(chat.to_owned());
+        }
         if let Some((key, _)) = self
             .parked_launches
             .iter()
@@ -8410,6 +8427,7 @@ impl Composer {
         }
         let state = self.state.read(cx);
         AttachmentDestination {
+            question: self.question_taking_files(cx),
             key: self.current_key.clone(),
             profile_epoch: self.profile_epoch,
             account: state.cloud_user_id().map(str::to_owned),
@@ -8444,6 +8462,12 @@ impl Composer {
         if !refused.is_empty() {
             self.failure = Some(refused.join(" ").into());
             self.failure_key = Some(destination.key.clone());
+        }
+        if let Some(question) = destination.question
+            && !staged.is_empty()
+        {
+            staged = self.attach_to_question(question, staged, cx);
+            self.focus_pending |= destination.key == self.current_key;
         }
         if !staged.is_empty() && !self.queue_edit_finishing {
             let focused = destination.key == self.current_key;
@@ -8633,6 +8657,10 @@ impl Composer {
     }
 
     fn remove_attachment(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.remove_answer_file(id) {
+            cx.notify();
+            return;
+        }
         if self.queue_edit_finishing {
             return;
         }
@@ -8714,6 +8742,7 @@ impl Composer {
     /// raw image bytes, and a deleted chat's stage could never be sent again.
     pub fn purge_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         self.drafts.discard(chat_id);
+        self.kept_questions.drop_chat(chat_id);
         self.forget_draft(chat_id, cx);
         self.state.update(cx, |state, _| {
             state.purge_review_comments(chat_id);
@@ -10562,6 +10591,7 @@ impl Composer {
                 .unwrap_or_else(|| self.input.read(cx).text().to_owned());
             self.drafts.save_text(&self.current_key, text);
         }
+        self.keep_open_question(cx);
         self.save_drafts(cx);
         self.cloud.task = None;
         self.cloud.pause_task = None;
@@ -10569,6 +10599,7 @@ impl Composer {
             sending: self.sending,
             cloud: std::mem::take(&mut self.cloud),
             drafts: std::mem::take(&mut self.drafts),
+            kept_questions: std::mem::take(&mut self.kept_questions),
             kept: std::mem::take(&mut self.kept),
             appshot_entrances: std::mem::take(&mut self.appshot_entrances),
             cleared_drafts: std::mem::take(&mut self.cleared_drafts),
@@ -10583,6 +10614,7 @@ impl Composer {
         self.sending = restored.sending;
         self.cloud = restored.cloud;
         self.drafts = restored.drafts;
+        self.kept_questions = restored.kept_questions;
         self.kept = restored.kept;
         self.appshot_entrances = restored.appshot_entrances;
         self.cleared_drafts = restored.cleared_drafts;
@@ -10758,6 +10790,7 @@ impl Composer {
             } else {
                 self.drafts.text(&key).to_owned()
             };
+            self.keep_open_question(cx);
             let from = std::mem::take(&mut self.current_key);
             self.swap_cloud_launch(&from, &key, cx);
             self.current_key = key;
@@ -10769,7 +10802,6 @@ impl Composer {
             // failures render only under their own chat (see `failure_key`),
             // so switching away and back must not erase the one visible
             // trace of a failed send.
-            self.wizard = None;
             self.clear_private_input(cx);
             // Attachments stay stashed under their chat key (the map swap IS
             // the navigation); only the transient chrome resets.
@@ -10838,14 +10870,11 @@ impl Composer {
                     }
                     self.recall.reset();
                     self.reset_mention(None, cx);
-                    let prefill = questions
-                        .first()
-                        .and_then(|q| q.prefill.clone())
-                        .unwrap_or_default();
                     self.clear_private_input(cx);
-                    self.wizard = Some(Wizard::new(request_id, questions));
-                    self.input
-                        .update(cx, |input, cx| input.set_text(prefill, cx));
+                    let wizard = self.open_question(request_id, questions);
+                    let typed = wizard.typed.get(wizard.page).cloned().unwrap_or_default();
+                    self.wizard = Some(wizard);
+                    self.input.update(cx, |input, cx| input.set_text(typed, cx));
                     self.advance_task = None;
                     // The shared input becomes the panel's free-text override.
                     self.input.update(cx, |input, cx| {
@@ -10871,7 +10900,9 @@ impl Composer {
                                 && !self.answered_requests.contains(&wizard.request_id))
                     };
                     if released {
-                        self.wizard = None;
+                        if let Some(wizard) = self.wizard.take() {
+                            self.files_to_draft(wizard);
+                        }
                         self.clear_private_input(cx);
                         self.advance_task = None;
                         let draft = self.drafts.text(&self.current_key).to_owned();
@@ -10883,6 +10914,7 @@ impl Composer {
                 }
             }
         }
+        self.settle_kept_questions(cx);
         let input_context = message_input_context(self.wizard.is_some());
         self.input
             .update(cx, |input, cx| input.set_key_context(input_context, cx));
@@ -11250,7 +11282,7 @@ impl Composer {
         let has_text = self.input.read(cx).dictation.phase.active()
             || composer_has_content(
                 self.input.read(cx).text(),
-                self.staged().len() + self.staged_appshots().len(),
+                self.attached(cx).len() + self.staged_appshots().len(),
                 self.staged_note_count(cx),
             );
         if has_text && self.intern_answering(cx) {
@@ -13585,7 +13617,7 @@ impl Composer {
             || self.queue_edit_pending_id.is_some()
             || self.queue_edit_finishing
             || self.staging_in_flight > 0
-            || !self.staged().is_empty()
+            || !self.attached(cx).is_empty()
             || !self.staged_appshots().is_empty()
         {
             return false;
@@ -13803,7 +13835,10 @@ impl Composer {
             input.set_placeholder("Do anything…", cx);
             input.set_key_context(MESSAGE_COMPOSER_CONTEXT, cx);
         });
+        self.failure = None;
         self.answer_with_morph(&wizard, crate::question_card::Source::Tray, answers, cx);
+        // Whole until it is answered: it comes back if the answer can't go.
+        self.kept_questions.keep(&self.current_key, wizard);
     }
 
     /// Answer `wizard`'s request, the open card becoming the answered card in
@@ -13817,11 +13852,12 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let page = self.open_page(wizard, source, cx);
+        self.seed_answer_files(wizard);
         self.answer_morph = crate::question_card::AnswerMorph::new(
             wizard.request_id.clone(),
             self.current_key.clone(),
             &wizard.questions,
-            &answers,
+            &wizard.shown(answers.clone()),
             page,
             self.open_card_bounds.get(),
             motion::reduced_motion(cx),
@@ -13843,7 +13879,7 @@ impl Composer {
             .answer_morph
             .as_ref()
             .map_or(Duration::ZERO, |morph| morph.delivery_delay());
-        self.queue_input_answers(wizard.request_id.clone(), answers, delay, cx);
+        self.queue_input_answers(wizard, answers, delay, cx);
     }
 
     /// The wizard's current page as its open card drew it.
@@ -13945,7 +13981,7 @@ impl Composer {
     /// answers the right one.
     fn queue_input_answers(
         &mut self,
-        request_id: String,
+        wizard: &Wizard,
         answers: Vec<UserInputAnswer>,
         delay: Duration,
         cx: &mut Context<Self>,
@@ -13953,10 +13989,7 @@ impl Composer {
         let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
             return;
         };
-        let command = SessionCommandPayload::RespondInput {
-            request_id: request_id.clone(),
-            answers,
-        };
+        let request_id = wizard.request_id.clone();
         // Whichever computer asked: a cloud conversation's answer goes to the
         // server, which wakes a sleeping computer and hands it over.
         let Some(route) = self.route(cx) else {
@@ -13970,11 +14003,24 @@ impl Composer {
         // the question is offered again: long enough for a sleeping cloud
         // computer to wake (about two minutes) and take it.
         let grace = Duration::from_secs(if route.is_cloud() { 300 } else { 2 });
+        let placing = self.place_answer_files(wizard, answers, &route, cx);
         cx.spawn(async move |this, cx| {
-            if !delay.is_zero() {
-                cx.background_executor().timer(delay).await;
+            let result = async {
+                let settled = async {
+                    if !delay.is_zero() {
+                        cx.background_executor().timer(delay).await;
+                    }
+                };
+                let (answers, ()) = futures::join!(placing, settled);
+                let request_id = request_id.clone();
+                let command = SessionCommandPayload::RespondInput {
+                    request_id,
+                    answers: answers?,
+                };
+                let sent = route.control(&chat_id, command).await;
+                sent.map(|_| ()).map_err(|error| error.to_string())
             }
-            let result = route.control(&chat_id, command).await;
+            .await;
             this.update(cx, |composer, _| {
                 composer.answers_in_flight.remove(&request_id);
             })
@@ -14002,7 +14048,9 @@ impl Composer {
                 let transcript = composer.state.read(cx).transcript.clone();
                 let still_pending = pending_input_request(&transcript)
                     .is_some_and(|(pending_id, _)| pending_id == request_id);
-                if still_pending && composer.answered_requests.remove(&request_id) {
+                if !still_pending {
+                    composer.kept_questions.drop_request(&request_id);
+                } else if composer.answered_requests.remove(&request_id) {
                     composer.release_answer_morph(&request_id, cx);
                     composer.failure =
                         Some("Your answer wasn't confirmed, so the question is open again".into());
@@ -14034,7 +14082,7 @@ impl Composer {
             .as_mut()
             .filter(|wizard| wizard.request_id == request_id)
         {
-            *wizard = Wizard::new(wizard.request_id.clone(), wizard.questions.clone());
+            wizard.restart();
         }
         self.state.update(cx, |state, cx| {
             if state
@@ -14716,7 +14764,7 @@ impl Composer {
                     && !self.input.read(cx).dictation.phase.active()
                     && !composer_has_content(
                         self.input.read(cx).text(),
-                        self.staged().len() + self.staged_appshots().len(),
+                        self.attached(cx).len() + self.staged_appshots().len(),
                         self.staged_note_count(cx),
                     );
                 send_circle("composer-send", blocked || empty, theme)
@@ -15012,7 +15060,7 @@ impl Render for Composer {
         let compact_intern = intern_coordinator
             && self.input.read(cx).text().is_empty()
             && !self.input.read(cx).dictation.phase.active()
-            && self.staged().is_empty()
+            && self.attached(cx).is_empty()
             && self.staged_appshots().is_empty()
             && self.staged_note_count(cx) == 0
             && self.editing_queued.is_none()
@@ -15109,7 +15157,9 @@ impl Render for Composer {
 
         if wizard_active {
             let wizard = self.render_wizard(window, cx);
-            return container.child(motion::fade_quick("composer-wizard", div().child(wizard)));
+            return container
+                .child(motion::fade_quick("composer-wizard", div().child(wizard)))
+                .children(self.render_open_preview(window, cx));
         }
         let container = container
             .children(self.render_answer_morph(window, cx))
@@ -15216,7 +15266,7 @@ impl Render for Composer {
             - 2.0 * COMPOSER_OUTER_PAD
             - 2.0;
         let appshot_count = self.staged_appshots().len();
-        let image_count = self.staged().len();
+        let image_count = self.attached(cx).len();
         let image_strip_height = attachment_strip_height(image_count, strip_width_hint);
         let base_height = dock_layout.height(dock_amount);
         let extra_height = appshot_strip_height(appshot_count) + image_strip_height;
@@ -15921,42 +15971,8 @@ impl Render for Composer {
                 .child(pill_surface),
         );
 
-        if let Some(preview) = self.file_preview.clone() {
-            if std::mem::take(&mut self.preview_focus_pending) {
-                window.focus(&self.preview_focus, cx);
-            }
-            return container.child(self.render_file_preview(preview, window, cx));
-        }
-
-        // Full-size preview of a staged thumbnail (AttachmentPreviewDialog).
-        if let Some(preview) = self.preview.clone() {
-            if std::mem::take(&mut self.preview_focus_pending) {
-                window.focus(&self.preview_focus, cx);
-            }
-            let weak = cx.weak_entity();
-            let nav = self.pdf_gallery(cx);
-            return container.child(attachments::lightbox_gallery(
-                window,
-                &preview,
-                &self.preview_focus,
-                None,
-                nav,
-                self.pdf_preview.is_some(),
-                move |window, cx| {
-                    // Hand focus back to the input so typing (and the next
-                    // Escape) lands where it did before the lightbox opened.
-                    if let Ok(input_focus) = weak.update(cx, |this, cx| {
-                        this.preview = None;
-                        this.pdf_preview = None;
-                        this.file_preview_generation = this.file_preview_generation.wrapping_add(1);
-                        cx.notify();
-                        this.input.read(cx).focus_handle.clone()
-                    }) {
-                        window.focus(&input_focus, cx);
-                    }
-                },
-                cx,
-            ));
+        if let Some(preview) = self.render_open_preview(window, cx) {
+            return container.child(preview);
         }
         if let Some(result) = self.website_result(cx) {
             return div()
@@ -17015,6 +17031,7 @@ mod tests {
             prefill: None,
             multiline: false,
             multi_select: multi,
+            takes_files: false,
         }
     }
 

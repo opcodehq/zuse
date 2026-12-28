@@ -205,7 +205,7 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
           {(it) => <McpApp chatId={props.ctx.chatId} part={it().part} tool={it().tool} />}
         </Match>
         <Match when={props.item.kind === "input" && props.item}>
-          {(it) => <Show when={view.route.kind !== "interns" || it().part.resolved}><InputChip part={it().part} answerTool={it().answerTool} /></Show>}
+          {(it) => <Show when={view.route.kind !== "interns" || it().part.resolved}><InputChip part={it().part} answerTool={it().answerTool} device={props.ctx.device()} /></Show>}
         </Match>
         <Match when={props.item.kind === "error" && props.item}>
           {(it) => <ErrorChip part={it().part} />}

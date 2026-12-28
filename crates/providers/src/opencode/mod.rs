@@ -2551,6 +2551,7 @@ fn access_approval_question(props: &Value) -> UserInputQuestion {
         prefill: None,
         multiline: false,
         multi_select: false,
+        takes_files: false,
     }
 }
 
@@ -4039,6 +4040,7 @@ fn map_questions(props: &Value) -> Vec<(String, UserInputQuestion)> {
                                 .get("multiple")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false),
+                            takes_files: q.get("custom").and_then(Value::as_bool).unwrap_or(true),
                         },
                     ))
                 })

@@ -10497,6 +10497,7 @@ mod tests {
             multi_select: false,
             prefill: None,
             multiline: false,
+            takes_files: false,
         };
         state.update(cx, |s, cx| {
             s.receive_transcript_frame(

@@ -138,7 +138,7 @@ impl Attachments {
             .collect()
     }
 }
-async fn attachments(paths: &[String]) -> Result<Attachments, HarnessError> {
+pub(super) async fn attachments(paths: &[String]) -> Result<Attachments, HarnessError> {
     const MIB: usize = 1024 * 1024;
     // The largest file any composer accepts. Files are never sent inline.
     const MAX_FILE: usize = 32 * MIB;

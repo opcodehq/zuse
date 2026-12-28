@@ -123,6 +123,7 @@ pub(crate) fn answers(questions: &[UserInputQuestion], reply: &str) -> Vec<UserI
                     reply
                 },
             ),
+            attachments: Vec::new(),
         })
         .collect()
 }
@@ -180,6 +181,7 @@ mod tests {
             multi_select,
             prefill: None,
             multiline: false,
+            takes_files: false,
         }
     }
 

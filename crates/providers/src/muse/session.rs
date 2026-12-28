@@ -942,6 +942,7 @@ impl Runner {
                 multi_select: q["selection"]["mode"] == "multiple",
                 prefill: None,
                 multiline: false,
+                takes_files: true,
             })
             .collect();
         let client = self.client.clone();
@@ -1084,6 +1085,7 @@ fn approval_question(approval: &Value) -> UserInputQuestion {
         prefill: None,
         multiline: false,
         multi_select: false,
+        takes_files: false,
     }
 }
 

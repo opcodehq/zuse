@@ -371,6 +371,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                             prefill: None,
                             multiline: false,
                             multi_select: false,
+                            takes_files: false,
                         },
                         UserInputQuestion {
                             approval_prompt: None,
@@ -387,6 +388,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                             prefill: None,
                             multiline: false,
                             multi_select: true,
+                            takes_files: false,
                         },
                     ],
                     resolved: false,
@@ -857,6 +859,7 @@ pub(crate) fn asking() -> Vec<Step> {
             prefill: None,
             multiline: false,
             multi_select: false,
+            takes_files: false,
         }]),
     ]
 }

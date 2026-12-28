@@ -17,6 +17,18 @@ fn assets_roundtrip_without_local_paths() {
     assert!(parse_asset_ref(&reference).unwrap() == asset());
 }
 #[test]
+fn an_answer_hands_the_server_the_stored_files_it_names() {
+    let reference = asset_ref(&asset()).unwrap();
+    let command = |files: Value| -> SessionCommandPayload {
+        serde_json::from_value(json!({"kind":"respondInput","requestId":"ask",
+            "answers":[{"questionId":"q","labels":[],"attachments":files}]}))
+        .unwrap()
+    };
+    let named = answer_assets(&command(json!([reference, "/data/uploads/shot.png"]))).unwrap();
+    assert!(named == [asset()]);
+    assert!(answer_assets(&command(json!(["cloud-asset://broken"]))).is_err());
+}
+#[test]
 fn admission_projection_is_not_a_runtime_checkpoint_and_uses_canonical_user_mid() {
     let row:Workspace=serde_json::from_value(json!({"workspaceId":"workspace-a","chatId":"thread-a","initialSessionId":"session-a","branch":"task/a","state":"provisioning","desiredState":"ready","statusCode":"allocating","revision":1})).unwrap();
     let head=admission_head(&row,&json!({"commandId":"launch:workspace-a","turnId":"turn:workspace-a","agent":"codex","model":"model-a","title":"task","runtimeMode":"approval-required","firstMessage":"inspect"}),1000,true).unwrap();

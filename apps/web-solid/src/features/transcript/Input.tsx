@@ -6,7 +6,12 @@ import { holdsReference } from "@/core/secretReference";
 import { view } from "@/core/view";
 import { ReferenceCheck, referenceRefusal } from "@/features/settings/ReferenceCheck";
 import { Icon } from "@/ui/Icon";
-import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
+import { attachmentsFor } from "@/features/composer/drafts";
+import { answerFiles, MAX_ANSWER_FILES, questionSlot, releaseFiles, requestsWithFiles } from "@/features/composer/questionFiles";
+import { stageFiles, uploading } from "@/features/composer/send";
+import { AttachmentsRow } from "@/features/composer/Tray";
+import { toast } from "@/ui/primitives";
+import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show, snapshot, untrack } from "solid-js";
 import { isAnswered, respondInput, submitSecret } from "./actions";
 import { Markdown } from "./Markdown";
 import { answerLabels, canAnswer, choose } from "./question-answer";
@@ -23,6 +28,8 @@ interface Question {
   multiSelect?: boolean;
   prefill?: string | null;
   multiline?: boolean;
+  /** Files can be given with the answer, or as it. */
+  takesFiles?: boolean;
   approvalPrompt?: { persistentAllowed?: boolean; action: Action; allowLabel: string; denyLabel: string } | null;
   approval?: { tool: string; input: unknown; allowLabel: string; denyLabel: string } | null;
 }
@@ -44,8 +51,25 @@ export function pendingInput(): InputPart | null {
   return null;
 }
 
+/** Whether the open chat's history has this request answered with files. */
+const answeredWithFiles = (requestId: string) =>
+  (state.transcript?.messages ?? []).some(entry => entry.parts.some(part => part.kind === "input" && part.requestId === requestId && part.answers?.some(answer => answer.attachments?.length)));
+
+/** Every file of a question is ready to go with its answer. */
+const filesReady = (slot: string) => !uploading(slot) && !attachmentsFor(slot).some(file => file.error);
+
+/** What was typed and picked in an answer that did not go, for the card that comes back. */
+const unsent = new Map<string, { page: number; picked: number[][]; typed: string[] }>();
+
 export function InputDock(props: { chatId: string }) {
   const part = createMemo(pendingInput);
+  // Once the history is here, it says which questions are still open.
+  createEffect(() => {
+    const loaded = state.transcript?.chatId === props.chatId && !!state.transcript.messages.length;
+    return { chatId: props.chatId, closed: loaded ? requestsWithFiles(props.chatId).filter(id => id !== part()?.requestId) : [] };
+  }, ({ chatId, closed }) => {
+    for (const requestId of closed) releaseFiles(chatId, requestId, answeredWithFiles(requestId));
+  });
   return (
     <Show when={part()} keyed>
       {(p) => <InputPanel chatId={props.chatId} part={p} />}
@@ -55,9 +79,11 @@ export function InputDock(props: { chatId: string }) {
 
 function InputPanel(props: { chatId: string; part: InputPart }) {
   const questions = () => props.part.questions as Question[];
-  const [page, setPage] = createSignal(0);
-  const [picked, setPicked] = createStore<number[][]>(questions().map(() => []));
-  const [typed, setTyped] = createStore<string[]>(questions().map((q) => q.prefill ?? ""));
+  const before = untrack(() => unsent.get(props.part.requestId));
+  const [page, setPage] = createSignal(before?.page ?? 0);
+  const [picked, setPicked] = createStore<number[][]>(before?.picked ?? questions().map(() => []));
+  const [typed, setTyped] = createStore<string[]>(before?.typed ?? questions().map((q) => q.prefill ?? ""));
+  const slot = (ix: number) => questionSlot(props.chatId, props.part.requestId, ix);
   const current = () => questions()[page()];
   // Store writes commit on the next microtask, so a pick made in this tick is passed in as `choice`, not read back.
   const finish = (choice?: { page: number; option: number }) => {
@@ -65,7 +91,9 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
       if (choice?.page === ix) return { questionId: q.id, labels: [q.options[choice.option]!] };
       return { questionId: q.id, labels: answerLabels(q, typed[ix] ?? "", picked[ix] ?? []) };
     });
-    void respondInput(props.chatId, props.part.requestId, answers);
+    const requestId = props.part.requestId;
+    unsent.set(requestId, { page: page(), picked: questions().map((_, ix) => (choice?.page === ix ? [choice.option] : [...(picked[ix] ?? [])])), typed: snapshot(typed) });
+    void respondInput(props.chatId, requestId, answers).then(taken => { if (taken) unsent.delete(requestId); });
   };
   const advance = (option?: number) =>
     page() + 1 < questions().length ? setPage(page() + 1) : finish(option === undefined ? undefined : { page: page(), option });
@@ -96,10 +124,17 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
                 count={questions().length}
                 picked={picked[page()] ?? []}
                 typed={typed[page()] ?? ""}
+                slot={slot(page())}
+                onFiles={(files) => {
+                  const held = answerFiles(props.chatId, props.part.requestId, questions().length).flat().length;
+                  const room = Math.max(0, MAX_ANSWER_FILES - held);
+                  if (files.length > room) toast(`An answer takes up to ${MAX_ANSWER_FILES} files.`, "danger");
+                  stageFiles(files.slice(0, room), slot(page()));
+                }}
                 onPick={(ix) => {
                   const choice = choose(q(), typed[page()] ?? "", picked[page()] ?? [], ix);
                   setPicked(draft => { draft[page()] = choice.picked; });
-                  if (choice.answers) advance(ix);
+                  if (choice.answers && filesReady(slot(page()))) advance(ix);
                 }}
                 onType={(text) => setTyped(draft => { draft[page()] = text; })}
                 onBack={() => setPage(Math.max(0, page() - 1))}
@@ -201,25 +236,38 @@ function QuestionTray(props: {
   count: number;
   picked: number[];
   typed: string;
+  /** The draft slot of this question's files. */
+  slot: string;
+  onFiles: (files: File[]) => void;
   onPick: (ix: number) => void;
   onType: (text: string) => void;
   onBack: () => void;
   onSubmit: () => void;
 }) {
   let editor!: HTMLTextAreaElement;
+  let picker!: HTMLInputElement;
   let panel!: HTMLDivElement;
   const inline = () => view.route.kind === "interns";
   const [custom, setCustom] = createSignal<number | null>(null);
   const optional = () => inline() && !!props.question.options.length;
   const keycap = (ix: number) => inline() && ix < 26 ? String.fromCharCode(65 + ix) : ix + 1;
-  const editing = () => !optional() || custom() === props.page || !!props.typed;
+  const editing = () => !optional() || custom() === props.page || !!props.typed || !!attachmentsFor(props.slot).length;
   createEffect(() => [props.page, editing()] as const, ([, edit]) => {
     const focused = document.activeElement;
     if (inline() && focused && focused !== document.body && !panel.contains(focused)) return;
     if (edit) editor.focus();
     else panel.focus();
   });
-  const canSubmit = () => canAnswer(props.question, props.typed, props.picked);
+  const canSubmit = () => filesReady(props.slot) && canAnswer(props.question, props.typed, props.picked, attachmentsFor(props.slot).length);
+  const takeFiles = (event: Event, from: DataTransfer | null) => {
+    const given = Array.from(from?.files ?? []);
+    if (!props.question.takesFiles || !given.length) return;
+    event.preventDefault();
+    // The page hands files pasted outside a text box to the message box.
+    event.stopPropagation();
+    props.onFiles(given);
+    editor.focus();
+  };
   const last = () => props.page + 1 === props.count;
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Enter" && !event.shiftKey && !props.question.multiline) {
@@ -250,7 +298,10 @@ function QuestionTray(props: {
   };
   const titleId = () => `question-${props.question.id}`;
   return (
-    <div ref={panel} class="t-question" tabindex={-1} role="group" aria-labelledby={titleId()} onKeyDown={onPanelKey}>
+    <div ref={panel} class="t-question" tabindex={-1} role="group" aria-labelledby={titleId()} onKeyDown={onPanelKey}
+      onDragOver={(event) => { if (props.question.takesFiles && event.dataTransfer?.types.includes("Files")) event.preventDefault(); }}
+      onPaste={(event) => takeFiles(event, event.clipboardData)}
+      onDrop={(event) => takeFiles(event, event.dataTransfer)}>
       <div class="t-question-tray">
         <div class="t-question-head">
           <div id={titleId()} class="t-question-text">{props.question.question}</div>
@@ -296,6 +347,7 @@ function QuestionTray(props: {
         </Show>
       </div>
       <div class="t-question-composer" hidden={!editing() && !props.question.multiSelect}>
+        <Show when={props.question.takesFiles}><AttachmentsRow slot={props.slot} onRemoved={() => editor.focus()} /></Show>
         <textarea
           ref={editor}
           hidden={!editing()}
@@ -308,6 +360,22 @@ function QuestionTray(props: {
           onKeyDown={onKey}
         />
         <div class="t-question-foot">
+          <Show when={props.question.takesFiles}>
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              aria-label="Attach images or files"
+              onChange={(e) => {
+                const picked = Array.from(e.currentTarget.files ?? []);
+                e.currentTarget.value = "";
+                if (picked.length) props.onFiles(picked);
+                editor.focus();
+              }}
+            />
+            <button type="button" class="t-ghost t-icon" aria-label="Attach images or files" title="Attach images or files" onClick={() => picker.click()}><Icon name="plus" size={14} /></button>
+          </Show>
           <Show when={!inline()}><span>Type an answer or choose an option above</span></Show>
           <button type="button" class="t-primary" disabled={!canSubmit()} onClick={() => props.onSubmit()}>
             {last() ? inline() ? "Send" : "Submit answer" : "Continue"}

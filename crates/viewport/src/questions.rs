@@ -542,7 +542,14 @@ impl WorkspaceView {
                 let answer = answers
                     .iter()
                     .find(|a| a.question_id == q.id)
-                    .map(|a| a.labels.join(", "))
+                    .map(|a| {
+                        let files = a
+                            .attachments
+                            .iter()
+                            .filter_map(|file| file.rsplit(['/', '\\']).next());
+                        let said = a.labels.iter().map(String::as_str);
+                        said.chain(files).collect::<Vec<_>>().join(", ")
+                    })
                     .filter(|a| !a.trim().is_empty());
                 column()
                     .gap_1()

@@ -4983,6 +4983,7 @@ mod tests {
                     multi_select: false,
                     prefill: None,
                     multiline: false,
+                    takes_files: false,
                 }],
                 answers: Vec::new(),
             }],
