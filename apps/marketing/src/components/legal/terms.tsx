@@ -358,7 +358,14 @@ export default function TermsPage() {
 					<h2 className="text-xl font-medium text-foreground">17. Contact</h2>
 					<p className="mt-2">
 						For questions about these Terms or to report an issue with the
-						Services, use the project’s{" "}
+						Services, email{" "}
+						<a
+							href="mailto:support@zuse.sh"
+							className="text-primary underline underline-offset-4"
+						>
+							support@zuse.sh
+						</a>{" "}
+						or use the project’s{" "}
 						<a
 							href={`${GITHUB_URL}/issues`}
 							target="_blank"

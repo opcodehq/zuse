@@ -313,9 +313,14 @@ export default function CookiesPage() {
 						>
 							Zuse Discord community
 						</Link>
-						. These are the contact channels currently published by Zuse; this
-						policy does not provide an unverified email address or mailing
-						address.
+						, or by email to{" "}
+						<a
+							href="mailto:support@zuse.sh"
+							className="text-primary underline underline-offset-4"
+						>
+							support@zuse.sh
+						</a>
+						.
 					</p>
 				</section>
 			</div>
