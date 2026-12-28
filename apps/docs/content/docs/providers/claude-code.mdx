@@ -16,13 +16,15 @@ Zuse runs your installed `claude` CLI directly over its stream-json protocol, wi
 
 ## Install and sign in
 
-Choose **Install** in **Settings → Providers & accounts**, or install it yourself:
+Choose **Install** in **Settings → Local agents**, or install it yourself:
 
 ```bash
 curl -fsSL https://claude.ai/install.sh | bash
 ```
 
 Then sign in from the Claude Code row. You can complete Claude's browser sign-in, paste a Claude setup token, or save an API key. From a terminal, run `claude /login`. Claude Code runs on your Claude plan; add several subscriptions under **Accounts** and switch whenever one runs low.
+
+Cloud chats use their own connection: see [Connect Claude Code](/how-to/connect-claude-code/).
 
 ## Workflows in Zuse
 
@@ -42,7 +44,7 @@ Model availability, context size, rate limits, and subscription entitlement come
 
 If the provider is unavailable:
 
-1. Refresh **Settings → Providers & accounts** and confirm Claude Code is detected.
+1. Refresh **Settings → Local agents** and confirm Claude Code is detected.
 2. Run `claude --version` and `claude /login` in a terminal.
 3. Update with `claude update`, or with the package manager that installed it.
 4. Start or restart the Zuse session after changing the CLI or sign-in.
