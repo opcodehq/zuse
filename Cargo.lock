@@ -15625,6 +15625,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "resvg",
  "sha2 0.10.9",
+ "tempfile",
  "tracing",
  "windows 0.61.3",
  "zbus",
