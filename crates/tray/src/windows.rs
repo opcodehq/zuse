@@ -10,12 +10,14 @@ use futures::executor::block_on;
 use resvg::tiny_skia::Pixmap;
 use windows::Win32::Foundation::{E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, HBITMAP,
+    BITMAPINFO, BITMAPINFOHEADER, COLOR_WINDOW, CreateDIBSection, DIB_RGB_COLORS, GetSysColor,
+    HBITMAP,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, WaitForSingleObject};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4,
@@ -188,8 +190,13 @@ fn draw_mark(color: &str) -> windows::core::Result<Owned<HICON>> {
     }
 }
 
-/// Whether the user chose a light taskbar. Without a choice it is dark.
+/// Whether the taskbar is light. The user chooses that, and without a choice it
+/// is dark. A contrast theme gives it the colour of windows instead.
 fn taskbar_is_light() -> bool {
+    if has_contrast_theme() {
+        let color = unsafe { GetSysColor(COLOR_WINDOW) }.to_le_bytes();
+        return color.into_iter().map(u32::from).sum::<u32>() > 3 * 127;
+    }
     let mut light = 0u32;
     let mut size = size_of_val(&light) as u32;
     let read = unsafe {
@@ -204,6 +211,16 @@ fn taskbar_is_light() -> bool {
         )
     };
     read.is_ok() && light != 0
+}
+
+fn has_contrast_theme() -> bool {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let (size, to) = (contrast.cbSize, Some((&raw mut contrast).cast()));
+    let read = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, to, Default::default()) };
+    read.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 
 thread_local! {
@@ -263,7 +280,7 @@ impl State {
                 return Some(LRESULT(taken.into()));
             }
             // Among other changes, the taskbar's from dark to light.
-            WM_SETTINGCHANGE => {
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
                 let mut icon = icon_of(window);
                 icon.uFlags = NIF_ICON;
                 icon.hIcon = self.mark();
