@@ -140,6 +140,7 @@ pub mod keep_awake;
 pub mod storage;
 pub mod usage;
 pub mod wrapped;
+pub mod usage_format;
 
 pub mod keybindings;
 pub mod list_delta;

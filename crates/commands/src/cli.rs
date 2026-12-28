@@ -118,6 +118,8 @@ pub enum Command {
         argv: Vec<String>,
     },
     Status,
+    /// Tokens, cost and plan limits of this computer.
+    Usage(crate::usage::UsageArgs),
     Login {
         /// For SSH sessions and machines without a browser.
         #[arg(long)]
@@ -230,6 +232,7 @@ fn subcommand_about(path: &str, l10n: &Localizer) -> Option<String> {
         "zuse link" => m::link(l10n),
         "zuse unlink" => m::unlink(l10n),
         "zuse status" => m::overview_status(l10n),
+        "zuse usage" => m::usage_about(l10n),
         "zuse login" => m::session_login(l10n),
         "zuse logout" => m::session_logout(l10n),
         "zuse sync" => m::sync(l10n),
@@ -268,6 +271,9 @@ pub(crate) fn argument_help(id: &str, l10n: &Localizer) -> Option<String> {
         "label" => m::pair_label(l10n),
         "app" => m::pair_app(l10n),
         "json" => m::pair_json(l10n),
+        "usage_json" => m::usage_json(l10n),
+        "since" => m::usage_since(l10n),
+        "until" => m::usage_until(l10n),
         "tailscale" => m::pair_tailscale(l10n),
         "name" => m::link_name(l10n),
         "no_browser" => m::login_no_browser(l10n),

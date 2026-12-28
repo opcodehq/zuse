@@ -183,3 +183,29 @@ cli-paired_link_file = Private file holding a pairing link to connect with
 cli-desktop_missing = The Zuse desktop app is not installed here, so there is no window to open. Use one of these commands instead.
 
 cli-status_remote = Remote access
+
+# zuse usage. The names from "Agent" on are column headings.
+cli-usage_about = Show tokens, cost and plan limits of this computer
+cli-usage_since = First day to count, as YYYY-MM-DD. Without it, the week that ends with the last day
+cli-usage_until = Last day to count, as YYYY-MM-DD. Without it, today
+cli-usage_json = Print JSON, for scripts
+cli-usage_backwards = --since must not be after --until.
+cli-usage_no_engine = Zuse isn't running on this computer: nothing answers on port { $port }. Open Zuse or start zuse serve, then try again. If its engine uses another port, pass --ipc-port.
+cli-usage_heading = Usage on this computer from { $since } to { $until }
+cli-usage_empty = No usage was recorded on this computer from { $since } to { $until }.
+cli-usage_agent = Agent
+cli-usage_model = Model
+cli-usage_tokens = Tokens
+cli-usage_input = Input
+cli-usage_output = Output
+cli-usage_cached = Cached
+cli-usage_cost = Cost
+cli-usage_total = Total
+cli-usage_estimated = Costs are estimated.
+cli-usage_unpriced = Costs are estimated. Some models are unpriced, so the real cost is higher.
+cli-usage_limits = Plan limits
+cli-usage_window = Limit
+cli-usage_left = Left
+cli-usage_resets = Resets
+cli-usage_checked = Checked
+cli-usage_no_limits = No plan limits are known. Open Usage in Zuse to read them from your agents.

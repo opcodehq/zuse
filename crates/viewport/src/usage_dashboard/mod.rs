@@ -1,7 +1,6 @@
 //! One recorded-usage controller and presentation for native and browser hosts.
 mod chart;
 mod computers;
-mod format;
 mod menu;
 mod prices;
 mod scroll;
@@ -18,6 +17,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use zuse_protocol::{
     AgentAccountsSnapshot, methods,
     usage::{Overview, Request, ScopedSummary, SessionSort, SessionsPage},
+    usage_format as format,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
