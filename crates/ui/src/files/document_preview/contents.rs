@@ -206,12 +206,19 @@ impl DocumentPreview {
                         .debug_selector(move || format!("document-chapter-{index}"))
                         .role(gpui::Role::MenuItem)
                         .aria_label(entry.title.clone())
+                        .w_full()
                         .h(px(ROW_HEIGHT))
                         .pl(px(8. + indent))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.choose_entry(index, window, cx);
                         }))
-                        .child(div().min_w_0().truncate().child(entry.title.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(entry.title.clone()),
+                        )
                     })
                     .collect::<Vec<_>>()
             }),

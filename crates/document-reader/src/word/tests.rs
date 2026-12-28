@@ -322,7 +322,7 @@ fn tables_line_up_and_mark_their_header() {
 }
 
 #[test]
-fn cells_keep_lists_and_breaks_and_a_single_cell_is_a_frame() {
+fn cells_keep_lists_and_breaks_and_a_cell_across_the_table_is_text() {
     let cell = [paragraph("", "Steps"), item(2, 0, "one"), item(1, 0, "dot")].concat();
     let table = |cells: &str| format!("<w:tbl><w:tr>{cells}</w:tr></w:tbl>");
     check(
@@ -331,7 +331,23 @@ fn cells_keep_lists_and_breaks_and_a_single_cell_is_a_frame() {
     );
     check(
         &table(&format!("<w:tc>{cell}</w:tc>")),
-        &["> Steps", "> 1. one", "> - dot"],
+        &["Steps", "1. one", "- dot"],
+    );
+    let title = |text| {
+        let properties = r#"<w:tcPr><w:gridSpan w:val="2"/></w:tcPr>"#;
+        format!("<w:tc>{properties}{}</w:tc>", paragraph("", text))
+    };
+    let cell = |text| format!("<w:tc>{}</w:tc>", paragraph("", text));
+    let rows = [
+        title("First part"),
+        [cell("a"), cell("b")].concat(),
+        title("Second part"),
+        [cell("c"), cell("d")].concat(),
+        cell("short"),
+    ];
+    check(
+        &format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", rows.join("</w:tr><w:tr>")),
+        &["First part", "|a|b|", "Second part", "|c|d|", "|short|"],
     );
 }
 

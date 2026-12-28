@@ -10,7 +10,7 @@ mod tests;
 
 use crate::{
     Error, Result,
-    blocks::{Flow, MAX_TABLE_COLUMNS, Runs, Section, SectionBuilder},
+    blocks::{Cell, Flow, MAX_TABLE_COLUMNS, Runs, Section, SectionBuilder},
     package::{Package, Relationships},
     text::TextDocument,
     xml::{Element, XmlStream},
@@ -185,8 +185,7 @@ impl Body {
         flow.table(rows, has_header);
     }
 
-    fn row(&mut self, row: &Element, properties: Option<&Element>) -> Vec<Flow> {
-        // Cells that cover several columns keep the ones after them in line.
+    fn row(&mut self, row: &Element, properties: Option<&Element>) -> Vec<Cell> {
         let columns = |element: Option<&Element>, name| {
             element
                 .and_then(|element| element.child(name))
@@ -196,16 +195,12 @@ impl Body {
                 .min(MAX_TABLE_COLUMNS)
         };
         let mut cells = Vec::new();
-        cells.resize_with(columns(properties, "gridBefore"), Flow::default);
-        for cell in unwrapped(row, "tc") {
-            if cells.len() >= MAX_TABLE_COLUMNS {
-                break;
-            }
+        cells.resize_with(columns(properties, "gridBefore"), Cell::empty);
+        for cell in unwrapped(row, "tc").into_iter().take(MAX_TABLE_COLUMNS) {
             let mut content = Flow::default();
             self.blocks(cell, &mut content);
-            cells.push(content);
-            let span = columns(cell.child("tcPr"), "gridSpan");
-            cells.resize_with(cells.len() + span.saturating_sub(1), Flow::default);
+            let span = columns(cell.child("tcPr"), "gridSpan").max(1);
+            cells.push(Cell { content, span });
         }
         cells
     }

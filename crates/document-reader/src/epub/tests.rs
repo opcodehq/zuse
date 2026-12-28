@@ -138,10 +138,10 @@ fn tables_make_room_for_cells_that_span() {
             "Sizes",
             "|A|B|| header",
             "|tall|1|right|",
-            "||2||",
+            "||2|",
             "|3|",
-            "> framed",
-            "> text",
+            "framed",
+            "text",
             "|*row head*|1|",
         ],
     );

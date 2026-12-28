@@ -161,6 +161,8 @@ pub(super) struct MarkdownPreview {
     list: ListState,
     /// The width there is for text and images in this frame.
     column_width: f32,
+    /// Space after the end for what floats over the bottom edge.
+    pub room_below: f32,
     cache: Rc<RefCell<RenderCache>>,
     highlights: HashMap<usize, Arc<zuse_syntax::HighlightedDocument>>,
     anchors: HashMap<String, usize>,
@@ -430,6 +432,7 @@ impl MarkdownPreview {
             tree: BlockTree::default(),
             list: ListState::new(0, ListAlignment::Top, px(400.0)),
             column_width: MAX_PREVIEW_CONTENT_WIDTH,
+            room_below: 0.0,
             cache: Rc::new(RefCell::new(RenderCache::default())),
             highlights: HashMap::new(),
             anchors: HashMap::new(),
@@ -879,7 +882,7 @@ impl MarkdownPreview {
         weak: gpui::WeakEntity<Self>,
     ) -> AnyElement {
         let mut preview = crate::attachments::PreviewImage::new(name, loaded.image.clone());
-        preview.plate = plate;
+        preview.plate = plate.or(loaded.on_paper.then(gpui::white));
         let source = loaded.clone();
         let zoom = move |window: &mut Window, cx: &mut gpui::App| {
             let _ = weak.update(cx, |view, cx| {
@@ -1203,7 +1206,8 @@ impl Render for MarkdownPreview {
                     .min_h_0()
                     // Scroll the breathing room with the document so content
                     // clips at the viewport edge, directly below the toolbar.
-                    .py(px(PREVIEW_VERTICAL_PADDING))
+                    .pt(px(PREVIEW_VERTICAL_PADDING))
+                    .pb(px(PREVIEW_VERTICAL_PADDING.max(self.room_below)))
                     .with_sizing_behavior(ListSizingBehavior::Auto),
             );
         if let Some(preview) = &self.preview_image {

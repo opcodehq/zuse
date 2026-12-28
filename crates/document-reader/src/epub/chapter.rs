@@ -6,7 +6,7 @@
 use super::css::{Css, Look};
 use crate::{
     Result,
-    blocks::{Flow, MAX_TABLE_COLUMNS, Runs, Section, SectionBuilder, code, picture},
+    blocks::{Cell, Flow, MAX_TABLE_COLUMNS, Runs, Section, SectionBuilder, code, picture},
     numerals::{column_name, roman},
     package::{Package, resolve},
     style::{Shift, TextStyle},
@@ -355,37 +355,38 @@ impl Writer<'_> {
         let mut taken: Vec<usize> = Vec::new();
         for (group, row) in table_rows(table) {
             let mut cells = Vec::new();
+            let mut column = 0;
             let mut only_headings = true;
             for cell in row.elements() {
                 if !matches!(cell.name.as_str(), "td" | "th") {
                     continue;
                 }
                 only_headings &= cell.name == "th";
-                skip_taken(&mut cells, &mut taken);
-                if cells.len() >= MAX_TABLE_COLUMNS {
+                while taken.get(column).is_some_and(|rows| *rows > 0) {
+                    cells.push(Cell::empty());
+                    column += 1;
+                }
+                if column >= MAX_TABLE_COLUMNS {
                     break;
                 }
-                let span = |name| {
-                    let span = cell.attr(name).and_then(|span| span.parse::<usize>().ok());
-                    span.unwrap_or(1).max(1)
+                let number = |name| {
+                    let number = cell.attr(name)?.parse::<usize>().ok()?;
+                    Some(number.max(1))
                 };
-                let start = cells.len();
-                cells.push(self.part(cell, context));
-                let end = (start + span("colspan")).min(MAX_TABLE_COLUMNS);
-                cells.resize_with(end, Flow::default);
-                taken.resize(taken.len().max(end), 0);
-                taken[start..end].fill(span("rowspan") - 1);
+                let span = number("colspan")
+                    .unwrap_or(1)
+                    .min(MAX_TABLE_COLUMNS - column);
+                cells.push(Cell {
+                    content: self.part(cell, context),
+                    span,
+                });
+                taken.resize(taken.len().max(column + span), 0);
+                taken[column..column + span].fill(number("rowspan").unwrap_or(1));
+                column += span;
             }
-            // Cells from above can also stand past the end of the row.
-            let reach = taken.iter().rposition(|rows| *rows > 0);
-            for rows in taken
+            taken
                 .iter_mut()
-                .take(reach.map_or(0, |last| last + 1))
-                .skip(cells.len())
-            {
-                *rows = rows.saturating_sub(1);
-                cells.push(Flow::default());
-            }
+                .for_each(|rows| *rows = rows.saturating_sub(1));
             if !cells.is_empty() {
                 has_header |= rows.is_empty() && (group == "thead" || only_headings);
                 rows.push(cells);
@@ -395,14 +396,6 @@ impl Writer<'_> {
             self.element(caption, context);
         }
         self.flow.table(rows, has_header);
-    }
-}
-
-/// Leaves room for the cells that reach into this row from above.
-fn skip_taken(cells: &mut Vec<Flow>, taken: &mut [usize]) {
-    while let Some(rows) = taken.get_mut(cells.len()).filter(|rows| **rows > 0) {
-        *rows -= 1;
-        cells.push(Flow::default());
     }
 }
 

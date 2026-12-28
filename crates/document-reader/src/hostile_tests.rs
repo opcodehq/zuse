@@ -323,7 +323,7 @@ fn a_long_document_shows_its_beginning() {
 fn no_block_grows_past_what_can_be_drawn() {
     let row = "<tr><td>cell</td><td>cell</td></tr>";
     let page = format!(
-        "<p>{}</p><ol>{}</ol><table>{}</table><table><tr><td colspan='99999999'>a</td><td>b</td></tr></table>",
+        "<p>{}</p><ol>{}</ol><table>{}</table><table><tr><td>a</td><td colspan='99999999'>b</td></tr></table>",
         "long ".repeat(50_000),
         "<li>item</li>".repeat(120),
         row.repeat(250),

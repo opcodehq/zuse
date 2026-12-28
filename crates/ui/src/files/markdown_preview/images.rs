@@ -64,9 +64,13 @@ impl ImageOrigin {
                 return executor
                     .spawn(async move {
                         let bytes = document.image(&source).map_err(|e| e.to_string())?;
-                        decode_file_preview_image(mime_of(&source), bytes, MAX_DOCUMENT_IMAGE_SIDE)
-                            // Often a drawing in a format only Office can show.
-                            .map_err(|_| "This picture can't be shown here.".into())
+                        let mime = mime_of(&source);
+                        let mut image =
+                            decode_file_preview_image(mime, bytes, MAX_DOCUMENT_IMAGE_SIDE)
+                                // Often a drawing in a format only Office can show.
+                                .map_err(|_| "This picture can't be shown here.")?;
+                        image.on_paper = true;
+                        Ok(image)
                     })
                     .await;
             }
@@ -289,6 +293,7 @@ impl ImageUi {
                 .cursor_pointer()
                 .role(gpui::Role::Link)
                 .aria_label(alt)
+                .when(loaded.on_paper, |el| el.bg(gpui::white()))
                 .child(
                     gpui::img(loaded.image.clone())
                         .size_full()

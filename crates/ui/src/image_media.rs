@@ -23,6 +23,9 @@ pub(crate) struct MediaImage {
     pub width: f32,
     pub height: f32,
     pub bytes: usize,
+    /// Part of a document made for white paper. It is drawn on white, or
+    /// black lines on a transparent ground would vanish in dark appearances.
+    pub on_paper: bool,
     svg: Option<Arc<str>>,
     raster_size: Option<(u32, u32)>,
 }
@@ -91,6 +94,7 @@ impl MediaImage {
             width: self.width,
             height: self.height,
             bytes: svg_retained_bytes(svg, size),
+            on_paper: self.on_paper,
             svg: self.svg.clone(),
             raster_size: Some(size),
         }
@@ -189,6 +193,7 @@ impl gpui::RenderOnce for MediaPreview {
         use gpui::{InteractiveElement as _, IntoElement as _, StyledImage as _, prelude::*};
         gpui::div()
             .id(id)
+            .when(loaded.on_paper, |el| el.bg(gpui::white()))
             .when(fill, |el| el.size_full())
             .when(!fill, |el| {
                 el.w_full()
@@ -283,6 +288,7 @@ pub(crate) fn decode_image(mime: &str, bytes: Vec<u8>) -> Result<MediaImage, Str
             width,
             height,
             bytes: svg_retained_bytes(&svg, (0, 0)),
+            on_paper: false,
             svg: Some(Arc::from(svg)),
             raster_size: None,
         };
@@ -407,6 +413,7 @@ fn decode_raster_image_with_format(
         width,
         height,
         bytes: retained,
+        on_paper: false,
         svg: None,
         raster_size: None,
     })

@@ -137,6 +137,22 @@ struct ListItem {
     blocks: Vec<Block>,
 }
 
+/// A cell of a table, and how many of its columns it takes up.
+pub(crate) struct Cell {
+    pub content: Flow,
+    pub span: usize,
+}
+
+impl Cell {
+    /// One column with nothing in it.
+    pub fn empty() -> Self {
+        Self {
+            content: Flow::default(),
+            span: 1,
+        }
+    }
+}
+
 /// Blocks in the order they are read.
 #[derive(Default)]
 pub(crate) struct Flow {
@@ -244,31 +260,35 @@ impl Flow {
         }
     }
 
-    /// Adds a table from the content of its cells.
-    pub fn table(&mut self, mut rows: Vec<Vec<Flow>>, has_header: bool) {
-        // A table of one cell is a frame around ordinary text.
-        if let [row] = rows.as_mut_slice()
-            && row.len() == 1
-            && let Some(content) = row.pop()
-        {
-            return self.quote(content);
+    /// Adds a table from the cells of its rows.
+    ///
+    /// A row with one cell across all columns has nothing to line up with. It
+    /// is a title within the table, or the table is only a frame. It reads as
+    /// ordinary text between the parts of the table.
+    pub fn table(&mut self, rows: Vec<Vec<Cell>>, mut has_header: bool) {
+        let widths = rows
+            .iter()
+            .map(|row| row.iter().map(|cell| cell.span).sum::<usize>());
+        let columns = widths.max().unwrap_or(0);
+        let mut header = Vec::new();
+        let mut lines = Vec::new();
+        for mut row in rows.into_iter().filter(|row| !row.is_empty()) {
+            if row.len() == 1 && row[0].span == columns {
+                self.table_part(mem::take(&mut header), mem::take(&mut lines));
+                self.append(row.remove(0).content);
+            } else if mem::take(&mut has_header) {
+                header = self.row(row).into_iter().map(unbolded).collect();
+            } else {
+                lines.push(self.row(row));
+            }
         }
-        let rows: Vec<Vec<_>> = rows
-            .into_iter()
-            .filter(|row| !row.is_empty())
-            .map(|row| {
-                let mut room = MAX_PARAGRAPH_TEXT;
-                row.into_iter()
-                    .map(|cell| self.cell(cell, &mut room))
-                    .collect()
-            })
-            .collect();
+        self.table_part(header, lines);
+    }
+
+    /// Adds rows as one table, or as several when there are too many to draw
+    /// in one go.
+    fn table_part(&mut self, mut header: Vec<Vec<InlineRun>>, rows: Vec<Vec<Vec<InlineRun>>>) {
         let mut rows = rows.into_iter().peekable();
-        let mut header = match has_header {
-            true => rows.next().unwrap_or_default(),
-            false => Vec::new(),
-        };
-        header = header.into_iter().map(unbolded).collect();
         while !header.is_empty() || rows.peek().is_some() {
             let mut weight = weight_of_row(&header);
             let mut part = Vec::new();
@@ -287,6 +307,18 @@ impl Flow {
             };
             self.push(table, false);
         }
+    }
+
+    fn row(&mut self, cells: Vec<Cell>) -> Vec<Vec<InlineRun>> {
+        let mut room = MAX_PARAGRAPH_TEXT;
+        let mut row = Vec::new();
+        for cell in cells {
+            row.push(self.cell(cell.content, &mut room));
+            // The other columns it takes up stay empty.
+            row.resize(row.len() + cell.span.saturating_sub(1), Vec::new());
+        }
+        row.truncate(MAX_TABLE_COLUMNS);
+        row
     }
 
     /// Blocks as the lines of a table cell, which holds only text and images.

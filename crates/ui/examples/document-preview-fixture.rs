@@ -18,7 +18,12 @@ use std::{
     time::Duration,
 };
 use zuse_ui::{
-    EngineBootConfig, files::FilesSurface, icons, settings, state, theme::Theme, typography,
+    EngineBootConfig,
+    appearance::{self, AppearanceMode},
+    files::FilesSurface,
+    icons, settings, state,
+    theme::Theme,
+    theme_library, typography,
 };
 
 const CHAT: &str = "document-fixture";
@@ -161,11 +166,8 @@ impl Stage {
         self.wait(cx, 600).await
     }
 
-    fn theme(&self, theme: Theme, cx: &mut AsyncApp) {
-        cx.update(|cx| {
-            cx.set_global(theme);
-            cx.refresh_windows();
-        });
+    fn appearance(&self, mode: AppearanceMode, cx: &mut AsyncApp) {
+        cx.update(|cx| appearance::set_mode(mode, cx));
     }
 
     async fn samples(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -174,15 +176,16 @@ impl Stage {
         self.capture("word", cx).await?;
         self.scroll(0., 560., cx).await?;
         self.capture("word-scrolled", cx).await?;
-        self.theme(Theme::light(), cx);
+        self.appearance(AppearanceMode::Light, cx);
         self.capture("word-light", cx).await?;
 
         self.open("budget.xlsx", cx).await?;
         self.capture("sheet-light", cx).await?;
-        self.theme(Theme::dark(), cx);
+        self.appearance(AppearanceMode::Dark, cx);
         self.capture("sheet", cx).await?;
-        // The tab of the second sheet.
+        // The tab of the second sheet, which takes a while to read.
         self.click(105., SIZE.1 - 18., cx).await?;
+        self.wait(cx, 5_000).await?;
         self.scroll(700., 0., cx).await?;
         self.scroll(0., 5_000., cx).await?;
         self.capture("sheet-truncated", cx).await?;
@@ -200,9 +203,11 @@ impl Stage {
         self.press("enter", cx).await?;
         self.capture("book-anchor", cx).await?;
         self.press("right", cx).await?;
-        self.theme(Theme::light(), cx);
+        self.scroll(0., 5_000., cx).await?;
+        self.capture("book-end", cx).await?;
+        self.appearance(AppearanceMode::Light, cx);
         self.capture("book-light", cx).await?;
-        self.theme(Theme::dark(), cx);
+        self.appearance(AppearanceMode::Dark, cx);
 
         self.open("damaged.docx", cx).await?;
         self.capture("damaged", cx).await
@@ -291,7 +296,14 @@ fn main() -> Result<()> {
                 fonts,
                 cx,
             );
-            cx.set_global(Theme::dark());
+            theme_library::init(boot.data_dir.clone(), cx);
+            appearance::init(
+                AppearanceMode::Dark,
+                settings.theme_selection,
+                settings.accent,
+                settings.surface,
+                cx,
+            );
             let state = cx.new(|_| state::AppState::new());
             state::AppState::bootstrap(state.clone(), boot, cx);
             let bounds = Bounds::new(point(px(20.), px(20.)), size(px(SIZE.0), px(SIZE.1)));

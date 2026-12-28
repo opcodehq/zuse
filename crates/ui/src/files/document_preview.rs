@@ -189,8 +189,11 @@ impl DocumentPreview {
     }
 
     fn show_page(&mut self, page: Page, place: Place, cx: &mut Context<Self>) {
+        let has_pager = self.page_count() > 1;
         match page {
             Page::Text(section, images) => self.text.update(cx, |text, cx| {
+                // The last line can be scrolled out from under the pager.
+                text.room_below = if has_pager { chrome::BAND } else { 0.0 };
                 text.show_section(section, images, cx);
                 if let Place::Start(anchor) = place {
                     text.scroll_to_block(0, cx);
@@ -208,11 +211,14 @@ impl DocumentPreview {
         }
     }
 
+    fn page_count(&self) -> usize {
+        self.document.as_ref().map_or(0, Document::page_count)
+    }
+
     /// Shows the page before or after this one, if there is one.
     fn turn(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
-        let pages = self.document.as_ref().map_or(0, Document::page_count);
         let page = self.page.checked_add_signed(delta);
-        let Some(page) = page.filter(|page| *page < pages) else {
+        let Some(page) = page.filter(|page| *page < self.page_count()) else {
             return false;
         };
         self.turn_to(page, None, cx);
@@ -387,6 +393,7 @@ impl Render for DocumentPreview {
             .min_h_0()
             .flex()
             .flex_col()
+            .font_family(theme.font_sans.clone())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),
