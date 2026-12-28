@@ -217,10 +217,12 @@ public final class TailnetManager: @unchecked Sendable {
     #endif
   }
 
-  /// Why the last connection through the embedded node failed, if it did.
-  func lastDialError() -> String? {
+  /// Why the last connection to `url` through the embedded node failed, if it did.
+  func lastDialError(for url: URL) -> String? {
     #if canImport(ZuseTailnet)
-      let reason = lock.withLock { node }?.lastDialError() ?? ""
+      guard let host = url.host else { return nil }
+      let target = Self.forwardTarget(host: host, port: url.port ?? 80)
+      let reason = lock.withLock { node }?.lastDialError(target) ?? ""
       return reason.isEmpty ? nil : reason
     #else
       return nil
@@ -240,12 +242,12 @@ public final class TailnetManager: @unchecked Sendable {
     guard Self.isSupported, let host = url.host else { return false }
     let isShortName = includeShortNames && !host.contains(".") && !host.contains(":")
     guard TailnetRouting.isTailnetHost(host) || isShortName else { return false }
-    let (active, startingUp, waking) = lock.withLock {
+    let (active, starting, waking) = lock.withLock { () -> (Bool, Bool, Bool) in
       (enabledFlag, startingUp, wakes > 0)
     }
     guard active else { return false }
     return Self.shouldHold(
-      active: active, startingUp: startingUp, waking: waking, state: status().state)
+      active: active, startingUp: starting, waking: waking, state: status().state)
       // Another Tailscale on this device can carry it meanwhile.
       && (waking || !TailnetPresence.isActive)
   }
@@ -426,6 +428,10 @@ public final class TailnetManager: @unchecked Sendable {
     routeLoopbackURL(url, allowedSchemes: ["http"], includeShortNames: includeShortNames)
   }
 
+  private static func forwardTarget(host: String, port: Int) -> String {
+    host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+  }
+
   private func routeLoopbackURL(
     _ url: URL, allowedSchemes: Set<String>, includeShortNames: Bool = false
   ) -> URL {
@@ -439,7 +445,7 @@ public final class TailnetManager: @unchecked Sendable {
     #if canImport(ZuseTailnet)
       guard let existing = lock.withLock({ node }) else { return url }
       let port = url.port ?? 80
-      let target = host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+      let target = Self.forwardTarget(host: host, port: port)
       var localPort = 0
       do {
         try existing.forward(target, ret0_: &localPort)

@@ -132,16 +132,16 @@ func (n *Node) NetworkChanged() {
 	}
 }
 
-// LastDialError returns why the most recent forwarded connection failed, or
-// nothing if it worked.
-func (n *Node) LastDialError() string {
+// LastDialError returns why the most recent forwarded connection to targetAddr
+// failed, or nothing if it worked.
+func (n *Node) LastDialError(targetAddr string) string {
 	n.mu.Lock()
 	impl := n.impl
 	n.mu.Unlock()
 	if impl == nil {
 		return ""
 	}
-	return impl.LastDialError()
+	return impl.LastDialError(targetAddr)
 }
 
 // Logout signs out of Tailscale and stops the embedded node.

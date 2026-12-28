@@ -52,6 +52,7 @@ func loopbackNode(t *testing.T) *Node {
 		cancel:       cancel,
 		proxyAuthHdr: "Basic test",
 		forwards:     map[string]*forwarder{},
+		dialErrs:     map[string]string{},
 		lastAlive:    wallNow(),
 		status:       Status{ProxyAddr: "127.0.0.1:0"},
 	}

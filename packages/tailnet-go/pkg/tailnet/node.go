@@ -63,9 +63,11 @@ type Node struct {
 	status       Status
 	pollErr      string
 	exposeErr    string
-	lastDialErr  string
+	dialErrs     map[string]string
 	proxyLn      net.Listener
 	proxyAuthHdr string
+	// refreshMu keeps an older status from replacing a newer one.
+	refreshMu sync.Mutex
 	// wakeMu serializes wakes and guards lastAlive.
 	wakeMu    sync.Mutex
 	lastAlive time.Time
@@ -141,6 +143,7 @@ func Start(cfg Config) (*Node, error) {
 		proxyAuthHdr: basic,
 		lastAlive:    wallNow(),
 		forwards:     make(map[string]*forwarder),
+		dialErrs:     make(map[string]string),
 		status: Status{
 			State:     "starting",
 			IPs:       []string{},
@@ -290,12 +293,12 @@ func (n *Node) NetworkChanged() {
 	}
 }
 
-// LastDialError returns why the most recent forwarded connection failed, or
-// nothing if it worked.
-func (n *Node) LastDialError() string {
+// LastDialError returns why the most recent forwarded connection to targetAddr
+// failed, or nothing if it worked.
+func (n *Node) LastDialError(targetAddr string) string {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	return n.lastDialErr
+	return n.dialErrs[targetAddr]
 }
 
 // resetNetwork replaces the UDP sockets and relay connections, which the
@@ -357,6 +360,8 @@ func (n *Node) ensureProxy() {
 }
 
 func (n *Node) refreshOnce() {
+	n.refreshMu.Lock()
+	defer n.refreshMu.Unlock()
 	lc, err := n.server.LocalClient()
 	if err != nil {
 		return
@@ -556,9 +561,10 @@ func (n *Node) pipeToTailnet(client net.Conn, targetAddr string) {
 	upstream, err := n.server.Dial(dialCtx, "tcp", targetAddr)
 	cancel()
 	n.mu.Lock()
-	n.lastDialErr = ""
 	if err != nil {
-		n.lastDialErr = err.Error()
+		n.dialErrs[targetAddr] = err.Error()
+	} else {
+		delete(n.dialErrs, targetAddr)
 	}
 	n.mu.Unlock()
 	if err != nil {

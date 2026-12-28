@@ -221,6 +221,9 @@ actor PairedTransport {
   private func release(_ id: Int, _ url: URL) {
     // Gone if the link gave up on this socket meanwhile.
     guard !closed, held.removeValue(forKey: id) != nil else { return }
+    // The wait must not use up the time the link allows for connecting.
+    request("linkSocketDialing", fields: ["socket": .number(Double(id))])
+    guard !closed else { return }
     dial(id, url)
   }
   private func dial(_ id: Int, _ rawURL: URL) {

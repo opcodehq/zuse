@@ -225,7 +225,9 @@ public enum TailnetConnect {
     } catch let error as URLError {
       if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
       let host = base.host ?? "the computer"
-      if let reason = TailnetManager.shared.lastDialError() {
+      if let url = request.url, routed.url != url,
+        let reason = TailnetManager.shared.lastDialError(for: url)
+      {
         throw Unreachable(message: "Couldn’t reach \(host) over Tailscale (\(reason)).")
       }
       throw Unreachable(
