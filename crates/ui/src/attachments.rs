@@ -28,10 +28,9 @@ use crate::state::EngineHandle;
 use crate::theme::ink;
 use zuse_rpc::methods;
 
-/// use-attachments.ts `MAX_ATTACHMENT_BYTES`.
+/// The largest image or preview read back or captured. Attached files have no
+/// limit of their own.
 pub const MAX_ATTACHMENT_BYTES: u64 = 24 * 1024 * 1024;
-/// state.ts `MAX_ATTACHMENT_READ_CHUNKS` — bounds the read-back loop.
-const MAX_READ_CHUNKS: usize = 1_000;
 
 // ---------------------------------------------------------------------------
 // Text transport (message-attachments.ts)
@@ -451,15 +450,11 @@ pub fn stage_file(path: &Path) -> Result<StagedAttachment, String> {
     Ok(staged)
 }
 
-/// Read a regular file within the attachment size limit. `Err` carries the
-/// user-facing message.
+/// Read a regular file of any size. `Err` carries the user-facing message.
 fn read_regular_file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(path).map_err(|_| format!("{name} could not be read."))?;
     if !meta.is_file() {
         return Err(format!("{name} is not a file."));
-    }
-    if meta.len() > MAX_ATTACHMENT_BYTES {
-        return Err(format!("{name} is too large (24 MB max)."));
     }
     std::fs::read(path).map_err(|_| format!("{name} could not be read."))
 }
@@ -779,6 +774,26 @@ pub(crate) async fn try_read_attachment_bytes(
     path: &str,
     expected_raster_mime: Option<&str>,
 ) -> Result<(String, String, Vec<u8>), ReadFailure> {
+    read_attachment_within(
+        engine,
+        executor,
+        target_device_id,
+        path,
+        expected_raster_mime,
+        Some(MAX_ATTACHMENT_BYTES as usize),
+    )
+    .await
+}
+
+/// [`try_read_attachment_bytes`] of at most `limit` bytes, or of any size.
+async fn read_attachment_within(
+    engine: &EngineHandle,
+    executor: &BackgroundExecutor,
+    target_device_id: Option<&str>,
+    path: &str,
+    expected_raster_mime: Option<&str>,
+    limit: Option<usize>,
+) -> Result<(String, String, Vec<u8>), ReadFailure> {
     use ReadFailure::Refused;
     // Not a file anywhere yet: a sent message's file still uploading, shown
     // from this app's own copy.
@@ -789,8 +804,7 @@ pub(crate) async fn try_read_attachment_bytes(
     let mut mime = String::new();
     let mut b64 = String::new();
     let mut offset = 0u64;
-    let mut done = false;
-    for _ in 0..MAX_READ_CHUNKS {
+    loop {
         let params = with_target(
             serde_json::json!({ "path": path, "offset": offset }),
             target_device_id,
@@ -825,13 +839,16 @@ pub(crate) async fn try_read_attachment_bytes(
             return Err(Refused);
         }
         let data = field("data")?.as_str().ok_or(Refused)?;
-        if b64.len().saturating_add(data.len()) > (MAX_ATTACHMENT_BYTES as usize).div_ceil(3) * 4 {
+        if limit.is_some_and(|limit| b64.len() + data.len() > limit.div_ceil(3) * 4) {
             return Err(Refused);
         }
         b64.push_str(data);
-        done = field("done")?.as_bool().ok_or(Refused)?;
-        if done {
+        if field("done")?.as_bool().ok_or(Refused)? {
             break;
+        }
+        // Every page but the last carries bytes, so this always ends.
+        if data.is_empty() {
+            return Err(Refused);
         }
         let next = field("nextOffset")?.as_u64().ok_or(Refused)?;
         if next <= offset {
@@ -839,11 +856,7 @@ pub(crate) async fn try_read_attachment_bytes(
         }
         offset = next;
     }
-    if !done {
-        return Err(Refused);
-    }
-    // Callers await this on the UI thread; decode the (up to 24 MiB) payload
-    // off it.
+    // Callers await this on the UI thread; decode the payload off it.
     let bytes = executor
         .spawn(async move { BASE64.decode(b64.as_bytes()).ok() })
         .await
@@ -887,7 +900,9 @@ pub async fn read_attachment_file(
     path: &str,
 ) -> Option<StagedAttachment> {
     let (name, _, bytes) =
-        read_attachment_bytes(engine, executor, target_device_id, path, None).await?;
+        read_attachment_within(engine, executor, target_device_id, path, None, None)
+            .await
+            .ok()?;
     Some(StagedAttachment::from_file(
         attachment_display_name(&name),
         bytes,
@@ -1913,6 +1928,14 @@ mod tests {
             assert_eq!(staged.bytes(), bytes);
             assert!(staged.image().is_none());
         }
+        // No size limit.
+        let large = dir.path().join("ads.zip");
+        let size = 25 * 1024 * 1024;
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        assert_eq!(stage_file(&large).unwrap().bytes().len() as u64, size);
         // An image still keeps its thumbnail.
         let png = dir.path().join("a.png");
         std::fs::write(&png, b"not decoded here").unwrap();
