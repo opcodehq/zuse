@@ -22,6 +22,8 @@
 		"remote-recover-connection",
 		"---Cloud---",
 		"cloud-start-chat",
+		"connect-claude-code",
+		"connect-codex",
 		"cloud-plans-billing",
 		"choose-cloud-provider",
 		"cloud-repository-setup",
