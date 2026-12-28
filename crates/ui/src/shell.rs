@@ -71,6 +71,7 @@ mod actions_ui;
 mod activity;
 mod attention;
 mod automations;
+mod bug_report;
 mod chat_dropzone;
 mod chat_peek;
 mod chat_pull_requests;
@@ -2879,6 +2880,7 @@ pub struct Shell {
     harness_update_scroll: settings::widgets::PageScroll,
     user_menu: popover::Popup<()>,
     help_menu: popover::Popup<()>,
+    bug_report: Option<bug_report::BugReport>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
     /// Cloud tasks with an archive request in flight (one per task).
@@ -3746,6 +3748,7 @@ impl Shell {
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             help_menu: popover::Popup::default(),
+            bug_report: None,
             sidebar_notice: None,
             update_restart: None,
             update_restart_task: None,
@@ -8826,6 +8829,7 @@ impl Shell {
             || self.add_space.is_some()
             || self.snooze_dialog.is_some()
             || self.missing_folder.is_some()
+            || self.bug_report_open()
             || self
                 .chat(cx)
                 .composer()
@@ -13864,6 +13868,10 @@ impl Shell {
             self.close_missing_folder(cx);
             return true;
         }
+        if self.bug_report_open() {
+            self.close_bug_report(cx);
+            return true;
+        }
         if self
             .chat_menu
             .as_open()
@@ -14616,6 +14624,7 @@ impl Shell {
         }
 
         overlays.extend(self.render_missing_folder_dialog(viewport, window, cx));
+        overlays.extend(self.render_bug_report(viewport, window, cx));
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);
         }

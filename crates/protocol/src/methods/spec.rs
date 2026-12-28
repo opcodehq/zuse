@@ -680,6 +680,7 @@ pub const METHODS: &[Method] = &[
     m(LIST_CODE_REVIEWS).device(),
     m(GET_CODE_REVIEW).device(),
     m(CANCEL_CODE_REVIEW).device(),
+    m(REPORT_BUG).guest_blocked().feature("bug reported"),
     m(POST_CHANGE_REQUEST_COMMENT)
         .device()
         .activity()
