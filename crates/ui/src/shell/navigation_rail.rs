@@ -348,7 +348,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn open_interns(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_interns(&mut self, cx: &mut Context<Self>) {
         self.set_voice_stage_open(false, cx);
         self.close_chat_menu(cx);
         if self.list_section(cx) == ListSection::Interns {

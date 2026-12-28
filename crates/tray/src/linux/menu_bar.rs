@@ -1,34 +1,49 @@
 //! The menu as a panel reads it, over com.canonical.dbusmenu: entries with a
-//! number, properties and further entries in them.
+//! number and properties.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 
 use futures::channel::mpsc::UnboundedSender;
 use zbus::fdo;
 use zbus::object_server::{InterfaceRef, SignalEmitter};
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::{Event, Item, Row, icons};
+use crate::{Action, Event, Item};
 
 /// The number of the menu itself.
 const ROOT: i32 = 0;
-/// A menu's 16 to 24 pixels on a screen scaled to 200%.
-const FACE_PX: u32 = 48;
 
 type Properties = HashMap<&'static str, Value<'static>>;
 /// An entry's number, its properties, and the entries in it as more of these.
 type Layout = (i32, Properties, Vec<Value<'static>>);
 
-/// The numbers of the entries in the menu and in each submenu, by the number of
-/// what they are in.
-type Numbers = BTreeMap<i32, Vec<i32>>;
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Heading(String),
+    Row(String, Action),
+    Separator,
+}
+
+impl From<Item> for Entry {
+    fn from(item: Item) -> Self {
+        match item {
+            Item::Heading(label) => Self::Heading(label),
+            Item::Row(row) => Self::Row(row.label, row.action),
+            // GNOME unfolds a submenu among the other rows, and puts pictures
+            // far from their names.
+            Item::Submenu { label, action, .. } => Self::Row(label, action),
+            Item::Separator => Self::Separator,
+        }
+    }
+}
 
 pub(super) struct MenuBar {
     events: UnboundedSender<Event>,
     /// The entries by their numbers. A number is never used again, so that a
     /// panel can keep the entries it has.
-    entries: HashMap<i32, Item>,
-    layout: Numbers,
+    entries: HashMap<i32, Entry>,
+    /// The numbers of the entries in the menu, from the top.
+    layout: Vec<i32>,
     /// The number the last new entry got.
     last: i32,
     /// Counts the layouts.
@@ -40,109 +55,75 @@ impl MenuBar {
         Self {
             events,
             entries: HashMap::new(),
-            layout: BTreeMap::from([(ROOT, Vec::new())]),
+            layout: Vec::new(),
             last: ROOT,
             revision: 0,
         }
     }
 
-    /// Takes over `menu` and tells the panels what to read again.
+    /// Takes over `menu` and tells the panels to read it again if they have to.
     pub(super) async fn show(this: &InterfaceRef<Self>, menu: Vec<Item>) -> zbus::Result<()> {
-        let (revision, changed) = this.get_mut().await.replace(menu);
-        for parent in changed {
-            Self::layout_updated(this.signal_emitter(), revision, parent).await?;
+        let revision = this.get_mut().await.replace(menu);
+        if let Some(revision) = revision {
+            Self::layout_updated(this.signal_emitter(), revision, ROOT).await?;
         }
         Ok(())
     }
 
-    /// Takes over `menu`. Returns its revision, and the numbers of what now has
-    /// other entries in it.
-    fn replace(&mut self, menu: Vec<Item>) -> (u32, Vec<i32>) {
+    /// Takes over `menu`. Entries that stay keep their numbers. Returns the new
+    /// revision, or None if every entry stays.
+    fn replace(&mut self, menu: Vec<Item>) -> Option<u32> {
+        let menu: Vec<_> = menu.into_iter().map(Entry::from).collect();
+        let shown = self.layout.iter().map(|number| &self.entries[number]);
+        let (old, new): (Vec<_>, Vec<_>) = (shown.collect(), menu.iter().collect());
+        if old == new {
+            return None;
+        }
+        let stay = staying(&old, &new);
         let before = std::mem::take(&mut self.layout);
         // What leaves the menu now stays known for one more layout, because a
         // click on it may be on its way.
-        let shown: HashSet<i32> = before.values().flatten().copied().collect();
-        self.entries.retain(|number, _| shown.contains(number));
-        self.arrange(ROOT, menu, &before);
-        self.revision += 1;
-        let changed = self.layout.iter();
-        let changed = changed.filter(|(parent, entries)| before.get(parent) != Some(entries));
-        (self.revision, changed.map(|(parent, _)| *parent).collect())
-    }
-
-    /// Puts `items` in `parent`. Those that stay from `before` keep their
-    /// numbers.
-    fn arrange(&mut self, parent: i32, items: Vec<Item>, before: &Numbers) {
-        let (items, rows): (Vec<_>, Vec<_>) = items.into_iter().map(split_off_rows).unzip();
-        let old = before.get(&parent).map_or(&[][..], Vec::as_slice);
-        let old_items: Vec<_> = old.iter().map(|number| &self.entries[number]).collect();
-        let stay = staying(&old_items, &items.iter().collect::<Vec<_>>());
-
-        let mut numbers = Vec::with_capacity(items.len());
-        for ((item, rows), stays) in items.into_iter().zip(rows).zip(stay) {
-            let number = match stays {
-                Some(place) => old[place],
+        self.entries.retain(|number, _| before.contains(number));
+        for (entry, stays) in menu.into_iter().zip(stay) {
+            self.layout.push(match stays {
+                Some(place) => before[place],
                 None => {
                     self.last += 1;
-                    self.entries.insert(self.last, item);
+                    self.entries.insert(self.last, entry);
                     self.last
                 }
-            };
-            if let Some(rows) = rows {
-                self.arrange(number, rows.into_iter().map(Item::Row).collect(), before);
-            }
-            numbers.push(number);
+            });
         }
-        self.layout.insert(parent, numbers);
+        self.revision += 1;
+        Some(self.revision)
     }
 
-    fn properties(&self, number: i32) -> Option<Properties> {
-        if number == ROOT {
-            return Some(HashMap::from([("children-display", "submenu".into())]));
-        }
+    /// The properties of the entry `number` that are in `names`, or all of them
+    /// if that is empty.
+    fn properties(&self, number: i32, names: &[String]) -> Option<Properties> {
         // A single underscore marks the letter that picks the row.
         let label = |text: &str| ("label", Value::from(text.replace('_', "__")));
-        Some(match self.entries.get(&number)? {
-            Item::Heading(text) => HashMap::from([
+        let mut properties = match self.entries.get(&number) {
+            Some(Entry::Heading(text)) => HashMap::from([
                 label(text),
                 ("enabled", false.into()),
                 // Plasma has titles in its menus, and this asks for one.
                 ("x-kde-title", true.into()),
             ]),
-            Item::Row(row) => {
-                let face = row
-                    .face
-                    .as_ref()
-                    .and_then(|face| icons::face(face, FACE_PX));
-                let png = face.and_then(|face| face.encode_png().ok());
-                let png = png.map(|png| ("icon-data", png.into()));
-                HashMap::from_iter([label(&row.label)].into_iter().chain(png))
-            }
-            Item::Submenu { label: text, .. } => {
-                HashMap::from([label(text), ("children-display", "submenu".into())])
-            }
-            Item::Separator => HashMap::from([("type", "separator".into())]),
-        })
-    }
-
-    /// The entry `number` and `depth` levels in it, all of them if negative,
-    /// with those of its properties that are in `names`, or all of them.
-    fn read(&self, number: i32, depth: i32, names: &[String]) -> Option<Layout> {
-        let mut properties = self.properties(number)?;
+            Some(Entry::Row(text, _)) => HashMap::from([label(text)]),
+            Some(Entry::Separator) => HashMap::from([("type", "separator".into())]),
+            None if number == ROOT => HashMap::from([("children-display", "submenu".into())]),
+            None => return None,
+        };
         properties.retain(|name, _| names.is_empty() || names.iter().any(|n| n == name));
-        let entries = self.layout.get(&number).filter(|_| depth != 0);
-        let entries = entries.into_iter().flatten();
-        let entries = entries.filter_map(|entry| self.read(*entry, depth - 1, names));
-        Some((number, properties, entries.map(Value::from).collect()))
+        Some(properties)
     }
 
     fn click(&self, number: i32, event: &str) {
         if event == "clicked"
-            && let Some(Item::Row(row)) = self.entries.get(&number)
+            && let Some(Entry::Row(_, action)) = self.entries.get(&number)
         {
-            let _ = self
-                .events
-                .unbounded_send(Event::Picked(row.action.clone()));
+            let _ = self.events.unbounded_send(Event::Picked(action.clone()));
         }
     }
 }
@@ -175,8 +156,16 @@ impl MenuBar {
         recursion_depth: i32,
         property_names: Vec<String>,
     ) -> fdo::Result<(u32, Layout)> {
-        let layout = self.read(parent_id, recursion_depth, &property_names);
-        Ok((self.revision, layout.ok_or_else(no_such_entry)?))
+        let entry = |number| -> Option<Layout> {
+            let properties = self.properties(number, &property_names)?;
+            Some((number, properties, Vec::new()))
+        };
+        let mut layout = entry(parent_id).ok_or_else(no_such_entry)?;
+        if parent_id == ROOT && recursion_depth != 0 {
+            let entries = self.layout.iter().filter_map(|number| entry(*number));
+            layout.2 = entries.map(Value::from).collect();
+        }
+        Ok((self.revision, layout))
     }
 
     fn get_group_properties(
@@ -185,17 +174,16 @@ impl MenuBar {
         property_names: Vec<String>,
     ) -> Vec<(i32, Properties)> {
         if ids.is_empty() {
-            ids = self.layout.values().flatten().copied().collect();
+            ids.clone_from(&self.layout);
         }
         let entries = ids.into_iter();
         entries
-            .filter_map(|id| self.read(id, 0, &property_names))
-            .map(|(id, properties, _)| (id, properties))
+            .filter_map(|id| Some((id, self.properties(id, &property_names)?)))
             .collect()
     }
 
     fn get_property(&self, id: i32, name: &str) -> fdo::Result<Value<'static>> {
-        let properties = self.properties(id);
+        let properties = self.properties(id, &[]);
         properties
             .and_then(|mut properties| properties.remove(name))
             .ok_or_else(no_such_entry)
@@ -231,15 +219,6 @@ impl MenuBar {
         revision: u32,
         parent: i32,
     ) -> zbus::Result<()>;
-}
-
-/// A submenu without its rows, and the rows.
-fn split_off_rows(mut item: Item) -> (Item, Option<Vec<Row>>) {
-    let rows = match &mut item {
-        Item::Submenu { rows, .. } => Some(std::mem::take(rows)),
-        Item::Heading(_) | Item::Row(_) | Item::Separator => None,
-    };
-    (item, rows)
 }
 
 /// Finds which of the `new` entries are `old` ones that stay, and their places
@@ -279,7 +258,7 @@ mod tests {
     use futures::channel::mpsc;
 
     use super::*;
-    use crate::Action;
+    use crate::Row;
 
     fn row(label: &str, action: Action) -> Item {
         Item::Row(Row {
@@ -290,65 +269,28 @@ mod tests {
         })
     }
 
-    fn submenu(label: &str, rows: &[&str]) -> Item {
-        let rows = rows.iter().map(|label| match row(label, Action::NewChat) {
-            Item::Row(row) => row,
-            _ => unreachable!(),
-        });
-        Item::Submenu {
-            label: label.to_owned(),
-            rows: rows.collect(),
-        }
-    }
-
     #[test]
     fn an_entry_keeps_its_number_and_a_number_its_entry() {
         let (events, mut picked) = mpsc::unbounded();
         let mut menu = MenuBar::new(events);
-        let quit = || row("Quit", Action::Quit);
-        let (_, changed) = menu.replace(vec![
-            row("First", Action::NewChat),
-            Item::Separator,
-            submenu("Interns", &["Ada"]),
-            Item::Separator,
-            quit(),
-        ]);
-        assert_eq!(changed, [ROOT, 3]);
-        assert_eq!(menu.layout[&ROOT], [1, 2, 3, 5, 6]);
-        assert_eq!(menu.layout[&3], [4]);
+        let with = |first| vec![first, Item::Separator, row("Quit", Action::Quit)];
+        let mut clicked = |menu: &MenuBar, number| {
+            menu.click(number, "clicked");
+            picked.try_recv().is_ok()
+        };
 
-        // One row makes way for another; the rest stay as they are.
-        let (revision, changed) = menu.replace(vec![
-            row("Second", Action::OpenSettings),
-            Item::Separator,
-            submenu("Interns", &["Ada"]),
-            Item::Separator,
-            quit(),
-        ]);
-        assert_eq!((revision, changed), (2, vec![ROOT]));
-        assert_eq!(menu.layout[&ROOT], [7, 2, 3, 5, 6]);
+        assert_eq!(menu.replace(with(row("First", Action::NewChat))), Some(1));
+        assert_eq!(menu.layout, [1, 2, 3]);
+        assert_eq!(menu.replace(with(row("First", Action::NewChat))), None);
 
-        // A click on the row that has just gone still counts.
-        menu.click(1, "clicked");
-        assert!(matches!(
-            picked.try_recv(),
-            Ok(Event::Picked(Action::NewChat))
-        ));
+        // One row makes way for another, and the rest stay as they are.
+        assert_eq!(menu.replace(with(row("Second", Action::NewChat))), Some(2));
+        assert_eq!(menu.layout, [4, 2, 3]);
+        assert!(clicked(&menu, 1), "a click that was on its way");
 
-        // Only what is in the submenu changes.
-        let (_, changed) = menu.replace(vec![
-            row("Second", Action::OpenSettings),
-            Item::Separator,
-            submenu("Interns", &["Ben", "Ada"]),
-            Item::Separator,
-            quit(),
-        ]);
-        assert_eq!(changed, [3]);
-        assert_eq!(menu.layout[&3], [8, 4]);
-
-        // By now it does not.
-        menu.click(1, "clicked");
-        assert!(picked.try_recv().is_err());
+        assert_eq!(menu.replace(with(row("Third", Action::NewChat))), Some(3));
+        assert_eq!(menu.layout, [5, 2, 3]);
+        assert!(!clicked(&menu, 1), "gone for long");
     }
 
     #[test]
@@ -375,14 +317,13 @@ mod tests {
                 None => row(label, Action::NewChat),
             });
             menu.replace(items.collect());
-            let layout = &menu.layout[&ROOT];
-            panel.retain(|number| layout.contains(number));
-            for (place, number) in layout.iter().enumerate() {
+            panel.retain(|number| menu.layout.contains(number));
+            for (place, number) in menu.layout.iter().enumerate() {
                 if !panel.contains(number) {
                     panel.insert(place, *number);
                 }
             }
-            assert_eq!(panel, *layout, "{labels:?}");
+            assert_eq!(panel, menu.layout, "{labels:?}");
         }
         assert_eq!(panel.last(), Some(&5), "what does not move stays");
     }
@@ -390,29 +331,23 @@ mod tests {
     #[test]
     fn a_panel_can_read_part_of_the_menu() {
         let mut menu = MenuBar::new(mpsc::unbounded().0);
-        menu.replace(vec![submenu("Interns", &["Ada"])]);
-        let names = ["type".to_owned(), "children-display".to_owned()];
+        menu.replace(vec![row("Quit", Action::Quit)]);
+        let names = vec!["type".to_owned(), "children-display".to_owned()];
 
-        let (_, (root, properties, entries)) = menu.get_layout(ROOT, 1, names.to_vec()).unwrap();
-        assert_eq!((root, properties.len(), entries.len()), (ROOT, 1, 1));
-        let Value::Structure(interns) = &entries[0] else {
-            panic!("not an entry");
-        };
-        assert_eq!(interns.fields()[2], Value::from(Vec::<Value>::new()));
+        let (_, root) = menu.get_layout(ROOT, 1, names).unwrap();
+        let quit: Layout = (1, HashMap::new(), Vec::new());
+        assert_eq!((root.0, root.1.len()), (ROOT, 1));
+        assert_eq!(root.2, [Value::from(quit)]);
+        let (_, alone) = menu.get_layout(ROOT, 0, Vec::new()).unwrap();
+        assert!(alone.2.is_empty());
 
         let all = menu.get_group_properties(Vec::new(), Vec::new());
-        let labels: Vec<_> = all.iter().map(|(id, of)| (*id, &of["label"])).collect();
-        assert_eq!(labels, [(1, &"Interns".into()), (2, &"Ada".into())]);
+        let label: Properties = HashMap::from([("label", "Quit".into())]);
+        assert_eq!(all, [(1, label)]);
         assert!(menu.get_layout(9, -1, Vec::new()).is_err());
-        assert!(menu.get_property(2, "icon-data").is_err());
-        assert_eq!(
-            menu.event_group(vec![(
-                9,
-                "opened".to_owned(),
-                Value::from(0).try_into().unwrap(),
-                0
-            )]),
-            [9]
-        );
+        assert!(menu.get_property(1, "type").is_err());
+        let data = || OwnedValue::try_from(Value::from(0)).unwrap();
+        let opened = |number| (number, "opened".to_owned(), data(), 0);
+        assert_eq!(menu.event_group(vec![opened(1), opened(9)]), [9]);
     }
 }
