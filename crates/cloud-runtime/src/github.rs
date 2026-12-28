@@ -1369,6 +1369,7 @@ mod tests {
             bot_email: None,
             git_defaults: Default::default(),
             open_in_zuse: false,
+            settings_known: false,
         }
     }
 
