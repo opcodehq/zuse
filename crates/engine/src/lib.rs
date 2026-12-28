@@ -91,6 +91,7 @@ mod workspace_models;
 pub use cloud::hosted as hosted_cloud;
 mod external_chats;
 mod fs_watch;
+mod git_defaults;
 mod git_fetch;
 mod git_workspace;
 pub mod handoff_sessions;

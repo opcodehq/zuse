@@ -5,7 +5,7 @@ import { bound, errorText, owner, ownerKey } from "@/features/plugins-cloud/acco
 import { createEffect, createRoot, createStore } from "solid-js";
 import { friendly } from "./changes";
 import {
-  contextCatalogs, keysOf, modelGroups, modelList, moveKey, parseMinutes, policyChanged, readLimits, readPolicy, routingProblem, withOverride,
+  contextCatalogs, keysOf, modelGroups, modelList, moveKey, parseMinutes, policyChanged, readLimits, readPolicy, routingProblem, toggleAll, withOverride,
   type KeyRow, type KeyScope, type KeyUpdate, type MemberLimits, type ModelPolicy, type Protocol,
 } from "./routing";
 import { call } from "./state";
@@ -13,8 +13,8 @@ import { call } from "./state";
 const limitsDraft = () => ({ typed: "", member: null as string | null, memberTyped: "" });
 const initial = () => ({
   policy: null as ModelPolicy | null, policyBusy: false, policyError: null as string | null,
-  /** The unsaved policy. No models means every model. */
-  allowPersonal: true, allowed: [] as string[],
+  /** The unsaved policy. Neither every model nor any picked is a choice still to be made. */
+  allowPersonal: true, everyModel: true, allowed: [] as string[],
   catalogs: [] as unknown[], catalogError: null as string | null,
   keys: [] as KeyRow[], keysBusy: false, keysError: null as string | null,
   limits: null as MemberLimits | null, limitsBusy: false, limitsError: null as string | null, limitsNotice: null as string | null,
@@ -40,7 +40,9 @@ export function loadModels(access: { run: boolean; bill: boolean }) {
 
 /** Credit models the saved policy leaves out are only in the policy reply, so both make up the picker. */
 export const groups = () => modelGroups([...models.catalogs, models.policy?.creditCatalog]);
-export const policyDirty = () => !!models.policy && policyChanged(models.policy, models.allowPersonal, models.allowed);
+export const policyDirty = () => !!models.policy && (noModels() || policyChanged(models.policy, models.allowPersonal, models.allowed));
+/** The server reads an empty list as every model, so this is never saved. */
+export const noModels = () => !models.everyModel && !models.allowed.length;
 
 const takePolicy = (value: unknown, error: string | null = null) => {
   const policy = readPolicy(value);
@@ -51,6 +53,7 @@ const takePolicy = (value: unknown, error: string | null = null) => {
     draft.policy = { ...policy, creditCatalog: policy.creditCatalog ?? draft.policy?.creditCatalog };
     draft.allowPersonal = policy.allowPersonalKeys;
     draft.allowed = [...policy.allowedModels];
+    draft.everyModel = !policy.allowedModels.length;
   });
 };
 export async function loadPolicy() {
@@ -77,16 +80,17 @@ export async function loadCatalog() {
   }
 }
 export const setAllowPersonal = (value: boolean) => setModels(draft => { draft.allowPersonal = value; });
-export const allowEveryModel = () => setModels(draft => { draft.allowed = []; });
-export const toggleModel = (id: string) => setModels(draft => { draft.allowed = draft.allowed.includes(id) ? draft.allowed.filter(row => row !== id) : [...draft.allowed, id]; });
+export const allowEveryModel = () => setModels(draft => { draft.everyModel = true; draft.allowed = []; });
+/** One model, or all of a provider's. */
+export const toggleModels = (ids: readonly string[]) => setModels(draft => { draft.everyModel = false; draft.allowed = toggleAll(draft.allowed, ids); });
 export const resetPolicy = () => setModels(draft => {
   draft.policyError = null;
-  if (draft.policy) { draft.allowPersonal = draft.policy.allowPersonalKeys; draft.allowed = [...draft.policy.allowedModels]; }
+  if (draft.policy) { draft.allowPersonal = draft.policy.allowPersonalKeys; draft.allowed = [...draft.policy.allowedModels]; draft.everyModel = !draft.allowed.length; }
 });
 export async function savePolicy() {
   const who = workspace();
   const saved = models.policy;
-  if (!who || !saved || models.policyBusy) return;
+  if (!who || !saved || models.policyBusy || noModels()) return;
   const revision = saved.revision;
   const params = { expectedRevision: revision, allowPersonalKeys: models.allowPersonal, allowedModels: [...models.allowed] };
   setModels(draft => { draft.policyBusy = true; draft.policyError = null; });

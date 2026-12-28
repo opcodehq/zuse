@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
 )
 
@@ -62,11 +63,17 @@ type Node struct {
 	status       Status
 	pollErr      string
 	exposeErr    string
+	dialErrs     map[string]string
 	proxyLn      net.Listener
 	proxyAuthHdr string
-	forwards     map[string]*forwarder
-	exposed      []net.Listener
-	closed       bool
+	// refreshMu keeps an older status from replacing a newer one.
+	refreshMu sync.Mutex
+	// wakeMu serializes wakes and guards lastAlive.
+	wakeMu    sync.Mutex
+	lastAlive time.Time
+	forwards  map[string]*forwarder
+	exposed   []net.Listener
+	closed    bool
 }
 
 type forwarder struct {
@@ -134,7 +141,9 @@ func Start(cfg Config) (*Node, error) {
 		cancel:       cancel,
 		proxyLn:      proxyLn,
 		proxyAuthHdr: basic,
+		lastAlive:    wallNow(),
 		forwards:     make(map[string]*forwarder),
+		dialErrs:     make(map[string]string),
 		status: Status{
 			State:     "starting",
 			IPs:       []string{},
@@ -145,7 +154,8 @@ func Start(cfg Config) (*Node, error) {
 	}
 
 	go n.serveProxy(proxyLn)
-	go n.pollStatus()
+	go n.watchStatus()
+	go n.keepAlive()
 
 	return n, nil
 }
@@ -191,20 +201,167 @@ func (n *Node) StatusJSON() string {
 	return string(b)
 }
 
-func (n *Node) pollStatus() {
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
-	for {
+// watchStatus refreshes the snapshot the moment the backend reports a change,
+// so a node that just came up is usable at once.
+func (n *Node) watchStatus() {
+	for n.ctx.Err() == nil {
 		n.refreshOnce()
+		n.followNotifications()
+		select {
+		case <-n.ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (n *Node) followNotifications() {
+	lc, err := n.server.LocalClient()
+	if err != nil {
+		return
+	}
+	watcher, err := lc.WatchIPNBus(n.ctx, ipn.NotifyInitialState)
+	if err != nil {
+		return
+	}
+	defer watcher.Close()
+	for {
+		note, err := watcher.Next()
+		if err != nil {
+			return
+		}
+		if note.State != nil || note.BrowseToURL != nil || note.LoginFinished != nil || note.SelfChange != nil {
+			n.refreshOnce()
+		}
+	}
+}
+
+const (
+	aliveInterval = time.Second
+	// frozenAfter is how long the process must have been stopped before its
+	// sockets are treated as dead. Phones suspend apps seconds after they leave
+	// the screen, and tsnet does not watch for that there.
+	frozenAfter = 4 * time.Second
+	// statusEvery is a slow safety net under the notification stream.
+	statusEvery = 10
+)
+
+// wallNow drops the monotonic reading, which can stand still while suspended.
+func wallNow() time.Time { return time.Now().Round(0) }
+
+func (n *Node) keepAlive() {
+	ticker := time.NewTicker(aliveInterval)
+	defer ticker.Stop()
+	for i := 1; ; i++ {
 		select {
 		case <-n.ctx.Done():
 			return
 		case <-ticker.C:
 		}
+		n.Wake()
+		n.ensureProxy()
+		if i%statusEvery == 0 {
+			n.refreshOnce()
+		}
 	}
 }
 
+// Wake repairs the node if the process was suspended since it last ran, and
+// reports whether it was. It is cheap otherwise. The app calls it on returning
+// to the screen, before dialing; the node also notices by itself.
+func (n *Node) Wake() bool {
+	n.wakeMu.Lock()
+	defer n.wakeMu.Unlock()
+	now := wallNow()
+	frozen := now.Sub(n.lastAlive) >= frozenAfter
+	n.lastAlive = now
+	if !frozen || n.ctx.Err() != nil {
+		return false
+	}
+	n.resetLoopback()
+	n.resetNetwork()
+	n.lastAlive = wallNow()
+	return true
+}
+
+// NetworkChanged has tsnet compare the network with what it last saw, and move
+// its sockets if it differs.
+func (n *Node) NetworkChanged() {
+	if sys := n.server.Sys(); sys != nil {
+		if mon, ok := sys.NetMon.GetOK(); ok {
+			mon.Poll()
+		}
+	}
+}
+
+// LastDialError returns why the most recent forwarded connection to targetAddr
+// failed, or nothing if it worked.
+func (n *Node) LastDialError(targetAddr string) string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.dialErrs[targetAddr]
+}
+
+// resetNetwork replaces the UDP sockets and relay connections, which the
+// system may have closed or the far side forgotten.
+func (n *Node) resetNetwork() {
+	sys := n.server.Sys()
+	if sys == nil {
+		return
+	}
+	n.NetworkChanged()
+	if conn, ok := sys.MagicSock.GetOK(); ok {
+		conn.Rebind()
+		// Rebind pings the relay for up to 3 seconds before giving up on it.
+		_ = conn.DebugBreakDERPConns()
+		go conn.ReSTUN("app-resumed")
+	}
+}
+
+// resetLoopback drops local listeners a suspended phone may have lost.
+// Connections already accepted are untouched, and forwarders come back on the
+// next Forward call.
+func (n *Node) resetLoopback() {
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	forwards := n.forwards
+	n.forwards = make(map[string]*forwarder)
+	proxyLn := n.proxyLn
+	n.proxyLn = nil
+	n.mu.Unlock()
+	for _, fw := range forwards {
+		_ = fw.ln.Close()
+	}
+	if proxyLn != nil {
+		_ = proxyLn.Close()
+	}
+	n.ensureProxy()
+}
+
+// ensureProxy reopens the loopback proxy if it is gone, on its old port when
+// that is still free.
+func (n *Node) ensureProxy() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed || n.proxyLn != nil {
+		return
+	}
+	ln, err := net.Listen("tcp", n.status.ProxyAddr)
+	if err != nil {
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return
+		}
+	}
+	n.proxyLn = ln
+	n.status.ProxyAddr = ln.Addr().String()
+	go n.serveProxy(ln)
+}
+
 func (n *Node) refreshOnce() {
+	n.refreshMu.Lock()
+	defer n.refreshMu.Unlock()
 	lc, err := n.server.LocalClient()
 	if err != nil {
 		return
@@ -255,7 +412,10 @@ func (n *Node) refreshOnce() {
 		state = "needs_login"
 	case "NeedsMachineAuth":
 		state = "needs_approval"
-	case "Stopped", "NoState":
+	case "NoState":
+		// Still booting; nothing has been decided yet.
+		state = "starting"
+	case "Stopped":
 		state = "stopped"
 	default:
 		state = strings.ToLower(st.BackendState)
@@ -400,6 +560,13 @@ func (n *Node) pipeToTailnet(client net.Conn, targetAddr string) {
 	dialCtx, cancel := context.WithTimeout(n.ctx, 15*time.Second)
 	upstream, err := n.server.Dial(dialCtx, "tcp", targetAddr)
 	cancel()
+	n.mu.Lock()
+	if err != nil {
+		n.dialErrs[targetAddr] = err.Error()
+	} else {
+		delete(n.dialErrs, targetAddr)
+	}
+	n.mu.Unlock()
 	if err != nil {
 		return
 	}
@@ -572,6 +739,13 @@ func (n *Node) serveProxy(ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			_ = ln.Close()
+			n.mu.Lock()
+			if n.proxyLn == ln {
+				// Lost, not stopped: keepAlive opens another.
+				n.proxyLn = nil
+			}
+			n.mu.Unlock()
 			return
 		}
 		go n.handleProxyConn(conn)

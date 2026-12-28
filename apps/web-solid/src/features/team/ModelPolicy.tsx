@@ -3,12 +3,13 @@ import { Action, Badge, Group, Note, Row } from "@/features/plugins-cloud/ui";
 import { Icon } from "@/ui/Icon";
 import { harnessIcon, harnessTint } from "@/ui/harness";
 import { Toggle } from "@/ui/primitives";
-import { Popover } from "@kobalte/core/popover";
+import { Dialog } from "@kobalte/core/dialog";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { canManage } from "./model";
-import { allowEveryModel, groups, loadCatalog, models, policyDirty, resetPolicy, savePolicy, setAllowPersonal, toggleModel } from "./models-state";
-import { allowedSummary, modelLabel, unlisted } from "./routing";
+import { allowEveryModel, groups, loadCatalog, models, noModels, policyDirty, resetPolicy, savePolicy, setAllowPersonal, toggleModels } from "./models-state";
+import { allowedCount, allowedSummary, modelLabel, shownGroups, type ModelGroup } from "./routing";
 import { role } from "./state";
+import "@/features/extras/extras.css";
 import "@/ui/model-select.css";
 import "./workspace.css";
 
@@ -35,7 +36,7 @@ export function PolicySection() {
           </Show>
           <Show when={models.policyError}>{error => <Note error>{error()}</Note>}</Show>
           <Show when={admin() && policyDirty()}>
-            <div class="pc-row-tail ws-save"><Action disabled={models.policyBusy} onClick={resetPolicy}>Reset</Action><Action primary busy={models.policyBusy} onClick={() => void savePolicy()}>Save</Action></div>
+            <div class="pc-row-tail ws-save"><Action disabled={models.policyBusy} onClick={resetPolicy}>Reset</Action><Action primary busy={models.policyBusy} disabled={noModels()} onClick={() => void savePolicy()}>Save</Action></div>
           </Show>
         </Group>
       )}
@@ -43,64 +44,87 @@ export function PolicySection() {
   );
 }
 
+/** While every model is allowed each shows a quiet check, since nothing was picked one by one. */
+function Check(props: { on: boolean; every?: boolean }) {
+  return <span class="ws-pick-check" data-state={props.on ? "on" : props.every ? "every" : "off"} aria-hidden="true"><Show when={props.on || props.every}><Icon name="check" size={11} /></Show></span>;
+}
+
+/** The app's centred palette, with a checkbox per model grouped by who runs it. */
 function ModelPicker() {
   let search: HTMLInputElement | undefined;
+  let list: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const all = createMemo(groups);
-  const rows = createMemo(() => {
-    const wanted = query().trim().toLowerCase();
-    const other = unlisted(all(), models.allowed).map(id => ({ id, label: id }));
-    return [...all(), { provider: "", name: "Other", models: other }]
-      .map(group => ({ ...group, models: group.models.filter(model => `${model.id} ${model.label}`.toLowerCase().includes(wanted)) }))
-      .filter(group => group.models.length);
-  });
-  const move = (event: KeyboardEvent & { currentTarget: HTMLElement }) => {
+  const rows = createMemo(() => shownGroups(all(), models.allowed, query()));
+  const every = () => models.everyModel;
+  const summary = () => (noModels() ? "Choose models" : allowedSummary(all(), models.allowed));
+  const on = (id: string) => models.allowed.includes(id);
+  const count = (group: ModelGroup) => group.models.filter(model => on(model.id)).length;
+  const whole = (group: ModelGroup) => count(group) === group.models.length;
+  // The arrows walk the search field and every row; Enter in the field takes the first model found.
+  const keys = (event: KeyboardEvent) => {
+    const buttons = [...(list?.querySelectorAll<HTMLButtonElement>(".ws-pick") ?? [])];
+    if (event.key === "Enter" && event.target === search) {
+      event.preventDefault();
+      if (query().trim()) list?.querySelector<HTMLButtonElement>(".ws-pick-model")?.click();
+      return;
+    }
     const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-    if (!step) return;
+    if (!step || !buttons.length) return;
     event.preventDefault();
-    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".model-select-row")];
-    buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + step + buttons.length) % buttons.length]?.focus();
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = at < 0 ? (step > 0 ? 0 : buttons.length - 1) : at + step;
+    (buttons[next] ?? search)?.focus();
   };
   return (
-    <Popover
-      modal={false} open={open()} placement="bottom-end" gutter={4}
-      onOpenChange={value => { setOpen(value); if (value) { setQuery(""); if (models.catalogError) void loadCatalog(); } }}
-    >
-      <Popover.Trigger class="ws-select ws-models-trigger" aria-label={`Allowed models: ${allowedSummary(all(), models.allowed)}`} disabled={models.policyBusy}>
-        <span>{allowedSummary(all(), models.allowed)}</span><Icon name="alt-arrow-down" size={12} />
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content class="model-select-popover ws-models" aria-label="Allowed models" onOpenAutoFocus={event => { event.preventDefault(); requestAnimationFrame(() => search?.focus()); }}>
-          <div class="model-select-body">
-            <label class="model-select-search"><Icon name="magnifer" size={14} /><input ref={search} aria-label="Search models" placeholder="Search models" value={query()} onInput={event => setQuery(event.currentTarget.value)} /></label>
-            <div class="model-select-list" onKeyDown={move}>
-              <Show when={!query().trim()}>
-                <button type="button" class="model-select-row ws-every" aria-pressed={models.allowed.length ? "false" : "true"} onClick={() => { allowEveryModel(); setOpen(false); }}>
-                  <span>Every model<small>Including new ones as they arrive</small></span><Show when={!models.allowed.length}><Icon name="check" size={13} /></Show>
-                </button>
-              </Show>
-              <For each={rows()}>
-                {group => (
-                  <>
-                    <div class="model-select-heading"><Show when={group.provider} fallback={<span />}><Icon name={harnessIcon(group.provider, "tool-agent")} size={14} style={{ color: harnessTint(group.provider) }} /></Show><span>{group.name}</span></div>
-                    <For each={group.models}>
-                      {model => (
-                        <button type="button" class="model-select-row" title={model.label === model.id ? undefined : model.id} aria-pressed={models.allowed.includes(model.id) ? "true" : "false"} onClick={() => toggleModel(model.id)}>
-                          <span>{model.label}</span><Show when={models.allowed.includes(model.id)}><Icon name="check" size={13} /></Show>
-                        </button>
-                      )}
-                    </For>
-                  </>
-                )}
-              </For>
-              <Show when={models.catalogError} fallback={<Show when={!rows().length}><p class="model-select-empty">{query().trim() ? "No models match." : "Models appear once a coding agent is connected."}</p></Show>}>
-                {error => <p class="model-select-empty">Couldn't load models. {error()} <button type="button" class="pc-link-button" onClick={() => void loadCatalog()}>Retry</button></p>}
-              </Show>
+    <Dialog open={open()} onOpenChange={next => { setOpen(next); setQuery(""); if (next) void loadCatalog(); }}>
+      <Dialog.Trigger class="model-select-trigger ws-models-trigger" aria-label={`Allowed models: ${summary()}`} disabled={models.policyBusy}>
+        <span>{summary()}</span><Icon name="alt-arrow-down" size={12} />
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <div class="x-scrim">
+          <Dialog.Content class="x-palette ws-models" aria-label="Allowed models" onKeyDown={keys} onOpenAutoFocus={event => { event.preventDefault(); requestAnimationFrame(() => search?.focus()); }}>
+            <label class="x-palette-head">
+              <span class="x-palette-glyph"><Icon name="magnifer" size={16} /></span>
+              <input ref={search} class="x-palette-input" aria-label="Search models" placeholder="Search models" spellcheck="false" autocomplete="off" value={query()} onInput={event => setQuery(event.currentTarget.value)} />
+            </label>
+            <div class="x-palette-panel">
+              <div class="x-palette-list ws-pick-list" ref={list}>
+                <Show when={!query().trim()}>
+                  <button type="button" class="ws-pick" role="checkbox" aria-label="Every model" aria-checked={every() ? "true" : "false"} onClick={allowEveryModel}>
+                    <Check on={every()} /><span class="ws-pick-name">Every model</span><small>New models included</small>
+                  </button>
+                </Show>
+                <For each={rows()} keyed={group => group.provider}>
+                  {group => (
+                    <div class="ws-pick-group" role="group" aria-label={group().name}>
+                      <button type="button" class="ws-pick ws-pick-head" role="checkbox" aria-checked={whole(group()) ? "true" : count(group()) ? "mixed" : "false"} aria-label={`All ${group().name} models`} onClick={() => toggleModels(group().models.map(model => model.id))}>
+                        <span class="ws-pick-icon"><Show when={group().provider}><Icon name={group().provider === "zuse" ? "zuse-logo" : harnessIcon(group().provider, "tool-agent")} size={14} style={{ color: harnessTint(group().provider) }} /></Show></span>
+                        <strong class="ws-pick-name">{group().name}</strong><span>{whole(group()) ? "Clear" : "Select all"}</span>
+                      </button>
+                      <For each={group().models} keyed={model => model.id}>
+                        {model => (
+                          <button type="button" class="ws-pick ws-pick-model" role="checkbox" aria-label={model().label} aria-checked={every() || on(model().id) ? "true" : "false"} onClick={() => toggleModels([model().id])}>
+                            <Check on={on(model().id)} every={every()} /><span class="ws-pick-name">{model().label}</span><Show when={model().label !== model().id}><small>{model().id}</small></Show>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </For>
+                <Show when={models.catalogError} fallback={<Show when={!rows().length}><p class="ws-pick-empty">{query().trim() ? "No matches" : "Models appear once a coding agent is connected."}</p></Show>}>
+                  {error => <p class="ws-pick-empty">Couldn't load models. {error()} <button type="button" class="pc-link-button" onClick={() => void loadCatalog()}>Retry</button></p>}
+                </Show>
+              </div>
             </div>
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover>
+            <div class="x-palette-foot">
+              <span class="ws-pick-total" aria-live="polite">{noModels() ? "Choose at least one model" : allowedCount(all(), models.allowed)}</span>
+              <Action primary onClick={() => setOpen(false)}>Done</Action>
+            </div>
+          </Dialog.Content>
+        </div>
+      </Dialog.Portal>
+    </Dialog>
   );
 }

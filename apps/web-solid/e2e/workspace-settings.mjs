@@ -82,8 +82,14 @@ try {
 
   // Policy: a credit model the saved policy leaves out is still offered.
   await page.getByRole("button", { name: /^Allowed models:/ }).click();
-  await button(page, "Managed B").click();
-  await button(page, "Opus 5").click();
+  // Unchecking everything is not "Every model": there is nothing to save until one is picked.
+  const allowed = name => page.getByRole("checkbox", { name, exact: true });
+  await allowed("Opus 5").click();
+  await allowed("Managed A").click();
+  await page.getByText("Choose at least one model").waitFor();
+  assert.equal(await allowed("Every model").getAttribute("aria-checked"), "false");
+  await allowed("Managed A").click();
+  await allowed("Managed B").click();
   await shot(page, "models");
   await page.keyboard.press("Escape");
   await page.getByRole("switch", { name: "Members can use their own API keys" }).click();

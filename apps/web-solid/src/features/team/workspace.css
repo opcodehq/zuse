@@ -35,10 +35,24 @@
 .ws-role-copy { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
 .ws-role-copy small { font-size: 11px; line-height: 15px; color: var(--text-muted); white-space: normal; }
 .ws-models-trigger { width: 220px; max-width: 100%; }
-.ws-models { width: 280px; }
-.ws-models .model-select-list { padding-top: 4px; }
-.model-select-row.ws-every { height: 40px; padding: 0 7px; }
-.ws-every small { display: block; font-size: 11px; line-height: 14px; color: var(--text-muted); }
+.x-palette.ws-models { width: min(520px, calc(100vw - 32px)); --x-results: clamp(100px, calc(100vh - 180px), 440px); }
+.ws-pick-list { padding: 8px; gap: 0; }
+.ws-pick-group { padding-top: 10px; }
+.ws-pick-group:first-child { padding-top: 0; }
+.ws-pick { display: flex; flex: none; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
+.ws-pick:hover, .ws-pick:focus-visible { outline: none; background: var(--x-row-active); }
+.ws-pick-name { flex: 1 0 auto; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: inherit; }
+.ws-pick small { flex: 0 1 auto; min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: color-mix(in srgb, var(--text-muted) 65%, transparent); }
+.ws-pick-head { height: 28px; font-size: 12px; color: var(--text-muted); }
+.ws-pick-head > strong { font-weight: 500; }
+.ws-pick-head > span:last-child { margin-left: auto; color: color-mix(in srgb, var(--text-muted) 65%, transparent); }
+.ws-pick-head:is(:hover, :focus-visible) > span:last-child { color: var(--text); }
+.ws-pick-icon { display: grid; place-items: center; flex: none; width: 16px; height: 16px; }
+.ws-pick-check { display: grid; place-items: center; flex: none; box-sizing: border-box; width: 16px; height: 16px; border: 1px solid color-mix(in srgb, var(--text-muted) 55%, transparent); border-radius: 5px; }
+.ws-pick-check[data-state="on"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent, #111); }
+.ws-pick-check[data-state="every"] { border-color: transparent; color: var(--text-muted); }
+.ws-pick-empty { margin: 0; padding: 20px 8px; text-align: center; font-size: 12px; color: var(--text-muted); }
+.ws-pick-total { flex: 1; font-size: 12px; color: var(--text-muted); }
 
 .ws-blank { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 28px 24px; border-top: 1px solid var(--hairline); text-align: center; font-size: var(--text-xs); line-height: 18px; color: var(--text-muted); }
 .pc-card > .ws-blank:first-child { border-top: 0; }
