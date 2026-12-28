@@ -34,3 +34,33 @@ Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 Root: HKCU; Subkey: "Software\Classes\zuse"; ValueType: string; ValueData: "URL:Zuse Protocol"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\zuse"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\zuse\shell\open\command"; ValueType: string; ValueData: """{app}\zuse.exe"" app ""%1"""
+
+[UninstallRun]
+Filename: "{app}\zuse.exe"; Parameters: "daemon uninstall-own"; RunOnceId: "BackgroundService"; Flags: runhidden
+
+[Code]
+var
+  ServiceWasRunning: Boolean;
+
+function RunZuse(const Parameters: String): Boolean;
+var
+  ExitCode: Integer;
+begin
+  Result := Exec(ExpandConstant('{app}\zuse.exe'), Parameters, '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
+    and (ExitCode = 0);
+end;
+
+// `zuse daemon` keeps zuse.exe in use, so stop it for the update.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  if FileExists(ExpandConstant('{localappdata}\Zuse\service\service.json')) then
+    ServiceWasRunning := RunZuse('daemon stop');
+  Result := '';
+end;
+
+// Also after a cancelled or failed update.
+procedure DeinitializeSetup;
+begin
+  if ServiceWasRunning then
+    RunZuse('daemon start');
+end;

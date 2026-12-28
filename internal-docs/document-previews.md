@@ -67,8 +67,9 @@ and character of a small file of each kind and checks that nothing panics.
 
 - Headers, footers, notes, comments, equations and drawn shapes in Word files,
   and drawings inside the pages of books. Tracked changes read as accepted.
-- Charts, pictures, colors and merged cells in spreadsheets. Formulas show the
-  result saved with them. One that was never calculated shows the formula.
+- Charts, pictures, colors and merged cells in spreadsheets. A negative number
+  that only its color tells apart gets a minus. Formulas show the result saved
+  with them. One that was never calculated shows the formula.
 - Fonts, scripts, audio and video in books. Books with copy protection say so.
 - `.xls` and `.ods`. The usual reader for them is calamine. None of its releases
   from 0.33 to 0.41 matches both `zip` 7.2 and `quick-xml` 0.41, so it would add
