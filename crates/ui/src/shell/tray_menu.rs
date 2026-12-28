@@ -6,6 +6,7 @@ use gpui::WindowId;
 use zuse_protocol::interns::Intern;
 use zuse_protocol::{Chat, ChatIndicator};
 use zuse_tray::{Face, Item, Snapshot};
+use zuse_viewport::privacy;
 
 use super::cloud_sidebar::{awake_cloud_rows, cloud_row_target};
 use super::intern_avatar::{InternFace, intern_face_in};
@@ -81,29 +82,37 @@ fn menu(
     clouds: Vec<CloudRow>,
     cx: &App,
 ) -> Vec<Item> {
-    let chats = listed.iter().flat_map(|on| {
-        // Interns have a submenu of their own.
-        let chats = on
-            .chats
-            .iter()
-            .filter(|(_, chat)| !on.state.is_intern_row(chat));
-        chats.map(|(status, chat)| zuse_tray::Chat {
-            computer: on.computer,
+    // The menu can open on a shared screen too.
+    let shown = |title: &str| privacy::with_dots(title, cx);
+    let local: Vec<_> = listed
+        .iter()
+        .flat_map(|on| {
+            // Interns have a submenu of their own.
+            let chats = on
+                .chats
+                .iter()
+                .filter(|(_, chat)| !on.state.is_intern_row(chat));
+            chats.map(|row| (on.computer, row, row.1.title.as_deref().map(shown)))
+        })
+        .collect();
+    let chats = local
+        .iter()
+        .map(|(computer, (status, chat), title)| zuse_tray::Chat {
+            computer,
             id: &chat.id,
-            title: chat.title.as_deref(),
+            title: title.as_deref(),
             status: *status,
             last_active: chat.last_message_at.unwrap_or(chat.created_at),
-        })
-    });
+        });
     let clouds: Vec<_> = clouds
         .into_iter()
         .filter(|row| cloud_row_target(state, row, cx).is_some())
-        .map(|row| (row.id.key(), row))
+        .map(|row| (row.id.key(), row.title.as_deref().map(shown), row))
         .collect();
-    let cloud_chats = clouds.iter().map(|(id, row)| zuse_tray::Chat {
+    let cloud_chats = clouds.iter().map(|(id, title, row)| zuse_tray::Chat {
         computer: LOCAL,
         id,
-        title: row.title.as_deref(),
+        title: title.as_deref(),
         status: row.status(&state.cloud_chat_activity(&row.workspace, cx)),
         last_active: DateTime::from_timestamp_millis(row.updated()).unwrap_or_default(),
     });
@@ -315,5 +324,15 @@ mod tests {
         assert_eq!(chats(menu), expected("server"));
         let menu = state.read_with(cx, |state, cx| windowless_tray_menu(state, cx));
         assert_eq!(chats(menu), expected("local"));
+
+        state.update(cx, |state, cx| {
+            state.chats[0].title = Some("Mail maya@example.com".into());
+            privacy::set_hidden(true, cx);
+        });
+        let menu = state.read_with(cx, |state, cx| windowless_tray_menu(state, cx));
+        assert!(
+            menu.iter()
+                .any(|item| matches!(item, Item::Row(row) if row.label == "Mail •••"))
+        );
     }
 }

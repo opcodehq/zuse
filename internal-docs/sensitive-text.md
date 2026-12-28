@@ -26,7 +26,8 @@ is hidden. Translations and other fixed words, counts, times, and the names of
 projects, branches and computers need nothing.
 
 - A text input that shows what is typed into it calls `with_sensitive_text()`.
-- Text for a system notification goes through `privacy::with_dots`.
+- Text for a system notification or a native menu goes through
+  `privacy::with_dots`.
 - A view that paints its own lines asks `privacy::hidden_in` what to hide, makes
   that part of the text invisible with `privacy::clear` and paints
   `privacy::cover` over it.
