@@ -191,12 +191,13 @@ impl RuntimeControl {
             return Err(ApiError::conflict("github_account_changed"));
         }
         let grant = grant?;
-        // The grant still goes out, but on defaults: say so, or every setting
-        // looks ignored.
-        let effective_settings = effective_settings.unwrap_or_else(|error| {
-            tracing::warn!(code = error.code, "Git settings unavailable for a grant");
-            Default::default()
-        });
+        // The grant still goes out, without them: the computer keeps the ones
+        // it has.
+        let effective_settings = effective_settings
+            .inspect_err(|error| {
+                tracing::warn!(code = error.code, "Git settings unavailable for a grant");
+            })
+            .ok();
         let bot_identity = bot_identity.ok();
         let app_grant = if want_app {
             Some(
@@ -228,7 +229,7 @@ impl RuntimeControl {
             &before,
             &grant,
             app_grant.as_ref(),
-            &effective_settings,
+            effective_settings.as_ref(),
             bot_identity.as_ref(),
             intern_name.as_deref(),
         );
@@ -336,10 +337,11 @@ fn git_grant_payload_with_settings(
     binding: &(String, String, String, String, i64),
     grant: &crate::github::native::ScopedGitCredential,
     app_grant: Option<&crate::github::native::ScopedAppGitCredential>,
-    settings: &zuse_protocol::pull_request_settings::EffectiveGitPrSettings,
+    known_settings: Option<&zuse_protocol::pull_request_settings::EffectiveGitPrSettings>,
     bot_identity: Option<&zuse_protocol::pull_request_settings::BotIdentity>,
     intern_name: Option<&str>,
 ) -> Value {
+    let settings = known_settings.cloned().unwrap_or_default();
     let (token, login, email, auth_exp, prov_exp, identity) = match app_grant {
         Some(app) => (
             app.token.as_str(),
@@ -380,10 +382,12 @@ fn git_grant_payload_with_settings(
         "userLogin": grant.login,
         "userEmail": settings.git.commit_email.as_deref().unwrap_or(grant.email.as_str()),
         "botName": bot_name,
-        "openAs": settings.policy.open_as,
-        "openInZuseButton": settings.policy.open_in_zuse_button,
-        "branchPrefix": settings.git.branch_prefix,
     });
+    if known_settings.is_some() {
+        payload["openAs"] = json!(settings.policy.open_as);
+        payload["openInZuseButton"] = json!(settings.policy.open_in_zuse_button);
+        payload["branchPrefix"] = json!(settings.git.branch_prefix);
+    }
     if let Some(bot) = app_grant.map(|a| &a.bot).or(bot_identity) {
         payload["botLogin"] = json!(bot.login);
         payload["botEmail"] = json!(bot.email);

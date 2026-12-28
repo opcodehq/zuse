@@ -6245,12 +6245,13 @@ impl EngineRpc {
             methods::SET_GIT_DEFAULTS => {
                 let defaults: zuse_protocol::pull_request_settings::GitDefaults =
                     parse_params(params)?;
-                RpcReply::value(
-                    &self
-                        .repos
-                        .set_git_defaults(defaults)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?,
-                )
+                let saved = self
+                    .repos
+                    .set_git_defaults(defaults)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // Open Git panels carry how a pull request opens.
+                self.source_control_refresh.invalidate("worktree:");
+                RpcReply::value(&saved)
             }
             methods::WATCH_PULL_REQUEST_LINKS => {
                 let links = self.pull_request_links.as_ref().ok_or_else(|| {

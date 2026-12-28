@@ -2364,7 +2364,7 @@ impl Repos {
         };
         if folder.is_empty()
             || current != expected_branch
-            || !self.created_branch(worktree_path, &current).await
+            || !self.created_branch(worktree_path, &current, &folder).await
         {
             return Ok(current);
         }
@@ -2393,27 +2393,22 @@ impl Repos {
         self.current_branch(worktree_path).await
     }
 
-    /// Whether Zuse made `branch`. Branches from before the prefix could be
-    /// chosen carry no mark, only `zuse/`.
-    async fn created_branch(&self, repo_path: &Path, branch: &str) -> bool {
-        branch.starts_with("zuse/")
-            || (!branch.is_empty()
-                && self
-                    .git(
-                        &[
-                            "config",
-                            "--get",
-                            &format!("branch.{branch}.{CREATED_BRANCH_KEY}"),
-                        ],
-                        Some(repo_path),
-                    )
-                    .await
-                    .is_ok_and(|value| !value.is_empty()))
+    /// Whether Zuse made `branch` for the worktree in `folder`. Branches from
+    /// before the prefix could be chosen carry no mark, only `zuse/`.
+    async fn created_branch(&self, repo_path: &Path, branch: &str, folder: &str) -> bool {
+        if branch.is_empty() || folder.is_empty() {
+            return false;
+        }
+        let key = format!("branch.{branch}.{CREATED_BRANCH_KEY}");
+        match self.git(&["config", "--get", &key], Some(repo_path)).await {
+            Ok(made_for) if !made_for.is_empty() => made_for == folder,
+            _ => branch.starts_with("zuse/"),
+        }
     }
 
     /// Best-effort worktree removal (if it still exists), then prune stale refs.
-    /// Deletes the worktree's branch ONLY when Zuse created it — the
-    /// user may have checked out their own branch inside the worktree.
+    /// Deletes the worktree's branch ONLY when Zuse created it for this
+    /// worktree — the user may have checked out another branch inside it.
     pub async fn delete_worktree(
         &self,
         repo_path: &Path,
@@ -2442,7 +2437,11 @@ impl Repos {
             }
         }
         let _ = self.git(&["worktree", "prune"], Some(repo_path)).await;
-        if self.created_branch(repo_path, &branch).await {
+        let folder = worktree_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if self.created_branch(repo_path, &branch, &folder).await {
             let _ = self.git(&["branch", "-D", &branch], Some(repo_path)).await;
         }
         Ok(())

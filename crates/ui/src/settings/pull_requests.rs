@@ -1524,7 +1524,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Branch name",
-                        format!("For example {}", s.git_defaults().branch(example)),
+                        format!("On your computers, for example {}", s.git_defaults().branch(example)),
                     ),
                     naming.into_any_element(),
                     false,

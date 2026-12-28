@@ -1187,6 +1187,7 @@ mod database {
                 .unwrap();
             assert_eq!(pr["draft"], draft);
             assert_eq!(pr["number"], 17);
+            assert_eq!(pr["openedAs"], "user");
         }
         assert_eq!(
             *fixture.pull_request_drafts.lock().unwrap(),
@@ -1204,7 +1205,7 @@ mod database {
             .execute(&pool)
             .await
             .unwrap();
-        authority
+        let pr = authority
             .create_pull_request(
                 &access,
                 "team/project",
@@ -1216,6 +1217,7 @@ mod database {
             )
             .await
             .unwrap();
+        assert_eq!(pr["openedAs"], "app");
         assert_eq!(
             *fixture.pull_request_openers.lock().unwrap(),
             [

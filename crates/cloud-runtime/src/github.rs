@@ -181,6 +181,7 @@ impl GitRecipient {
                 ..Default::default()
             },
             open_in_zuse: value["openInZuseButton"] == true,
+            settings_known: value["openAs"].is_string(),
         })
     }
 }
@@ -247,6 +248,8 @@ struct Credential {
     git_defaults: zuse_protocol::pull_request_settings::GitDefaults,
     /// Pull requests opened here link back to the chat.
     open_in_zuse: bool,
+    /// The grant carried the settings; without them the fields are defaults.
+    settings_known: bool,
 }
 struct Broker {
     recipient: GitRecipient,
@@ -353,6 +356,14 @@ impl Broker {
         *cache = Some(credential.clone());
         Ok(credential)
     }
+    /// A new grant, for the user's settings as they are now. Git and `gh` wait
+    /// for it instead of running on the old ones.
+    async fn refreshed(&self) -> Result<Arc<Credential>> {
+        let mut cache = self.cached.lock().await;
+        let credential = self.grant(None, false).await?;
+        *cache = Some(credential.clone());
+        Ok(credential)
+    }
     async fn app_credential(&self) -> Result<Arc<Credential>> {
         let mut cache = self.cached_app.lock().await;
         if let Some(known) = cache
@@ -430,11 +441,15 @@ impl Broker {
     /// How `gh pr create` opens a pull request, for the launcher.
     fn pull_request_fields(&self, credential: &Credential, app_refusal: Option<&str>) -> String {
         let mut out = String::new();
-        if credential.git_defaults.open_as
-            == zuse_protocol::pull_request_settings::PullRequestOpenAs::Draft
-        {
-            out.push_str(open_pull_request::DRAFT_KEY);
-            out.push_str("1\n");
+        // Without the setting the launcher keeps the agent's own choice.
+        if credential.settings_known {
+            use zuse_protocol::pull_request_settings::PullRequestOpenAs;
+            out.push_str(open_pull_request::OPEN_AS_KEY);
+            out.push_str(match credential.git_defaults.open_as {
+                PullRequestOpenAs::Draft => open_pull_request::DRAFT,
+                PullRequestOpenAs::Ready => open_pull_request::READY,
+            });
+            out.push('\n');
         }
         if let Some(url) = self.chat_url(credential) {
             out.push_str(open_pull_request::CHAT_URL_KEY);
@@ -477,12 +492,16 @@ impl Broker {
         match operation {
             "get" => {
                 let mut app_refusal = None;
+                // The user's grant is renewed as each turn starts; the App's
+                // may carry older settings.
+                let mut settings = None;
                 let credential = match fork {
                     // Never just drop the connection: git would only print
                     // "github_credential_unavailable" and the agent would guess
                     // (it once offered to connect the GitHub plugin instead).
                     None => {
                         let user = self.credential().await;
+                        settings = user.as_ref().ok().cloned();
                         let wants_app = match (requested_identity, &user) {
                             ("app", _) => true,
                             ("user", _) | (_, Err(_)) => false,
@@ -546,7 +565,7 @@ impl Broker {
                 // Only the managed gh asks for an identity; git gets its own
                 // two fields and nothing else.
                 let extra = if fields.contains_key("zuse_identity") {
-                    self.pull_request_fields(&credential, app_refusal)
+                    self.pull_request_fields(settings.as_ref().unwrap_or(&credential), app_refusal)
                 } else {
                     String::new()
                 };
@@ -725,11 +744,16 @@ pub struct EngineSettings {
     pub chat_url: Option<String>,
 }
 impl CheckoutSettings {
-    /// Read the user's settings, a few minutes old at most, and apply them.
+    /// Read the user's settings and apply them.
     pub async fn apply(&self) -> Result<EngineSettings> {
-        let credential = self.broker.credential().await?;
+        let credential = self.broker.refreshed().await?;
         let identity = commit_identity(&credential);
         let mut applied = self.applied.lock().await;
+        // The grant came without them: the last ones stay.
+        ensure!(
+            credential.settings_known || applied.is_none(),
+            "git_settings_unavailable"
+        );
         if applied.as_ref() != Some(&identity) {
             let (helper, checkout, next) =
                 (self.helper.clone(), self.checkout.clone(), identity.clone());
@@ -1241,6 +1265,7 @@ mod tests {
                 bot_email: None,
                 git_defaults: Default::default(),
                 open_in_zuse: false,
+                settings_known: false,
             }))),
             cached_app: Mutex::new(None),
             forks: Mutex::new(HashMap::new()),
@@ -1302,6 +1327,7 @@ mod tests {
         let mut zuse = credential(now_ms() + 600_000, now_ms());
         zuse.commit_author_mode = zuse_protocol::pull_request_settings::CommitAuthorMode::Zuse;
         zuse.git_defaults.open_as = zuse_protocol::pull_request_settings::PullRequestOpenAs::Draft;
+        zuse.settings_known = true;
         zuse.open_in_zuse = true;
         *broker.cached.lock().await = Some(Arc::new(zuse));
         let answer = broker
@@ -1313,7 +1339,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             std::str::from_utf8(&answer).unwrap(),
-            "username=actor\npassword=token\nzuse_open_as_draft=1\nzuse_chat_url=https://code.zuse.sh/app/?cloud-chat=task\nzuse_app_refusal=workspace_runtime_fenced\n\n"
+            "username=actor\npassword=token\nzuse_open_as=draft\nzuse_chat_url=https://code.zuse.sh/app/?cloud-chat=task\nzuse_app_refusal=workspace_runtime_fenced\n\n"
         );
         // git itself is told nothing extra.
         assert_eq!(

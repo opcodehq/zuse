@@ -5,7 +5,9 @@ use std::path::Path;
 use zuse_protocol::pull_request_settings::with_open_in_zuse;
 
 /// Lines the broker adds to its answer for the managed gh.
-pub(super) const DRAFT_KEY: &str = "zuse_open_as_draft=";
+pub(super) const OPEN_AS_KEY: &str = "zuse_open_as=";
+pub(super) const DRAFT: &str = "draft";
+pub(super) const READY: &str = "ready";
 pub(super) const CHAT_URL_KEY: &str = "zuse_chat_url=";
 pub(super) const APP_REFUSAL_KEY: &str = "zuse_app_refusal=";
 
@@ -14,7 +16,8 @@ const MAX_BODY: usize = 100 * 1024;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Settings {
-    draft: bool,
+    /// `None` when the user's setting could not be read.
+    draft: Option<bool>,
     chat_url: Option<String>,
     app_refusal: Option<String>,
 }
@@ -28,7 +31,7 @@ impl Settings {
                 .map(str::to_owned)
         };
         Self {
-            draft: field(DRAFT_KEY).is_some(),
+            draft: field(OPEN_AS_KEY).map(|open_as| open_as != READY),
             chat_url: field(CHAT_URL_KEY),
             app_refusal: field(APP_REFUSAL_KEY),
         }
@@ -85,7 +88,7 @@ pub(super) fn arguments(
             _ => (text, None),
         };
         if flag == "--draft" {
-            asked_draft = !matches!(inline, Some("false" | "0" | "f" | "F" | "False" | "FALSE"));
+            asked_draft = !inline.is_some_and(is_false);
             continue;
         }
         if flag.starts_with("--") {
@@ -137,6 +140,17 @@ pub(super) fn arguments(
                 }
                 break;
             }
+            // A value given to a switch, as in `-d=false`, is the whole rest.
+            let value = cluster[at + c.len_utf8()..].strip_prefix('=');
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                if c == 'd' {
+                    asked_draft = !is_false(value);
+                } else {
+                    in_browser |= matches!(c, 'w' | 'h') && !is_false(value);
+                    kept.push_str(&cluster[at..]);
+                }
+                break;
+            }
             match c {
                 'd' => asked_draft = true,
                 _ => {
@@ -152,7 +166,7 @@ pub(super) fn arguments(
     if in_browser {
         return (args.to_vec(), Vec::new());
     }
-    if settings.draft {
+    if settings.draft.unwrap_or(asked_draft) {
         out.push("--draft".into());
         if !asked_draft {
             notes.push("Zuse: opened as a draft, as the user's settings say. `gh pr ready` changes this one.".into());
@@ -167,18 +181,42 @@ pub(super) fn arguments(
             out[at].to_str().map(str::to_owned)
         };
         if let Some(text) = text {
-            // Stdin is already read, so gh gets the text either way.
             let linked = with_open_in_zuse(&text, url);
-            out[at - 1] = "--body".into();
-            out[at] = if linked.len() <= MAX_BODY {
-                linked
-            } else {
-                text
+            if linked.len() <= MAX_BODY {
+                out[at - 1] = "--body".into();
+                out[at] = linked.into();
+            } else if is_file && out[at] == "-" {
+                // Stdin is already read, and this is too long for an argument.
+                match body_file(&linked) {
+                    Ok(path) => out[at] = path.into(),
+                    Err(error) => {
+                        notes.push(format!("Zuse: the body could not be passed on ({error})."));
+                    }
+                }
             }
-            .into();
         }
     }
     (out, notes)
+}
+
+/// The values Go reads as false.
+fn is_false(value: &str) -> bool {
+    matches!(value, "false" | "0" | "f" | "F" | "False" | "FALSE")
+}
+
+/// A private file with `text`. The launcher becomes gh, so nothing is left to
+/// remove it; it stays in the computer's temporary folder.
+fn body_file(text: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("zuse-pr-body-{}.md", uuid::Uuid::new_v4()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?
+        .write_all(text.as_bytes())?;
+    Ok(path)
 }
 
 /// A `--body-file` as text. `None` leaves gh to read it and report why not.
@@ -208,7 +246,7 @@ mod tests {
             .map(OsString::from)
             .collect();
         let settings = Settings {
-            draft,
+            draft: Some(draft),
             chat_url: url.then(|| URL.to_owned()),
             app_refusal: None,
         };
@@ -236,6 +274,14 @@ mod tests {
             assert!(notes[0].contains("gh pr ready --undo"));
         }
         assert_eq!(run(&["-df"], false, false).0, ["-f"]);
+        for args in [
+            &["-d=false", "--title", "T"][..],
+            &["-d=true", "--title", "T"],
+        ] {
+            assert_eq!(run(args, false, false).0, ["--title", "T"], "{args:?}");
+        }
+        assert!(run(&["-d=false"], false, false).1.is_empty());
+        assert_eq!(run(&["-f=false"], false, false).0, ["-f=false"]);
         assert!(run(&["--title", "T"], false, false).1.is_empty());
         assert!(run(&["--draft=false"], false, false).1.is_empty());
     }
@@ -248,6 +294,37 @@ mod tests {
         );
         assert_eq!(run(&["-d", "-tT"], true, false).0, ["-t", "T", "--draft"]);
         assert_eq!(run(&["--web"], true, false).0, ["--web"]);
+    }
+
+    #[test]
+    fn the_agents_choice_stands_when_the_setting_is_unknown() {
+        let open = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(OsString::from).collect();
+            arguments(&args, &Settings::default(), |_| None)
+        };
+        let (draft, notes) = open(&["pr", "create", "-d"]);
+        assert_eq!(draft, ["pr", "create", "--draft"]);
+        assert!(notes.is_empty());
+        assert_eq!(open(&["pr", "create"]).0, ["pr", "create"]);
+    }
+
+    #[test]
+    fn a_long_body_from_stdin_goes_through_a_file() {
+        let settings = Settings {
+            chat_url: Some(URL.into()),
+            ..Settings::default()
+        };
+        let args: Vec<_> = ["pr", "create", "-F", "-"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let long = "x".repeat(MAX_BODY);
+        let (out, notes) = arguments(&args, &settings, |_| Some(long.clone()));
+        assert!(notes.is_empty());
+        assert_eq!(out[2], "-F");
+        let written = std::fs::read_to_string(&out[3]).unwrap();
+        std::fs::remove_file(&out[3]).unwrap();
+        assert!(written.starts_with(&long) && written.ends_with(&format!("({URL})")));
     }
 
     #[test]
@@ -286,12 +363,12 @@ mod tests {
     #[test]
     fn the_brokers_answer_carries_the_settings() {
         let answer = format!(
-            "username=a\npassword=b\n{DRAFT_KEY}1\n{CHAT_URL_KEY}{URL}\n{APP_REFUSAL_KEY}code\n\n"
+            "username=a\npassword=b\n{OPEN_AS_KEY}{DRAFT}\n{CHAT_URL_KEY}{URL}\n{APP_REFUSAL_KEY}code\n\n"
         );
         assert_eq!(
             Settings::read(answer.as_bytes()),
             Settings {
-                draft: true,
+                draft: Some(true),
                 chat_url: Some(URL.into()),
                 app_refusal: Some("code".into()),
             }

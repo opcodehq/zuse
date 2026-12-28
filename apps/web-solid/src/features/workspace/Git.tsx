@@ -38,6 +38,7 @@ export function GitPanel(props: { target: Target }) {
   const [branchName, setBranchName] = createSignal("");
   const [pr, setPr] = createSignal({ title: "", body: "", base: "", repository: "", draft: false, showRepository: false });
   const [created, setCreated] = createSignal<string | null>(null);
+  const [createdNote, setCreatedNote] = createSignal<string | null>(null);
 
   // Forms opened from the menu focus their first field; the menu hands focus back to its trigger as it
   // closes, so the trigger passes it on.
@@ -97,6 +98,7 @@ export function GitPanel(props: { target: Target }) {
           setWorkspace(draft => { draft["git"]![chatId]!["error"] = null; });
           if (value.createdPullRequestUrl) {
             setCreated(value.createdPullRequestUrl);
+            setCreatedNote(value.createdPullRequestNote ?? null);
             setForm(null);
             setPr({ title: "", body: "", base: "", repository: "", draft: false, showRepository: false });
           }
@@ -221,7 +223,7 @@ export function GitPanel(props: { target: Target }) {
         <Show when={created()}>
           {(url) => (
             <Banner tone="info" actions={<Button size="sm" variant="ghost" onClick={() => window.open(url(), "_blank", "noopener")}>Open</Button>}>
-              Pull request created.
+              Pull request created. {createdNote()}
             </Banner>
           )}
         </Show>

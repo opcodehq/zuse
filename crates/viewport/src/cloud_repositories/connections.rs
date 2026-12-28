@@ -26,8 +26,11 @@ pub(super) struct ConnectionsView {
     protocol: Option<&'static str>,
     models: Entity<TextInput>,
     endpoint: Entity<TextInput>,
-    /// Policy draft; saved through the unsaved bar. Empty allows every model.
+    /// Policy draft; saved through the unsaved bar. `every_model` leaves
+    /// `allowed` empty, which is how the server knows it. Both off is a
+    /// choice still to be made, never saved as every model.
     allow_personal: bool,
+    every_model: bool,
     allowed: Vec<String>,
     /// The allowed-models picker: open, its search, and the models the
     /// workspace's cloud chats can run (`CLOUD_CONTEXT`'s catalogs).
@@ -68,6 +71,7 @@ impl ConnectionsView {
             models,
             endpoint,
             allow_personal: true,
+            every_model: true,
             allowed: Vec::new(),
             model_menu: false,
             model_search,
@@ -88,6 +92,7 @@ impl ConnectionsView {
         self.selected = None;
         self.protocol = None;
         self.allow_personal = true;
+        self.every_model = true;
         self.allowed.clear();
         self.model_menu = false;
         self.model_active = None;
@@ -100,6 +105,14 @@ impl ConnectionsView {
         for input in [&self.models, &self.endpoint, &self.model_search] {
             input.update(cx, |input, cx| input.set_value(String::new(), cx));
         }
+    }
+    fn take_allowed(&mut self, saved: &Value) {
+        self.allowed = owned(saved);
+        self.every_model = self.allowed.is_empty();
+    }
+    /// Every model was turned off and none picked yet.
+    pub(super) fn no_models(&self) -> bool {
+        !self.every_model && self.allowed.is_empty()
     }
     /// Owners and admins manage workspace keys and the policy.
     pub(super) fn admin(&self) -> bool {
@@ -403,7 +416,7 @@ impl RepositoryPanel {
             "model-preferences" => self.connections.preferences = Some(data),
             "model-policy" | "model-policy-update" => {
                 self.connections.allow_personal = data["allowPersonalKeys"] != false;
-                self.connections.allowed = owned(&data["allowedModels"]);
+                self.connections.take_allowed(&data["allowedModels"]);
                 if !data["creditCatalog"].is_null() {
                     self.connections.credit_catalog = data["creditCatalog"].clone();
                     add_catalog(&mut self.connections.catalog, &data["creditCatalog"]);
@@ -622,14 +635,16 @@ impl RepositoryPanel {
         let mut saved = strings(&policy["allowedModels"]);
         draft.sort_unstable();
         saved.sort_unstable();
-        self.connections.allow_personal != self.connections.saved_allow_personal() || draft != saved
+        self.connections.allow_personal != self.connections.saved_allow_personal()
+            || self.connections.no_models()
+            || draft != saved
     }
     fn reset_policy(&mut self, cx: &mut Context<Self>) {
         let Some(policy) = self.connections.policy.clone() else {
             return;
         };
         self.connections.allow_personal = policy["allowPersonalKeys"] != false;
-        self.connections.allowed = owned(&policy["allowedModels"]);
+        self.connections.take_allowed(&policy["allowedModels"]);
         self.connections.model_menu = false;
         cx.notify();
     }
@@ -637,7 +652,7 @@ impl RepositoryPanel {
         let Some(policy) = &self.connections.policy else {
             return;
         };
-        if !self.connections.admin() || self.connections_busy() {
+        if !self.connections.admin() || self.connections_busy() || self.connections.no_models() {
             return;
         }
         let allowed = self.connections.allowed.clone();
@@ -965,8 +980,12 @@ mod tests {
                 );
                 panel.connections.allowed = vec!["gpt-5.5".into()];
                 assert!(!panel.policy_dirty(cx));
-                panel.toggle_allowed_model("claude-opus-5", cx);
+                // Unchecking the last model never allows them all.
                 panel.toggle_allowed_model("gpt-5.5", cx);
+                assert!(panel.connections.no_models() && panel.policy_dirty(cx));
+                panel.save_policy(cx);
+                assert!(!panel.connections_busy());
+                panel.toggle_allowed_model("claude-opus-5", cx);
                 assert!(panel.policy_dirty(cx));
                 panel.save_policy(cx);
             })

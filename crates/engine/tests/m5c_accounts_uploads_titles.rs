@@ -606,6 +606,25 @@ async fn worktree_branches_follow_the_chosen_prefix() {
     assert!(switched.success());
     repos.delete_worktree(&repo_dir, path).await.unwrap();
     assert!(has_branch(&repo_dir, "ada-work"));
+    // So does a branch Zuse made for another worktree.
+    let first = repos.create_worktree(&repo_dir, "main").await.unwrap();
+    let second = repos.create_worktree(&repo_dir, "main").await.unwrap();
+    for (path, args) in [
+        (&first.path, ["switch", "-q", "--detach"]),
+        (&second.path, ["switch", "-q", first.branch.as_str()]),
+    ] {
+        let moved = std::process::Command::new("git")
+            .args(args)
+            .current_dir(path)
+            .status()
+            .unwrap();
+        assert!(moved.success());
+    }
+    repos
+        .delete_worktree(&repo_dir, Path::new(&second.path))
+        .await
+        .unwrap();
+    assert!(has_branch(&repo_dir, &first.branch));
 }
 
 fn has_branch(repo: &Path, branch: &str) -> bool {

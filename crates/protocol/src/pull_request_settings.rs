@@ -591,9 +591,10 @@ pub fn with_open_in_zuse(body: &str, url: &str) -> String {
     }
 }
 
-/// A prefix git accepts as a ref component: lowercase-insensitive ASCII
-/// letters, digits, `-`, `_`, `.` and inner `/`, with no leading/trailing
-/// separators, `..`, or `.lock` ending. Anything else is dropped.
+/// A prefix git accepts in a branch name: ASCII letters, digits, `-`, `_`,
+/// `.` and inner `/`, at most 40. Every `/`-separated part has to stand as a
+/// ref component: no `.` at either end, no `..`, no `.lock` ending. Anything
+/// else is dropped.
 pub fn normalize_prefix(raw: &str) -> String {
     let mut out = String::new();
     for c in raw.trim().chars() {
@@ -603,19 +604,21 @@ pub fn normalize_prefix(raw: &str) -> String {
             out.push('-');
         }
     }
-    while out.contains("//") {
-        out = out.replace("//", "/");
-    }
     while out.contains("..") {
         out = out.replace("..", ".");
     }
-    let mut out = out
-        .trim_matches(|c| matches!(c, '/' | '.' | '-'))
-        .to_owned();
-    if out.ends_with(".lock") {
-        out.truncate(out.len() - 5);
-    }
-    out.chars().take(40).collect()
+    out.truncate(40);
+    out.split('/')
+        .map(|part| {
+            let mut part = part.trim_matches(['.', '-']);
+            while let Some(rest) = part.strip_suffix(".lock") {
+                part = rest.trim_end_matches(['.', '-']);
+            }
+            part
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]
@@ -630,6 +633,12 @@ mod tests {
         assert_eq!(normalize_prefix("/feat/"), "feat");
         assert_eq!(normalize_prefix("x.lock"), "x");
         assert_eq!(normalize_prefix("~^:?*["), "");
+        assert_eq!(normalize_prefix("team/sub"), "team/sub");
+        assert_eq!(normalize_prefix("team/.hidden"), "team/hidden");
+        assert_eq!(normalize_prefix("team.lock/sub"), "team/sub");
+        assert_eq!(normalize_prefix("a.lock.lock/-/b."), "a/b");
+        let long = format!("{}/x", "a".repeat(39));
+        assert_eq!(normalize_prefix(&long), "a".repeat(39));
     }
 
     #[test]

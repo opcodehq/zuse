@@ -1,13 +1,10 @@
-//! The workspace policy's "Allowed models" picker. It follows the repository
-//! picker: search, a checkbox per model grouped by who runs it, and the
-//! arrow keys with Enter. A provider's heading checks all its models.
+//! The workspace policy's "Allowed models" picker: the repository picker's
+//! centred palette, with a checkbox per model grouped by who runs it.
 use super::super::repository_palette::look;
 use super::*;
-use crate::tooltip::TooltipExt as _;
 use std::collections::BTreeSet;
 
-const WIDTH: f32 = 320.;
-const LIST_HEIGHT: f32 = 336.;
+const WIDTH: f32 = 520.;
 
 /// One row the arrow keys can reach, kept by identity so a catalog arriving
 /// while the picker is open never moves the highlight.
@@ -127,20 +124,36 @@ fn footer_summary(catalog: &[ModelGroup], allowed: &[String]) -> String {
     format!("{} of {} allowed", allowed.len(), known.len())
 }
 
-fn checkbox(mark: Mark) -> Div {
-    match mark {
-        Mark::Off => look::checkbox(false, false),
-        Mark::On => look::checkbox(true, false),
-        Mark::Partial => div()
-            .flex_none()
-            .size(px(16.))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(palette::rgb(TEXT).opacity(0.9))
-            .child(div().w(px(8.)).h(px(2.)).rounded_full().bg(look::surface())),
-    }
+/// Details beside a name: model ids and what a heading's click does.
+fn faint() -> Hsla {
+    look::muted().opacity(0.65)
+}
+
+/// A model's box. While every model is allowed each shows a quiet check,
+/// since nothing was picked one by one.
+fn checkbox(on: bool, every: bool) -> Div {
+    let (border, fill, check) = if on {
+        (kit::accent(), kit::accent(), kit::on_accent())
+    } else {
+        (
+            look::muted().opacity(0.55),
+            transparent_black(),
+            look::muted(),
+        )
+    };
+    div()
+        .flex_none()
+        .size(px(16.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(if every { transparent_black() } else { border })
+        .bg(fill)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on || every, |v| {
+            v.child(icon("check").size(px(11.)).text_color(check))
+        })
 }
 
 /// A provider's own mark, in its colours where the app has them.
@@ -166,19 +179,10 @@ fn provider_mark(provider: &str) -> AnyElement {
     super::super::agents::agent_mark(agent)
 }
 
-fn slot(child: Option<AnyElement>) -> Div {
-    div()
-        .flex_none()
-        .size(px(16.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .children(child)
-}
-
 impl RepositoryPanel {
     /// Adds or removes one model from the draft; the picker stays open.
     pub(super) fn toggle_allowed_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.connections.every_model = false;
         toggle_all(&mut self.connections.allowed, &[id.to_owned()]);
         cx.notify();
     }
@@ -218,8 +222,8 @@ impl RepositoryPanel {
     fn choose_model_item(&mut self, item: &Item, cx: &mut Context<Self>) {
         match item {
             Item::Every => {
+                self.connections.every_model = true;
                 self.connections.allowed.clear();
-                self.connections.model_menu = false;
             }
             Item::Group(provider) => {
                 let (groups, _) = self.model_rows(cx);
@@ -228,6 +232,7 @@ impl RepositoryPanel {
                     .filter(|g| g.provider == *provider)
                     .flat_map(|g| g.models.iter().map(|(id, _)| id.clone()))
                     .collect();
+                self.connections.every_model = false;
                 toggle_all(&mut self.connections.allowed, &ids);
             }
             Item::Model(id) => self.toggle_allowed_model(id, cx),
@@ -260,31 +265,15 @@ impl RepositoryPanel {
         let open = connections.model_menu;
         let trigger = kit::select_trigger(
             "cloud-policy-models",
-            allowed_summary(&connections.catalog, &connections.allowed),
+            if connections.no_models() {
+                "Choose models".into()
+            } else {
+                allowed_summary(&connections.catalog, &connections.allowed)
+            },
             open,
         )
         .w(px(240.))
-        .on_click(cx.listener(move |this, _, _, cx| this.set_model_menu(!open, cx)));
-        let mut picker = div().relative().flex_none().child(trigger);
-        if open {
-            picker = picker.child(
-                // Anchored at the trigger's middle with half its height
-                // (plus a gap) of clear space on both sides, so the menu
-                // clears the trigger whether it opens down or, near the
-                // window's bottom, up.
-                div()
-                    .absolute()
-                    .right(px(0.))
-                    .top(relative(0.5))
-                    .child(deferred(
-                        anchored().anchor(Anchor::TopRight).child(
-                            div()
-                                .py(px(s::CONTROL_HEIGHT / 2. + 4.))
-                                .child(self.model_menu(cx)),
-                        ),
-                    )),
-            );
-        }
+        .on_click(cx.listener(|this, _, _, cx| this.set_model_menu(true, cx)));
         s::row(false)
             .flex_nowrap()
             .items_center()
@@ -292,7 +281,7 @@ impl RepositoryPanel {
                 "Allowed models",
                 "Applies to every connection, subscriptions included. Every model stays allowed until you pick some.",
             )))
-            .child(picker)
+            .child(trigger)
     }
 
     /// A row's shared frame: its highlight, pointer and click.
@@ -300,7 +289,6 @@ impl RepositoryPanel {
         &self,
         item: Item,
         active: Option<&Item>,
-        height: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = match &item {
@@ -310,9 +298,6 @@ impl RepositoryPanel {
         };
         let hover = item.clone();
         look::row(SharedString::from(id), active == Some(&item))
-            .h(px(height))
-            .rounded(px(6.))
-            .text_size(px(12.))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered && this.connections.model_active.as_ref() != Some(&hover) {
@@ -323,46 +308,50 @@ impl RepositoryPanel {
             .on_click(cx.listener(move |this, _, _, cx| this.choose_model_item(&item, cx)))
     }
 
-    fn model_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The open picker over a quieted window.
+    pub(in crate::cloud_repositories) fn allowed_models_palette(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let connections = &self.connections;
+        if !connections.model_menu {
+            return None;
+        }
+        let viewport = window.viewport_size();
         let allowed = &connections.allowed;
+        let every = connections.every_model;
         let (groups, items) = self.model_rows(cx);
         let active = highlighted(&items, connections.model_active.as_ref());
         let active = active.as_ref();
         let searching = !matches!(items.first(), Some(Item::Every));
 
+        // One child per item, so the highlight scrolls into view by index.
         let mut list = column()
             .id("cloud-policy-models-list")
-            .max_h(px(LIST_HEIGHT))
+            .min_h_0()
+            .max_h(px(look::list_max(viewport)))
             .overflow_y_scroll()
             .track_scroll(&connections.model_scroll)
-            .p(px(6.));
+            .p(px(8.));
         if !searching {
-            let every = allowed.is_empty();
             list = list.child(
-                self.model_item(Item::Every, active, 32., cx)
-                    .role(Role::MenuItemRadio)
+                self.model_item(Item::Every, active, cx)
+                    .role(Role::CheckBox)
                     .aria_label("Every model")
-                    .aria_selected(every)
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Every model"))
+                    .aria_toggled(if every { Toggled::True } else { Toggled::False })
+                    .child(checkbox(every, false))
+                    .child(div().flex_1().child("Every model"))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(look::muted())
-                            .child("Includes new ones"),
-                    )
-                    .child(slot(every.then(|| {
-                        icon("check")
-                            .size(px(14.))
-                            .text_color(kit::accent())
-                            .into_any_element()
-                    }))),
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(faint())
+                            .child("New models included"),
+                    ),
             );
         }
-        for (index, group) in groups.iter().enumerate() {
+        for group in &groups {
             let total = group.models.len();
             let on = group
                 .models
@@ -370,21 +359,29 @@ impl RepositoryPanel {
                 .filter(|(id, _)| allowed.contains(id))
                 .count();
             let mark = Mark::of(on, total);
-            let count = if on > 0 {
-                format!("{on} of {total}")
-            } else {
-                total.to_string()
-            };
+            let item = Item::Group(group.provider.clone());
+            let highlighted = active == Some(&item);
             let heading = self
-                .model_item(Item::Group(group.provider.clone()), active, 32., cx)
-                .role(Role::MenuItemCheckBox)
+                .model_item(item, active, cx)
+                .h(px(28.))
+                .text_size(px(12.))
+                .text_color(look::muted())
+                .role(Role::CheckBox)
                 .aria_label(SharedString::from(format!("All {} models", group.name)))
                 .aria_toggled(match mark {
                     Mark::Off => Toggled::False,
                     Mark::Partial => Toggled::Mixed,
                     Mark::On => Toggled::True,
                 })
-                .child(slot(Some(provider_mark(&group.provider))))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(provider_mark(&group.provider)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -396,42 +393,44 @@ impl RepositoryPanel {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.))
-                        .text_color(look::muted())
-                        .child(count),
-                )
-                .child(checkbox(mark));
-            // The rule above a group belongs to its heading, so the list
-            // keeps one element per item.
-            list = list.child(
-                div()
-                    .flex_none()
-                    .when(index > 0 || !searching, |v| {
-                        v.mt(px(6.))
-                            .pt(px(6.))
-                            .border_t_1()
-                            .border_color(look::border())
-                    })
-                    .child(heading),
-            );
+                        .text_color(if highlighted {
+                            palette::rgb(TEXT).into()
+                        } else {
+                            faint()
+                        })
+                        .child(if mark == Mark::On {
+                            "Clear"
+                        } else {
+                            "Select all"
+                        }),
+                );
+            list = list.child(div().flex_none().pt(px(10.)).child(heading));
             for (id, label) in &group.models {
                 let on = allowed.contains(id);
-                // Zuse credits run many makers' models: each wears its own.
-                let maker = (group.provider == "zuse").then(|| {
-                    icon(crate::shell::agent_icon("zuse", Some(id)))
-                        .size(px(13.))
-                        .text_color(look::muted())
-                        .into_any_element()
-                });
                 list = list.child(
-                    self.model_item(Item::Model(id.clone()), active, 30., cx)
-                        .role(Role::MenuItemCheckBox)
+                    self.model_item(Item::Model(id.clone()), active, cx)
+                        .h(px(32.))
+                        .role(Role::CheckBox)
                         .aria_label(SharedString::from(label.clone()))
-                        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                        .when(label != id, |v| v.tip(id.clone()))
-                        .child(slot(maker))
-                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                        .child(look::checkbox(on, false)),
+                        .aria_toggled(if on || every {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                        .child(checkbox(on, every))
+                        .child(div().flex_none().child(label.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .justify_end()
+                                .text_size(px(12.))
+                                .text_color(faint())
+                                .when(label != id, |v| {
+                                    v.child(div().min_w_0().truncate().child(id.clone()))
+                                }),
+                        ),
                 );
             }
         }
@@ -458,33 +457,51 @@ impl RepositoryPanel {
         } else if groups.is_empty() {
             list = list.child(
                 div()
-                    .px(px(8.))
-                    .py(px(16.))
+                    .py(px(20.))
                     .flex()
                     .justify_center()
                     .text_size(px(12.))
                     .text_color(look::muted())
                     .child(if searching {
-                        "No models match."
+                        "No matches"
                     } else {
                         "Models appear once a coding agent is connected."
                     }),
             );
         }
 
-        column()
-            .id("cloud-policy-models-menu")
-            .role(Role::Menu)
-            .aria_label("Allowed models")
-            .w(px(WIDTH))
-            .rounded(px(12.))
-            .border_1()
+        let footer = row()
+            .flex_none()
+            .h(px(46.))
+            .pl(px(16.))
+            .pr(px(10.))
+            .gap(px(14.))
+            .border_t_1()
             .border_color(look::border())
-            .bg(look::chrome())
-            .shadow_lg()
-            .overflow_hidden()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_model_menu(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(look::muted())
+                    .child(if connections.no_models() {
+                        "Choose at least one model".into()
+                    } else {
+                        footer_summary(&connections.catalog, allowed)
+                    }),
+            )
+            .child(look::hint(
+                icon("return").size(px(12.)).text_color(look::muted()),
+                "Toggle",
+            ))
+            .child(
+                kit::primary_button("cloud-policy-models-done", "Done", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.close_model_menu(cx))),
+            );
+
+        let card = look::card("cloud-policy-models-menu", WIDTH, viewport)
+            .aria_label("Allowed models")
             .capture_action(cx.listener(|this, _: &gpui_base::input::MoveUp, _, cx| {
                 this.move_model_highlight(false, cx);
                 cx.stop_propagation();
@@ -504,56 +521,17 @@ impl RepositoryPanel {
                 this.close_model_menu(cx);
                 cx.stop_propagation();
             }))
-            .child(
-                row()
-                    .flex_none()
-                    .h(px(40.))
-                    .px(px(14.))
-                    .gap(px(10.))
-                    .items_center()
-                    .child(
-                        icon("magnifer")
-                            .size(px(14.))
-                            .flex_none()
-                            .text_color(look::muted()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(connections.model_search.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(look::border())
-                    .bg(look::surface())
-                    .child(list),
-            )
-            .child(
-                row()
-                    .flex_none()
-                    .h(px(36.))
-                    .px(px(14.))
-                    .gap(px(12.))
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(look::muted())
-                            .child(footer_summary(&connections.catalog, allowed)),
-                    )
-                    .child(look::hint(
-                        icon("return").size(px(12.)).text_color(look::muted()),
-                        "Toggle",
-                    ))
-                    .child(look::hint("Esc", "Close")),
-            )
+            .child(look::header(connections.model_search.clone()))
+            .child(look::results(list))
+            .child(footer);
+        Some(look::overlay(
+            look::scrim("cloud-policy-models-scrim", viewport)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.close_model_menu(cx)),
+                )
+                .child(card),
+        ))
     }
 }
 

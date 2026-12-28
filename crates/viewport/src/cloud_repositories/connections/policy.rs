@@ -141,12 +141,13 @@ impl RepositoryPanel {
             let reset = kit::reset_button("cloud-policy-reset", !busy).when(!busy, |b| {
                 b.on_click(cx.listener(|this, _, _, cx| this.reset_policy(cx)))
             });
+            let ready = !busy && !self.connections.no_models();
             let save = kit::primary_button(
                 "cloud-policy-save",
                 if busy { "Saving…" } else { "Save" },
-                !busy,
+                ready,
             )
-            .when(!busy, |b| {
+            .when(ready, |b| {
                 b.on_click(cx.listener(|this, _, _, cx| this.save_policy(cx)))
             });
             kit::unsaved_bar(self.viewport, reset, save).into_any_element()

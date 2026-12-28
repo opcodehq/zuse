@@ -461,6 +461,11 @@ impl NativeGithub {
                 {
                     return Err(error);
                 }
+                tracing::warn!(
+                    repository,
+                    %granted,
+                    "GitHub App installation has not approved every permission; its token has fewer"
+                );
                 self.scoped_installation_token(grant.installation_id, repository, granted)
                     .await?
             }
