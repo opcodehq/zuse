@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 
+use zuse_protocol::pull_request_settings::BranchNaming;
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     UserInputAnswer, UserInputQuestion,
@@ -181,12 +182,12 @@ impl TitleGenerator {
         }
 
         // Rename the worktree branch when the chat still sits on its original
-        // zuse/<name> branch (guards live inside rename_worktree_branch).
+        // branch (guards live inside rename_worktree_branch).
         if let (Some(chat_cwd), Some(branch)) = (&latest.cwd, &latest.branch)
             && original_title
                 .as_deref()
                 .is_none_or(|title| title.trim().is_empty())
-            && branch.starts_with("zuse/")
+            && self.inner.repos.git_defaults().branch_naming == BranchNaming::ChatTitle
         {
             match self
                 .inner

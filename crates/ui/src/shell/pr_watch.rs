@@ -1,8 +1,10 @@
 //! One failure transition produces one attention notification, regardless of
 //! which chat is selected. Initial snapshots seed silently; repeated reconnect snapshots stay silent.
-//! Each host also gets the auto-fix defaults chosen in Settings.
+//! Each host also gets the auto-fix, branch and pull request defaults chosen
+//! in Settings.
 use super::*;
 use zuse_protocol::pr_watch::{PrWatchDefaults, PrWatchStatus};
+use zuse_protocol::pull_request_settings::GitDefaults;
 
 #[derive(Default)]
 pub(super) struct DeviceWatch {
@@ -11,6 +13,9 @@ pub(super) struct DeviceWatch {
     /// The defaults this host last confirmed, and the push in progress.
     defaults: Option<PrWatchDefaults>,
     defaults_task: Option<(PrWatchDefaults, Task<()>)>,
+    /// The same for branches and pull requests.
+    git_defaults: Option<GitDefaults>,
+    git_defaults_task: Option<(GitDefaults, Task<()>)>,
 }
 
 impl Shell {
@@ -40,7 +45,13 @@ impl Shell {
             })
             .cloned()
             .collect();
+        let takes_git_defaults: std::collections::HashSet<_> = devices
+            .iter()
+            .filter(|id| state.device_supports(id, zuse_protocol::capabilities::GIT_DEFAULTS_V1))
+            .cloned()
+            .collect();
         let settings = crate::settings::current(cx);
+        let git = settings.pull_requests.git_defaults();
         let defaults = PrWatchDefaults {
             auto_fix: settings.pr_auto_fix,
             review_bots: settings.pull_requests.auto_fix_bots(),
@@ -63,6 +74,18 @@ impl Shell {
                         defaults.clone(),
                         cx,
                     ),
+                ));
+            }
+            if takes_git_defaults.contains(&device)
+                && entry.git_defaults.as_ref() != Some(&git)
+                && entry
+                    .git_defaults_task
+                    .as_ref()
+                    .is_none_or(|(sent, _)| *sent != git)
+            {
+                entry.git_defaults_task = Some((
+                    git.clone(),
+                    Self::push_git_defaults(engine.clone(), device.clone(), git.clone(), cx),
                 ));
             }
             if entry.task.is_some() {
@@ -103,6 +126,41 @@ impl Shell {
                 }
             }));
         }
+    }
+
+    fn push_git_defaults(
+        engine: crate::state::EngineHandle,
+        device: String,
+        defaults: GitDefaults,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut params = serde_json::to_value(&defaults).unwrap();
+            params["targetDeviceId"] = device.clone().into();
+            let result = engine
+                .client()
+                .call(methods::SET_GIT_DEFAULTS, params)
+                .await;
+            if let Err(error) = &result {
+                tracing::debug!(%error, device, "Git defaults not applied");
+            }
+            let _ = this.update(cx, |shell, _| {
+                let Some(entry) = shell.pr_watch_devices.get_mut(&device) else {
+                    return;
+                };
+                if entry
+                    .git_defaults_task
+                    .as_ref()
+                    .is_some_and(|(sent, _)| *sent == defaults)
+                {
+                    // A failed push retries with the next refresh.
+                    entry.git_defaults_task = None;
+                    if result.is_ok() {
+                        entry.git_defaults = Some(defaults);
+                    }
+                }
+            });
+        })
     }
 
     fn push_pr_watch_defaults(

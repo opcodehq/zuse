@@ -210,7 +210,7 @@ impl Transport {
             return tokio::select! { biased; _=lifetime.cancelled()=>Err(Error::Interrupted), result=request=>result };
         }
         if input.model.starts_with("api/") {
-            let (model, credential) = self.api.credential(&input.model)?;
+            let (model, credential) = self.api.credential(&input.model).await?;
             if credential.connection_id != connection_id {
                 return Err(Error::AccountsUnavailable);
             }

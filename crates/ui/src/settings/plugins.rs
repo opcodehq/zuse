@@ -959,6 +959,13 @@ impl PluginsCard {
                 cx,
             );
             form.workspace_plugin_id = workspace_plugin;
+            let state = self.state.clone();
+            form.set_reference_check(
+                std::rc::Rc::new(move |reference, cx| {
+                    crate::secret_checks::ask(&state, None, reference, cx)
+                }),
+                cx,
+            );
             form
         });
         self.setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {
@@ -1038,9 +1045,15 @@ impl PluginsCard {
         if self.busy || self.account_watch_error.is_some() {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let state = self.state.read(cx);
+        let Some(engine) = state.engine().cloned() else {
             return;
         };
+        if let Some(refusal) = crate::secret_checks::refusal(state, None, &params, cx) {
+            self.error = Some(refusal);
+            cx.notify();
+            return;
+        }
         let params = if method == methods::CLOUD_ACCOUNT_SIGN_IN {
             engine.account_sign_in_params()
         } else if matches!(method, methods::PLUGINS | methods::SELECT_PLUGIN_WORKSPACE) {

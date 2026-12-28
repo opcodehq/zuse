@@ -20,6 +20,20 @@ Every release is published on [GitHub Releases](https://github.com/opcodehq/zuse
 
 ## Install the app
 
+### Package managers
+
+**Coming soon.** These commands work once Zuse is published to each package manager. Until then, use the downloads below.
+
+| Computer | Install | Update |
+| --- | --- | --- |
+| macOS, with [Homebrew](https://brew.sh) | `brew install --cask opcodehq/tap/zuse` | Zuse updates itself. `brew upgrade` works too. |
+| Windows, with winget | `winget install OpcodeHQ.Zuse` | `winget upgrade OpcodeHQ.Zuse` |
+| Arch Linux, with an AUR helper | `yay -S zuse-bin` | `yay -Syu zuse-bin` |
+
+The AUR already has a `zuse-bin` package from a community maintainer. We don't build or check that one.
+
+Package managers carry stable releases only, and a new version can take a few days to reach winget. If you installed Zuse with winget or from the AUR, the app doesn't replace itself. When a new version is out, it shows you the command to run, and so does **Settings → General → App updates**.
+
 ### macOS
 
 1. Download the DMG for your Mac: `macos-aarch64` for Apple silicon or `macos-x86_64` for Intel.

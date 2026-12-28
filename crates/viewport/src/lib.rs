@@ -93,6 +93,7 @@ mod queue_render;
 mod recovery;
 pub mod remote_access_style;
 mod runtime_profile;
+pub mod secret_reference;
 pub mod settings_style;
 mod settings_view;
 mod shell;

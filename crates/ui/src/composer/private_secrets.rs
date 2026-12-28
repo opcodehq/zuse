@@ -1,5 +1,16 @@
 //! Secret entry never borrows the composer, its drafts, or durable question answers.
 use super::*;
+use zuse_protocol::secret_reference::{SecretProblem, is_reference};
+use zuse_viewport::{input::TextInput, secret_reference::ReferenceCheck};
+
+/// The secret field of the request `request`.
+pub(super) struct PrivateInput {
+    pub request: String,
+    pub input: Entity<TextInput>,
+    /// Shown when the field names a 1Password item instead of a value.
+    pub references: Entity<ReferenceCheck>,
+}
+
 impl Composer {
     pub(super) fn private_question(&self) -> bool {
         self.wizard
@@ -8,8 +19,10 @@ impl Composer {
             .is_some_and(|q| q.id.starts_with("private-secret:"))
     }
     pub(super) fn clear_private_input(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, input)) = self.private_input.take() {
-            input.update(cx, |input, cx| input.set_value(String::new(), cx));
+        if let Some(private) = self.private_input.take() {
+            private
+                .input
+                .update(cx, |input, cx| input.set_value(String::new(), cx));
         }
     }
     pub(super) fn prepare_private_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -19,11 +32,26 @@ impl Composer {
         if self
             .private_input
             .as_ref()
-            .is_none_or(|(id, _)| id != &request)
+            .is_none_or(|private| private.request != request)
         {
             self.clear_private_input(cx);
-            let input =
-                cx.new(|cx| zuse_viewport::input::TextInput::password("Enter secret…", window, cx));
+            let input = cx.new(|cx| {
+                TextInput::password("Enter a secret or a 1Password reference…", window, cx)
+            });
+            let composer = cx.weak_entity();
+            let references = cx.new(|_| {
+                crate::secret_checks::field_check(std::rc::Rc::new(move |reference, cx| {
+                    let asked = composer.read_with(cx, |composer, cx| {
+                        let state = composer.state.clone();
+                        let host = state.read(cx).selected_chat_row();
+                        (state.clone(), host.map(|chat| chat.device_id.clone()))
+                    });
+                    match asked {
+                        Ok((state, host)) => crate::secret_checks::ask(&state, host, reference, cx),
+                        Err(_) => Task::ready(Ok(Err(SecretProblem::Failed).into())),
+                    }
+                }))
+            });
             cx.subscribe_in(
                 &input,
                 window,
@@ -36,7 +64,11 @@ impl Composer {
                 cx.notify()
             })
             .detach();
-            self.private_input = Some((request, input));
+            self.private_input = Some(PrivateInput {
+                request,
+                input,
+                references,
+            });
         }
     }
     pub(super) fn submit_private_secret(&mut self, decline: bool, cx: &mut Context<Self>) {
@@ -52,8 +84,8 @@ impl Composer {
         let value = self
             .private_input
             .as_ref()
-            .filter(|(r, _)| r == &wizard.request_id)
-            .map(|(_, input)| input.read(cx).value(cx))
+            .filter(|private| private.request == wizard.request_id)
+            .map(|private| private.input.read(cx).value(cx))
             .unwrap_or_default();
         if !decline && value.is_empty() {
             return;
@@ -67,7 +99,18 @@ impl Composer {
         };
         let chat_id = chat.id.clone();
         let params = serde_json::json!({"chatId":chat_id,"targetDeviceId":chat.device_id,"requestId":wizard.request_id,"secretId":id,"decline":decline,"value":if decline { "" } else { value.as_str() }});
-        self.clear_private_input(cx);
+        let refusal = crate::secret_checks::refusal(state, Some(&chat.device_id), &params, cx);
+        if let Some(refusal) = refusal {
+            self.failure = Some(refusal.into());
+            self.failure_key = Some(chat_id);
+            cx.notify();
+            return;
+        }
+        // A reference isn't a secret: it stays, so it can be corrected.
+        let reference = !decline && is_reference(&value);
+        if !reference {
+            self.clear_private_input(cx);
+        }
         self.answered_requests.insert(wizard.request_id.clone());
         self.wizard = None;
         let draft = self.drafts.text(&self.current_key).to_owned();
@@ -87,12 +130,14 @@ impl Composer {
                 this.answers_in_flight.remove(&wizard.request_id);
             })
             .ok();
-            if result.is_err() {
+            if let Err(error) = result {
                 this.update(cx, |this, cx| {
-                    this.failure = Some(
+                    this.failure = Some(if reference {
+                        error.to_string().into()
+                    } else {
                         "Private secret submission failed or expired. Re-enter the secret to retry."
-                            .into(),
-                    );
+                            .into()
+                    });
                     this.failure_key = Some(chat_id.clone());
                     this.answered_requests.remove(&wizard.request_id);
                     if this.state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str()) {
@@ -126,11 +171,11 @@ impl Composer {
     }
 
     /// Populate the real password editor with a synthetic value for visual QA.
-    pub fn fixture_private_secret_token(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, input)) = &self.private_input {
-            input.update(cx, |input, cx| {
-                input.set_value("synthetic-demo-token-not-a-credential".into(), cx)
-            });
+    pub fn fixture_private_secret(&mut self, value: &str, cx: &mut Context<Self>) {
+        if let Some(private) = &self.private_input {
+            private
+                .input
+                .update(cx, |input, cx| input.set_value(value.into(), cx));
         }
     }
 }

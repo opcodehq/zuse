@@ -5,12 +5,13 @@ import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { Menu } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { type AgentFields, custom, definition, duplicateAgent, fieldsFor, loadCatalog, matches, offer, probe, removeAgent, saveAgent } from "../custom";
+import { type AgentFields, custom, definition, duplicateAgent, environmentValues, fieldsFor, loadCatalog, matches, offer, probe, removeAgent, saveAgent } from "../custom";
 import { type CustomAcpAgent, data, type RegistryAgent } from "../data";
 import { descriptorEnabled, type HarnessDescriptor, harnessMark, harnessTint, providerName } from "../harness";
 import { t } from "../i18n";
 import { ManagedLock } from "../ManagedLock";
 import { effectiveEnabled, setEnabled } from "../providers";
+import { ReferenceCheck } from "../ReferenceCheck";
 import { ActionButton, Badge, Card, ErrorStrip, Group, InlineSpinner, Mark, SettingsDialog, Switch } from "../widgets";
 
 type Form = { agent: CustomAcpAgent | null; existing: boolean };
@@ -359,7 +360,7 @@ function AgentForm(props: { form: Form | null; onClose: () => void }) {
             data-mono="true"
             type="password"
             autocomplete="off"
-            placeholder="API_KEY=… OTHER=…"
+            placeholder="API_KEY=op://vault/item/field OTHER=…"
             value={fields().env}
             onInput={set("env")}
             spellcheck="false"
@@ -378,6 +379,7 @@ function AgentForm(props: { form: Form | null; onClose: () => void }) {
             </span>
           </Show>
         </label>
+        <ReferenceCheck values={environmentValues(fields().env)} />
         <Show when={advanced()}>
           <label>
             <span class="st-label">Provider ID</span>

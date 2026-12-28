@@ -98,6 +98,15 @@ response body. Secret submission is bound to a fresh engine-instance namespace
 as well as the chat and pending request, so profiles cannot reuse each other's
 request metadata even when chat IDs overlap.
 
+## 1Password references
+
+The card also takes a 1Password reference (`op://vault/item/field`). The engine that
+runs the agent reads the value when the card is submitted, so a client only ever
+sends the reference. A reference that can't be read answers with the reason and
+leaves the request pending. The rules for references live in
+`zuse_protocol::secret_reference` and the reader in `zuse_providers::onepassword`,
+which every other key field uses too.
+
 ## Security boundary
 
 This protects normal agent context, transcripts, durable queues, and tool output.
@@ -177,7 +186,7 @@ the capture helper reads only the fixture's own X11 window and requires Python
 with Pillow and a working X11 display.
 
 ```sh
-cargo run -j 2 -p zuse-ui --features appshots-fixture --example private-secrets-fixture -- /tmp/private-secret-screenshots
+cargo run -j 2 -p zuse-ui --features appshots-fixture,browser-fixture --example private-secrets-fixture -- /tmp/private-secret-screenshots
 ```
 
 The desktop and web question UI follows the attached tray structure in

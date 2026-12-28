@@ -22,6 +22,8 @@
 //!   bundle directory, relaunch. Driven by the UI.
 //! - **WindowsPortable** (the Windows installer or portable zip — both carry
 //!   `zuse-update.json`): swap the executable in place. Driven by the UI.
+//! - **Package managers** (Homebrew, winget, AUR): [`PackageManager`] says
+//!   whether Zuse or the package manager installs the update.
 //! - **Unmanaged** (source builds, hand-copied binaries): report only — the
 //!   UI's advisory strip links to [`RELEASES_PAGE`].
 //!
@@ -44,7 +46,9 @@ use tokio::sync::watch;
 
 pub mod changelog;
 mod linux;
+mod package_manager;
 mod release;
+pub use package_manager::PackageManager;
 pub use release::{ReleaseChannel, initialize_channel, load_channel, save_channel};
 
 pub mod cli;

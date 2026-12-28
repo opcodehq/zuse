@@ -318,6 +318,15 @@ impl ShortcutsPage {
         };
         let channel = update.read(cx).channel();
         let error = update.read(cx).channel_error();
+        let updates_by = match update.read(cx).package_manager() {
+            None => tr(cx, msg::native::check_for_a_newer_version_of_zuse),
+            Some(manager) => tr(cx, |l10n| match manager.command() {
+                None => msg::native::updates_itself_from_package_manager(l10n, manager.name()),
+                Some(command) => {
+                    msg::native::update_with_package_manager(l10n, command, manager.name())
+                }
+            }),
+        };
         let label = tr(cx, msg::settings::update_channel_label);
         let labels = [
             tr(cx, msg::settings::update_channel_stable),
@@ -372,7 +381,7 @@ impl ShortcutsPage {
                         .child(general_details(
                             theme,
                             &tr(cx, msg::native::app_updates),
-                            &tr(cx, msg::native::check_for_a_newer_version_of_zuse),
+                            &updates_by,
                         ))
                         .when(!zuse_update::policy_allows_automatic(), |row| {
                             row.child(managed::lock(theme, cx))

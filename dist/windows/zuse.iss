@@ -31,6 +31,8 @@ Name: "{autodesktop}\Zuse"; Filename: "{app}\zuse.exe"; Parameters: "app"; Tasks
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Registry]
+; winget passes /PackageManager=winget; the app then says how to update.
+Root: HKCU; Subkey: "Software\Zuse"; ValueType: string; ValueName: "PackageManager"; ValueData: "{param:PackageManager}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: FromPackageManager
 Root: HKCU; Subkey: "Software\Classes\zuse"; ValueType: string; ValueData: "URL:Zuse Protocol"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\zuse"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\zuse\shell\open\command"; ValueType: string; ValueData: """{app}\zuse.exe"" app ""%1"""
@@ -41,6 +43,11 @@ Filename: "{app}\zuse.exe"; Parameters: "daemon uninstall-own"; RunOnceId: "Back
 [Code]
 var
   ServiceWasRunning: Boolean;
+
+function FromPackageManager: Boolean;
+begin
+  Result := ExpandConstant('{param:PackageManager}') <> '';
+end;
 
 function RunZuse(const Parameters: String): Boolean;
 var

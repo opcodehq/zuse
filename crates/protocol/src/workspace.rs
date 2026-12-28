@@ -17,11 +17,16 @@ pub mod capabilities {
         "message-queue-clean-attachment-text-v1";
     pub const MESSAGE_QUEUE_EDIT_LEASE_V1: &str = "message-queue-edit-lease-v1";
     pub const CUSTOM_ACP_AGENTS_V1: &str = "custom-acp-agents-v1";
+    /// Keys, variables and private answers may be 1Password references.
+    pub const SECRET_REFERENCES_V1: &str = "secret-references-v1";
     pub const CHECKOUT_ARCHIVES_V1: &str = "checkout-archives-v1";
     pub const PR_WATCH_V1: &str = "pr-watch-v1";
     /// `GetPrWatchDefaults`/`SetPrWatchDefaults`, and drafts hold auto-fix
     /// rather than turning it off.
     pub const PR_WATCH_DEFAULTS_V1: &str = "pr-watch-defaults-v1";
+    /// `GetGitDefaults`/`SetGitDefaults`: the host names branches and opens
+    /// pull requests as the user's settings say.
+    pub const GIT_DEFAULTS_V1: &str = "git-defaults-v1";
     pub const HARNESS_UPDATES_V1: &str = "harness-updates-v1";
     /// The host creates a projectless chat's scratch folder
     /// (`crate::projectless`) when it runs; older hosts only know `~`.
@@ -52,6 +57,7 @@ pub mod capabilities {
         PR_WATCH_V1,
         PR_WATCH_DEFAULTS_V1,
         crate::pull_request_flows::CAPABILITY,
+        GIT_DEFAULTS_V1,
         CHECKOUT_ARCHIVES_V1,
         CUSTOM_ACP_AGENTS_V1,
         PROJECTLESS_SCRATCH_V1,
@@ -61,6 +67,7 @@ pub mod capabilities {
         MANAGED_POLICY_V1,
         crate::voice::remote::CAPABILITY,
         crate::visual_session::CAPABILITY,
+        SECRET_REFERENCES_V1,
     ];
 
     pub fn current() -> Vec<String> {

@@ -554,6 +554,91 @@ async fn grok_devin_opencode_and_pi_logins_swap_round_trip() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn worktree_branches_follow_the_chosen_prefix() {
+    use zuse_protocol::pull_request_settings::GitDefaults;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo_dir = tmp.path().join("repo");
+    init_repo(&repo_dir).await;
+    let repos = Repos::with_worktrees_root(
+        &tmp.path().join("data"),
+        "device-test",
+        tmp.path().join("worktrees"),
+    );
+    for (prefix, start) in [("team/ada", "team/ada/"), ("", "")] {
+        repos
+            .set_git_defaults(GitDefaults {
+                branch_prefix: prefix.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let wt = repos
+            .create_worktree(&repo_dir, "main")
+            .await
+            .expect("worktree");
+        assert_eq!(wt.branch, format!("{start}{}", wt.name));
+        let path = Path::new(&wt.path);
+        let title = format!("Fix Login {}", prefix.len());
+        let named = format!("{start}fix-login-{}", prefix.len());
+        let renamed = repos
+            .rename_worktree_branch(path, &wt.branch, &title)
+            .await
+            .expect("renamed");
+        assert_eq!(renamed, named);
+        assert_eq!(
+            repos
+                .rename_worktree_branch(path, &named, "Another title")
+                .await
+                .expect("kept"),
+            named
+        );
+        // Deleted with its worktree, as `zuse/` branches are.
+        repos.delete_worktree(&repo_dir, path).await.unwrap();
+        assert!(!has_branch(&repo_dir, &named));
+    }
+    // The user's own branch survives, even under the chosen prefix.
+    let wt = repos.create_worktree(&repo_dir, "main").await.unwrap();
+    let path = Path::new(&wt.path);
+    let switched = std::process::Command::new("git")
+        .args(["switch", "-qc", "ada-work"])
+        .current_dir(path)
+        .status()
+        .unwrap();
+    assert!(switched.success());
+    repos.delete_worktree(&repo_dir, path).await.unwrap();
+    assert!(has_branch(&repo_dir, "ada-work"));
+    // So does a branch Zuse made for another worktree.
+    let first = repos.create_worktree(&repo_dir, "main").await.unwrap();
+    let second = repos.create_worktree(&repo_dir, "main").await.unwrap();
+    for (path, args) in [
+        (&first.path, ["switch", "-q", "--detach"]),
+        (&second.path, ["switch", "-q", first.branch.as_str()]),
+    ] {
+        let moved = std::process::Command::new("git")
+            .args(args)
+            .current_dir(path)
+            .status()
+            .unwrap();
+        assert!(moved.success());
+    }
+    repos
+        .delete_worktree(&repo_dir, Path::new(&second.path))
+        .await
+        .unwrap();
+    assert!(has_branch(&repo_dir, &first.branch));
+}
+
+fn has_branch(repo: &Path, branch: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["rev-parse", "-q", "--verify"])
+        .arg(format!("refs/heads/{branch}"))
+        .current_dir(repo)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[tokio::test]
 async fn rename_worktree_branch_guards_and_collisions() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo_dir = tmp.path().join("repo");

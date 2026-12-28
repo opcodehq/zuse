@@ -28,43 +28,56 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn setup_directory() -> Option<PathBuf> {
+fn user_registry_string(key: &str, name: &str) -> Option<std::ffi::OsString> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 
-    let mut path = vec![0u16; 32768];
-    let mut bytes = std::mem::size_of_val(path.as_slice()) as u32;
+    let mut value = vec![0u16; 32768];
+    let mut bytes = std::mem::size_of_val(value.as_slice()) as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            wide(UNINSTALL_KEY).as_ptr(),
-            wide("InstallLocation").as_ptr(),
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            path.as_mut_ptr().cast(),
+            value.as_mut_ptr().cast(),
             &mut bytes,
         )
     };
     if status != ERROR_SUCCESS {
         return None;
     }
-    let end = path.iter().position(|&c| c == 0)?;
-    let dir = PathBuf::from(std::ffi::OsString::from_wide(&path[..end]));
+    let end = value.iter().position(|&c| c == 0)?;
+    Some(std::ffi::OsString::from_wide(&value[..end]))
+}
+
+fn setup_directory() -> Option<PathBuf> {
+    let dir = PathBuf::from(user_registry_string(UNINSTALL_KEY, "InstallLocation")?);
     dir.is_absolute().then_some(dir)
+}
+
+/// Setup records the package manager that ran it (`dist/windows/zuse.iss`).
+pub(super) fn installed_by_winget(exe: &Path) -> bool {
+    is_setup_executable(exe)
+        && user_registry_string(r"Software\Zuse", "PackageManager")
+            .is_some_and(|manager| manager == "winget")
 }
 
 /// A portable copy or source build can coexist with a registered installation.
 pub fn is_setup_install() -> bool {
-    let Some(dir) = setup_directory() else {
+    std::env::current_exe().is_ok_and(|exe| is_setup_executable(&exe))
+}
+
+fn is_setup_executable(exe: &Path) -> bool {
+    let Some(installed) = setup_directory().map(|dir| dir.join("zuse.exe")) else {
         return false;
     };
-    let Ok(installed) = dir.join("zuse.exe").canonicalize() else {
-        return false;
-    };
-    std::env::current_exe()
-        .and_then(|exe| exe.canonicalize())
-        .is_ok_and(|exe| exe == installed)
+    match (exe.canonicalize(), installed.canonicalize()) {
+        (Ok(exe), Ok(installed)) => exe == installed,
+        _ => false,
+    }
 }
 
 fn setup_artifact(manifest: &super::Manifest) -> anyhow::Result<String> {

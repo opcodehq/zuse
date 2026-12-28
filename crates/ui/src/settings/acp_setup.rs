@@ -9,6 +9,7 @@ use zuse_protocol::custom_acp::{
     catalog::{self, Catalog, Offer, RegistryAgent},
     command,
 };
+use zuse_viewport::secret_reference::ReferenceCheck;
 
 /// How a chosen agent gets onto this computer.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +52,7 @@ pub(super) struct AcpState {
     pub command: Entity<ComposerInput>,
     pub args: Entity<ComposerInput>,
     pub env: Entity<ComposerInput>,
+    pub env_check: Entity<ReferenceCheck>,
     pub snapshot: Option<CustomAcpAgents>,
     pub status: Status,
     /// Whether each added agent answered its last check.
@@ -69,6 +71,17 @@ impl AcpState {
         let command = cx.new(|cx| ComposerInput::new("my-agent", cx));
         let args = cx.new(|cx| ComposerInput::new("--acp", cx));
         let env = cx.new(|cx| ComposerInput::new("API_KEY=… OTHER=…", cx));
+        let env_check = provider_browser::reference_check(
+            &env,
+            |text| {
+                let pairs = command::words(text).unwrap_or_default();
+                pairs
+                    .iter()
+                    .filter_map(|pair| Some(pair.split_once('=')?.1.to_owned()))
+                    .collect()
+            },
+            cx,
+        );
         let subscriptions = vec![cx.observe(&query, |_, _, cx| cx.notify())];
         Self {
             open: false,
@@ -81,6 +94,7 @@ impl AcpState {
             command,
             args,
             env,
+            env_check,
             snapshot: None,
             status: Status::Idle,
             checks: Default::default(),
@@ -123,7 +137,9 @@ fn source_for(agent: &RegistryAgent, offer: &Offer) -> Source {
 /// The engine's probe errors in words: what went wrong and what to do.
 fn friendly_error(command: &str, raw: &str) -> String {
     let lower = raw.to_lowercase();
-    if lower.contains("missing_executable")
+    if raw.contains("1Password") {
+        raw.to_owned()
+    } else if lower.contains("missing_executable")
         || lower.contains("binary not found")
         || lower.contains("no such file")
     {
@@ -159,32 +175,9 @@ impl HarnessesPage {
         cx.notify();
     }
 
-    fn acp_call(
-        &self,
-        method: &'static str,
-        params: serde_json::Value,
-        cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Context<Self>) + 'static,
-    ) -> Option<Task<()>> {
-        let engine = self.state.read(cx).engine().cloned()?;
-        let params = self.with_target(params);
-        Some(cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(method, params)
-                .await
-                .map_err(|e| e.to_string());
-            this.update(cx, |page, cx| {
-                done(page, result, cx);
-                cx.notify();
-            })
-            .ok();
-        }))
-    }
-
     fn load_acp_catalog(&mut self, cx: &mut Context<Self>) {
         self.acp.catalog = Loadable::Loading;
-        self.acp.catalog_task = self.acp_call(
+        self.acp.catalog_task = self.browser_call(
             catalog::GET,
             serde_json::json!({}),
             cx,
@@ -236,7 +229,7 @@ impl HarnessesPage {
     }
 
     pub(super) fn load_acp_agents(&mut self, cx: &mut Context<Self>) {
-        self.acp.agents_task = self.acp_call(
+        self.acp.agents_task = self.browser_call(
             methods::GET_CUSTOM_ACP_AGENTS,
             serde_json::json!({}),
             cx,
@@ -388,7 +381,7 @@ impl HarnessesPage {
         };
         let id = agent.id;
         self.acp.status = Status::Saving;
-        self.acp.task = self.acp_call(
+        self.acp.task = self.browser_call(
             methods::SET_CUSTOM_ACP_AGENT,
             serde_json::json!({ "agent": agent, "expectedRevision": revision }),
             cx,
@@ -414,7 +407,7 @@ impl HarnessesPage {
             self.acp.status = Status::Testing;
         }
         self.acp.checks.remove(&id);
-        self.acp.task = self.acp_call(
+        self.acp.task = self.browser_call(
             methods::LIST_MODELS,
             serde_json::json!({ "harness": id, "force": true }),
             cx,
@@ -457,7 +450,7 @@ impl HarnessesPage {
         let Some(revision) = self.acp.snapshot.as_ref().map(|s| s.revision) else {
             return;
         };
-        self.acp.task = self.acp_call(
+        self.acp.task = self.browser_call(
             methods::DELETE_CUSTOM_ACP_AGENT,
             serde_json::json!({ "harness": id, "expectedRevision": revision }),
             cx,
@@ -804,12 +797,14 @@ impl HarnessesPage {
                     .when(mono, |el| el.font_family(theme.font_mono.clone()))
                     .text_size(px(12.5)),
             )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(hint.to_owned())),
-            )
+            .when(!hint.is_empty(), |field| {
+                field.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(hint.to_owned())),
+                )
+            })
     }
 
     fn acp_steps(
@@ -931,7 +926,11 @@ impl HarnessesPage {
                             .child(Self::field(theme, "Command", "A program on your PATH, or a full path.", self.acp.command.clone().into_any_element(), true).flex_1())
                             .child(Self::field(theme, "Arguments", "Separated by spaces; quote ones with spaces.", self.acp.args.clone().into_any_element(), true).flex_1()),
                     )
-                    .child(Self::field(theme, "Environment", "Optional NAME=value pairs, e.g. an API key the agent needs.", self.acp.env.clone().into_any_element(), true))
+                    .child(
+                        // The check's line takes the hint's place.
+                        Self::field(theme, "Environment", if self.acp.env_check.read(cx).is_shown() { "" } else { "Optional NAME=value pairs. A value can be a 1Password reference like op://vault/item/field." }, self.acp.env.clone().into_any_element(), true)
+                            .child(self.acp.env_check.clone()),
+                    )
                     .into_any_element(),
             ))
             .child(Self::step(
