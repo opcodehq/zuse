@@ -47,7 +47,7 @@ class ProgressWidgetTests {
     @Test
     fun aTallWidgetListsTheChats() =
         assertEquals(
-            listOf("1 needs you, 2 working", "Fix the login page", "Needs you", "Update the docs", "clock", "+1 more"),
+            listOf("1 needs you, 2 working", "+1 more", "Fix the login page", "Needs you", "Update the docs", "clock"),
             draw(Shown.Chats(picture, null)).texts(),
         )
 
