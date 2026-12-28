@@ -3,7 +3,7 @@
 //! `agy` frequently settles upstream API failures (429 quota exhausted,
 //! 502/503/404, `INVALID_THINKING_SIGNATURE`, Google `VALIDATION_REQUIRED`) as
 //! `stopReason: "end_turn"` or `"refusal"`, leaving the real failure inside
-//! `~/.gemini/antigravity-acp/conversations/<sessionId>.db` as an
+//! `<app data>/conversations/<sessionId>.db` (`antigravity_paths::app_data_dir`) as an
 //! `ERROR_MESSAGE` step (`step_type = 17`).
 //!
 //! Snapshotting `MAX(idx)` before `session/prompt` and inspecting newly written
@@ -15,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags};
-
-use super::antigravity_paths;
 
 /// Antigravity `steps.step_type` enum codes (verified live against `agy 1.5.26`).
 const STEP_TYPE_PLANNER_RESPONSE: i64 = 15;
@@ -31,7 +29,7 @@ pub(crate) struct AntigravityTurnFailure {
     pub resets_at: Option<i64>,
 }
 
-pub(crate) fn conversation_db_path(session_id: &str) -> Option<PathBuf> {
+pub(crate) fn conversation_db_path(app_data: &Path, session_id: &str) -> Option<PathBuf> {
     if session_id.is_empty()
         || session_id.contains('/')
         || session_id.contains('\\')
@@ -39,11 +37,11 @@ pub(crate) fn conversation_db_path(session_id: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    antigravity_paths::home().ok().map(|home| {
-        home.join("antigravity-acp")
+    Some(
+        app_data
             .join("conversations")
-            .join(format!("{session_id}.db"))
-    })
+            .join(format!("{session_id}.db")),
+    )
 }
 
 fn open_readonly(path: &Path) -> Option<Connection> {
