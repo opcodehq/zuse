@@ -240,7 +240,7 @@ impl Shell {
     }
 
     /// Every computer, this one first, for the settings picker.
-    fn settings_computers(&self, cx: &App) -> Vec<SettingsComputer> {
+    pub(super) fn settings_computers(&self, cx: &App) -> Vec<SettingsComputer> {
         self.computers
             .iter()
             .filter(|computer| !computer.removed)

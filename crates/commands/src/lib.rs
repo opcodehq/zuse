@@ -41,6 +41,9 @@ impl Command {
 /// Run one command. Logging is the caller's, set from [`Command::logging`].
 pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result<()> {
     let port = global.ipc_port();
+    if global.stop_with_stdin {
+        zuse_engine::shutdown::when_stdin_closes()?;
+    }
     match command {
         Command::Serve(args) => serve::main(*args, global.ipc_port, l10n),
         Command::Headless => zuse_engine::runtime()?.block_on(async {
@@ -123,6 +126,11 @@ pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result
             DaemonCommand::Stop => daemon::stop(),
             DaemonCommand::Restart => daemon::restart(),
             DaemonCommand::Status => daemon::status(),
+            DaemonCommand::Logs => daemon::logs(&paths::data_dir()),
+            #[cfg(windows)]
+            DaemonCommand::Run => daemon::run(),
+            #[cfg(windows)]
+            DaemonCommand::UninstallOwn => daemon::uninstall_own(),
         },
     }
 }

@@ -32,6 +32,7 @@ pub mod defaults;
 pub mod devices;
 pub mod files;
 pub mod harnesses;
+pub(crate) mod keep_awake;
 pub mod keybindings;
 mod managed_access;
 pub mod notifications;

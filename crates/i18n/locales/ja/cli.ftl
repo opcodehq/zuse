@@ -164,6 +164,8 @@ cli-daemon_restart = サービスを再起動する
 
 cli-daemon_status = サービスの状態を表示する
 
+cli-daemon_logs = サービスログの末尾を表示する
+
 cli-update = 新しいリリースを確認してインストールする
 
 cli-update_check = 更新があるかどうかだけを表示する

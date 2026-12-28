@@ -838,14 +838,16 @@ impl Workspace {
             out[COMPUTER_PURPOSE_FIELD] = json!(THREAD_COMPUTER_PURPOSE);
             out[THREAD_FIELD] = json!(link);
         }
-        // Recovery may name the immutable selected account, never a credential.
+        // Recovery may name the selected account, never a credential.
         if let Some(agent) = config["agent"]
             .as_str()
             .filter(|agent| matches!(*agent, "codex" | "claude" | "grok" | "antigravity" | "zuse"))
         {
             out["agent"] = json!(agent);
-            if let Some(connection) = config["agentConnectionId"]
+            // The account in use: the one picked since, else the launch one.
+            if let Some(connection) = config["agentConnectionBindings"][agent]["connectionId"]
                 .as_str()
+                .or_else(|| config["agentConnectionId"].as_str())
                 .filter(|id| !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))
             {
                 out["agentConnectionId"] = json!(connection);
