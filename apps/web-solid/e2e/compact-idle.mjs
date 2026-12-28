@@ -13,6 +13,8 @@ const clock = join(scratch, "ahead");
 const prompts = join(scratch, "prompts");
 mkdirSync(join(scratch, "home"));
 writeFileSync(prompts, "");
+/** While this file exists, the agent can't compact. */
+const tooShort = join(scratch, "too-short");
 
 /** The engine's clock runs ahead by the seconds in `clock`. */
 const shim = join(scratch, "clock.so");
@@ -60,7 +62,12 @@ while IFS= read -r prompt; do
   ${line({ type: "system", subtype: "init", session_id: "fixture", model: "fixture", tools: [] })}
   case "$prompt" in
     */compact*)
-      ${line({ type: "system", subtype: "status", status: "compacting" })}; sleep 1
+      ${line({ type: "system", subtype: "status", status: "compacting" })}; sleep 2
+      if [ -e '${tooShort}' ]; then
+        ${line({ type: "system", subtype: "status", status: null, compact_result: "failed", compact_error: "Not enough messages to compact." })}
+        ${line({ type: "result", subtype: "success", session_id: "fixture", is_error: false, result: "", usage: { input_tokens: 0, output_tokens: 0 } })}
+        continue
+      fi
       ${line({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 241400, post_tokens: 9200 } })}
       ${line({ type: "result", subtype: "success", session_id: "fixture", is_error: false, result: "", usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: { fixture: { contextWindow: 1000000 } } })};;
     *) ${reply("The importer now uses the new parser, and its tests pass.", long)};;
@@ -72,6 +79,7 @@ done
 
 const COMPACT = `document.querySelector(".cmp-compact")`;
 const ROW = `document.querySelector('button[aria-label^="Compact long Claude chats"]')`;
+const LINE = `[...document.querySelectorAll(".t-compaction")].at(-1)`;
 const DRAFT = "Now add a benchmark for it";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const shot = async (page, name) => {
@@ -125,10 +133,20 @@ try {
   await page.type(DRAFT);
   await shot(page, "offer");
   await page.press(".cmp-compact");
-  await page.waitFor(`!${COMPACT} && window.__zuse.state.transcript.contextUsage.tokens === 9200 && window.__zuse.state.sessions["compact-chat"].status === "idle"`);
+  await page.waitFor(`${LINE}?.innerText === "Compacting context…"`);
+  await shot(page, "compacting");
+  await page.waitFor(`!${COMPACT} && ${LINE}.innerText.replace(/\\s+/g, " ") === "Context compacted 241.4K → 9.2K tokens" && window.__zuse.state.transcript.contextUsage.tokens === 9200 && window.__zuse.state.sessions["compact-chat"].status === "idle"`);
   assert.equal(await page.eval(`document.querySelector(".cmp-input").value`), DRAFT, "the draft stays");
   assert.match(readFileSync(prompts, "utf8").trim().split("\n").at(-1), /\/compact/);
+  assert.equal(await page.eval(`document.querySelector(".t-root").innerText.includes("tool call")`), false, "a compaction is not a tool call");
   await shot(page, "compacted");
+  writeFileSync(tooShort, "");
+  await page.eval(`(document.querySelector(".cmp-input").focus(), document.querySelector(".cmp-input").select(), true)`);
+  await page.type("/compact");
+  await page.key("Escape", "Escape", 27);
+  await page.key("Enter", "Enter", 13);
+  await page.waitFor(`${LINE}.innerText === "Couldn't compact context"`);
+  await shot(page, "compact-failed");
 
   await settings(page);
   await shot(page, "settings");

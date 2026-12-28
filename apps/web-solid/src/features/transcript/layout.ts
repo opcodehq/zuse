@@ -1,5 +1,6 @@
 // `rows_for_entry` for the DOM: an entry's parts become display items, keyed so streaming never remounts them.
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
+import { isCompaction } from "./compaction";
 import { callOf, isAgentItem, isWorkflowRun, type ToolItem, type ToolPart } from "./model";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
@@ -14,7 +15,8 @@ export type Item =
   | { kind: "input"; key: string; part: Part<"input">; answerTool?: ToolPart }
   | { kind: "error"; key: string; part: Part<"error"> }
   | { kind: "fork"; key: string; part: Part<"fork"> }
-  | { kind: "workflow"; key: string; part: ToolPart };
+  | { kind: "workflow"; key: string; part: ToolPart }
+  | { kind: "compaction"; key: string; part: ToolPart };
 
 const toolName = (call: ReturnType<typeof callOf>) => (call.kind === "unknown" ? call.name : call.kind === "mcp" ? call.tool : undefined);
 const isQuestionTool = (name: string | undefined) => !!name && /ask.?user.?question|request.?user.?input/i.test(name);
@@ -28,6 +30,9 @@ function answerToolBefore(parts: readonly MessagePart[], ix: number): ToolPart |
   }
   return undefined;
 }
+
+/** Calls that stay visible beside the tools instead of joining their group. */
+const ownLine = (part: ToolPart) => (isWorkflowRun(callOf(part)) ? "workflow" : isCompaction(part) ? "compaction" : null);
 
 const isApproval = (part: Part<"input">) =>
   (part.questions as { approvalPrompt?: unknown }[]).some((q) => q.approvalPrompt);
@@ -84,9 +89,10 @@ export function buildItems(
       case "tool": {
         const call = callOf(part);
         if (part.resolved && !part.isError && call.kind === "mcp" && call.server === "zuse" && call.tool === "show_ui") return;
-        if (isWorkflowRun(call)) {
+        const line = ownLine(part);
+        if (line) {
           if (!compact) flush();
-          items.push({ kind: "workflow", key, part });
+          items.push({ kind: line, key, part });
           return;
         }
         const item: ToolItem = { key: part.id, kind: "call", part };
@@ -137,7 +143,7 @@ export function buildItems(
       const workFilled: boolean[] = [];
       parts.forEach((part, ix) => {
         const keep =
-          (part.kind === "tool" && !isWorkflowRun(callOf(part))) ||
+          (part.kind === "tool" && !ownLine(part)) ||
           (part.kind === "reasoning" && filled[ix]) ||
           (part.kind === "text" && filled[ix] && (replyStart === null || ix < replyStart));
         if (keep) {

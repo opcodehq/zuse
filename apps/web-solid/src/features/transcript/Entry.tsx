@@ -15,6 +15,8 @@ import { createMemo, createSignal, For, lazy, Match, onCleanup, Show, Switch } f
 import { inCloudComputer } from "@/features/interns/cloud";
 import { forkChat, forkMenu } from "./actions";
 import { copyText } from "./clipboard";
+import { compactionOf } from "./compaction";
+import { CompactionLine } from "./CompactionLine";
 import { frameThrottled } from "./frame";
 import { buildItems, foldsTurn, type Item } from "./layout";
 import { isImageNote } from "./imageNote";
@@ -186,6 +188,9 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
         </Match>
         <Match when={props.item.kind === "workflow" && props.item}>
           {(it) => <ToolGroup id={it().key} tools={[{ key: it().part.id, kind: "call", part: it().part }]} live={streaming()} ctx={group} />}
+        </Match>
+        <Match when={props.item.kind === "compaction" && props.item}>
+          {(it) => <CompactionLine compaction={compactionOf(it().part, streaming())} />}
         </Match>
         <Match when={props.item.kind === "image" && props.item}>
           {(it) => <GeneratedImage part={it().part} device={props.ctx.device()} />}
