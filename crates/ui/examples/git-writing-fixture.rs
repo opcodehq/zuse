@@ -11,8 +11,10 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use serde_json::json;
-use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest};
-use zuse_providers::{Harness, HarnessError, RunControls, SteeringMode};
+use zuse_protocol::{
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+};
+use zuse_providers::{Harness, HarnessError, RunControls};
 use zuse_rpc::methods;
 use zuse_ui::*;
 
@@ -73,7 +75,7 @@ impl Harness for Agent {
             },
             AgentEvent::Done {
                 status: if self.fails {
-                    DoneStatus::Failed
+                    DoneStatus::Errored
                 } else {
                     DoneStatus::Completed
                 },

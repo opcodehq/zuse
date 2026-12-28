@@ -19,7 +19,7 @@ use zuse_protocol::{
 use zuse_providers::{CancellationToken, RunControls, SteerMessage};
 
 use crate::registry::HarnessRegistry;
-use rules::{AccountRules, ModelRules, Rules};
+use rules::{AccountRules, ModelRules};
 
 /// Requests are cheap but cross a process boundary, so one that fails is
 /// tried again.

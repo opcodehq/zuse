@@ -2,9 +2,10 @@ use std::sync::Mutex;
 
 use futures::stream::BoxStream;
 use serde_json::json;
-use zuse_protocol::TitleSettings;
-use zuse_providers::{Harness, HarnessError, SteeringMode};
+use zuse_protocol::{SteeringMode, TitleSettings};
+use zuse_providers::{Harness, HarnessError};
 
+use super::rules::Rules;
 use super::*;
 
 /// What a scripted agent does with one request.
@@ -101,7 +102,7 @@ impl Harness for Agent {
                     command: "ls".into(),
                 },
             }],
-            Step::Fail(reason) => vec![done(DoneStatus::Failed, Some(reason.into()))],
+            Step::Fail(reason) => vec![done(DoneStatus::Errored, Some(reason.into()))],
             Step::Hang => return Ok(futures::stream::pending().boxed()),
         };
         Ok(futures::stream::iter(events.into_iter().map(Ok)).boxed())

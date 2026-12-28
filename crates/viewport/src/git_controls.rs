@@ -101,16 +101,14 @@ impl GitControls {
             })
         };
         let message = area("Commit message".into(), (1, 6));
-        let pr_body = area(description, (2, 5));
-        let subscriptions: Vec<Subscription> = [&branch, &pr_title, &pr_base, &pr_repository]
+        let pr_body = area(description.into(), (2, 5));
+        let mut subscriptions: Vec<Subscription> = [&branch, &pr_title, &pr_base, &pr_repository]
             .into_iter()
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
-            .chain(
-                [&message, &pr_body]
-                    .into_iter()
-                    .map(|input| cx.observe(input, |_, _, cx| cx.notify())),
-            )
             .collect();
+        for area in [&message, &pr_body] {
+            subscriptions.push(cx.observe(area, |_, _, cx| cx.notify()));
+        }
         Self {
             target: None,
             snapshot: None,

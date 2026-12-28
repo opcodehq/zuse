@@ -6,8 +6,10 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use zuse_engine::{EngineCore, HarnessRegistry};
-use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest};
-use zuse_providers::{CancellationToken, Harness, HarnessError, RunControls, SteeringMode};
+use zuse_protocol::{
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+};
+use zuse_providers::{CancellationToken, Harness, HarnessError, RunControls};
 use zuse_rpc::{RpcClient, methods};
 
 /// Answers with `reply`, or never when there is none.
