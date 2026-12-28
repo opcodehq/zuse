@@ -371,10 +371,14 @@ export default function SecurityPage() {
 						</a>{" "}
 						page. Do not post credentials, personal data, active access links,
 						exploit instructions, or unredacted diagnostics in a public issue.
-						For a potential vulnerability, check the project&apos;s GitHub
-						Security tab for a private reporting option. If one is not
-						available, open a minimal public issue requesting a secure
-						coordination channel, without including sensitive technical details.
+						For a potential vulnerability, email{" "}
+						<a
+							href="mailto:support@zuse.sh"
+							className="text-primary underline underline-offset-4"
+						>
+							support@zuse.sh
+						</a>{" "}
+						instead of opening a public issue.
 					</p>
 					<p className="mt-2">
 						Use only contact and reporting links published by Zuse in the app,
