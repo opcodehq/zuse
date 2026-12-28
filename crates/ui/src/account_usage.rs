@@ -17,7 +17,7 @@ use zuse_rpc::methods;
 
 use crate::popover;
 use crate::settings::accounts::{
-    self, AccountsSnapshotCache, UsageLevel, reports_usage, signs_in, usage_level,
+    self, AccountsKey, AccountsSnapshotCache, UsageLevel, reports_usage, signs_in, usage_level,
 };
 use crate::settings::widgets;
 use crate::state::AppState;
@@ -125,7 +125,7 @@ fn account_labels(accounts: &[AgentAccount]) -> Vec<String> {
 /// Loads (and switches) the accounts of the composer's target device.
 pub struct AccountUsage {
     state: Entity<AppState>,
-    /// `None` = this device, as in [`AccountsSnapshotCache`].
+    /// `None` = the computer `state` is connected to.
     target: Option<String>,
     owner: Option<String>,
     harness: Option<HarnessId>,
@@ -247,10 +247,14 @@ impl AccountUsage {
         }
     }
 
+    fn cache_key(&self, cx: &gpui::App) -> AccountsKey {
+        AccountsSnapshotCache::key(self.state.read(cx), self.target.as_deref())
+    }
+
     fn snapshot<'a>(&self, cx: &'a gpui::App) -> Option<&'a AgentAccountsSnapshot> {
         cx.try_global::<AccountsSnapshotCache>()?
             .0
-            .get(&(self.target.clone(), self.owner.clone()))
+            .get(&self.cache_key(cx))
     }
 
     fn params(&self, mut value: serde_json::Value) -> serde_json::Value {
@@ -275,7 +279,7 @@ impl AccountUsage {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let key = (self.target.clone(), self.owner.clone());
+        let key = self.cache_key(cx);
         let paint_first = force_usage && self.snapshot(cx).is_none();
         let plain = self.params(serde_json::json!({ "forceUsage": false }));
         let params = self.params(serde_json::json!({ "forceUsage": force_usage }));
@@ -296,7 +300,7 @@ impl AccountUsage {
             let store = |snapshot: AgentAccountsSnapshot, cx: &mut gpui::AsyncApp| {
                 let key = key.clone();
                 this.update(cx, |usage, cx| {
-                    if (usage.target.clone(), usage.owner.clone()) != key {
+                    if usage.cache_key(cx) != key {
                         return;
                     }
                     cx.default_global::<AccountsSnapshotCache>()
@@ -314,13 +318,22 @@ impl AccountUsage {
         }));
     }
 
+    /// A chat has just run into a plan limit, which its computer counted:
+    /// show that, without asking any provider.
+    pub fn show_limit(&mut self, cx: &mut Context<Self>) {
+        // A list still on its way will say so too.
+        if self.load_task.as_ref().is_none_or(Task::is_ready) {
+            self.load(false, cx);
+        }
+    }
+
     /// Switch optimistically, like Settings → Accounts: the rows flip at once
     /// and the engine's reply replaces them; a refusal restores the list.
     fn switch(&mut self, account: &AgentAccount, cx: &mut Context<Self>) {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let key = (self.target.clone(), self.owner.clone());
+        let key = self.cache_key(cx);
         let cache = &mut cx.default_global::<AccountsSnapshotCache>().0;
         let previous = cache.get(&key).cloned();
         if let Some(snapshot) = cache.get_mut(&key) {
@@ -340,7 +353,7 @@ impl AccountUsage {
                 .call(methods::ACTIVATE_AGENT_ACCOUNT, params)
                 .await;
             this.update(cx, |usage, cx| {
-                if (usage.target.clone(), usage.owner.clone()) != key {
+                if usage.cache_key(cx) != key {
                     return;
                 }
                 match result.map(serde_json::from_value::<AgentAccountsSnapshot>) {
@@ -468,9 +481,10 @@ impl AccountUsage {
             ],
             warnings: Vec::new(),
         };
+        let key = self.cache_key(cx);
         cx.default_global::<AccountsSnapshotCache>()
             .0
-            .insert((self.target.clone(), self.owner.clone()), snapshot);
+            .insert(key, snapshot);
         cx.notify();
     }
 
@@ -586,6 +600,23 @@ impl AccountUsage {
                         .text_color(theme.text_muted.opacity(0.7))
                         .child(SharedString::from(note)),
                 );
+            } else if accounts::usage_is_old(&account, now) {
+                // The meters are the last good check: say when that was, and
+                // why there is no newer one.
+                let warning = theme.warning;
+                section = section
+                    .children(account.usage_error.clone().map(|reason| {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(warning)
+                            .child(SharedString::from(reason))
+                    }))
+                    .children(accounts::usage_age(&account, now).map(|age| {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted.opacity(0.7))
+                            .child(SharedString::from(age))
+                    }));
             }
             if multi && !is_selected && account.switchable {
                 let target_account = account.clone();

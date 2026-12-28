@@ -329,7 +329,7 @@ async function loadLimits(force: boolean) {
   }
   await Promise.all(computers.map(async (computer) => {
     try {
-      const snapshot = await rpc.call<AccountsSnapshot>(M.LIST_AGENT_ACCOUNTS, { forceUsage: force || !accounts.has(computer.id), ...target(computer) });
+      const snapshot = await rpc.call<AccountsSnapshot>(M.LIST_AGENT_ACCOUNTS, { forceUsage: force || !accounts.has(computer.id), manual: force, ...target(computer) });
       if (seq !== limitsSeq) return;
       accounts.set(computer.id, snapshot);
       showAccounts();

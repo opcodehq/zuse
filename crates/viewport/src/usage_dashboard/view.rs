@@ -1392,7 +1392,9 @@ impl UsageDashboard {
                 info = info.child(heading);
                 if let Some(primary) = primary {
                     info = info.child(meter(primary.used_fraction).mt(px(8.)));
-                } else if let Some(error) = account
+                }
+                // Under a meter, why it is still an old one.
+                if let Some(error) = account
                     .and_then(|a| a.usage_error.as_deref())
                     .or(self.limits_error.as_deref())
                 {

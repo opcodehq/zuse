@@ -383,7 +383,7 @@ impl SidebarControls {
             .usage_loaded_at
             .is_none_or(|at| at.elapsed().as_secs() >= if retry { 5 } else { 60 });
         if (stale || force) && !self.pending("usage") {
-            let mut params = json!({"forceUsage":force});
+            let mut params = json!({"forceUsage":force,"manual":force});
             if let Some(target) = &self.properties.target {
                 params["targetDeviceId"] = json!(target);
             }
@@ -663,7 +663,13 @@ impl SidebarControls {
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .when(self.active == i, |v| v.bg(usage_active()))
                 .when_some(summary, |v, label| {
-                    v.child(usage_meta(label).text_size(px(11.)))
+                    // Dimmed while it can't be brought up to date.
+                    let old = account.usage_error.is_some();
+                    v.child(
+                        usage_meta(label)
+                            .text_size(px(11.))
+                            .when(old, |v| v.opacity(0.6)),
+                    )
                 })
                 .child(
                     icon("alt-arrow-right")

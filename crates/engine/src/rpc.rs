@@ -29,7 +29,7 @@
 //!   (replay then live tail), `WriteTerminal {terminalId, data}`, `ResizeTerminal`,
 //!   `CloseTerminal`. M5 is single-user local: per-user owner checks land with
 //!   real multi-account auth in M6.
-//! - Agent accounts (§3.7): `ListAgentAccounts {forceUsage?}` →
+//! - Agent accounts (§3.7): `ListAgentAccounts {forceUsage?, manual?}` →
 //!   `AgentAccountsSnapshot`, `ActivateAgentAccount`/`ForgetAgentAccount`
 //!   `{harness, accountId}` → snapshot, `StartAgentLogin {harness}` →
 //!   `{loginId, url, mode}`, `CompleteAgentLogin {loginId, code}` → snapshot,
@@ -409,6 +409,8 @@ struct ResizeTerminalParams {
 struct ListAgentAccountsParams {
     #[serde(default)]
     force_usage: Option<bool>,
+    #[serde(default)]
+    manual: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3863,13 +3865,18 @@ impl EngineRpc {
                     let serde_json::Value::String(value) = value else {
                         return Err(unavailable());
                     };
+                    // A reference that can't be read leaves the card open.
+                    let value = zeroize::Zeroizing::new(value);
+                    let value = zuse_providers::onepassword::resolve(&value)
+                        .await
+                        .map_err(|problem| RpcError::Failed(problem.to_string()))?;
                     crate::secret_broker::shared()
                         .submit_routed(
                             self.sessions.secret_namespace(),
                             &id,
                             &chat,
                             &request,
-                            zeroize::Zeroizing::new(value),
+                            value,
                         )
                         .map_err(|_| unavailable())?;
                 } else {
@@ -4996,6 +5003,12 @@ impl EngineRpc {
                 .await
                 .unwrap_or_default();
                 reply(catalog)
+            }
+            methods::CHECK_SECRET_REFERENCE => {
+                let p: zuse_protocol::secret_reference::CheckSecretReference =
+                    parse_params(params)?;
+                let read = zuse_providers::onepassword::check(&p.reference).await;
+                RpcReply::value(&zuse_protocol::secret_reference::SecretReferenceCheck::from(read))
             }
             methods::GET_CLAUDE_CONNECTION => {
                 RpcReply::value(&self.agent_accounts.get_claude_connection().await)
@@ -7649,7 +7662,7 @@ impl EngineRpc {
                 let p: ListAgentAccountsParams = parse_params(params)?;
                 let snapshot = self
                     .agent_accounts
-                    .list(p.force_usage.unwrap_or(false))
+                    .list_with_options(p.force_usage.unwrap_or(false), p.manual.unwrap_or(false))
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&snapshot)

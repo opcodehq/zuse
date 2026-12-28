@@ -2222,6 +2222,7 @@ enum UpdatePromptButton {
     RestartWhenIdle,
     CancelRestart,
     OpenDownloads,
+    CopyCommand(&'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -7560,7 +7561,11 @@ impl Shell {
         }
         // Re-probe installed providers on each visit while preserving active sign-ins.
         if section == SettingsSection::Harnesses {
-            if let Some(page) = &self.harnesses_page {
+            for page in self
+                .harnesses_page
+                .iter()
+                .chain(self.computer_harnesses.values())
+            {
                 page.update(cx, |page, cx| page.refresh_on_visit(cx));
             }
         }
@@ -13400,7 +13405,23 @@ impl Shell {
                     ),
                     Some(latest) => {
                         let title: SharedString = format!("Zuse {latest} is available").into();
-                        if let Some(blocker) = update.blocker() {
+                        if let Some((manager, command)) = update.package_command() {
+                            (
+                                title,
+                                tr(cx, |l10n| {
+                                    msg::native::update_with_package_manager_steps(
+                                        l10n,
+                                        command,
+                                        manager.name(),
+                                    )
+                                })
+                                .into(),
+                                vec![
+                                    UpdatePromptButton::Close("Later"),
+                                    UpdatePromptButton::CopyCommand(command),
+                                ],
+                            )
+                        } else if let Some(blocker) = update.blocker() {
                             (
                                 title,
                                 blocker.to_string().into(),
@@ -13550,6 +13571,14 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| {
                             dismiss_update_prompt(cx);
                             this.cancel_update_restart_plan(cx);
+                        }))
+                }
+                UpdatePromptButton::CopyCommand(command) => {
+                    popover::btn_primary(&theme, &tr(cx, msg::native::copy_update_command))
+                        .id("update-prompt-copy-command")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.into()));
+                            dismiss_update_prompt(cx);
                         }))
                 }
                 UpdatePromptButton::OpenDownloads => {
@@ -19670,6 +19699,20 @@ impl Shell {
             // The new-session view with its context tray above the composer.
             "new-thread" => self.open_new_session(None, cx),
             _ => {}
+        }
+        // `<route>:update-<manager>` offers an update to a copy that package
+        // manager installed; `main` also opens the update dialog.
+        if let Some(manager) = variant.strip_prefix("update-") {
+            use zuse_update::PackageManager::{Aur, Homebrew, Winget};
+            if let Some(manager) = [Homebrew, Winget, Aur]
+                .into_iter()
+                .find(|choice| choice.name().eq_ignore_ascii_case(manager))
+            {
+                let update = crate::app_update::AppUpdate::fixture_package(manager, "9.9.9", cx);
+                if route == "main" {
+                    update.update(cx, |update, cx| update.show_result(cx));
+                }
+            }
         }
         // `main:usage` adds queued follow-ups and context/plan usage to the
         // worked conversation; `:usage-open` also pins the usage card open.

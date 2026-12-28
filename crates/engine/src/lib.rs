@@ -623,6 +623,10 @@ impl EngineCore {
             }),
         );
         let (stamp_accounts, stamp_workspace) = (agent_accounts.clone(), workspace.clone());
+        let limited_accounts = agent_accounts.clone();
+        sessions.set_usage_limit_observer(Arc::new(move |harness, request, window, resets_at| {
+            limited_accounts.note_usage_limit(harness, request, window, resets_at);
+        }));
         sessions.set_request_stamp(Arc::new(move |chat_id, mut harness, request| {
             let chat = stamp_workspace.chat_config(chat_id);
             agent_accounts::claude_chat_config(
@@ -1515,6 +1519,11 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
+        // An agent may print a key it was given outside the chat.
+        let given = zuse_providers::credentials::redaction::handed_over();
+        core.registry.set_secret_filter(given.clone());
+        core.sessions.set_secret_filter(given.clone());
+        core.doc_host.set_secret_filter(given);
         boot.mark("core");
         let preview_workspace = core.workspace.clone();
         let preview_device = core.device_id.clone();

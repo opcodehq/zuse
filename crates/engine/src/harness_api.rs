@@ -13,6 +13,7 @@ use zuse_harness::{
     Error,
     transport::{Authentication, Capabilities, Credential, Protocol, Route},
 };
+use zuse_providers::onepassword;
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApiModels {
@@ -257,7 +258,23 @@ impl ApiModels {
             .ok_or(Error::AccountsUnavailable)?;
         Ok((c, m))
     }
-    pub fn credential(&self, model: &str) -> Result<(String, Credential), Error> {
+    /// The route and key for one request, read from 1Password when what is
+    /// saved is a reference.
+    pub async fn credential(&self, model: &str) -> Result<(String, Credential), Error> {
+        let (model, mut credential) = self.saved_credential(model)?;
+        let key = onepassword::resolve_key(&credential.access_token)
+            .await
+            .map_err(|problem| Error::paused(problem.to_string()))?;
+        if !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::paused(
+                "This API key has spaces or line breaks. Check it in the provider's settings.",
+            ));
+        }
+        credential.access_token = key.to_string();
+        Ok((model, credential))
+    }
+    /// `access_token` is the key as saved, so it may still be a reference.
+    fn saved_credential(&self, model: &str) -> Result<(String, Credential), Error> {
         if let Some(res) = self.custom.credential(model) {
             return res;
         }
@@ -319,14 +336,14 @@ mod tests {
         // PATH is a nonsecret existing variable; no network request is made.
         let models = load(json!({"connections":[connection()]})).unwrap();
         assert_eq!(models.models()[0].id, "api/fixture/org/model");
-        let (id, credential) = models.credential("api/fixture/org/model").unwrap();
+        let (id, credential) = models.saved_credential("api/fixture/org/model").unwrap();
         assert_eq!(id, "org/model");
         assert!(!credential.route.subscription);
         assert_eq!(
             credential.connection_id,
             models.connection("api/fixture/org/model").unwrap()
         );
-        assert!(models.credential("api/unknown/org/model").is_err());
+        assert!(models.saved_credential("api/unknown/org/model").is_err());
     }
     #[test]
     fn invalid_configuration_cannot_change_provider_or_authentication_routes() {
@@ -344,7 +361,7 @@ mod tests {
                 .any(|m| m.id.starts_with("api/fixture/"))
         );
         assert!(matches!(
-            models.credential("api/fixture/org/model"),
+            models.saved_credential("api/fixture/org/model"),
             Err(Error::AccountsUnavailable)
         ));
     }

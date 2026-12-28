@@ -2,6 +2,7 @@
 // (crates/ui/src/settings/harnesses.rs, accounts.rs, custom_acp.rs).
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { holdsReference } from "@/core/secretReference";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { harnessList } from "@/features/composer/catalog";
@@ -16,6 +17,7 @@ import { accountAction, cancelLogin, login, loginActive, loginStatus, reopenLogi
 import { applyUpdate, cancelInstall, cancelUpdate, checkUpdates, effectiveEnabled, install, loadHarnesses, newestCheck, providers, setEnabled, setPolicy, updateFor, visibleHarnesses, } from "../providers";
 import { ActionButton, Badge, Card, CopyField, ErrorStrip, Group, InlineSpinner, Mark, Meta, Row, SectionTitle, Select, SettingsDialog, Switch, WarningStrip } from "../widgets";
 import { InferenceEndpoints } from "../InferenceEndpoints";
+import { ReferenceCheck, referenceRefusal } from "../ReferenceCheck";
 import { CustomAgents } from "./CustomAgents";
 
 type Tone = "ready" | "warning" | "error" | "muted";
@@ -33,7 +35,7 @@ export function Providers() {
   const refresh = () => {
     void loadHarnesses();
     void checkUpdates();
-    void loadAccounts(true);
+    void loadAccounts(true, true);
     void loadCustomAgents();
   };
   onSettled(() => {
@@ -268,6 +270,7 @@ function ProviderRow(props: { descriptor: HarnessDescriptor; enabledCount: numbe
 interface ProxyConnection {
   baseUrl?: string;
   hasKey: boolean;
+  secretReference?: string;
   saved: boolean;
   enabled: boolean;
   health?: "connected" | "unreachable" | "rejected";
@@ -281,6 +284,12 @@ function proxyStatus(c: ProxyConnection): [Tone, string] {
   return ["muted", c.baseUrl ?? ""];
 }
 
+function proxyKey(c: ProxyConnection): string {
+  if (c.secretReference) return t("secrets-reference_saved", "From 1Password: { $reference }", { reference: c.secretReference });
+  if (!c.saved) return "Found on this computer";
+  return c.hasKey ? "Access key saved" : "No access key";
+}
+
 function CliProxyApi(props: { device?: string }) {
   const target = () => (props.device && props.device !== state.localDeviceId ? props.device : undefined);
   const [connection, setConnection] = createSignal<ProxyConnection | null>(null);
@@ -289,9 +298,9 @@ function CliProxyApi(props: { device?: string }) {
   const [key, setKey] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  const openForm = (baseUrl: string) => {
-    setAddress(baseUrl);
-    setKey("");
+  const openForm = (saved?: ProxyConnection) => {
+    setAddress(saved?.baseUrl ?? "");
+    setKey(saved?.secretReference ?? "");
     setEditing(true);
   };
   const closeForm = () => {
@@ -323,6 +332,8 @@ function CliProxyApi(props: { device?: string }) {
     return done;
   };
   const save = async (params: Record<string, unknown>) => {
+    const refused = referenceRefusal([key()], target());
+    if (refused) return void setError(refused);
     if (await refresh(M.SET_CLAUDE_CONNECTION, params)) closeForm();
   };
   let shown: string | undefined;
@@ -364,21 +375,21 @@ function CliProxyApi(props: { device?: string }) {
               fallback={
                 <Row title="Not set up" description="Run Claude Code through a CLIProxyAPI you run.">
                   <Show when={!editing()}>
-                    <ActionButton onClick={() => openForm("")}>Add</ActionButton>
+                    <ActionButton onClick={() => openForm()}>Add</ActionButton>
                   </Show>
                 </Row>
               }
             >
               <Row
                 title={<span class="st-status"><span class="st-dot" data-tone={proxyStatus(c())[0]} aria-hidden="true" /><span>{proxyStatus(c())[1]}</span></span>}
-                description={c().saved ? (c().hasKey ? "Access key saved" : "No access key") : "Found on this computer"}
+                description={proxyKey(c())}
               >
                 <ActionButton tone="quiet" disabled={busy()} onClick={() => void refresh(M.GET_CLAUDE_CONNECTION)}>Check</ActionButton>
                 <Show when={c().saved || c().health !== "connected"}>
                   <ActionButton tone="danger" disabled={busy()} onClick={() => void save({ forget: true })}>Forget</ActionButton>
                 </Show>
                 <Show when={!editing()}>
-                  <ActionButton onClick={() => openForm(c().baseUrl ?? "")}>Edit</ActionButton>
+                  <ActionButton onClick={() => openForm(c())}>Edit</ActionButton>
                 </Show>
               </Row>
             </Show>
@@ -397,8 +408,9 @@ function CliProxyApi(props: { device?: string }) {
                 </label>
                 <label>
                   <span class="st-label">Access key</span>
-                  <input class="st-field" data-mono="true" type="password" autocomplete="off" value={key()} onInput={(e) => setKey(e.currentTarget.value)} spellcheck="false" />
+                  <input class="st-field" data-mono="true" type={holdsReference(key()) ? "text" : "password"} autocomplete="off" value={key()} placeholder="Access key or 1Password reference" onInput={(e) => setKey(e.currentTarget.value)} spellcheck="false" />
                 </label>
+                <ReferenceCheck values={[key()]} device={target()} />
                 <div style={{ display: "flex", "justify-content": "flex-end", gap: "8px" }}>
                   <ActionButton tone="quiet" onClick={() => { closeForm(); setError(null); }}>Cancel</ActionButton>
                   <ActionButton type="submit" tone="filled" disabled={busy()}>{busy() ? "Checking…" : "Save"}</ActionButton>
@@ -559,7 +571,7 @@ function Accounts(props: { harness: string }) {
           aria-label={t("settings-model_connections_refresh", "Refresh accounts")}
           title="Refresh usage"
           disabled={data.accountsLoading}
-          onClick={() => void loadAccounts(true)}
+          onClick={() => void loadAccounts(true, true)}
         >
           <Icon name="refresh" size={13} />
         </button>
@@ -581,7 +593,7 @@ function Accounts(props: { harness: string }) {
             }
           >
             {(text) => (
-              <ErrorStrip action={<ActionButton aria-label={t("native-retry_loading_accounts", "Retry loading accounts")} onClick={() => void loadAccounts(true)}>Retry</ActionButton>}>
+              <ErrorStrip action={<ActionButton aria-label={t("native-retry_loading_accounts", "Retry loading accounts")} onClick={() => void loadAccounts(true, true)}>Retry</ActionButton>}>
                 {text()}
               </ErrorStrip>
             )}
@@ -593,7 +605,7 @@ function Accounts(props: { harness: string }) {
             <For each={rows()}>{(account) => <AccountRow account={account} blocked={blocked()} onRemove={() => setRemoving(account)} />}</For>
           </div>
         </Show>
-        <Show when={login.actionError}>{(text) => <div class="st-dialog-error" role="alert">{text()}</div>}</Show>
+        <Show when={login.actionError ?? data.accountsError}>{(text) => <div class="st-dialog-error" role="alert">{text()}</div>}</Show>
         <Show when={!rows().length || flow()}>
           <InlineSignIn harness={props.harness} />
         </Show>
@@ -631,13 +643,15 @@ function AccountRow(props: { account: AgentAccount; blocked: boolean; onRemove: 
     if (a().usageError) return a().usageError!;
     return data.accountsLoading ? "Checking usage…" : "Usage unavailable";
   };
-  const resets = () =>
-    (a().usageWindows ?? [])
-      .map((w) => {
-        const reset = formatReset(w.resetsAt);
-        return reset ? `${w.label}: ${reset}` : w.label;
-      })
-      .join(" · ");
+  // Why there are no meters, or why the ones shown are old.
+  const usageNote = () => missing() ?? (reportsUsage(a().harness) ? a().usageError : null);
+  const usageTip = () => {
+    const resets = (a().usageWindows ?? []).map((w) => {
+      const reset = formatReset(w.resetsAt);
+      return reset ? `${w.label}: ${reset}` : w.label;
+    });
+    return resets.length ? [...resets, checkedLabel(a().usageFetchedAt)].join(" · ") : undefined;
+  };
   const busy = () => login.busyAccount === a().id;
   const canSwitch = () => !a().active && !!a().switchable && !props.blocked;
   // Personal Claude orgs are named "<email>'s Organization": noise under the email itself.
@@ -667,11 +681,11 @@ function AccountRow(props: { account: AgentAccount; blocked: boolean; onRemove: 
             <Badge tone="active">In use</Badge>
           </Show>
         </div>
-        {/* A missing-usage reason joins the meta line, so a failed probe never changes the row's height. */}
-        <Meta parts={[a().planLabel, organization(), a().authKind === "api-key" && "API key", missing()]} />
+        {/* The usage note joins the meta line, so a failed probe never changes the row's height. */}
+        <Meta parts={[a().planLabel, organization(), a().authKind === "api-key" && "API key", usageNote()]} />
       </div>
       <Show when={reportsUsage(a().harness)}>
-        <div class="st-usage" title={resets() || undefined}>
+        <div class="st-usage" style={{ opacity: a().usageError ? 0.6 : undefined }} title={usageTip()}>
           <Show when={!missing()}>
             <For each={a().usageWindows ?? []}>
               {(w) => {
