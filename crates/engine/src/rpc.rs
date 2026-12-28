@@ -6251,6 +6251,18 @@ impl EngineRpc {
                         .map_err(|e| RpcError::Failed(e.to_string()))?,
                 )
             }
+            methods::GET_GIT_DEFAULTS => RpcReply::value(&self.repos.git_defaults()),
+            methods::SET_GIT_DEFAULTS => {
+                let defaults: zuse_protocol::pull_request_settings::GitDefaults =
+                    parse_params(params)?;
+                let saved = self
+                    .repos
+                    .set_git_defaults(defaults)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // Open Git panels carry how a pull request opens.
+                self.source_control_refresh.invalidate("worktree:");
+                RpcReply::value(&saved)
+            }
             methods::WATCH_PULL_REQUEST_LINKS => {
                 let links = self.pull_request_links.as_ref().ok_or_else(|| {
                     RpcError::Failed("Pull request links are unavailable here.".into())

@@ -1066,6 +1066,8 @@ pub const METHODS: &[Method] = &[
     m(WATCH_PR_WATCHES).device().stream(),
     m(GET_PR_WATCH_DEFAULTS).device().read(),
     m(SET_PR_WATCH_DEFAULTS).device(),
+    m(GET_GIT_DEFAULTS).device().read(),
+    m(SET_GIT_DEFAULTS).device(),
     m(WATCH_PULL_REQUEST_LINKS).device().stream().read(),
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),

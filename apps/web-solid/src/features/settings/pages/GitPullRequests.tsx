@@ -408,7 +408,7 @@ export function GitPullRequests() {
               <Card>
                 <Row
                   title="Commit author"
-                  description="Who authors and co-authors Zuse's commits and opens pull requests; comments & edits default to Zuse"
+                  description="Who authors commits and opens pull requests in cloud chats. On your own computers, Git and GitHub use your sign-in there"
                 >
                   <Select
                     label="Commit author"
@@ -434,7 +434,7 @@ export function GitPullRequests() {
                     style={{ width: "216px" }}
                   />
                 </Row>
-                <Row title="Branch prefix" description="Prefix for new Zuse branches">
+                <Row title="Branch prefix" description="For new branches, in the cloud and on your computers">
                   <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
                     <input
                       type="text"
@@ -461,7 +461,7 @@ export function GitPullRequests() {
               <Card>
                 <Row
                   title="Open pull requests as"
-                  description="Drafts stay unpublished until you ask for a ready pull request"
+                  description="How chats open new pull requests"
                 >
                   <Select
                     label="Open pull requests as"
@@ -473,7 +473,7 @@ export function GitPullRequests() {
                 </Row>
                 <Row
                   title="Open in Zuse button"
-                  description="Adds an Open in Zuse button to pull requests Zuse opens"
+                  description="Pull requests from cloud chats link back to the chat"
                 >
                   <Select
                     label="Open in Zuse button"
@@ -561,7 +561,7 @@ export function GitPullRequests() {
               <Card>
                 <Row
                   title="Open pull requests as"
-                  description="Drafts stay unpublished until you ask for a ready pull request"
+                  description="How chats open new pull requests"
                 >
                   <Select
                     label="Open pull requests as"
@@ -577,7 +577,7 @@ export function GitPullRequests() {
                 </Row>
                 <Row
                   title="Open in Zuse button"
-                  description="Adds an Open in Zuse button to pull requests Zuse opens"
+                  description="Pull requests from cloud chats link back to the chat"
                 >
                   <Select
                     label="Open in Zuse button"

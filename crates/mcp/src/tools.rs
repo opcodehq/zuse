@@ -1453,6 +1453,22 @@ impl Tools {
         }
     }
 
+    /// The user's Git settings for a chat's own agent. An engine that is slow
+    /// or too old to say must not hold up the agent's start.
+    pub(crate) async fn git_instructions(&self) -> Option<String> {
+        self.zuse.origin().chat_id.as_ref()?;
+        let read = self
+            .zuse
+            .call(zuse_protocol::methods::GET_GIT_DEFAULTS, json!({}));
+        let value = tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .ok()?
+            .ok()?;
+        let defaults: zuse_protocol::pull_request_settings::GitDefaults =
+            serde_json::from_value(value).ok()?;
+        Some(defaults.instructions())
+    }
+
     pub(crate) fn cloud_computers(&self) -> bool {
         self.cloud_computers
     }
