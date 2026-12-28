@@ -104,6 +104,27 @@ async fn persisted_opt_out_and_account_rotation() {
 }
 
 #[tokio::test]
+async fn an_administrators_no_sends_nothing_and_keeps_the_preference() {
+    let (url, request) = server("200 OK").await;
+    let dir = tempfile::tempdir().unwrap();
+    let analytics = Analytics::start(dir.path(), "test".into(), url, true);
+    analytics.capture("app opened", json!({}));
+    analytics.set_blocked(Some("Managed".into()));
+    analytics.capture("app opened", json!({}));
+    assert!(!analytics.status().enabled);
+    assert_eq!(
+        analytics.set_enabled(true).unwrap_err().to_string(),
+        "Managed"
+    );
+    analytics.set_blocked(None);
+    assert!(analytics.status().enabled);
+    analytics.set_blocked(Some("Managed".into()));
+    analytics.shutdown().await;
+    assert!(!request.is_finished());
+    request.abort();
+}
+
+#[tokio::test]
 async fn malformed_consent_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("analytics.json"), b"broken").unwrap();

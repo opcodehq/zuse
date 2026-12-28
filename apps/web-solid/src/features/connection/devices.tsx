@@ -128,11 +128,13 @@ function NetworkMethod(props: { open: (kind: DialogKind) => void }) {
   const available = () => remote.networkKnown && state.connection.kind === "connected";
   const busy = () => remote.busy === M.START_BROWSER_ACCESS || remote.busy === M.STOP_BROWSER_ACCESS;
   const text = () =>
-    running()
-      ? `Available on this network · ${str(remote.network?.origin) ?? "Running"}`
-      : !available()
-        ? "Local network access is unavailable. Refresh to check again."
-        : "Connect from another device on the same Wi-Fi.";
+    running() && managedOff("remoteAccess")
+      ? "Only this computer can use Zuse."
+      : running()
+        ? `Available on this network · ${str(remote.network?.origin) ?? "Running"}`
+        : !available()
+          ? "Local network access is unavailable. Refresh to check again."
+          : "Connect from another device on the same Wi-Fi.";
   // A listener started from the command line is not this page's to stop.
   const disabled = () => !available() || remote.busy !== null || (running() ? !managed() : managedOff("remoteAccess"));
   return (
@@ -152,6 +154,7 @@ function ConnectCard(props: { open: (kind: DialogKind) => void }) {
       <div class="cx-row" data-size="method">
         <span class="cx-tile"><Glyph name="link" /></span>
         <Details title="Create a connect link" text={ready() ? "Authorize another device with a link that lasts ten minutes." : "Set up one of the connections above first."} />
+        <ManagedLock when={managedOff("remoteAccess")} />
         <Btn size="sm" disabled={!ready() || remote.busy !== null || managedOff("remoteAccess")} onClick={() => props.open("invitation")}>Create link</Btn>
       </div>
     </Frame>

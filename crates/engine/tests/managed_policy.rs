@@ -133,7 +133,7 @@ impl Computer {
                 methods::MUTATE,
                 json!({
                     "op": "createChat", "chatId": CHAT, "deviceId": computer.core.device_id,
-                    "cwd": computer.dir.path(), "config": {"harness": "codex", "model": "large-1"},
+                    "cwd": computer.dir.path(), "config": {"harness": "codex", "model": "large-1", "sandbox": "workspace-write"},
                 }),
             )
             .await

@@ -2268,14 +2268,14 @@ impl PluginsCard {
             .into_any_element()
     }
 
-    /// The main-area browse page: title, toolbar, Browse / Connected tabs,
-    /// then Featured and All plugins as a two-column grid.
     /// The administrator allows no plugins and MCP servers here. They stay
     /// listed, so they can still be turned off and removed.
     fn locked(&self, cx: &App) -> bool {
         self.state.read(cx).managed_off(Capability::PluginsAndMcp)
     }
 
+    /// The main-area browse page: title, toolbar, Browse / Connected tabs,
+    /// then Featured and All plugins as a two-column grid.
     pub fn render_browse(
         &mut self,
         scroll: &gpui::ScrollHandle,
@@ -3123,6 +3123,9 @@ impl Render for PluginsCard {
                         tr(cx, msg::native::hosted_plugins),
                         tr(cx, msg::native::plugins_give_agents_access_to_the_tools_you_already_use_in_any_chat),
                     )
+                    .when(self.locked(cx), |group| {
+                        group.child(managed::lock(&theme, cx).px(px(10.)).pt(px(8.)))
+                    })
                     .child(self.render_sign_in_card(&theme, cx)),
                 )
                 .children(status)

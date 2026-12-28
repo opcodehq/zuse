@@ -39,6 +39,10 @@ const open = async (label) => {
   await page.waitFor(`!!${tab}`);
   await page.eval(`${tab}.click()`);
 };
+const settings = async () => {
+  await page.waitFor(`!!document.querySelector('button[aria-label="Settings"]')`);
+  await page.eval(`document.querySelector('button[aria-label="Settings"]').click()`);
+};
 const picture = async (name) => {
   if (!out) return;
   mkdirSync(out, { recursive: true });
@@ -50,16 +54,17 @@ const picture = async (name) => {
 };
 try {
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced`);
-  await page.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: ",", code: "Comma", ctrlKey: true, bubbles: true }))`);
+  await settings();
 
   await open("General");
   await says("Example Corp sets what Zuse may do on this computer.");
   await says("usageData: Use true or false.");
   assert.equal(await page.eval(`document.querySelector('[aria-label="Share engine usage analytics"]').disabled`), true);
   await picture("general");
-  for (const [section, name] of [["Local agents", "agents"], ["Remote access", "remote-access"], ["Plugins", "plugins"], ["Default models", "defaults"]]) {
+  for (const [section, name] of [["Local agents", "agents"], ["Default models", "defaults"], ["Remote access", "remote-access"], ["Plugins", "plugins"]]) {
     await open(section);
     if (name !== "defaults") await says(LOCK);
+    await page.waitFor(`!document.querySelector(".st-skeleton")`, 60_000);
     await picture(name);
   }
 
@@ -67,6 +72,7 @@ try {
   await assert.rejects(engine.rpc("StartDirectAccess", {}), /Example Corp doesn’t allow remote access/);
   await assert.rejects(engine.rpc("Plugins", { action: "addServer", name: "docs", url: "https://mcp.example.com" }), /Example Corp doesn’t allow plugins/);
 
+  await settings();
   await open("General");
   put({ organization: "Example Corp" }, 0o666);
   await says("none of it applies", 60_000);

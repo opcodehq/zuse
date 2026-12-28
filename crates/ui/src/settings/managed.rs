@@ -52,7 +52,7 @@ pub(super) fn card(policy: &ManagedPolicy, theme: &Theme, cx: &App) -> Option<Di
             .child(card.when(!policy.problems.is_empty(), |card| {
                 card.child(
                     div()
-                        .px(px(16.))
+                        .px(px(11.))
                         .pb(px(12.))
                         .flex()
                         .flex_col()

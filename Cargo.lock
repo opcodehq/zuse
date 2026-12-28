@@ -14969,6 +14969,7 @@ dependencies = [
  "zuse-engine",
  "zuse-i18n",
  "zuse-mcp",
+ "zuse-policy",
  "zuse-protocol",
  "zuse-providers",
  "zuse-remote",
@@ -15069,6 +15070,7 @@ dependencies = [
  "zuse-model",
  "zuse-model-accounts",
  "zuse-plugins",
+ "zuse-policy",
  "zuse-preview",
  "zuse-protocol",
  "zuse-providers",
@@ -15715,6 +15717,7 @@ dependencies = [
  "zuse-message-trace",
  "zuse-model",
  "zuse-orb",
+ "zuse-policy",
  "zuse-preview",
  "zuse-protocol",
  "zuse-providers",
@@ -15760,6 +15763,8 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+ "zuse-policy",
+ "zuse-protocol",
 ]
 
 [[package]]
@@ -15926,6 +15931,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "windows-registry",
+ "zuse-policy",
  "zuse-rpc",
 ]
 
