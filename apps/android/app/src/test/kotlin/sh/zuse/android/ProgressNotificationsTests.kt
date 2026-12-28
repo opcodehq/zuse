@@ -77,6 +77,16 @@ class ProgressNotificationsTests {
         )
     }
 
+    /** Android leaves notifications of low importance off the lock screen. */
+    @Test
+    fun runningChatsReachTheLockScreenWithoutASound() {
+        show(update(chat("a", ProgressState.Working)))
+        val channel = manager.getNotificationChannel(running!!.channelId)
+        assertTrue(channel.importance >= NotificationManager.IMPORTANCE_DEFAULT)
+        assertNull(channel.sound)
+        assertFalse(channel.shouldVibrate())
+    }
+
     @Test
     fun aLockScreenThatHidesWhatIsPrivateSeesNoNames() {
         val waiting = chat("a", ProgressState.Waiting)

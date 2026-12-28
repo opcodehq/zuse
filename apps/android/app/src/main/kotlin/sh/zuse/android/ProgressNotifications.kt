@@ -76,11 +76,19 @@ object ProgressNotifications {
     private fun channels(manager: NotificationManagerCompat) =
         manager.createNotificationChannelsCompat(
             listOf(
-                    Triple(RUNNING, "Running chats", NotificationManagerCompat.IMPORTANCE_LOW),
-                    Triple(NEEDS_YOU, "A chat needs you", NotificationManagerCompat.IMPORTANCE_HIGH),
-                    Triple(RESULTS, "A run finished", NotificationManagerCompat.IMPORTANCE_DEFAULT),
-                )
-                .map { (id, name, importance) -> NotificationChannelCompat.Builder(id, importance).setName(name).build() }
+                // Without a sound, but not of low importance: Android keeps those off the lock screen.
+                NotificationChannelCompat.Builder(RUNNING, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                    .setName("Running chats")
+                    .setSound(null, null)
+                    .setShowBadge(false)
+                    .build(),
+                NotificationChannelCompat.Builder(NEEDS_YOU, NotificationManagerCompat.IMPORTANCE_HIGH)
+                    .setName("A chat needs you")
+                    .build(),
+                NotificationChannelCompat.Builder(RESULTS, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                    .setName("A run finished")
+                    .build(),
+            )
         )
 
     private fun builder(context: Context, channel: String, title: String, text: String?) =
@@ -110,7 +118,7 @@ object ProgressNotifications {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setOngoing(true)
             .setRequestPromotedOngoing(true)
-            .setSilent(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openChatIntent(context, first))
             .setDeleteIntent(ProgressDismissed.intent(context))
             .setTimeoutAfter(lastsMs)
