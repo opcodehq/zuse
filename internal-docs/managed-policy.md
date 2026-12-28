@@ -47,6 +47,7 @@ A thread reads the policy again every 30 seconds. A change counts once it reads 
 | An agent without a turn that isn't allowed any more | It is closed without a note. The next message starts under the new rules. |
 | Direct access, Tailscale, relay, account link, browser access for other devices, computer bridge | Closed. The saved choice stays, and applies again the next time Zuse starts under a policy that allows it. The account link comes back at once. |
 | `zuse serve` opened to other devices | Its listener closes, it prints why, and the engine keeps running until Ctrl-C so agents can finish. |
+| A chat linked to Slack, with sharing off | Its link stays, but no reply is posted and no worker of an Intern is linked. Replies written meanwhile count as posted, so they aren't sent later. |
 | Usage data that wasn't sent yet | Dropped. |
 
 ## Adding a rule

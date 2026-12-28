@@ -2816,7 +2816,7 @@ pub(crate) mod tests {
             ))
             .unwrap();
     }
-    pub(super) fn worker() -> InternWorker {
+    pub(crate) fn worker() -> InternWorker {
         InternWorker {
             chat_id: "worker".into(),
             device_id: "local".into(),

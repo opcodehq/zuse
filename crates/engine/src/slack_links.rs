@@ -21,6 +21,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use zuse_model::{MessagePart, MessageRole};
+use zuse_policy::Policy;
+use zuse_protocol::managed_policy::Capability;
 use zuse_protocol::slack::{ChatLink, InboxMessage, Persona};
 use zuse_protocol::{SessionStatus, methods};
 
@@ -40,6 +42,7 @@ struct Inner {
     docs: DocHost,
     chats: ChatRuntime,
     sessions: SessionsEngine,
+    policy: Policy,
     identity: Mutex<Option<CloudIdentity>>,
     started: OnceLock<()>,
     wake: Arc<tokio::sync::Notify>,
@@ -97,6 +100,7 @@ impl SlackLinks {
         docs: DocHost,
         chats: ChatRuntime,
         sessions: SessionsEngine,
+        policy: Policy,
     ) -> Self {
         let path = store_root.join("slack-links.json");
         let state = std::fs::read(&path)
@@ -112,6 +116,7 @@ impl SlackLinks {
                 docs,
                 chats,
                 sessions,
+                policy,
                 identity: Mutex::new(None),
                 started: OnceLock::new(),
                 wake: Arc::new(tokio::sync::Notify::new()),
@@ -466,7 +471,14 @@ impl SlackLinks {
         }
     }
 
-    /// Post each synced chat's newly completed turn.
+    /// Whether the computer's policy lets chats post to Slack.
+    fn may_share(&self) -> bool {
+        let policy = self.inner.policy.current();
+        policy.rules.allows(Capability::Sharing)
+    }
+
+    /// Post each synced chat's newly completed turn. One that completes while
+    /// the policy forbids sharing counts as posted, so it isn't sent later.
     async fn mirror(&self, identity: &CloudIdentity) -> Result<()> {
         let sessions = self.inner.sessions.watch_sessions().borrow().clone();
         let due: Vec<(String, String)> = {
@@ -485,7 +497,9 @@ impl SlackLinks {
                 .collect()
         };
         for (chat, turn) in due {
-            if let Some(text) = self.last_reply(&chat) {
+            if self.may_share()
+                && let Some(text) = self.last_reply(&chat)
+            {
                 let value = crate::cloud::link_request(
                     identity,
                     reqwest::Method::POST,
@@ -534,6 +548,9 @@ impl SlackLinks {
                 continue;
             };
             for worker in intern.workers.iter().filter(|w| w.device_id == device) {
+                if !self.may_share() {
+                    return;
+                }
                 if lock(&self.inner.state).chats.contains_key(&worker.chat_id)
                     || lock(&self.inner.auto_link_failed).contains(&worker.chat_id)
                 {
@@ -670,4 +687,92 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interns::tests::{command, config, worker};
+    use crate::signed_in_execution_tests::{CHAT, first_run, send_first_message_with};
+    use zuse_protocol::interns::{InternAction, InternWorker};
+    use zuse_protocol::managed_policy::{ManagedPolicy, Rules};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_linked_chat_posts_nothing_while_sharing_is_off_nor_catches_up_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::fixed(ManagedPolicy {
+            rules: Rules {
+                blocked: vec![Capability::Sharing],
+                ..Rules::default()
+            },
+            ..ManagedPolicy::default()
+        });
+        let registry = crate::HarnessRegistry::new().with_policy(policy.clone());
+        let core = send_first_message_with(registry, &dir.path().join("data"), "alice", None).await;
+        first_run(&core).await.unwrap();
+        let links = &core.slack_links;
+        let turn = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(turn) = links.completed_turn(CHAT) {
+                    return turn;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let mut home = config();
+        home.home_device_id = core.device_id.clone();
+        home.worker_device_id = core.device_id.clone();
+        home.repositories[0].device_id = core.device_id.clone();
+        let assigned = InternWorker {
+            device_id: core.device_id.clone(),
+            ..worker()
+        };
+        for (id, action) in [
+            ("create", InternAction::Create { config: home }),
+            ("adopt", InternAction::AdoptWorker { worker: assigned }),
+        ] {
+            core.interns
+                .command(command("release", id, action))
+                .unwrap();
+        }
+        let coordinator = core.interns.get("release").unwrap().coordinator_chat_id;
+        let linked_before_the_rule = || Local {
+            team_id: "team".into(),
+            channel_id: "channel".into(),
+            sync: true,
+            posted_turn: None,
+        };
+        for chat in [CHAT, &coordinator] {
+            lock(&links.inner.state)
+                .chats
+                .insert(chat.to_owned(), linked_before_the_rule());
+        }
+        // Signed out, so whatever is sent to Slack fails.
+        let identity = CloudIdentity::new(crate::auth::AuthConfig::new(
+            "http://127.0.0.1:9",
+            dir.path(),
+        ));
+        identity.sign_out();
+        let tried_to_link = || !lock(&links.inner.auto_link_failed).is_empty();
+
+        links.mirror(&identity).await.unwrap();
+        links.link_intern_workers(&identity).await;
+        assert!(!tried_to_link());
+        let posted = lock(&links.inner.state).chats[CHAT].posted_turn.clone();
+        assert_eq!(posted, Some(turn));
+
+        policy.replace(ManagedPolicy::default());
+        links.mirror(&identity).await.unwrap();
+        links.link_intern_workers(&identity).await;
+        assert!(tried_to_link());
+        // A reply that is new now does go out.
+        lock(&links.inner.state)
+            .chats
+            .insert(CHAT.to_owned(), linked_before_the_rule());
+        assert!(links.mirror(&identity).await.is_err());
+        core.shutdown().await;
+    }
 }

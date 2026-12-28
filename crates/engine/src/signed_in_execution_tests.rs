@@ -17,7 +17,7 @@ use zuse_providers::{Harness, HarnessError, RunControls};
 
 use crate::{EngineCore, HarnessRegistry};
 
-const CHAT: &str = "signed-in-local-chat";
+pub(crate) const CHAT: &str = "signed-in-local-chat";
 
 struct AckHarness;
 
@@ -91,7 +91,7 @@ fn run_payload() -> SessionCommandPayload {
 }
 
 /// Wait for the chat's first run to complete, or return its refusal.
-async fn first_run(core: &EngineCore) -> Result<(), Option<String>> {
+pub(crate) async fn first_run(core: &EngineCore) -> Result<(), Option<String>> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let handle = core.doc_host.open(CHAT).unwrap();
@@ -130,15 +130,15 @@ async fn first_run(core: &EngineCore) -> Result<(), Option<String>> {
 }
 
 async fn send_first_message(data: &std::path::Path, user: &str) -> EngineCore {
-    send_first_message_observed(data, user, None).await
+    send_first_message_with(HarnessRegistry::new(), data, user, None).await
 }
 
-async fn send_first_message_observed(
+pub(crate) async fn send_first_message_with(
+    registry: HarnessRegistry,
     data: &std::path::Path,
     user: &str,
     observer: Option<crate::execution_progress::Observer>,
 ) -> EngineCore {
-    let registry = HarnessRegistry::new();
     registry.register(Arc::new(AckHarness));
     let core = EngineCore::assemble(data, Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");

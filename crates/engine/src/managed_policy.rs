@@ -80,7 +80,10 @@ fn needs(method: &str, params: &Value) -> Vec<Capability> {
         {
             needs.push(Sharing);
         }
+        // Without `sync` it links the chat.
+        methods::SLACK_CHAT_LINK_UPDATE if params["sync"] != false => needs.push(Sharing),
         methods::CLOUD_SET_PREVIEW_ACCESS
+        | methods::CLOUD_ACTIVATE_PUBLICATION_VERSION
         | methods::PUBLISH_OUTPUT
         | methods::SLACK_CHAT_LINK_CREATE => needs.push(Sharing),
         _ => {}
@@ -400,6 +403,13 @@ mod tests {
                     ),
                     (methods::CLOUD_SET_PREVIEW_ACCESS, json!({})),
                     (methods::PUBLISH_OUTPUT, json!({})),
+                    (methods::CLOUD_ACTIVATE_PUBLICATION_VERSION, json!({})),
+                    (methods::SLACK_CHAT_LINK_CREATE, json!({})),
+                    (methods::SLACK_CHAT_LINK_UPDATE, json!({"sync": true})),
+                    (
+                        methods::SLACK_CHAT_LINK_UPDATE,
+                        json!({"cloudWorkspaceId": "one", "internId": "two"}),
+                    ),
                     (
                         methods::SET_OUTPUT_VISIBILITY,
                         json!({"visibility": "public"}),
@@ -415,6 +425,8 @@ mod tests {
                         json!({"visibility": "private"}),
                     ),
                     (methods::CLOUD_UNPUBLISH_OUTPUT, json!({})),
+                    (methods::SLACK_CHAT_LINK_UPDATE, json!({"sync": false})),
+                    (methods::SLACK_CHAT_LINK_REMOVE, json!({})),
                 ],
             ),
             (

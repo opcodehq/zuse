@@ -907,6 +907,7 @@ impl EngineCore {
             doc_host.clone(),
             chat_runtime.clone(),
             sessions.clone(),
+            registry.policy().clone(),
         );
         let core = Self {
             _website_desktop: website::Desktop::register(

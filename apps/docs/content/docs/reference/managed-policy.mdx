@@ -70,7 +70,7 @@ The names are the same on every system. On Windows, lists are `REG_MULTI_SZ`, te
 | `maxAccess` | `ask`, `auto` or `full` | The highest access level: **Ask for approval**, **Approve for me** or **Full access**. A chat that asks for more runs with this one. |
 | `remoteAccess` | `false` | No phone, browser or other computer can reach this computer, and no cloud chat can run commands on it. |
 | `cloudComputers` | `false` | Nobody can start or use cloud computers from this computer. |
-| `sharing` | `false` | Nobody can share a chat, a preview or a published page from this computer. |
+| `sharing` | `false` | Nobody can share a chat, a preview or a published page from this computer, or link a chat to Slack. |
 | `pluginsAndMcp` | `false` | Nobody can add plugins or MCP servers, and agents get none. |
 | `automaticUpdates` | `false` | Zuse doesn't update itself or the agents by itself. It still says when there is a new version. |
 | `usageData` | `false` | Zuse sends no usage data. |
@@ -136,6 +136,7 @@ Zuse notices a change within about a minute, without a restart.
 - New messages follow the new rules at once.
 - A running agent that is still allowed goes on.
 - One that isn't allowed any more is stopped, and its chat says why. That is the case when its agent, model or access level is no longer allowed.
+- A chat that was linked to Slack stops posting its replies there. The ones written in the meantime aren't sent later.
 - Connections from other devices are closed. `zuse serve` closes its browser access and keeps running, so agents can finish.
 - A person's own choices are kept. They come back when the policy allows them again. Remote access comes back the next time Zuse starts.
 - An engine in WSL takes over a changed Windows policy the next time Zuse starts it.
@@ -150,7 +151,8 @@ People can always turn things off or take them back. With sharing off, for examp
 - Updates someone installs by hand.
 - Other computers. One you connect to follows its own policy, and so does a colleague's.
 - The hosted web app, when someone opens it without this computer. Limit cloud chats and models for a whole team in the workspace's settings.
-- Cloud chats that already exist and are used from elsewhere, and what Interns post in Slack or Discord.
+- Cloud chats that already exist and are used from elsewhere, and what an Intern chooses to post in Slack or Discord.
+- Replies people write in a Slack thread that was linked earlier. They still reach the chat until someone unlinks it.
 - Ways into the computer that aren't Zuse's, such as SSH or a tunnel someone set up.
 - The models Zuse uses for dictation.
 - Bug reports. Someone who sends one from the help menu posts a public GitHub issue from their own account.
