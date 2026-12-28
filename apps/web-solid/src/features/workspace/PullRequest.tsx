@@ -202,6 +202,7 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
   const [posting, setPosting] = createSignal(false);
   const [starting, setStarting] = createSignal(false);
   const [refreshed, setRefreshed] = createSignal(0);
+  const [reviewOpen, setReviewOpen] = createSignal(false);
   const flows = createFlows(() => props.target);
   const stack = createStack(() => props.target, () => props.url, () => { const d = detail(); return d && `${d.state} ${d.headRefOid} ${d.baseRefName} ${refreshed()}`; }, flows);
   const flow = createFlowRequest(() => props.target, setNotice);
@@ -284,8 +285,10 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
       (e) => setPatchError(readErrorText(e, "Couldn't read the diff.")),
     );
   };
-  createEffect(() => [(tab)(), (() => detail()?.headRefOid)()] as const, ([t, head]) => { void (t === "files" && head && patch() === null && loadPatch()); });
-  createEffect(() => detail()?.headRefOid, () => { void (setPatch(null)); }, { defer: true });
+  // A memo, so reading the pull request again keeps the diff on screen unless its commits changed.
+  const head = createMemo(() => detail()?.headRefOid);
+  createEffect(() => [tab(), head(), patch() === null] as const, ([t, head, missing]) => { void (t === "files" && head && missing && loadPatch()); });
+  createEffect(head, () => { void (setPatch(null)); }, { defer: true });
 
   const update = (change: ChangeRequestUpdate, label: string) => {
     const d = detail();
@@ -445,9 +448,9 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
                   { value: "files", label: `Files ${d().files.length}` },
                 ]}
               />
-              <Show when={tab() === "files" && desk().review}><div class="ws-grow" /><ReviewButton {...review} /></Show>
+              <Show when={tab() === "files" && desk().review}><div class="ws-grow" /><ReviewButton {...review} open={reviewOpen()} onOpenChange={setReviewOpen} /></Show>
             </div>
-            <ReviewNotice desk={desk} />
+            <Show when={!reviewOpen()}><ReviewNotice desk={desk} /></Show>
             <Switch>
               <Match when={tab() === "overview"}>
                 <div class="ws-pr-scroll">

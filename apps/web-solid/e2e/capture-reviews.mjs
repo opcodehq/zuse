@@ -21,9 +21,15 @@ const says = (text, within = "body") => page.waitFor(`document.querySelector(${j
 const press = async (selector) => { await page.waitFor(`!!document.querySelector(${js(selector)}) && !document.querySelector(${js(selector)}).disabled`); await page.press(selector); };
 /** Marks the control whose own text starts with `text`, then clicks it like a person. */
 const pressText = async (text, within = "body") => {
-  await page.waitFor(`(() => { document.querySelector('[data-e2e]')?.removeAttribute('data-e2e'); const e = [...document.querySelectorAll(${js(within)} + ' :is(button, label, [role="tab"], [role="radio"])')].find(e => e.innerText.trim().startsWith(${js(text)}) && !e.disabled); if (!e) return false; e.dataset.e2e = ''; e.scrollIntoView({ block: 'nearest' }); return true; })()`);
-  await wait(150);
+  const mark = `(() => { document.querySelector('[data-e2e]')?.removeAttribute('data-e2e'); const e = [...document.querySelectorAll(${js(within)} + ' :is(button, label, [role="tab"], [role="radio"])')].find(e => e.innerText.trim().startsWith(${js(text)}) && !e.disabled); if (!e) return false; e.dataset.e2e = ''; e.scrollIntoView({ block: 'nearest' }); return true; })()`;
+  // The page may still draw it anew, so take it only once it has stayed.
+  do { await page.waitFor(mark); await wait(150); } while (!(await page.eval(`!!document.querySelector('[data-e2e]')`)));
   await page.press("[data-e2e]");
+};
+const reload = async () => {
+  await page.eval(`window.__old = true`);
+  await page.call("Page.reload");
+  await page.waitFor(`!window.__old && window.__zuse?.state.workspaceSynced && !!document.querySelector('[data-chat-id="chat-52"] .sb-row-open')`, 30_000);
 };
 const PANEL = ".ws-review-panel";
 const openReview = async () => { if (!(await page.eval(`!!document.querySelector('${PANEL}')`))) await pressText("Review", ".ws-pr-detail"); await page.waitFor(`!!document.querySelector('${PANEL}')`); };
@@ -34,7 +40,8 @@ const lineAt = async (path, line) => {
   await page.waitFor(find);
   return page.eval(find);
 };
-const mouse = (type, at) => page.call("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+let held = false;
+const mouse = (type, at) => { if (type !== "mouseMoved") held = type === "mousePressed"; return page.call("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" && !held ? "none" : "left", buttons: held ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1 }); };
 /** Points at a line, presses its + and pulls it to `to`. */
 const commentOn = async (path, from, to = from) => {
   await mouse("mouseMoved", await lineAt(path, from));
@@ -53,11 +60,15 @@ const openPanel = async (number) => {
   await page.waitFor(`window.__zuse.view.selectedChatId === ${js(id)}`);
   if (!(await page.eval(`window.__zuse.view.rightPanel === 'pullRequest'`))) {
     await page.eval(`(() => { const value = JSON.parse(sessionStorage.getItem('zuse.web.tab.v1')); sessionStorage.setItem('zuse.web.tab.v1', JSON.stringify({ ...value, rightPanel: 'pullRequest' })); })()`);
-    await page.call("Page.reload");
+    // The app writes its own state on change, so set it as the page unloads.
+    await reload();
   }
+  await page.waitFor(`!!document.querySelector('.ws-linked-pr-row, .ws-pr-title')`);
+  if (await page.eval(`document.querySelector('.ws-pr-title') && !document.querySelector('.ws-panel-header .ws-panel-title')?.innerText.includes('#${number}')`)) await press('[aria-label="All pull requests"]');
+  if (await page.eval(`!document.querySelector('.ws-pr-title')`)) await pressText(`#${number}`, ".ws-linked-pr-list");
   await page.waitFor(`document.querySelector('.ws-panel-header .ws-panel-title')?.innerText.includes('#${number}') && !!document.querySelector('.ws-pr-title')`);
 };
-const openFiles = async (number) => { await openPanel(number); await pressText("Files", ".ws-pr-detail"); await page.waitFor(`!!document.querySelector('.pd-scroll diffs-container')?.shadowRoot?.querySelector('[data-column-number]')`); };
+const openFiles = async (number) => { await openPanel(number); await pressText("Files", ".ws-pr-detail"); await page.waitFor(`[...document.querySelectorAll('.pd-scroll diffs-container')].some(e => e.shadowRoot?.querySelector('[data-column-number]'))`); };
 const review = (number) => engine.rpc("WatchPullRequestReview", { url: github.url(number) });
 const drafts = `document.querySelectorAll('.pd-scroll [data-draft]').length`;
 
@@ -93,8 +104,7 @@ try {
     await engine.rpc("Mutate", { op: "createChat", chatId: id, spaceId: "store", deviceId, cwd: github.checkout(row.head), branch: row.head, config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
     await engine.rpc("Mutate", { op: "renameChat", chatId: id, title: row.title });
   }
-  await page.call("Page.reload");
-  await page.waitFor(`window.__zuse?.state.workspaceSynced && !!document.querySelector('[data-chat-id="chat-52"]')`);
+  await reload();
 
   // While GitHub is asked who may review, and before anything is written.
   let answer;
@@ -139,12 +149,12 @@ try {
 
   // Everything is still there after the page goes away.
   await wait(600);
-  await page.call("Page.reload");
+  await reload();
   await openFiles(52);
   await page.waitFor(`${drafts} === 2`);
   await openReview();
   assert.equal(await page.eval(`document.querySelector('${PANEL} textarea').value`), "Nice and small. Two things before this goes in.");
-  assert.equal(await page.eval(`document.querySelector('${PANEL} input:checked').value`), "requestChanges");
+  assert.equal(await page.eval(`document.querySelector('${PANEL} input:checked').value`), "comment", "a verdict is chosen anew");
 
   // New commits: one comment moves with its line, the other lost its line and keeps its text.
   github.push("discount-codes", "main", "Round the discount", { "src/checkout.ts": ["import { codes } from \"./codes\";", "", discounts[0], discounts[1], "  const due = afterDiscount(total, codes.get(code));", ...discounts.slice(4)].join("\n") });
@@ -161,6 +171,7 @@ try {
   await page.waitFor(`document.querySelector('${PANEL} textarea').value.includes("Can you round this to whole cents?")`);
 
   // A rate limit posts nothing and keeps everything.
+  await pressText("Request changes", `${PANEL} .ws-review-verdicts`);
   github.reviews.limited = true;
   await pressText("Request changes", `${PANEL} .ws-review-foot`);
   await page.waitFor(`!!document.querySelector('${PANEL} .ws-banner, ${PANEL} [data-tone="danger"]')`, 30_000);
@@ -184,20 +195,24 @@ try {
 
   // Answer a thread and post only that, then resolve it and open it again.
   const talk = others.threads[0];
-  await pressText("Reply", ".pd-scroll");
+  await page.eval(`(() => { window.__diff = document.querySelector('.pd-scroll'); [...document.querySelectorAll('.ws-diff-thread')].find(e => e.innerText.includes("run out in September")).id = "talk"; })()`);
+  await pressText("Reply", "#talk");
   await page.waitFor(`document.activeElement?.matches('[data-draft] textarea')`);
   await page.type("Thanks, that's enough for me.");
   await shot("reply");
   await pressText("Post now", "[data-draft]");
+  for (let i = 0; i < 100 && talk.comments.at(-1).body !== "Thanks, that's enough for me."; i++) await wait(100);
   await page.waitFor(`${drafts} === 0`, 30_000);
   assert.equal(talk.comments.at(-1).body, "Thanks, that's enough for me.");
   assert.deepEqual(world.writes.slice(1), ["review #52 COMMENT"]);
-  await pressText("Resolve", ".pd-scroll");
+  await says("Thanks, that's enough for me.", "#talk");
+  assert.equal(await page.eval(`window.__diff === document.querySelector('.pd-scroll')`), true, "posting keeps the diff on screen");
+  await pressText("Resolve", "#talk");
   await says("Resolved", ".pd-scroll");
   for (let i = 0; i < 100 && !talk.resolved; i++) await wait(100);
   assert.equal(talk.resolved, true);
   await shot("resolved");
-  await pressText("Reopen", ".pd-scroll");
+  await pressText("Reopen", "#talk");
   for (let i = 0; i < 100 && talk.resolved; i++) await wait(100);
   assert.equal(talk.resolved, false);
 
@@ -227,7 +242,8 @@ try {
   await pressText("Continue it here", PANEL);
   await closeReview();
   await page.waitFor(`${drafts} === 1`, 30_000);
-  assert.equal(world.prs.get(53).reviews.length, 0);
+  for (let i = 0; i < 100 && world.prs.get(53).reviews.length; i++) await wait(100);
+  assert.equal(world.prs.get(53).reviews.length, 0, "it is taken off GitHub once Zuse has it");
 
   // Where nobody new may comment, there is nothing to write in.
   assert.ok(locked.locked);

@@ -321,10 +321,10 @@ impl ReviewDesk {
     fn call(
         &self,
         method: &'static str,
-        extra: impl serde::Serialize,
+        extra: serde_json::Value,
     ) -> Option<impl Future<Output = Result<ReviewReply, ReviewNotice>> + use<>> {
         let engine = self.engine.clone()?;
-        let params = self.params(serde_json::to_value(extra).ok()?);
+        let params = self.params(extra);
         Some(async move {
             let value =
                 engine
@@ -348,7 +348,7 @@ impl ReviewDesk {
         let url = self.url.clone();
         self.call(
             methods::EDIT_PULL_REQUEST_REVIEW,
-            EditPullRequestReview { url, edit },
+            serde_json::to_value(EditPullRequestReview { url, edit }).ok()?,
         )
     }
 

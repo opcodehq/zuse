@@ -90,7 +90,8 @@ export function PatchDiff(props: PatchDiffProps) {
     }
   });
   /** The library redraws a file only when its version changes. */
-  const versions = new Map<string, { drawn: string; version: number }>();
+  const versions = new Map<string, { fileDiff: FileDiffMetadata; drawn: string; version: number }>();
+  const canComment = createMemo(() => !!props.onComment);
   const items = createMemo<CodeViewDiffItem<string>[]>(() => {
     const byPath = new Map<string, DiffLineAnnotation<string>[]>();
     for (const card of props.cards) {
@@ -101,13 +102,13 @@ export function PatchDiff(props: PatchDiffProps) {
     return files().map((fileDiff) => {
       const annotations = byPath.get(fileDiff.name) ?? [];
       const collapsed = folded(fileDiff.name);
-      const drawn = JSON.stringify([props.patch.length, collapsed, annotations]);
+      const drawn = JSON.stringify([canComment(), collapsed, annotations]);
       const last = versions.get(fileDiff.name);
-      const version = last?.drawn === drawn ? last.version : (last?.version ?? 0) + 1;
-      versions.set(fileDiff.name, { drawn, version });
+      const version = last?.fileDiff === fileDiff && last.drawn === drawn ? last.version : (last?.version ?? 0) + 1;
+      versions.set(fileDiff.name, { fileDiff, drawn, version });
       return { id: fileDiff.name, type: "diff", fileDiff, annotations, collapsed, version };
     });
-  });
+  }, { equals: (a, b) => a.length === b.length && a.every((item, ix) => item.id === b[ix]!.id && item.version === b[ix]!.version) });
 
   const options = () => ({
     diffStyle: "unified" as const,
@@ -122,12 +123,14 @@ export function PatchDiff(props: PatchDiffProps) {
     renderAnnotation: (annotation: { metadata: string }) => cards.element(annotation.metadata),
     renderHeaderPrefix: (file: { name: string }) => folders.element(file.name),
     renderHeaderMetadata: (file: { name: string }) => marks.element(file.name),
-    enableGutterUtility: !!props.onComment,
+    enableGutterUtility: canComment(),
+    unsafeCSS: "[data-utility-button] { background-color: var(--action-fill); color: var(--action-text); }",
     onGutterUtilityClick: (range: SelectedLineRange, context: { item: { id: string } }) => {
       // GitHub places a comment on one side of the file: the one it ends on.
       const side = (range.endSide ?? range.side) === "deletions" ? "old" : "new";
       const lines = !range.endSide || range.endSide === range.side ? [range.start, range.end] : [range.end];
-      view?.clearSelectedLines();
+      // The library selects the lines once this returns, and would keep its button on them.
+      queueMicrotask(() => view?.clearSelectedLines());
       props.onComment?.({ path: context.item.id, side, startLine: Math.min(...lines), line: Math.max(...lines) });
     },
   });
@@ -139,6 +142,12 @@ export function PatchDiff(props: PatchDiffProps) {
     );
   });
 
+  // Before the items: a file is drawn anew with the options of that moment.
+  createEffect(() => [resolvedTheme(), canComment()], () => {
+    if (!view) return;
+    view.setOptions(untrack(options));
+    view.render();
+  });
   // Mount once the library and the host exist; later changes only swap items or options.
   createEffect(
     () => [lib(), items()] as const,
@@ -153,19 +162,16 @@ export function PatchDiff(props: PatchDiffProps) {
       cards.keep(new Set(untrack(() => props.cards).map((card) => card.key)));
     },
   );
-  createEffect(() => [resolvedTheme(), !!props.onComment], () => {
-    if (!view) return;
-    view.setOptions(untrack(options));
-    view.render();
-  });
 
-  // A clicked finding: scroll to its lines and select them, on the side of the file it points at.
+  // A clicked finding: scroll to its lines once and select them, on the side of the file it points at.
+  let shown: DiffFocus | undefined;
   createEffect(
     () => [props.focus, items()] as const,
     ([focus, list]) => {
       const item = list.find((i) => i.id === focus?.path);
-      if (!focus || !view || !item) return;
+      if (!focus || focus === shown || !view || !item) return;
       if (item.collapsed) return void fold(focus.path, false);
+      shown = focus;
       const { side, start, end } = focusRange(focus);
       const range = { start, end, side: pierreSide(side), endSide: pierreSide(side) };
       view.setSelectedLines({ id: focus.path, range });

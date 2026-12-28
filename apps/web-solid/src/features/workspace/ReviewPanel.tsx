@@ -4,23 +4,22 @@ import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
 import { Button } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
-import { createSignal, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { Banner } from "./parts";
 import { blockText, placeText, sentText, VERDICTS } from "./pull-request-review";
 import type { ReviewActions } from "./ReviewCards";
 import { copyText, plural } from "./util";
 
-export function ReviewButton(props: ReviewActions) {
-  const [open, setOpen] = createSignal(false);
+export function ReviewButton(props: ReviewActions & { open: boolean; onOpenChange: (open: boolean) => void }) {
   const waiting = () => props.desk().count + props.desk().misplaced.length;
   return (
-    <Popover open={open()} onOpenChange={setOpen} placement="bottom-end" gutter={6} modal={false}>
+    <Popover open={props.open} onOpenChange={props.onOpenChange} placement="bottom-end" gutter={6} modal={false}>
       <Popover.Trigger class="btn" data-variant="default" data-size="sm">
         Review
         <Show when={waiting()}><span class="ws-review-count">{waiting()}</span></Show>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content class="ws-review-panel" aria-label="Your review"><ReviewPanel {...props} /></Popover.Content>
+        <Popover.Content class="ws-review-panel" aria-label="Your review"><ReviewPanel desk={props.desk} post={props.post} /></Popover.Content>
       </Popover.Portal>
     </Popover>
   );

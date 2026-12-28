@@ -107,7 +107,7 @@ export async function startGithub(root) {
       const base = tryGit(bare, "rev-parse", from), tip = tryGit(bare, "rev-parse", to);
       if (!base || !tip) return missing;
       const [behind, ahead] = git(bare, "rev-list", "--left-right", "--count", `${base}...${tip}`).split("\t").map(Number);
-      return { status: 200, body: { behind_by: behind, ahead_by: ahead, base_commit: { sha: base } } };
+      return { status: 200, body: { behind_by: behind, ahead_by: ahead, base_commit: { sha: base } }, diff: () => git(bare, "diff", `${base}...${tip}`) };
     }
     if (kind === "pulls" && id) {
       const pr = world.prs.get(+id);

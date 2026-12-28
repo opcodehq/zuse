@@ -15,7 +15,7 @@ function setUp() {
   const apply = (edit: ReviewEdit) => {
     const known = "id" in edit ? review.drafts.find((draft) => draft.id === edit.id) : undefined;
     if (edit.kind === "summary") review.summary = edit.body;
-    else if (edit.kind === "text") known && (known.body = edit.body);
+    else if (edit.kind === "text") Object.assign(known ?? {}, { body: edit.body });
     else if (edit.kind === "remove") review.drafts = review.drafts.filter((draft) => draft !== known);
     else if (edit.kind === "comment") review.drafts.push({ id: edit.id, body: edit.body, place: { kind: "lines", path: edit.path, side: edit.side, startLine: edit.startLine, line: edit.line } });
     else if (edit.kind === "reply") review.drafts.push({ id: edit.id, body: edit.body, place: { kind: "reply", threadId: edit.threadId } });
