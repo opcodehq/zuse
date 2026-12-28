@@ -72,6 +72,75 @@ native-start_fresh = 새로 시작
 # Context: application-owned interface text; do not translate paths or product names.
 native-fork_chat = 채팅 분기
 
+# Context: transcript, tooltip of the pencil under a message you sent: the chat goes back to before it, and its text returns to the message box.
+native-edit_from_here = 여기서부터 편집
+
+# Context: dialog title before going back to an earlier message.
+native-rewind_title = 여기서부터 편집할까요?
+
+# Context: same dialog.
+native-rewind_body = 채팅과 에이전트가 이 메시지 바로 전으로 돌아갑니다. 새로 보내기 전까지 실행 취소할 수 있습니다.
+
+# Context: same dialog, when the agent is working.
+native-rewind_stops_work = 에이전트가 아직 작업 중입니다. 작업이 중지됩니다.
+
+# Context: same dialog, heading of a list of files. $count (number).
+native-rewind_files_changed_plural =
+    { $count ->
+        [one] 그 이후 파일 1개가 변경됨
+       *[other] 그 이후 파일 { $count }개가 변경됨
+    }
+
+# Context: same dialog, last line of that list. $count (number): files not named.
+native-rewind_more_files_plural =
+    { $count ->
+        [one] 외 1개
+       *[other] 외 { $count }개
+    }
+
+# Context: same dialog, under the list of files.
+native-rewind_files_note = 파일을 되돌리면 직접 편집한 내용도 취소됩니다. 커밋, 푸시, 이 폴더 밖의 내용은 유지됩니다.
+
+# Context: same dialog, button: go back and leave the files as they are now.
+native-rewind_keep_files = 파일 유지
+
+# Context: same dialog, button: go back and return the files to how they were before the message.
+native-rewind_put_back = 파일 되돌리기
+
+# Context: same dialog, button when files stay as they are.
+native-rewind_go_back = 돌아가기
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_worktree = 파일은 지금 상태로 유지됩니다. Zuse는 워크트리에서만 파일을 되돌릴 수 있습니다.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_shared = 다른 채팅이 이 워크트리를 사용 중이라 파일은 지금 상태로 유지됩니다.
+
+# Context: same dialog, why files can't be put back. A Git merge or rebase stopped at conflicts.
+native-rewind_files_conflicts = 병합 또는 리베이스가 끝나지 않아 파일은 지금 상태로 유지됩니다.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_copy = 파일은 지금 상태로 유지됩니다. 이 메시지 이전의 사본이 없습니다.
+
+# Context: composer tray, next to Undo. $count (number): sent messages removed from the chat.
+native-rewind_went_back_plural =
+    { $count ->
+        [one] 메시지 1개 이전으로 돌아감
+       *[other] 메시지 { $count }개 이전으로 돌아감
+    }
+
+# Context: composer tray, after "Went back 1 message": the files were put back as well.
+native-rewind_files_too = 파일도 되돌렸습니다
+
+# Context: notice after going back or undoing it. $names (string): file paths.
+native-rewind_files_left = 그대로 둔 파일: { $names }
+
+# Context: notice when an agent chat could not go back to an earlier message. $error (string): why.
+native-rewind_failed = 돌아가지 못했습니다: { $error }
+
+# Context: notice when going back could not be undone. $error (string): why.
+native-rewind_undo_failed = 실행 취소하지 못했습니다: { $error }
+
 # Context: application-owned interface text; do not translate paths or product names.
 native-preview_generated_image = 생성된 이미지 미리 보기
 

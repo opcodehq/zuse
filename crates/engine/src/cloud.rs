@@ -4505,6 +4505,7 @@ mod history_1rtt_tests {
             },
             context_usage: None,
             thread_goal: None,
+            rewind: None,
             replay_baseline: None,
             rejected_sends: Vec::new(),
         };

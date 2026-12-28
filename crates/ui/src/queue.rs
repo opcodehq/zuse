@@ -1557,23 +1557,9 @@ impl Composer {
                     .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok());
                 let mut load_failed = paths.is_none();
                 for path in paths.unwrap_or_default() {
-                    let loaded = if crate::attachments::is_image_path(&path) {
-                        crate::attachments::read_attachment_image(
-                            &engine, cx.background_executor(), Some(&host_device_id), &path,
-                            None,
-                        ).await.map(|loaded| crate::attachments::StagedAttachment {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            mention: None,
-                            workspace_handoff: false,
-                            source: None,
-                            name: loaded.name,
-                            content: crate::attachments::AttachmentContent::Image(loaded.image),
-                        })
-                    } else {
-                        crate::attachments::read_attachment_file(
-                            &engine, cx.background_executor(), Some(&host_device_id), &path,
-                        ).await
-                    };
+                    let loaded = crate::attachments::read_back(
+                        &engine, cx.background_executor(), Some(&host_device_id), &path,
+                    ).await;
                     match loaded {
                         Some(staged) => loaded_attachments.push(staged),
                         None => { load_failed = true; break; }
@@ -1722,21 +1708,7 @@ impl Composer {
                 let Some(engine) = &engine else { break };
                 let host = Some(host_device_id.as_str());
                 let executor = cx.background_executor();
-                let loaded = if crate::attachments::is_image_path(path) {
-                    crate::attachments::read_attachment_image(engine, executor, host, path, None)
-                        .await
-                        .map(|loaded| crate::attachments::StagedAttachment {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            mention: None,
-                            workspace_handoff: false,
-                            source: None,
-                            name: loaded.name,
-                            content: crate::attachments::AttachmentContent::Image(loaded.image),
-                        })
-                } else {
-                    crate::attachments::read_attachment_file(engine, executor, host, path).await
-                };
-                match loaded {
+                match crate::attachments::read_back(engine, executor, host, path).await {
                     Some(file) => files.push(file),
                     None => break,
                 }

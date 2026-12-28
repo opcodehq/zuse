@@ -1280,6 +1280,7 @@ mod tests {
                 frame,
                 context_usage: None,
                 thread_goal: None,
+                rewind: None,
                 replay_baseline: baseline,
                 rejected_sends: Vec::new(),
             })

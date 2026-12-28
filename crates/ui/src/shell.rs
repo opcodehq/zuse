@@ -6027,6 +6027,7 @@ impl ChatSurface {
             | TranscriptEvent::FindClosed
             | TranscriptEvent::SendUiBlockReply { .. }
             | TranscriptEvent::FocusRefusedDraft
+            | TranscriptEvent::EditFromHere(_)
             | TranscriptEvent::RetryMessage(_)
             | TranscriptEvent::DismissMessage(_)
             | TranscriptEvent::DiagnoseMessage(_) => {
@@ -6384,6 +6385,7 @@ impl ChatSurface {
                         },
                         context_usage: None,
                         thread_goal: None,
+                        rewind: None,
                         rejected_sends: Vec::new(),
                     };
                     let prepared = crate::transcript::TranscriptPreparation::default()

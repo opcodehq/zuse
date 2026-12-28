@@ -67,6 +67,7 @@ mod saved_turn;
 pub(crate) use saved_turn::capture_saved_turn_diff;
 mod turn_snapshot;
 
+pub(crate) use turn_snapshot::{FilesSince, MESSAGE_FILES_DIR};
 pub use turn_snapshot::{TreeSnapshot, snapshot_tree};
 
 /// Hard cap on the unified patch (plus untracked hunks) — "Partial snapshot".
@@ -507,13 +508,15 @@ impl CheckoutDiffSync {
 
     /// Capture before delivery can modify files. Failures invalidate the previous
     /// base; showing two turns together would misrepresent the user's changes.
-    pub async fn note_turn_start(&self, chat_id: &str, cwd: &str) {
+    pub async fn note_turn_start(&self, chat_id: &str, message_id: &str, cwd: &str) {
         let inner = &self.inner;
         let gate = lock(&inner.turn_gates)
             .entry(chat_id.to_owned())
             .or_default()
             .clone();
         let _capture = gate.lock().await;
+        // Something was sent, so going back before it can't be undone any more.
+        crate::rewind::Removed::forget(inner.repos.data_dir(), chat_id);
         let my_gen = {
             let mut gens = lock(&inner.turn_gens);
             let next = gens.get(chat_id).copied().unwrap_or(0).wrapping_add(1);
@@ -544,6 +547,7 @@ impl CheckoutDiffSync {
         };
         match captured {
             Ok((root, tree)) => {
+                self.keep_files_before(chat_id, message_id, &root, &tree);
                 // If the working tree is identical to the already-persisted
                 // snapshot for this chat, reuse its pack directly with zero
                 // disk I/O or repacking.

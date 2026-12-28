@@ -55,6 +55,9 @@ _Avoid_: Zapper, Zot
 
 **Chat window**: The newest stretch of a conversation that a viewer has loaded. It grows backwards as the reader scrolls up; the computer keeps the whole conversation.
 
+**Edit from here**: Going back to just before a message you sent. The message returns to the message box, and what followed leaves the chat, the agent's memory and, if you choose, the files. It can be undone until something new is sent.
+_Avoid_: Rewind (in the product), revert, checkpoint
+
 **Step summary**: A finished tool call reduced to what names it (its kind, its subject, its line counts). A phone loads these with a chat window and reads a step in full when it is opened.
 
 **Resume hint**: A fingerprint of the chat window a viewer already has, so the computer sends only what is missing.

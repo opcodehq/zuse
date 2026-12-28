@@ -201,6 +201,10 @@ impl DraftTake {
         self.files = files;
     }
 
+    pub(crate) fn set_captures(&mut self, captures: Vec<CapturedAppshot>) {
+        self.captures = captures;
+    }
+
     pub(crate) fn remove_file(&mut self, id: &str) {
         self.files.retain(|file| file.id != id);
     }
@@ -575,19 +579,47 @@ impl DraftStore {
     /// them. Returns the taken text for the caller to place. While a queued
     /// message's edit has the editor, they join the draft it set aside.
     pub(crate) fn hand_back(&mut self, take: DraftTake, to: &str, drain: &[&str]) -> String {
+        self.on_own_draft(to, |store| store.hand_back_here(take, to, drain))
+    }
+
+    /// A message that was not taken from `key`'s draft is about to be handed
+    /// back to it: stage its files there now, numbered after the ones that
+    /// `live_text` may mention. Returns the rest, its chips renumbered.
+    pub(crate) fn number_after(
+        &mut self,
+        key: &str,
+        mut take: DraftTake,
+        live_text: &str,
+    ) -> DraftTake {
+        let carried = CarriedDraft {
+            text: std::mem::take(&mut take.text),
+            files: std::mem::take(&mut take.files),
+            captures: std::mem::take(&mut take.captures),
+        };
+        take.text = self.on_own_draft(key, |store| {
+            let mut carried = carried;
+            attachments::pair_with_chips(&carried.text, &mut carried.files);
+            store.carry_in(key, carried, live_text)
+        });
+        take
+    }
+
+    /// Run `change` on `key`'s own draft, also while a queued message's edit
+    /// has set it aside.
+    fn on_own_draft<T>(&mut self, key: &str, change: impl FnOnce(&mut Self) -> T) -> T {
         let edit = self
             .set_aside
-            .take_if(|(aside, _)| aside == to)
-            .map(|(_, draft)| self.drafts.insert(to.to_owned(), draft));
-        let text = self.hand_back_here(take, to, drain);
+            .take_if(|(aside, _)| aside == key)
+            .map(|(_, draft)| self.drafts.insert(key.to_owned(), draft));
+        let result = change(self);
         if let Some(edit) = edit {
-            let draft = self.drafts.remove(to).unwrap_or_default();
-            self.set_aside = Some((to.to_owned(), draft));
+            let draft = self.drafts.remove(key).unwrap_or_default();
+            self.set_aside = Some((key.to_owned(), draft));
             if let Some(edit) = edit {
-                self.drafts.insert(to.to_owned(), edit);
+                self.drafts.insert(key.to_owned(), edit);
             }
         }
-        text
+        result
     }
 
     /// Put `text` ahead of what `key`'s saved draft says, unless it says it

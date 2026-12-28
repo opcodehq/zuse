@@ -73,6 +73,7 @@ pub mod pull_request_links;
 pub mod pull_request_review;
 pub mod pull_request_settings;
 pub mod recovery;
+pub mod rewind;
 pub mod rpc_probe;
 pub mod secret_reference;
 pub mod session_commands;

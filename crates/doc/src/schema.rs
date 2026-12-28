@@ -451,7 +451,7 @@ pub struct SessionDoc {
 }
 
 /// A write in progress; ends with [`SessionDoc::commit`].
-struct Writing<'a> {
+pub(crate) struct Writing<'a> {
     steps: RwLockWriteGuard<'a, ()>,
     turn: MutexGuard<'a, ()>,
 }
@@ -470,19 +470,19 @@ impl SessionDoc {
         self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn writing(&self) -> Writing<'_> {
+    pub(crate) fn writing(&self) -> Writing<'_> {
         let turn = self.turn();
         let steps = self.steps.write().unwrap_or_else(PoisonError::into_inner);
         Writing { steps, turn }
     }
 
-    fn reading(&self) -> RwLockReadGuard<'_, ()> {
+    pub(crate) fn reading(&self) -> RwLockReadGuard<'_, ()> {
         self.steps.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Readers continue as soon as the steps are done; the next writer waits
     /// for the callbacks too.
-    fn commit(&self, writing: Writing<'_>) {
+    pub(crate) fn commit(&self, writing: Writing<'_>) {
         let Writing { steps, turn } = writing;
         drop(steps);
         self.doc.commit();
@@ -606,6 +606,25 @@ impl SessionDoc {
                 .insert("forkHistorySession", session_id)?;
             self.commit_whole();
         }
+        self.set_history_owed(false)
+    }
+
+    /// The agent's next session has none of the messages the chat shows, and
+    /// gets them in front of its first ordinary prompt.
+    pub fn history_owed(&self) -> bool {
+        self.doc.get_map("meta").get("historyOwed").is_some()
+    }
+
+    pub fn set_history_owed(&self, owed: bool) -> Result<(), DocError> {
+        if self.history_owed() != owed {
+            let meta = self.doc.get_map("meta");
+            if owed {
+                meta.insert("historyOwed", true)?;
+            } else {
+                meta.delete("historyOwed")?;
+            }
+            self.commit_whole();
+        }
         Ok(())
     }
 
@@ -670,13 +689,7 @@ impl SessionDoc {
     /// Streaming assistant entries go through [`SegmentWriter`].
     pub fn push_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
         let writing = self.writing();
-        let messages = self.doc.get_list("messages");
-        let map = messages.push_container(LoroMap::new())?;
-        write_entry_scalar_fields(&map, entry)?;
-        let parts = map.insert_container("parts", LoroList::new())?;
-        for part in &entry.parts {
-            push_part(&parts, part)?;
-        }
+        push_entry(&self.doc.get_list("messages"), entry)?;
         self.commit(writing);
         Ok(())
     }
@@ -1220,6 +1233,17 @@ impl SessionDoc {
             .export(ExportMode::Snapshot)
             .map_err(|e| DocError::Schema(e.to_string()))
     }
+}
+
+/// Add a whole row, inside the caller's write.
+pub(crate) fn push_entry(messages: &LoroList, entry: &SessionMessageEntry) -> Result<(), DocError> {
+    let map = messages.push_container(LoroMap::new())?;
+    write_entry_scalar_fields(&map, entry)?;
+    let parts = map.insert_container("parts", LoroList::new())?;
+    for part in &entry.parts {
+        push_part(&parts, part)?;
+    }
+    Ok(())
 }
 
 fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Result<(), DocError> {

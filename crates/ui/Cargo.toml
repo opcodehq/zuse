@@ -338,6 +338,10 @@ name = "approval-rules-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
+name = "edit-from-here-fixture"
+required-features = ["appshots-fixture", "browser-fixture"]
+
+[[example]]
 name = "plan-review-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 

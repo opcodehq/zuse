@@ -62,6 +62,7 @@ use crate::turn_activity::{Line, TurnActivity};
 use zuse_syntax::LanguageId as Lang;
 
 mod annotation;
+mod edit_from_here;
 mod entrance;
 mod find;
 pub(crate) use find::MessageTarget;
@@ -4816,6 +4817,8 @@ pub enum TranscriptEvent {
     /// The refused note's click: the draft the message went back to takes
     /// focus.
     FocusRefusedDraft,
+    /// The pencil under a message you sent: go back to just before it.
+    EditFromHere(String),
     /// Retry under a sent message that ended badly: run it again.
     RetryMessage(String),
     /// Dismiss there.
@@ -10961,7 +10964,8 @@ impl Transcript {
                     .flex_row()
                     .items_center()
                     .gap(px(Theme::SPACE_SM));
-                let visible = hovered || fork_menu_here || reaction_open;
+                let edit = self.edit_from_here(row, coordinator, theme, cx);
+                let visible = hovered || fork_menu_here || reaction_open || edit.busy;
                 let (actions, reaction) = actions.unzip();
                 if beside {
                     // Keep actions and the selected reaction inside the reserved
@@ -10988,6 +10992,7 @@ impl Transcript {
                     .children(actions)
                     .children(copy)
                     .children(prompt_link)
+                    .children(edit.button)
                     .children(fork);
                 div()
                     .h(px(Theme::SPACE_SM + Theme::SPACE_MD * 2.0))

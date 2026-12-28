@@ -17,12 +17,14 @@
 //! Every dying path must instead carry its own visible error (child crash with stderr,
 //! spawn failure, stream error, engine-restart recovery).
 
+mod agent_session;
 mod at_work;
 mod compact_idle;
 mod handoff_fence;
 mod run_progress;
 mod usage_resume;
 
+pub(crate) use agent_session::AgentSession;
 pub(crate) use handoff_fence::HandoffFence;
 pub use run_progress::Runs;
 
@@ -652,8 +654,9 @@ impl Drop for FilesystemAdmission {
 /// [`Sessions::set_request_stamp`]).
 pub type RequestStamp = Arc<dyn Fn(&str, HarnessId, &mut RunRequest) + Send + Sync>;
 
+/// Called with the chat, the message its turn answers and the folder.
 pub type TurnListener =
-    Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+    Arc<dyn Fn(String, String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
 /// Host context applied only to provider delivery, after the original user
 /// message is persisted. It must not mutate transcript or retry identities.
@@ -1227,9 +1230,9 @@ impl SessionsEngine {
             .get(chat_id)
             .map(|handle| handle.alive_at.load(std::sync::atomic::Ordering::Relaxed))
     }
-    async fn note_turn_start(&self, chat_id: &str, cwd: &str) {
+    async fn note_turn_start(&self, chat_id: &str, message_id: &str, cwd: &str) {
         if let Some(listener) = self.inner.turn_listener.get() {
-            listener(chat_id.to_owned(), cwd.to_owned()).await;
+            listener(chat_id.to_owned(), message_id.to_owned(), cwd.to_owned()).await;
         }
     }
 
@@ -2412,7 +2415,7 @@ impl SessionsEngine {
             let accepted = if steerable && (same_runtime || joins) {
                 bootstrap =
                     self.warm_fork_history(chat_id, ran_on, &request.prompt, &history_sent)?;
-                self.note_turn_start(chat_id, &request.cwd).await;
+                self.note_turn_start(chat_id, &user_id, &request.cwd).await;
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
                 // Warm dispatch uses the same mailbox as explicit steering.
                 // Register acceptance before a fast boundary can retire it.
@@ -3066,7 +3069,7 @@ impl SessionsEngine {
                 .flatten(),
         };
         if let Some(request) = self.last_request(chat_id) {
-            self.note_turn_start(chat_id, &request.cwd).await;
+            self.note_turn_start(chat_id, &user_id, &request.cwd).await;
         }
         // Saturation is backpressure, not a dead runtime. Waiting for room
         // preserves the live process and every accepted message in a burst.
@@ -5398,6 +5401,12 @@ impl Inner {
                 .is_some_and(|chat| chat.parent_chat_id.is_some()),
             None => false,
         };
+        // Going back to an earlier message can leave the kept messages owed to
+        // a session that a native command started.
+        let provider = match provider {
+            ProviderSession::Continued(_) if doc.history_owed() => ProviderSession::Fresh,
+            provider => provider,
+        };
         if native_command(prompt, harness_id)
             || (!side_chat && !matches!(provider, ProviderSession::Fresh))
         {
@@ -6422,7 +6431,11 @@ async fn drive_run(
                     tokio::select! {
                         biased;
                         _ = controls.interrupt.cancelled() => {},
-                        _ = listener(chat_id.clone(), request.cwd.clone()) => {},
+                        _ = listener(
+                            chat_id.clone(),
+                            resume_state.user_message_id.clone(),
+                            request.cwd.clone(),
+                        ) => {},
                     }
                 }
                 let mut wire_request = request;

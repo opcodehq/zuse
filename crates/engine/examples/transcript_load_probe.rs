@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frame: zuse_doc::TranscriptFrame::reset(&tail),
             context_usage: doc.context_usage(),
             thread_goal: doc.thread_goal(),
+            rewind: None,
             replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&tail)),
             rejected_sends: Vec::new(),
         };
@@ -56,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frame: zuse_doc::TranscriptFrame::reset(&entries),
             context_usage: doc.context_usage(),
             thread_goal: doc.thread_goal(),
+            rewind: None,
             replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&entries)),
             rejected_sends: Vec::new(),
         };

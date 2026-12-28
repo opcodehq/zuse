@@ -149,4 +149,15 @@ export interface ContextUsage {
   [key: string]: unknown;
 }
 
-export type TranscriptUpdate = TranscriptFrame & { contextUsage?: ContextUsage | null; threadGoal?: unknown };
+/** The last time a chat went back to an earlier message, while its computer can still undo it (`rewind::RewindMark`). */
+export interface RewindMark {
+  id: string;
+  /** The last message kept; nothing when the chat went back to its start. */
+  after?: string | null;
+  /** Messages people sent that were removed. */
+  removed: number;
+  /** The files went back too. */
+  files?: boolean;
+}
+
+export type TranscriptUpdate = TranscriptFrame & { contextUsage?: ContextUsage | null; threadGoal?: unknown; rewind?: RewindMark | null };

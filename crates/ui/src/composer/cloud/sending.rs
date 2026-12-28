@@ -1012,6 +1012,7 @@ impl Composer {
                     transcript.ui_block_reply_sent(row_id, sent, cx)
                 });
             }
+            TranscriptEvent::EditFromHere(id) => self.edit_from_here(id, cx),
             TranscriptEvent::RetryMessage(id) => self.act_on_outcome(id, Verb::Retry, cx),
             TranscriptEvent::DismissMessage(id) => self.act_on_outcome(id, Verb::Dismiss, cx),
             TranscriptEvent::DiagnoseMessage(id) => {

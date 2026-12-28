@@ -13,6 +13,7 @@ def consts(path, prefix=''):
 names = consts(PROTOCOL / 'methods.rs')
 names |= consts(PROTOCOL / 'project_creation.rs', 'PROJECT_')
 names |= consts(PROTOCOL / 'control.rs', 'CONTROL_')
+names |= {name: value for name, value in consts(PROTOCOL / 'rewind.rs').items() if name != 'CAPABILITY'}
 catalog = PROTOCOL / 'custom_acp' / 'catalog.rs'
 if catalog.exists():
     names |= consts(catalog, 'ACP_CATALOG_')

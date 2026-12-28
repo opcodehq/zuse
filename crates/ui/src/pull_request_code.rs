@@ -344,7 +344,7 @@ fn tree<'a>(files: &'a [(String, usize)], query: &str) -> Vec<TreeEntry<'a>> {
     entries
 }
 
-pub(super) fn counts(additions: u64, deletions: u64, size: f32, theme: &Theme) -> gpui::Div {
+pub(crate) fn counts(additions: u64, deletions: u64, size: f32, theme: &Theme) -> gpui::Div {
     div()
         .flex_none()
         .flex()

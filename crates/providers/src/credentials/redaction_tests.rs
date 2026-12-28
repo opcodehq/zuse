@@ -146,3 +146,61 @@ fn a_short_held_tail_is_text_not_a_secret() {
         "whole [redacted]"
     );
 }
+
+struct CopiesSessions;
+
+#[async_trait::async_trait]
+impl Harness for CopiesSessions {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Copies sessions"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn fork_session_before(&self, cut: &SessionCut) -> Result<Option<String>, HarnessError> {
+        if cut.session_id == "broken" {
+            return Err(HarnessError::Protocol("private-credential".into()));
+        }
+        Ok(Some(format!("copy of {}", cut.session_id)))
+    }
+    async fn run(
+        &self,
+        _: RunRequest,
+        _: RunControls,
+    ) -> Result<futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError>
+    {
+        unreachable!("only copies sessions")
+    }
+}
+
+#[tokio::test]
+async fn a_filtered_agent_still_copies_its_session() {
+    let secrets = Arc::new(Secrets::default());
+    secrets.record("private-credential").unwrap();
+    let agent = Filtered::wrap(Arc::new(CopiesSessions), secrets);
+    let copy = async |session: &str| {
+        let cut = SessionCut {
+            session_id: session.into(),
+            cwd: "/work".into(),
+            prompt: "hello".into(),
+            alike: 1,
+            alike_after: 0,
+        };
+        agent.fork_session_before(&cut).await
+    };
+    assert_eq!(copy("s1").await.unwrap().as_deref(), Some("copy of s1"));
+    let error = copy("broken").await.unwrap_err().to_string();
+    assert!(!error.contains("private-credential"), "{error}");
+}

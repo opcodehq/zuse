@@ -9,6 +9,8 @@ use std::sync::Weak;
 const START_DELAY: Duration = Duration::from_secs(30);
 /// Between two rewrites, so a long list never keeps a disk busy.
 const PAUSE: Duration = Duration::from_millis(250);
+/// Files from before a message go this long after the chat's last message.
+const KEEP_MESSAGE_FILES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 impl CheckoutDiffSync {
     /// The chat was deleted: free its base in the background.
@@ -37,9 +39,16 @@ async fn upkeep(inner: &Weak<DiffSyncInner>, pause: Duration) {
     let Some(data) = inner.upgrade().map(|i| i.repos.data_dir().to_path_buf()) else {
         return;
     };
-    let chats = tokio::task::spawn_blocking(move || saved_chats(&data))
-        .await
-        .unwrap_or_default();
+    let (chats, with_message_files) =
+        tokio::task::spawn_blocking(move || (saved_chats(&data), message_files::chats(&data)))
+            .await
+            .unwrap_or_default();
+    for (chat, unused_for) in with_message_files {
+        let Some(inner) = inner.upgrade() else { return };
+        if unused_for > KEEP_MESSAGE_FILES || inner.workspace.chat_deleted(&chat) {
+            put_back::forget_message_files(&inner, &chat).await;
+        }
+    }
     for chat in chats {
         let Some(inner) = inner.upgrade() else { return };
         // Only a recorded deletion counts. A chat this workspace cannot see may
@@ -61,6 +70,8 @@ async fn upkeep(inner: &Weak<DiffSyncInner>, pause: Duration) {
 }
 
 async fn forget(inner: &Arc<DiffSyncInner>, chat: &str) {
+    put_back::forget_message_files(inner, chat).await;
+    crate::rewind::Removed::forget(inner.repos.data_dir(), chat);
     let turn = lock(&inner.turn_gates)
         .entry(chat.to_owned())
         .or_default()

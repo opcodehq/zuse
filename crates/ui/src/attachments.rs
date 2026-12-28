@@ -456,6 +456,20 @@ impl StagedAttachment {
         }
     }
 
+    /// A sent message's file that its computer no longer gives out.
+    pub(crate) fn lost(name: &str) -> Self {
+        let name = attachment_display_name(name).to_owned();
+        let image = format_by_extension(Path::new(&name));
+        let missing = MissingFile {
+            why: MissingReason::CopyLost,
+            path: None,
+            sha256: String::new(),
+            size: 0,
+            image: image.map(|format| format.extension().to_owned()),
+        };
+        Self::new(name, AttachmentContent::Missing(Arc::new(missing)))
+    }
+
     fn from_image(name: String, image: Image) -> Self {
         Self::new(name, AttachmentContent::Image(Arc::new(image)))
     }
@@ -967,7 +981,24 @@ pub(crate) fn render_pdf_page(
     Some((pixmap.into_png().ok()?, pages.len()))
 }
 
-/// Read back a staged file of any type (a queued message restored for editing).
+/// Read back a sent or queued message's file, to stage it again.
+pub(crate) async fn read_back(
+    engine: &EngineHandle,
+    executor: &BackgroundExecutor,
+    target_device_id: Option<&str>,
+    path: &str,
+) -> Option<StagedAttachment> {
+    if !is_image_path(path) {
+        return read_attachment_file(engine, executor, target_device_id, path).await;
+    }
+    let loaded = read_attachment_image(engine, executor, target_device_id, path, None).await?;
+    Some(StagedAttachment::new(
+        loaded.name,
+        AttachmentContent::Image(loaded.image),
+    ))
+}
+
+/// Read back a staged file of any type.
 pub async fn read_attachment_file(
     engine: &EngineHandle,
     executor: &BackgroundExecutor,

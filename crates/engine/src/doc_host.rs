@@ -3397,10 +3397,10 @@ impl DocHost {
                 {
                     raw.import(&update).map_err(|e| e.to_string())?;
                 }
-                if !SessionDoc::from_doc(raw)
-                    .read_entries()
-                    .map_err(|e| e.to_string())?
-                    .is_empty()
+                let doc = SessionDoc::from_doc(raw);
+                // Going back to the first message empties a healthy history.
+                if doc.rewind().is_some()
+                    || !doc.read_entries().map_err(|e| e.to_string())?.is_empty()
                 {
                     return Ok(());
                 }
@@ -4759,6 +4759,27 @@ impl DocHost {
         let handle = self.open_local(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
         Ok(f(handle.clone()).await)
+    }
+
+    /// [`Self::with_queue_held`], while no sent message can start either: one
+    /// being started finishes first.
+    pub(crate) async fn with_prompts_held<T, F, Fut>(
+        &self,
+        chat_id: &str,
+        f: F,
+    ) -> Result<T, EngineError>
+    where
+        F: FnOnce(Arc<ChatDocHandle>) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        const STARTING: std::time::Duration = std::time::Duration::from_secs(15);
+        let handle = self.open_local(chat_id)?;
+        let _prompts = tokio::time::timeout(STARTING, handle.command_drain_lock.lock())
+            .await
+            .map_err(|_| {
+                EngineError::Other("Another message is being sent. Try again in a moment.".into())
+            })?;
+        self.with_queue_held(chat_id, f).await
     }
 
     /// The Stop button's teardown for a handoff, inside

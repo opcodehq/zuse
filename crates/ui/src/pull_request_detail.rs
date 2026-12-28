@@ -4,7 +4,7 @@ use crate::tooltip::TooltipExt as _;
 use zuse_i18n::messages as msg;
 #[path = "pull_request_code.rs"]
 mod code;
-pub(crate) use code::status_badge;
+pub(crate) use code::{counts, status_badge};
 #[path = "pull_request_review_bar.rs"]
 mod bar;
 #[path = "pull_request_review_cards.rs"]

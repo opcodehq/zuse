@@ -81,6 +81,7 @@ mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
 mod project_creation;
+mod rewind;
 mod send_plan;
 pub(crate) mod tray;
 pub use chip::ChipKind;
@@ -6956,6 +6957,8 @@ pub struct Composer {
     /// The plan review after a plan-mode turn, while it replaces the composer.
     plan_review: plan_review::PlanReview,
     plan_review_focus: FocusHandle,
+    /// "Edit from here" on this composer's chat.
+    rewind: rewind::Rewind,
     /// Tray notices opened to show their whole message.
     readable_notices: tray::ReadableNotices,
     /// New cloud chats still being created in tabs that are not in front,
@@ -8088,6 +8091,7 @@ impl Composer {
             focus_computer_approval: false,
             plan_review: Default::default(),
             plan_review_focus: cx.focus_handle(),
+            rewind: Default::default(),
             readable_notices: Default::default(),
             parked_launches: HashMap::new(),
             parked_launch_run: false,
@@ -10645,6 +10649,7 @@ impl Composer {
         self.picker_task = None;
         self.permission_rules_task = None;
         self.permission_inspector = None;
+        self.rewind = Default::default();
         self.advance_task = None;
         self.action_task = None;
         self.unarchive_task = None;
@@ -15166,7 +15171,8 @@ impl Render for Composer {
                     self.state.read(cx).selected_chat.as_deref() == Some(&inspector.chat)
                 }),
                 |view| view.child(self.render_permission_inspector(window.viewport_size(), cx)),
-            );
+            )
+            .children(self.render_rewind_question(window, cx));
         if std::mem::take(&mut self.focus_permission_inspector)
             && self.permission_inspector.is_some()
         {

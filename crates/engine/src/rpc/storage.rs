@@ -15,7 +15,10 @@ impl EngineRpc {
             let (worktrees, kept, turns, workspaces, stored) = std::thread::scope(|scope| {
                 let worktrees = scope.spawn(|| archives.worktrees_size());
                 let kept = scope.spawn(|| folder_size(archives.root()));
-                let turns = scope.spawn(|| folder_size(&data.join("turn-snapshots")));
+                let turns = scope.spawn(|| {
+                    folder_size(&data.join("turn-snapshots"))
+                        + folder_size(&data.join(crate::diff_sync::MESSAGE_FILES_DIR))
+                });
                 let workspaces = scope.spawn(|| folder_size(&data.join("workspaces")));
                 let stored = archives.stored(&chats);
                 (

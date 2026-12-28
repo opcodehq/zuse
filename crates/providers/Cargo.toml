@@ -29,6 +29,7 @@ base64 = "0.22"
 reqwest.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["io-util", "codec"] }
+tempfile.workspace = true
 uuid.workspace = true
 futures.workspace = true
 async-trait.workspace = true
@@ -56,4 +57,3 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 [dev-dependencies]
 zuse-model.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-tempfile.workspace = true

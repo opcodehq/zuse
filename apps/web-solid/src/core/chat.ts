@@ -3,7 +3,7 @@ import type { StoreSetter } from "solid-js";
 import { createEffect, createRoot, createSignal, createStore } from "solid-js";
 import { onConnected, rpc } from "./connection";
 import { M } from "./methods";
-import type { SessionMessageEntry, TranscriptUpdate } from "./protocol";
+import type { RewindMark, SessionMessageEntry, TranscriptUpdate } from "./protocol";
 import type { Subscription } from "./rpc";
 import { setState, state } from "./store";
 import { applyTranscriptFrame, TranscriptDesync } from "./transcript";
@@ -23,6 +23,13 @@ export const queueHold = (chatId: string): QueueMeta => queueMeta[chatId] ?? { p
 const [goal, setGoal] = createSignal<{ chatId: string; goal: unknown } | null>(null);
 /** The goal the open chat's agent keeps working on. */
 export const threadGoal = (chatId: string | null) => (chatId && goal()?.chatId === chatId ? goal()!.goal : null);
+const [rewound, setRewound] = createSignal<{ chatId: string; mark: RewindMark | null } | null>(null);
+/** How the open chat last went back to an earlier message, while that can be undone. */
+export function rewindMark(chatId: string | null): RewindMark | null {
+  const mark = chatId && rewound()?.chatId === chatId ? rewound()!.mark : null;
+  if (!mark || state.transcript?.chatId !== chatId || !state.transcript.ready) return null;
+  return (mark.after ?? null) === (state.transcript.messages.at(-1)?.id ?? null) ? mark : null;
+}
 
 const setMessages: StoreSetter<SessionMessageEntry[]> = update => {
   setState(draft => { if (draft.transcript) update(draft.transcript.messages); });
@@ -53,6 +60,7 @@ function watchTranscript(chatId: string): Subscription {
           })();
           // Every update names the current goal, so one that leaves it out cleared it.
           setGoal({ chatId, goal: update.threadGoal ?? null });
+          setRewound({ chatId, mark: update.rewind ?? null });
           ready = true;
         } catch (error) {
           // Desyncs are caught before any write. Anything else may have thrown mid-write and left rows' observers

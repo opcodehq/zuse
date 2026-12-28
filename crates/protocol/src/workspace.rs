@@ -71,6 +71,7 @@ pub mod capabilities {
         crate::voice::remote::CAPABILITY,
         crate::visual_session::CAPABILITY,
         SECRET_REFERENCES_V1,
+        crate::rewind::CAPABILITY,
     ];
 
     pub fn current() -> Vec<String> {
