@@ -6132,6 +6132,26 @@ impl EngineRpc {
                 self.github.invalidate_watches();
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::REPORT_BUG => {
+                #[derive(Deserialize)]
+                struct P {
+                    title: String,
+                    body: String,
+                }
+                let p: P = parse_params(params)?;
+                let title = p.title.trim();
+                if title.is_empty() || title.chars().count() > 200 || p.body.len() > 60_000 {
+                    return Err(RpcError::BadParams(
+                        "A report needs a title of 1–200 characters and at most 60000 bytes".into(),
+                    ));
+                }
+                let url = self
+                    .github
+                    .report_bug(title, &p.body)
+                    .await
+                    .map_err(change_request_rpc_error)?;
+                RpcReply::value(&serde_json::json!({ "url": url }))
+            }
             methods::POST_CHANGE_REQUEST_COMMENT => {
                 #[derive(Deserialize)]
                 struct P {

@@ -265,6 +265,9 @@ pub const GET_GITHUB_APP_STATUS: &str = "GetGithubAppStatus";
 pub const START_GITHUB_APP_SIGN_IN: &str = "StartGithubAppSignIn";
 pub const CANCEL_GITHUB_APP_SIGN_IN: &str = "CancelGithubAppSignIn";
 pub const SIGN_OUT_GITHUB_APP: &str = "SignOutGithubApp";
+/// Creates an issue about Zuse in Zuse's own public repository, from the
+/// GitHub account this computer is signed in to. Only a person's click sends it.
+pub const REPORT_BUG: &str = "ReportBug";
 pub const POST_CHANGE_REQUEST_COMMENT: &str = "PostChangeRequestComment";
 /// Merge, toggle auto-merge, or change a pull request's status, on the
 /// device whose `gh` acts for the user. `{url, update}` →
