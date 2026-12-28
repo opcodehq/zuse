@@ -46,7 +46,7 @@ pub(super) async fn story(
             }
         }
     }
-    let teller = sources.iter().find_map(|source| source.engine.as_ref());
+    let teller = sources.iter().find_map(|source| source.controller.as_ref());
     let (Some(teller), false) = (teller, request.years.is_empty()) else {
         return Err(failure.unwrap_or_default());
     };
@@ -69,13 +69,13 @@ async fn of_computer(
     source: &Source,
     timezone: Option<&str>,
 ) -> Result<Year, Option<String>> {
-    let engine = source.engine.as_ref().ok_or(None)?;
+    let controller = source.controller.as_ref().ok_or(None)?;
     let params = json!({
         "year": year,
         "timezone": timezone,
         "targetDeviceId": source.device,
     });
-    let answer = engine
+    let answer = controller
         .client()
         .call_scoped(YEAR, params)
         .await

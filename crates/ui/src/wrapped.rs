@@ -7,7 +7,7 @@ mod card;
 mod collect;
 
 use crate::localization::message as tr;
-use crate::state::EngineHandle;
+use crate::state::Controller;
 use gpui::{prelude::*, *};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,8 +18,8 @@ use zuse_protocol::wrapped::Story;
 pub struct Source {
     pub device: String,
     pub label: String,
-    /// The engine to ask, absent while the computer cannot be reached.
-    pub engine: Option<EngineHandle>,
+    /// Where to ask, absent while the computer cannot be reached.
+    pub controller: Option<Controller>,
 }
 
 pub enum WrappedEvent {

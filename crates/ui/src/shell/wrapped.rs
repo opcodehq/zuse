@@ -14,9 +14,9 @@ impl Shell {
             .usage_computers(None, cx)
             .into_iter()
             .map(|computer| Source {
-                engine: computer
+                controller: computer
                     .online
-                    .then(|| self.usage_engine(Some(&computer.id), cx))
+                    .then(|| self.usage_controller(Some(&computer.id), cx))
                     .flatten(),
                 device: computer.id,
                 label: computer.label,
