@@ -56,6 +56,8 @@ pub struct GitControls {
     pending_pr: bool,
     submitted_pr: Option<(String, String, String, String, bool)>,
     created_pr: Option<String>,
+    /// What came with it, such as that it was opened as the user.
+    created_note: Option<String>,
     scroll: UniformListScrollHandle,
     pub colors: SetupColors,
     applied_colors: SetupColors,
@@ -121,12 +123,13 @@ impl GitControls {
             pr_base,
             pr_repository,
             pr_body,
-            draft_pr: true,
+            draft_pr: false,
             creating_pr: false,
             clear_pr: false,
             pending_pr: false,
             submitted_pr: None,
             created_pr: None,
+            created_note: None,
             scroll: Default::default(),
             colors,
             applied_colors: colors,
@@ -147,6 +150,7 @@ impl GitControls {
         self.branch_form = None;
         self.pr_show_repository = false;
         self.created_pr = None;
+        self.created_note = None;
         self.snapshot = None;
         self.pending = None;
         self.error = None;
@@ -297,6 +301,7 @@ impl GitControls {
             {
                 if let Some(url) = snapshot.created_pull_request_url.clone() {
                     self.created_pr = Some(url);
+                    self.created_note = snapshot.created_pull_request_note.clone();
                     self.creating_pr = false;
                     self.clear_pr = self.submitted_pr.as_ref() == Some(&self.pr_draft(cx));
                 }
@@ -569,6 +574,10 @@ impl GitControls {
                             this.menu_open = false;
                             this.branch_form = None;
                             this.creating_pr = true;
+                            this.draft_pr = this.snapshot.as_ref().is_some_and(|s| {
+                                s.open_as
+                                == zuse_protocol::pull_request_settings::PullRequestOpenAs::Draft
+                            });
                             cx.notify();
                         })),
                 )
@@ -652,6 +661,7 @@ impl Render for GitControls {
             .clone()
             .or(self.error.clone())
             .or(self.fetch_error.clone());
+        let note = self.created_note.clone();
         let line =
             |text: String, color: Hsla| div().text_size(px(11.)).text_color(color).child(text);
         let counter = |glyph: &str, count: u32| {
@@ -876,6 +886,7 @@ impl Render for GitControls {
                             ))
                             .child(create),
                     )
+                    .when_some(note, |d, note| d.child(line(note, colors.muted)))
                     .when_some(failure, |d, error| d.child(line(error, colors.danger)));
             }
 
@@ -1012,7 +1023,8 @@ impl Render for GitControls {
         } else if self.error.is_none() {
             view = view.child(line("Loading…".to_owned(), colors.muted));
         }
-        view.when_some(failure, |d, error| d.child(line(error, colors.danger)))
+        view.when_some(note, |d, note| d.child(line(note, colors.muted)))
+            .when_some(failure, |d, error| d.child(line(error, colors.danger)))
     }
 }
 

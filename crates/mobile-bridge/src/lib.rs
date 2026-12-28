@@ -67,6 +67,10 @@ enum Request {
         #[serde(default)]
         place: Option<String>,
     },
+    LinkSocketDialing {
+        handle: u64,
+        socket: u64,
+    },
     LinkSocketOpened {
         handle: u64,
         socket: u64,
@@ -478,6 +482,10 @@ fn link_request(request: &Request) -> Option<Result<Value, ()>> {
         Request::LinkOpen { link, store, place } => {
             open_link(link, store.as_deref(), place.as_deref())
         }
+        Request::LinkSocketDialing { handle, socket } => run(*handle, &mut |e| {
+            let now = e.now();
+            Ok((e.link.socket_dialing(*socket, now), None))
+        }),
         Request::LinkSocketOpened { handle, socket } => run(*handle, &mut |e| {
             let now = e.now();
             Ok((e.link.socket_opened(*socket, now), None))

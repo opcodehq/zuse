@@ -320,8 +320,8 @@ pub(super) fn arrivals_message(arrivals: &[(String, usize)]) -> Option<String> {
 
 /// The palette surface follows the app's command palette: a neutral card
 /// whose input and footer sit on a faintly lifted layer around an inset
-/// results panel.
-mod look {
+/// results panel. The allowed-models picker shares it.
+pub(super) mod look {
     use super::*;
     pub fn chrome() -> Hsla {
         palette::tone(hsla(0., 0., 0.122, 1.), hsla(0., 0., 0.975, 1.))
@@ -362,6 +362,79 @@ mod look {
             .text_color(muted())
             .child(cap(key))
             .child(label)
+    }
+    /// Where a palette starts under the window's top edge.
+    pub fn top(viewport: Size<Pixels>) -> f32 {
+        (f32::from(viewport.height) * 0.14).clamp(16., 140.)
+    }
+    /// How tall its list may grow before it scrolls.
+    pub fn list_max(viewport: Size<Pixels>) -> f32 {
+        (f32::from(viewport.height) - top(viewport) - 50. - 46. - 48.).clamp(160., 440.)
+    }
+    /// The card, before its own size and contents.
+    pub fn card(id: &'static str, width: f32, viewport: Size<Pixels>) -> Stateful<Div> {
+        column()
+            .id(id)
+            .role(Role::Dialog)
+            .w(px(width.min(f32::from(viewport.width) - 32.)))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(border())
+            .bg(chrome())
+            .shadow_lg()
+            .overflow_hidden()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+    pub fn header(search: Entity<TextInput>) -> Div {
+        super::row()
+            .flex_none()
+            .h(px(50.))
+            .px(px(16.))
+            .gap(px(10.))
+            .child(
+                icon("magnifer")
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(muted()),
+            )
+            .child(div().flex_1().min_w_0().child(search))
+    }
+    /// The inset results panel between the header and the footer.
+    pub fn results(list: impl IntoElement) -> Div {
+        div()
+            .mx(px(-1.))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .rounded_t(px(12.))
+            .border_1()
+            .border_b_0()
+            .border_color(border())
+            .bg(surface())
+            .child(list)
+    }
+    /// The quieted window around a palette. The caller closes on its click.
+    pub fn scrim(id: &'static str, viewport: Size<Pixels>) -> Stateful<Div> {
+        div()
+            .id(id)
+            .occlude()
+            .w(viewport.width)
+            .h(viewport.height)
+            .bg(palette::tone(
+                hsla(0., 0., 0., 0.45),
+                hsla(0., 0., 0., 0.18),
+            ))
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(top(viewport)))
+    }
+    /// Lays a [`scrim`] over the whole window.
+    pub fn overlay(scrim: impl IntoElement) -> AnyElement {
+        deferred(anchored().position(point(px(0.), px(0.))).child(scrim))
+            .priority(2)
+            .into_any_element()
     }
     pub fn group_label(label: impl Into<SharedString>) -> Div {
         div()
@@ -612,7 +685,6 @@ impl RepositoryPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let viewport = window.viewport_size();
-        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let (groups, actions, items) = self.palette_model(cx);
         if self
             .palette_active
@@ -625,12 +697,10 @@ impl RepositoryPanel {
         let loading = self.pending.values().any(|p| p.kind == "github");
         let busy = self.repository_busy();
 
-        let top = (vh * 0.14).clamp(16., 140.);
-        let list_max = (vh - top - 50. - 46. - 48.).clamp(160., 440.);
         let mut list = column()
             .id("cloud-repository-palette-list")
             .min_h_0()
-            .max_h(px(list_max))
+            .max_h(px(look::list_max(viewport)))
             .overflow_y_scroll()
             .track_scroll(&self.palette_scroll)
             .p(px(8.));
@@ -896,34 +966,10 @@ impl RepositoryPanel {
                     }),
             );
 
-        let header = row()
-            .flex_none()
-            .h(px(50.))
-            .px(px(16.))
-            .gap(px(10.))
-            .child(
-                icon("magnifer")
-                    .size(px(16.))
-                    .flex_none()
-                    .text_color(look::muted()),
-            )
-            .child(div().flex_1().min_w_0().child(self.search.clone()));
-
-        let card = column()
-            .id("cloud-repository-picker")
-            .role(Role::Dialog)
+        let card = look::card("cloud-repository-picker", 576., viewport)
             .aria_label("Add repositories")
             .key_context("CloudRepositoryPicker")
             .track_focus(&self.picker_focus)
-            .w(px(576_f32.min(vw - 32.)))
-            .rounded(px(16.))
-            .border_1()
-            .border_color(look::border())
-            .bg(look::chrome())
-            .shadow_lg()
-            .overflow_hidden()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|this, _: &CloseRepositoryPicker, window, cx| {
                 this.close_palette(window, cx);
                 cx.stop_propagation();
@@ -968,46 +1014,18 @@ impl RepositoryPanel {
                     window.prevent_default();
                 }
             }))
-            .child(header)
-            .child(
-                div()
-                    .mx(px(-1.))
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .rounded_t(px(12.))
-                    .border_1()
-                    .border_b_0()
-                    .border_color(look::border())
-                    .bg(look::surface())
-                    .child(list),
-            )
+            .child(look::header(self.search.clone()))
+            .child(look::results(list))
             .child(footer);
 
-        deferred(
-            anchored().position(point(px(0.), px(0.))).child(
-                div()
-                    .id("cloud-repository-palette-scrim")
-                    .occlude()
-                    .w(viewport.width)
-                    .h(viewport.height)
-                    .bg(palette::tone(
-                        hsla(0., 0., 0., 0.45),
-                        hsla(0., 0., 0., 0.18),
-                    ))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .pt(px(top))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
-                    )
-                    .child(card),
-            ),
+        look::overlay(
+            look::scrim("cloud-repository-palette-scrim", viewport)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                )
+                .child(card),
         )
-        .priority(2)
-        .into_any_element()
     }
 
     /// Notes that a GitHub catalog arrived: repositories that weren't there

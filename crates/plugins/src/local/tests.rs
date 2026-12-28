@@ -19,7 +19,18 @@ for line in sys.stdin:
     path
 }
 fn store(root: &Path) -> LocalServers {
-    LocalServers::new(root, "user-a", Arc::new(base_environment))
+    LocalServers::new(root, "user-a", Arc::new(base_environment), fixture_secrets)
+}
+/// Stands in for 1Password: knows one reference.
+fn fixture_secrets(
+    values: BTreeMap<String, String>,
+) -> BoxFuture<'static, Result<BTreeMap<String, Zeroizing<String>>, (String, SecretProblem)>> {
+    let read = |(name, value): (String, String)| match value.as_str() {
+        "op://Work/Fixture/token" => Ok((name, Zeroizing::new("fixture-secret".to_owned()))),
+        value if value.starts_with("op://") => Err((name, SecretProblem::NotFound)),
+        _ => Ok((name, Zeroizing::new(value))),
+    };
+    Box::pin(std::future::ready(values.into_iter().map(read).collect()))
 }
 fn starts(marker: &Path) -> usize {
     std::fs::read_to_string(marker)
@@ -268,6 +279,56 @@ async fn url_servers_connect_with_their_headers_and_never_show_them() {
     let local = store(root.path());
     assert_eq!(local.snapshot().await.unwrap().0.len(), 1);
     local.remove(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reference_is_saved_and_its_value_goes_to_the_server() {
+    let root = tempfile::tempdir().unwrap();
+    let local = store(root.path());
+    let args = vec![
+        script(root.path()).display().to_string(),
+        root.path().join("starts").display().to_string(),
+    ];
+    let env = |token: &str| [("FIXTURE_TOKEN".to_owned(), token.to_owned())].into();
+    let error = local
+        .add(
+            "r1",
+            "Files",
+            "python3",
+            args.clone(),
+            env("op://Work/Gone/token"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("FIXTURE_TOKEN: {}", SecretProblem::NotFound)
+    );
+    assert!(!local.path.exists());
+
+    let reference = "op://Work/Fixture/token";
+    local
+        .add("r2", "Files", "python3", args, env(reference))
+        .await
+        .unwrap();
+    let saved = std::fs::read_to_string(&local.path).unwrap();
+    assert!(saved.contains(reference) && !saved.contains("fixture-secret"));
+    // Another start reads it again.
+    drop(local);
+    let local = store(root.path());
+    let query = "echo".to_owned();
+    let found = local
+        .tools(&PluginToolRequest::Search { query })
+        .await
+        .unwrap();
+    let address = found[0]["address"].as_str().unwrap().to_owned();
+    let arguments = Map::new();
+    let called = local
+        .tools(&PluginToolRequest::Call { address, arguments })
+        .await
+        .unwrap();
+    let text = called["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(r#""token": "fixture-secret""#), "{text}");
 }
 
 #[tokio::test]

@@ -414,14 +414,14 @@ pub const METHODS: &[Method] = &[
         .deadline(100)
         .keeps_claude_proxy()
         .feature("provider models changed"),
-    m(GET_CLAUDE_CONNECTION).device().read(),
-    m(SET_CLAUDE_CONNECTION).device(),
+    m(GET_CLAUDE_CONNECTION).device().read().deadline(60),
+    m(SET_CLAUDE_CONNECTION).device().deadline(60),
     m(GET_MODEL_API_KEYS).device().read(),
     m(SET_MODEL_API_KEY).device(),
     m(LIST_INFERENCE_ENDPOINTS).device().read(),
-    m(SAVE_INFERENCE_ENDPOINT).device().deadline(45),
+    m(SAVE_INFERENCE_ENDPOINT).device().deadline(60),
     m(DELETE_INFERENCE_ENDPOINT).device(),
-    m(PROBE_INFERENCE_ENDPOINT).device().read().deadline(30),
+    m(PROBE_INFERENCE_ENDPOINT).device().read().deadline(60),
     m(LIST_SKILLS).device(),
     // The GitHub download may take its full 40 seconds, then the checkout's
     // filesystem work and the relayed response follow.
@@ -431,7 +431,9 @@ pub const METHODS: &[Method] = &[
         .by_params(listing),
     m(LIST_COMMANDS).device().deadline(100),
     m(REQUEST_PRIVATE_OPERATION).device().deadline(11 * 60),
-    m(SUBMIT_PRIVATE_SECRET).device(),
+    // Someone may have to approve the read in the 1Password app first.
+    m(SUBMIT_PRIVATE_SECRET).device().deadline(60),
+    m(CHECK_SECRET_REFERENCE).device().read().deadline(60),
     m(STORE_PASTED_KEY).device(),
     // Chat commands and the queue live on the chat doc, and only its host
     // may send from them.
@@ -1064,6 +1066,8 @@ pub const METHODS: &[Method] = &[
     m(WATCH_PR_WATCHES).device().stream(),
     m(GET_PR_WATCH_DEFAULTS).device().read(),
     m(SET_PR_WATCH_DEFAULTS).device(),
+    m(GET_GIT_DEFAULTS).device().read(),
+    m(SET_GIT_DEFAULTS).device(),
     m(WATCH_PULL_REQUEST_LINKS).device().stream().read(),
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),

@@ -2,6 +2,7 @@
 // (crates/ui/src/settings/harnesses.rs, accounts.rs, custom_acp.rs).
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { holdsReference } from "@/core/secretReference";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { harnessList } from "@/features/composer/catalog";
@@ -16,6 +17,7 @@ import { accountAction, cancelLogin, login, loginActive, loginStatus, reopenLogi
 import { applyUpdate, cancelInstall, cancelUpdate, checkUpdates, effectiveEnabled, install, loadHarnesses, newestCheck, providers, setEnabled, setPolicy, updateFor, visibleHarnesses, } from "../providers";
 import { ActionButton, Badge, Card, CopyField, ErrorStrip, Group, InlineSpinner, Mark, Meta, Row, SectionTitle, Select, SettingsDialog, Switch, WarningStrip } from "../widgets";
 import { InferenceEndpoints } from "../InferenceEndpoints";
+import { ReferenceCheck, referenceRefusal } from "../ReferenceCheck";
 import { CustomAgents } from "./CustomAgents";
 
 type Tone = "ready" | "warning" | "error" | "muted";
@@ -268,6 +270,7 @@ function ProviderRow(props: { descriptor: HarnessDescriptor; enabledCount: numbe
 interface ProxyConnection {
   baseUrl?: string;
   hasKey: boolean;
+  secretReference?: string;
   saved: boolean;
   enabled: boolean;
   health?: "connected" | "unreachable" | "rejected";
@@ -281,6 +284,12 @@ function proxyStatus(c: ProxyConnection): [Tone, string] {
   return ["muted", c.baseUrl ?? ""];
 }
 
+function proxyKey(c: ProxyConnection): string {
+  if (c.secretReference) return t("secrets-reference_saved", "From 1Password: { $reference }", { reference: c.secretReference });
+  if (!c.saved) return "Found on this computer";
+  return c.hasKey ? "Access key saved" : "No access key";
+}
+
 function CliProxyApi(props: { device?: string }) {
   const target = () => (props.device && props.device !== state.localDeviceId ? props.device : undefined);
   const [connection, setConnection] = createSignal<ProxyConnection | null>(null);
@@ -289,9 +298,9 @@ function CliProxyApi(props: { device?: string }) {
   const [key, setKey] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  const openForm = (baseUrl: string) => {
-    setAddress(baseUrl);
-    setKey("");
+  const openForm = (saved?: ProxyConnection) => {
+    setAddress(saved?.baseUrl ?? "");
+    setKey(saved?.secretReference ?? "");
     setEditing(true);
   };
   const closeForm = () => {
@@ -323,6 +332,8 @@ function CliProxyApi(props: { device?: string }) {
     return done;
   };
   const save = async (params: Record<string, unknown>) => {
+    const refused = referenceRefusal([key()], target());
+    if (refused) return void setError(refused);
     if (await refresh(M.SET_CLAUDE_CONNECTION, params)) closeForm();
   };
   let shown: string | undefined;
@@ -364,21 +375,21 @@ function CliProxyApi(props: { device?: string }) {
               fallback={
                 <Row title="Not set up" description="Run Claude Code through a CLIProxyAPI you run.">
                   <Show when={!editing()}>
-                    <ActionButton onClick={() => openForm("")}>Add</ActionButton>
+                    <ActionButton onClick={() => openForm()}>Add</ActionButton>
                   </Show>
                 </Row>
               }
             >
               <Row
                 title={<span class="st-status"><span class="st-dot" data-tone={proxyStatus(c())[0]} aria-hidden="true" /><span>{proxyStatus(c())[1]}</span></span>}
-                description={c().saved ? (c().hasKey ? "Access key saved" : "No access key") : "Found on this computer"}
+                description={proxyKey(c())}
               >
                 <ActionButton tone="quiet" disabled={busy()} onClick={() => void refresh(M.GET_CLAUDE_CONNECTION)}>Check</ActionButton>
                 <Show when={c().saved || c().health !== "connected"}>
                   <ActionButton tone="danger" disabled={busy()} onClick={() => void save({ forget: true })}>Forget</ActionButton>
                 </Show>
                 <Show when={!editing()}>
-                  <ActionButton onClick={() => openForm(c().baseUrl ?? "")}>Edit</ActionButton>
+                  <ActionButton onClick={() => openForm(c())}>Edit</ActionButton>
                 </Show>
               </Row>
             </Show>
@@ -397,8 +408,9 @@ function CliProxyApi(props: { device?: string }) {
                 </label>
                 <label>
                   <span class="st-label">Access key</span>
-                  <input class="st-field" data-mono="true" type="password" autocomplete="off" value={key()} onInput={(e) => setKey(e.currentTarget.value)} spellcheck="false" />
+                  <input class="st-field" data-mono="true" type={holdsReference(key()) ? "text" : "password"} autocomplete="off" value={key()} placeholder="Access key or 1Password reference" onInput={(e) => setKey(e.currentTarget.value)} spellcheck="false" />
                 </label>
+                <ReferenceCheck values={[key()]} device={target()} />
                 <div style={{ display: "flex", "justify-content": "flex-end", gap: "8px" }}>
                   <ActionButton tone="quiet" onClick={() => { closeForm(); setError(null); }}>Cancel</ActionButton>
                   <ActionButton type="submit" tone="filled" disabled={busy()}>{busy() ? "Checking…" : "Save"}</ActionButton>
