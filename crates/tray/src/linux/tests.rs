@@ -347,7 +347,8 @@ fn the_icon_shows_while_there_is_a_panel_for_it() {
 
     drop(tray);
     assert!(!events.shown());
-    assert_eq!(bus.in_line(), 0);
+    // The bus hears of it a moment later.
+    wait_for("free name", || (bus.in_line() == 0).then_some(()));
 }
 
 #[test]
