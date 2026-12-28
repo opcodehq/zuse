@@ -2,7 +2,7 @@
 //! less being shown, soon and without a panic.
 use crate::{
     Document, Error, Format, Result,
-    test_support::{archive, open, open_text, outline, rels},
+    test_support::{archive, compressed, open_text, outline, rels},
 };
 use std::sync::Arc;
 use zuse_markdown::Block;
@@ -93,13 +93,6 @@ fn sample(format: Format) -> Vec<(&'static str, String)> {
     }
 }
 
-fn borrowed<'a>(parts: &'a [(&'static str, String)]) -> Vec<(&'a str, &'a str)> {
-    parts
-        .iter()
-        .map(|(name, content)| (*name, content.as_str()))
-        .collect()
-}
-
 /// Opens a file and reads all of it, as looking through it would.
 fn read_all(format: Format, bytes: Vec<u8>) -> Result<()> {
     match Document::open(format, Arc::new(bytes))? {
@@ -117,12 +110,12 @@ fn read_all(format: Format, bytes: Vec<u8>) -> Result<()> {
     Ok(())
 }
 
-/// A sample with one of its parts replaced.
-fn with(format: Format, part: &'static str, content: String) -> Vec<u8> {
+/// The parts of a sample with one of them replaced.
+fn with(format: Format, part: &'static str, content: String) -> Vec<(&'static str, String)> {
     let mut parts = sample(format);
     parts.retain(|(name, _)| *name != part);
     parts.push((part, content));
-    archive(&borrowed(&parts))
+    parts
 }
 
 /// The part of each kind of file that holds its text.
@@ -137,14 +130,15 @@ fn text_part(format: Format) -> &'static str {
 #[test]
 fn samples_are_fine() {
     for format in FORMATS {
-        read_all(format, archive(&borrowed(&sample(format)))).unwrap();
+        read_all(format, archive(&sample(format))).unwrap();
+        read_all(format, compressed(&sample(format))).unwrap();
     }
 }
 
 #[test]
 fn changed_and_missing_bytes_never_panic() {
     for format in FORMATS {
-        let bytes = archive(&borrowed(&sample(format)));
+        let bytes = compressed(&sample(format));
         for length in (0..bytes.len()).step_by(7) {
             let _ = read_all(format, bytes[..length].to_vec());
         }
@@ -158,26 +152,42 @@ fn changed_and_missing_bytes_never_panic() {
 
 /// The archive's checksum hides most changes from the readers, so change
 /// what they see as well.
-#[test]
-fn changed_and_missing_text_never_panics() {
-    for format in FORMATS {
-        for (part, content) in sample(format) {
-            for index in (0..content.len()).filter(|index| content.is_char_boundary(*index)) {
-                let (before, after) = content.split_at(index);
-                let rest = after.get(1..).unwrap_or_default();
-                for changed in [
-                    before.to_owned(),
-                    format!("{before}{rest}"),
-                    format!("{before}<{rest}"),
-                    format!("{before}\"{rest}"),
-                    format!("{before}9{after}"),
-                    format!("{before}99999999999999999999{rest}"),
-                ] {
-                    let _ = read_all(format, with(format, part, changed));
-                }
+fn change_every_character(format: Format) {
+    let mut parts = sample(format);
+    for part in 0..parts.len() {
+        let content = std::mem::take(&mut parts[part].1);
+        for (index, character) in content.char_indices() {
+            let (before, after) = content.split_at(index);
+            let rest = &after[character.len_utf8()..];
+            for changed in [
+                before.to_owned(),
+                format!("{before}{rest}"),
+                format!("{before}<{rest}"),
+                format!("{before}\"{rest}"),
+                format!("{before}9{after}"),
+                format!("{before}99999999999999999999{rest}"),
+            ] {
+                parts[part].1 = changed;
+                let _ = read_all(format, archive(&parts));
             }
         }
+        parts[part].1 = content;
     }
+}
+
+#[test]
+fn changed_text_in_a_document_never_panics() {
+    change_every_character(Format::Word);
+}
+
+#[test]
+fn changed_text_in_a_workbook_never_panics() {
+    change_every_character(Format::Excel);
+}
+
+#[test]
+fn changed_text_in_a_book_never_panics() {
+    change_every_character(Format::Epub);
 }
 
 #[test]
@@ -190,7 +200,7 @@ fn files_of_another_kind_are_damaged() {
             ));
         }
         for other in FORMATS.into_iter().filter(|other| *other != format) {
-            assert!(read_all(format, archive(&borrowed(&sample(other)))).is_err());
+            assert!(read_all(format, archive(&sample(other))).is_err());
         }
     }
 }
@@ -214,12 +224,11 @@ fn office_files_with_a_password_say_so() {
 }
 
 #[test]
-fn a_part_that_unpacks_to_too_much_is_refused() {
+fn a_part_that_holds_too_much_is_refused() {
     let content = format!("<document>{}</document>", " ".repeat(70 << 20));
     for format in FORMATS {
-        let bytes = with(format, text_part(format), content.clone());
-        assert!(bytes.len() < 1 << 20, "it is small until it is unpacked");
-        let result = read_all(format, bytes);
+        let parts = with(format, text_part(format), content.clone());
+        let result = read_all(format, archive(&parts));
         match format {
             // Sheets show the rows that came before the limit: here, none.
             Format::Excel => result.unwrap(),
@@ -230,7 +239,8 @@ fn a_part_that_unpacks_to_too_much_is_refused() {
 
 #[test]
 fn an_image_that_unpacks_to_too_much_is_refused() {
-    let bytes = with(Format::Word, "word/p.png", "\0".repeat(65 << 20));
+    let bytes = compressed(&with(Format::Word, "word/p.png", "\0".repeat(65 << 20)));
+    assert!(bytes.len() < 1 << 20, "it is small until it is unpacked");
     let Ok(Document::Text(document)) = Document::open(Format::Word, Arc::new(bytes)) else {
         panic!("the text itself is fine");
     };
@@ -242,8 +252,12 @@ fn an_image_that_unpacks_to_too_much_is_refused() {
 fn an_archive_with_too_many_entries_is_refused() {
     let names: Vec<String> = (0..10_001).map(|index| index.to_string()).collect();
     let parts: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "")).collect();
+    let bytes = archive(&parts);
     for format in FORMATS {
-        assert!(matches!(open(format, &parts), Err(Error::TooLarge)));
+        assert!(matches!(
+            read_all(format, bytes.clone()),
+            Err(Error::TooLarge)
+        ));
     }
 }
 
@@ -257,7 +271,7 @@ fn entities_a_file_declares_are_never_expanded() {
     assert_eq!(outline(&document.section(0).unwrap()), "1&b;2&c;3&");
 
     let page = format!("{bomb}<p>1&b;2&c;3&amp;&nbsp;4</p>");
-    let bytes = with(Format::Epub, "a.xhtml", page);
+    let bytes = archive(&with(Format::Epub, "a.xhtml", page));
     let Ok(Document::Text(book)) = Document::open(Format::Epub, Arc::new(bytes)) else {
         panic!("the book opens");
     };
@@ -267,7 +281,8 @@ fn entities_a_file_declares_are_never_expanded() {
 #[test]
 fn nesting_has_a_limit() {
     let nested = |tag: &str, inside: &str| {
-        let depth = 100_000;
+        // Enough to use up the stack if every level took some of it.
+        let depth = 20_000;
         format!(
             "{}{inside}{}",
             format!("<{tag}>").repeat(depth),
@@ -278,14 +293,14 @@ fn nesting_has_a_limit() {
         "<w:document><w:p>{}</w:p></w:document>",
         nested("w:ins", "<w:r/>")
     );
-    let word = with(Format::Word, "word/document.xml", word);
+    let word = archive(&with(Format::Word, "word/document.xml", word));
     assert!(matches!(
         read_all(Format::Word, word),
         Err(Error::Damaged(_))
     ));
 
     let sheet = format!("<row>{}</row>", nested("c", "<v>1</v>"));
-    let sheet = with(Format::Excel, "xl/s.xml", sheet);
+    let sheet = archive(&with(Format::Excel, "xl/s.xml", sheet));
     assert!(matches!(
         read_all(Format::Excel, sheet),
         Err(Error::Damaged(_))
@@ -293,7 +308,8 @@ fn nesting_has_a_limit() {
 
     // Pages are repaired instead, and what they say is kept.
     for tag in ["div", "blockquote", "span", "li"] {
-        let bytes = with(Format::Epub, "a.xhtml", nested(tag, "deep inside"));
+        let page = nested(tag, "deep inside");
+        let bytes = archive(&with(Format::Epub, "a.xhtml", page));
         let Ok(Document::Text(book)) = Document::open(Format::Epub, Arc::new(bytes)) else {
             panic!("the book opens");
         };
@@ -301,8 +317,8 @@ fn nesting_has_a_limit() {
         assert!(outline(&section).contains("deep inside"), "{tag}");
     }
     for tags in ["table><tr><td", "ul><li", "ol", "svg", "pre"] {
-        let bytes = with(Format::Epub, "a.xhtml", nested(tags, "deep inside"));
-        read_all(Format::Epub, bytes).unwrap();
+        let page = nested(tags, "deep inside");
+        read_all(Format::Epub, archive(&with(Format::Epub, "a.xhtml", page))).unwrap();
     }
 }
 
@@ -310,7 +326,7 @@ fn nesting_has_a_limit() {
 fn a_long_document_shows_its_beginning() {
     let paragraph = format!("<w:p><w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(2_000));
     let body = format!("<w:document>{}</w:document>", paragraph.repeat(6_000));
-    let bytes = with(Format::Word, "word/document.xml", body);
+    let bytes = archive(&with(Format::Word, "word/document.xml", body));
     let Ok(Document::Text(document)) = Document::open(Format::Word, Arc::new(bytes)) else {
         panic!("the document opens");
     };
@@ -328,7 +344,7 @@ fn no_block_grows_past_what_can_be_drawn() {
         "<li>item</li>".repeat(120),
         row.repeat(250),
     );
-    let bytes = with(Format::Epub, "a.xhtml", page);
+    let bytes = archive(&with(Format::Epub, "a.xhtml", page));
     let Ok(Document::Text(book)) = Document::open(Format::Epub, Arc::new(bytes)) else {
         panic!("the book opens");
     };

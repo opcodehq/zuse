@@ -4,16 +4,26 @@ use std::{
     io::{Cursor, Write},
     sync::Arc,
 };
-use zip::{ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 use zuse_markdown::{Block, InlineRun};
 
-pub(crate) fn archive(parts: &[(&str, &str)]) -> Vec<u8> {
+/// A file with these parts, which are stored as they are. Compressing them
+/// would take longer than reading them.
+pub(crate) fn archive(parts: &[(&str, impl AsRef<str>)]) -> Vec<u8> {
+    pack(parts, CompressionMethod::Stored)
+}
+
+/// A file with these parts, as other programs write it.
+pub(crate) fn compressed(parts: &[(&str, impl AsRef<str>)]) -> Vec<u8> {
+    pack(parts, CompressionMethod::Deflated)
+}
+
+fn pack(parts: &[(&str, impl AsRef<str>)], method: CompressionMethod) -> Vec<u8> {
+    let options = SimpleFileOptions::default().compression_method(method);
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, content) in parts {
-        writer
-            .start_file(*name, SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(content.as_bytes()).unwrap();
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(content.as_ref().as_bytes()).unwrap();
     }
     writer.finish().unwrap().into_inner()
 }
