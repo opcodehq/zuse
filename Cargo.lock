@@ -15712,6 +15712,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "wry",
  "x11rb 0.14.0",
+ "zeroize",
  "zip",
  "zkit-dither",
  "zuse-analytics",
@@ -15731,6 +15732,7 @@ dependencies = [
  "zuse-providers",
  "zuse-remote",
  "zuse-rpc",
+ "zuse-sensitive",
  "zuse-serve",
  "zuse-sync",
  "zuse-syntax",
@@ -15923,6 +15925,14 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "zuse-remote",
+]
+
+[[package]]
+name = "zuse-web-sensitive"
+version = "0.30.2"
+dependencies = [
+ "wasm-bindgen",
+ "zuse-sensitive",
 ]
 
 [[package]]

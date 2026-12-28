@@ -94,6 +94,8 @@ pub(crate) enum Refusal {
     CloudFilesTooLarge,
     /// This file is larger than a cloud chat takes.
     CloudFileTooLarge(String),
+    /// A pasted key can't be stored for the agent; the sentence says why.
+    PastedKey(String),
     /// An attached file is gone; the sentence says which and why.
     FileMissing(String),
     CloudQueueDropsChoice,
@@ -151,6 +153,7 @@ impl Refusal {
                 format!("{} {PRESERVED}", zuse_protocol::cloud_assets::TOO_LARGE_MESSAGE)
             }
             Self::CloudFileTooLarge(name) => format!("{name} is too large. Cloud chats take files up to 20 MB. {PRESERVED}"),
+            Self::PastedKey(why) => format!("{why} {PRESERVED}"),
             Self::FileMissing(why) => format!("{why} Remove it or attach it again. {PRESERVED}"),
             Self::CloudQueueDropsChoice => format!("This server cannot save the selected agent with queued messages yet. {PRESERVED} Wait for this turn to finish, then Send."),
             Self::CloudChoiceLoading => format!("This task's saved agent settings are not available yet. {PRESERVED}"),

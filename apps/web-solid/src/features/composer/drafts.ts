@@ -15,12 +15,15 @@ import type { Skill } from "./completion";
 /** A completed `@` pick, kept so the visible `@path` becomes a canonical file link at send. */
 export interface Mention { token: string; path: string; isDir: boolean }
 export interface SkillPick { token: string; skill: Skill }
+/** A pasted key. Its value is in this page's memory under `id` (pastedKeys.ts): this record is stored, the value never is. */
+export interface PastedKey { token: string; name: string; id: string }
 
 export interface Draft {
   annotations?: DraftAnnotation[];
   text: string;
   mentions: Mention[];
   skills: SkillPick[];
+  keys?: PastedKey[];
 }
 
 export interface Attachment {
@@ -43,7 +46,7 @@ export interface Attachment {
 }
 
 const DRAFTS = "zuse.web.composer.drafts.v1" + (frameId() ? `:computer:${frameId()}` : "");
-const emptyDraft = (): Draft => ({ text: "", mentions: [], skills: [] });
+const emptyDraft = (): Draft => ({ text: "", mentions: [], skills: [], keys: [] });
 
 function loadDrafts(): Record<string, Draft> {
   try {

@@ -12,10 +12,12 @@ import { catalog, draftSpace, resolve, selectedChat, setCatalog, spaceName } fro
 import { canonicalText, readableDraft } from "./completion";
 import "./composer.css";
 import { AccessPicker, AddMenu, ContextRing, PlanChip, PluginsButton, SendKey, type SendMode } from "./Controls";
-import { composer, draftFor, focusComposer, setDraft, snapshotDraft, clearDraft } from "./drafts";
+import { composer, draftFor, fail, focusComposer, setDraft, snapshotDraft, clearDraft } from "./drafts";
 import { Editor, type EditorApi } from "./Editor";
 import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHistory, showFlash, StashButton, stashDraft, stashKeys } from "./Lists";
 import { cycleReasoning, ModelPill, modelPickerOpen, openModelPicker, toggleFastMode } from "./ModelPicker";
+import { NEEDS_COMPUTER, unstored } from "./pastedKeys";
+import { PastedKeys } from "./PastedKeys";
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
 import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
 import { ContextRow } from "./Targets";
@@ -110,7 +112,9 @@ function Live() {
     if (editing()) return void commitQueueEdit();
     recall = null;
     if (cloudTarget()) {
-      if (sendCloud(canonicalText(snapshotDraft(key())))) clearDraft(key());
+      const text = canonicalText(snapshotDraft(key()));
+      if (unstored(text).length) return fail(key(), NEEDS_COMPUTER);
+      if (sendCloud(text)) clearDraft(key());
       return;
     }
     void submit({ steer: steer || !!intern(), openModelPicker });
@@ -212,7 +216,7 @@ function Live() {
       registerShortcut({ keys: "alt+o", label: "Toggle fast mode", inInputs: true, run: toggleFastMode }),
     ];
     cleanups.push(() => disposers.forEach((dispose) => dispose()));
-    cleanups.push(installTypeToFocus(stage));
+    cleanups.push(installTypeToFocus(stage, text => editor?.paste(text)));
 
     return () => cleanups.forEach(cleanup => cleanup());
   });
@@ -318,6 +322,7 @@ function Live() {
               onWorkspaceCommand={(row) => runWorkspaceCommand(row.command, openModelPicker)}
               ref={(api) => (editor = api)}
             />
+            <PastedKeys draftKey={key()} replace={(token, text) => editor?.replace(token, text)} />
             <div class="cmp-toolbar">
               <div class="cmp-toolbar-lead">
                 <Show when={!intern()} fallback={

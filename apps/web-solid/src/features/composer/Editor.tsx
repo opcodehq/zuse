@@ -10,11 +10,17 @@ import { completionScope, searchFiles, slashCatalog, slashRows, tokenAt, type Fi
 import { attachmentsFor, composer, draftFor, setDraft } from "./drafts";
 import { completeShortcode, emojiSuggestions, emojiTrigger, type EmojiTrigger } from "./emoji";
 import { coarsePointer, enterHint, enterInput, enterSends, forgetKeys, noteKey, notePointer } from "./enterKey";
+import { withTokens } from "./pastedKeys";
 import { dismissPromptSuggestion, resolvePromptSuggestion } from "./promptSuggestion";
+import { loadDetector, splitKeys } from "./sensitive/wasm";
 
 export interface EditorApi {
   focus(): void;
   textarea(): HTMLTextAreaElement | undefined;
+  /** Pastes text at the caret, with a token for each key in it. */
+  paste(text: string): void;
+  /** Swaps a key's token for other text. */
+  replace(token: string, text: string): void;
 }
 
 export interface EditorProps {
@@ -66,7 +72,8 @@ export function Editor(props: EditorProps) {
     setCaretAfter(suggestion.text.length);
   };
 
-  onSettled(() => { void (props.ref?.({ focus: () => textarea?.focus(), textarea: () => textarea })); });
+  onSettled(() => void loadDetector().catch(() => {}));
+  onSettled(() => { void (props.ref?.({ focus: () => textarea?.focus(), textarea: () => textarea, paste: (text) => void paste(text), replace })); });
 
   // With field-sizing the browser grows the textarea itself. The fallback below collapses the box to measure it. On
   // Android that moves the caret out of view, and the browser scrolls the page and the transcript to follow it.
@@ -191,8 +198,41 @@ export function Editor(props: EditorProps) {
 
   const syncCaret = () => textarea && setCaret(textarea.selectionStart ?? 0);
 
+  // Ctrl+Shift+V pastes a key as the text it is. The paste event that follows doesn't say which keys were held.
+  let plainPaste = false;
+  /** Writes over the selection the way typing does, so the browser can undo it. */
+  const insert = (value: string) => {
+    if (!textarea) return;
+    textarea.focus();
+    if (document.execCommand(value ? "insertText" : "delete", false, value)) return;
+    textarea.setRangeText(value, textarea.selectionStart, textarea.selectionEnd, "end");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const paste = async (value: string) => {
+    // Without the detector a paste is only text, as it always was.
+    await loadDetector().catch(() => {});
+    const found = withTokens(splitKeys(value) ?? [], draftFor(props.draftKey));
+    if (found) setDraft(props.draftKey, { keys: [...(draftFor(props.draftKey).keys ?? []), ...found.keys] });
+    insert(found?.text ?? value);
+  };
+  const replace = (token: string, value: string) => {
+    const at = text().indexOf(token);
+    if (!textarea || at < 0) return;
+    textarea.setSelectionRange(at, at + token.length);
+    insert(value);
+  };
+  /** Backspace after a key's token takes all of it. */
+  const selectTokenBeforeCaret = () => {
+    const at = textarea?.selectionStart ?? 0;
+    if (!textarea || at !== textarea.selectionEnd) return;
+    const key = draftFor(props.draftKey).keys?.find((key) => text().slice(0, at).endsWith(key.token));
+    if (key) textarea.setSelectionRange(at - key.token.length, at);
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
     noteKey(event);
+    plainPaste = event.shiftKey && (event.metaKey || event.ctrlKey) && event.code === "KeyV";
+    if (event.key === "Backspace" && !event.isComposing) selectTokenBeforeCaret();
     const emojiCount = emojiRows().length;
     if (emojiCount && !event.isComposing) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -276,7 +316,16 @@ export function Editor(props: EditorProps) {
     if (files.length) {
       event.preventDefault();
       props.onPasteFiles(files);
+      return;
     }
+    const value = event.clipboardData?.getData("text/plain");
+    const plain = plainPaste;
+    plainPaste = false;
+    if (!value || plain) return;
+    // The browser pastes ordinary text itself.
+    if (splitKeys(value)?.every((part) => part.name === undefined)) return;
+    event.preventDefault();
+    void paste(value);
   };
 
   return (

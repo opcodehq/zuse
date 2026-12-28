@@ -75,6 +75,9 @@ pub const LIST_COMMANDS: &str = "ListCommands";
 /// Transient secret submission; never enqueue or persist its parameters.
 pub const REQUEST_PRIVATE_OPERATION: &str = "RequestPrivateOperation";
 pub const SUBMIT_PRIVATE_SECRET: &str = "SubmitPrivateSecret";
+/// Store a key pasted into a message in a private file on this computer.
+/// `StorePastedKey` → `StoredPastedKey`. Never enqueue or log its parameters.
+pub const STORE_PASTED_KEY: &str = "StorePastedKey";
 pub const QUEUE_COMMAND: &str = "QueueCommand";
 pub const TAKE_PROJECT_ACTION_SETUP: &str = "TakeProjectActionSetup";
 /// Peer-to-peer delivery fallback: the SENDER's engine forwards a queued

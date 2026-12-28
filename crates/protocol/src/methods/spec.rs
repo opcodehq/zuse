@@ -432,6 +432,7 @@ pub const METHODS: &[Method] = &[
     m(LIST_COMMANDS).device().deadline(100),
     m(REQUEST_PRIVATE_OPERATION).device().deadline(11 * 60),
     m(SUBMIT_PRIVATE_SECRET).device(),
+    m(STORE_PASTED_KEY).device(),
     // Chat commands and the queue live on the chat doc, and only its host
     // may send from them.
     m(QUEUE_COMMAND).device().command().activity(),
