@@ -155,6 +155,7 @@ fn pick(action: Action, cx: &mut App) {
         Action::SetUpAppshots => activate_window(None, cx, |shell, cx| {
             shell.open_settings(SettingsSection::Appshots, cx);
         }),
+        Action::OpenInterns => activate_window(None, cx, |shell, cx| shell.open_interns(cx)),
         Action::OpenZuse => activate_window(None, cx, |_, _| {}),
         Action::OpenSettings => {
             activate_window(None, cx, |shell, cx| shell.open_last_settings(cx));

@@ -164,6 +164,8 @@ cli-daemon_restart = Redémarrer le service
 
 cli-daemon_status = Afficher l’état du service
 
+cli-daemon_logs = Afficher la fin du journal du service
+
 cli-update = Rechercher une version plus récente et l’installer
 
 cli-update_check = Indiquer seulement si une mise à jour est disponible

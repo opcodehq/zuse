@@ -121,6 +121,13 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::General,
+        group: "Sleep",
+        title: "Keep this computer awake",
+        description: "Stop this computer from sleeping while a chat works.",
+        keywords: &["sleep", "battery", "power", "lid", "suspend"],
+    },
+    SettingEntry {
+        section: SettingsSection::General,
         group: "Usage limits",
         title: "Auto-resume after usage limits",
         description: "Continue paused chats when Claude Code or Codex limits reset.",

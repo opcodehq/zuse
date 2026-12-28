@@ -87,6 +87,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         InstallKind::WindowsPortable { directory } => {
             let staged = zuse_update::windows::stage(edge_url, &manifest, &directory).await?;
             zuse_update::windows::apply(&staged, &directory, false)?;
+            crate::daemon::restart_own()?;
             println!("updated to {} — relaunch Zuse to finish.", manifest.version);
             Ok(())
         }

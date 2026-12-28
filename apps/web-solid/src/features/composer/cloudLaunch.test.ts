@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Model } from "./catalog";
-import { attachmentLimit, chooseLaunch, FILE_TOO_LARGE, filesRefusal, launchFields, launchSize, offersIn, pickerCatalog, preferenceFor, refusalMessage, selectProvider, serverAdmits, serverRefusal, SIZE_UNAVAILABLE, sizeName, sizeResources, sizeUpgrade, type LaunchContext, type Offer } from "./cloudLaunch";
+import { accountGroups, attachmentLimit, chooseLaunch, FILE_TOO_LARGE, filesRefusal, launchFields, launchSize, offersIn, pickerCatalog, preferenceFor, refusalMessage, selectProvider, serverAdmits, serverRefusal, SIZE_UNAVAILABLE, sizeName, sizeResources, sizeUpgrade, type LaunchContext, type Offer } from "./cloudLaunch";
 
 const model = (id: string, extra: Partial<Model> = {}): Model => ({ id, label: id, ...extra });
 const codex = (connectionId: string, label: string): Offer => ({ id: `codex:${connectionId}`, agent: "codex", name: "Codex", payer: { kind: "connection", connectionId, owner: "personal", label }, models: [model("gpt", { reasoningLevels: ["low", "high"], options: [{ id: "tier", label: "Tier", defaultChoice: "a", choices: [{ id: "a", label: "A" }] }] }), model("chatgpt/gpt")], defaultModel: "gpt" });
@@ -56,6 +56,17 @@ test("the picker lists subscription and credit models with their accounts", () =
   assert.deepEqual(catalog.models.zuse!.map(row => row.id), ["chatgpt/gpt", "managed/glm"]);
   assert.equal(catalog.defaults.zuse, "chatgpt/gpt");
   assert.deepEqual(catalog.accounts.map(row => [row.id, row.displayName, row.active]), [["c1", "Work", true], ["c2", "Home", false]]);
+});
+
+test("an agent with several accounts lists its models once per account, also under Zuse", () => {
+  const { accounts, models } = pickerCatalog(offers);
+  const listed = (harness: string, rows = accounts) => accountGroups(harness, models[harness]!, rows).map(group => [group.account?.id, models[harness]!.filter(row => group.holds(row.id)).map(row => row.id)]);
+  assert.deepEqual(listed("zuse"), [[undefined, ["managed/glm"]], ["c1", ["chatgpt/gpt"]], ["c2", ["chatgpt/gpt"]]]);
+  assert.deepEqual(listed("zuse", accounts.slice(0, 1)), [[undefined, ["chatgpt/gpt", "managed/glm"]]], "one account is no choice");
+  assert.deepEqual(listed("codex"), [["c1", ["gpt"]], ["c2", ["gpt"]]]);
+  const second = choose("zuse", "chatgpt/gpt", "c2");
+  assert.ok("choice" in second);
+  assert.equal(launchFields(second.choice).agentConnectionId, "c2");
 });
 
 test("servers without offers still launch from the agent catalog", () => {

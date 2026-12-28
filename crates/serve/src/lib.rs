@@ -191,8 +191,8 @@ impl BrowserServer {
         app_headers(router)
     }
 
-    /// Embed the browser server with the host's shutdown authority. Cancelling
-    /// the host also closes upgraded sockets and their RPC subscriptions.
+    /// Serve until `signal`, which also closes upgraded sockets and their RPC
+    /// subscriptions.
     pub async fn serve_with_shutdown<F>(
         mut self,
         listener: TcpListener,
@@ -939,17 +939,3 @@ async fn upload(
 
 #[cfg(test)]
 mod upload_tests;
-
-/// Drain the engine on service-manager termination as well as interactive exit.
-pub async fn shutdown_signal() -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! { result=tokio::signal::ctrl_c()=>result, _=terminate.recv()=>Ok(()) }
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c().await
-    }
-}

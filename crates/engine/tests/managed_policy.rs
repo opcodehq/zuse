@@ -317,10 +317,9 @@ async fn a_forbidden_call_is_refused_and_turning_things_off_still_works() {
         let refused = computer.call(method, params).await.unwrap_err();
         assert!(refused.contains("Example Corp doesn’t allow"), "{refused}");
     }
-    computer
-        .call(methods::PLUGINS, json!({"action": "list"}))
-        .await
-        .unwrap();
+    // Past the policy, and on to what signing in is for.
+    let listed = computer.call(methods::PLUGINS, json!({"action": "list"}));
+    assert!(listed.await.unwrap_err().starts_with("Sign in"));
     computer
         .call(methods::STOP_BROWSER_ACCESS, json!({}))
         .await

@@ -164,6 +164,8 @@ cli-daemon_restart = Dienst neu starten
 
 cli-daemon_status = Dienststatus anzeigen
 
+cli-daemon_logs = Ende des Dienstprotokolls anzeigen
+
 cli-update = Nach einer neueren Version suchen und sie installieren
 
 cli-update_check = Nur melden, ob ein Update verfügbar ist

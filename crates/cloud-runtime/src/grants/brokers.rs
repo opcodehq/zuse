@@ -82,6 +82,17 @@ impl ProviderBrokers {
             .find(|broker| broker.provider == CloudAuthProvider::Codex)
             .map(Arc::as_ref)
     }
+    /// The account a run names is the one its agent starts on.
+    pub async fn use_account(&self, run: &zuse_protocol::RunRequest) {
+        let selected = run
+            .harness
+            .and_then(|harness| selected_provider(harness, run.model.as_deref()));
+        if let Some(account) = zuse_protocol::cloud_account(&run.model_options)
+            && let Some(broker) = self.brokers.iter().find(|b| Some(b.provider) == selected)
+        {
+            broker.use_account(account).await;
+        }
+    }
     pub async fn resume_retained(
         &self,
         core: &zuse_engine::EngineCore,

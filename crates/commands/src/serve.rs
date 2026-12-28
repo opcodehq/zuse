@@ -7,7 +7,7 @@ use zuse_engine::{Engine, EngineConfig, InstanceLock};
 use zuse_i18n::{Localizer, messages::cli as m};
 use zuse_policy::Policy;
 use zuse_protocol::{HarnessId, managed_policy::Capability};
-use zuse_serve::{BrowserServer, TlsConfig, shutdown_signal};
+use zuse_serve::{BrowserServer, TlsConfig};
 
 pub fn main(args: ServeArgs, ipc_port: Option<u16>, l10n: &Localizer) -> anyhow::Result<()> {
     let ipc_port = ipc_port.or_else(|| std::env::var("ZUSE_IPC_PORT").ok()?.parse().ok());
@@ -338,7 +338,7 @@ async fn serve(
     let result = browser
         .serve_with_shutdown(listener, assets, tls, async move {
             let reason = tokio::select! {
-                _ = shutdown_signal() => None,
+                _ = zuse_engine::shutdown::requested() => None,
                 reason = policy.forbidden(Capability::RemoteAccess), if opens_to_others => Some(reason),
             };
             let _ = closing.send(reason);
@@ -346,7 +346,7 @@ async fn serve(
         .await;
     if let Ok(Some(reason)) = closed.await {
         eprintln!("{reason}\n{}", m::policy_closed_serve(l10n));
-        let _ = shutdown_signal().await;
+        let _ = zuse_engine::shutdown::requested().await;
     }
     drop(remote_setup);
     shutdown.cancel();

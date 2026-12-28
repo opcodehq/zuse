@@ -19,11 +19,13 @@ use resvg::tiny_skia::Pixmap;
 
 use crate::key_equivalent::key_equivalent;
 use crate::menu::{Action, Item, Row, Shortcut};
-use crate::{Event, icons};
+use crate::{Event, faces, icons};
 
 /// The side of the icon and of a face, in points and in a Retina screen's pixels.
 const SIDE: f64 = 18.0;
 const SIDE_PX: u32 = 36;
+/// Gives the mark the size of the other icons in the menu bar.
+const MARGIN: i32 = 77;
 
 pub(crate) struct Tray {
     icon: Retained<NSStatusItem>,
@@ -36,7 +38,7 @@ impl Tray {
         let mtm = MainThreadMarker::new().expect("the menu bar belongs to the main thread");
         let icon = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         if let Some(button) = icon.button(mtm) {
-            match icons::mark(SIDE_PX).and_then(|mark| image(&mark)) {
+            match icons::mark("#000", MARGIN, SIDE_PX).and_then(|mark| image(&mark)) {
                 Some(mark) => {
                     // The menu bar draws a template in black or white, whichever it needs.
                     mark.setTemplate(true);
@@ -122,7 +124,7 @@ impl Contents {
             let item = match item {
                 Item::Heading(label) => heading(mtm, label),
                 Item::Row(row) => self.row(row),
-                Item::Submenu { label, rows } => {
+                Item::Submenu { label, rows, .. } => {
                     let submenu = new_menu(mtm, label);
                     for row in rows {
                         submenu.addItem(&self.row(row));
@@ -147,7 +149,7 @@ impl Contents {
         let face = row
             .face
             .as_ref()
-            .and_then(|face| icons::face(face, SIDE_PX));
+            .and_then(|face| faces::draw(face, SIDE_PX));
         item.setImage(face.and_then(|face| image(&face)).as_deref());
         if row.action == Action::OpenSettings {
             item.setKeyEquivalent(&NSString::from_str(","));

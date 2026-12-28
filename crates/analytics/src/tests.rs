@@ -113,7 +113,7 @@ async fn an_administrators_no_sends_nothing_and_keeps_the_preference() {
     analytics.capture("app opened", json!({}));
     assert!(!analytics.status().enabled);
     assert_eq!(
-        analytics.set_enabled(true).unwrap_err().to_string(),
+        analytics.set_enabled(true).err().unwrap().to_string(),
         "Managed"
     );
     analytics.set_blocked(None);

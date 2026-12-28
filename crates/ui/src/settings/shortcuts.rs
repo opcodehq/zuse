@@ -67,6 +67,7 @@ pub enum ShortcutsEvent {
 pub struct ShortcutsPage {
     analytics: Entity<super::analytics::AnalyticsCard>,
     usage_resume: Entity<super::usage_resume::UsageResumeCard>,
+    pub(crate) keep_awake: Entity<super::keep_awake::KeepAwakeCard>,
     appshots_page: bool,
     general_page: bool,
     general_account: Entity<crate::settings::plugins::PluginsCard>,
@@ -120,6 +121,7 @@ impl ShortcutsPage {
         Self {
             analytics: cx.new(|cx| super::analytics::AnalyticsCard::new(state.clone(), cx)),
             usage_resume: cx.new(|cx| super::usage_resume::UsageResumeCard::new(state.clone(), cx)),
+            keep_awake: cx.new(|_| Default::default()),
             appshots_page: false,
             general_page: false,
             general_updates_focus: cx.focus_handle().tab_stop(true),

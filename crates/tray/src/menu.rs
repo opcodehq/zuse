@@ -91,6 +91,8 @@ pub enum Item {
     Submenu {
         label: String,
         rows: Vec<Row>,
+        /// What the label does where `rows` cannot open beside it.
+        action: Action,
     },
     Separator,
 }
@@ -110,6 +112,7 @@ pub enum Action {
     NewChat,
     CaptureAppshot,
     SetUpAppshots,
+    OpenInterns,
     OpenZuse,
     OpenSettings,
     Quit,
@@ -222,6 +225,7 @@ pub fn menu(snapshot: Snapshot<'_>, text: &Localizer) -> Vec<Item> {
                     ..intern_row(intern)
                 })
                 .collect(),
+            action: Action::OpenInterns,
         });
     }
 

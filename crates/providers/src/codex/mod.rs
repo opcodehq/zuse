@@ -3141,6 +3141,7 @@ fn background_commands(
         .map(|(id, command)| crate::LiveBackgroundTask {
             id: id.clone(),
             kind: zuse_protocol::BackgroundTaskKind::Shell,
+            agents: false,
             description: command.command.clone(),
             // The description is already the command line.
             command: None,

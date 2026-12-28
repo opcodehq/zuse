@@ -281,6 +281,17 @@ fn time(value: &str) -> &str {
 /// `since`, reduced as described above. `since` and `now` are RFC 3339 UTC as
 /// the log writes it (`2026-12-23T11:00:00`).
 pub fn bundle(about: &About<'_>, logs: &[&str], since: &str, now: &str) -> String {
+    bundle_within(about, logs, since, now, MAX_BYTES)
+}
+
+/// [`bundle`], with at most `max` bytes of log lines.
+pub fn bundle_within(
+    about: &About<'_>,
+    logs: &[&str],
+    since: &str,
+    now: &str,
+    max: usize,
+) -> String {
     let mut body = Vec::new();
     for (index, text) in logs.iter().enumerate() {
         let mut keeping = false;
@@ -323,7 +334,7 @@ pub fn bundle(about: &About<'_>, logs: &[&str], since: &str, now: &str) -> Strin
     // Newest lines win when the bundle is too large.
     let mut size = 0;
     let mut start = body.len();
-    while start > 0 && size + body[start - 1].len() < MAX_BYTES {
+    while start > 0 && size + body[start - 1].len() < max {
         start -= 1;
         size += body[start].len() + 1;
     }

@@ -20,6 +20,7 @@ import { data, message } from "../data";
 import { browseFolders, closeFolders, general, joinPath, loadNaming, loadWorktrees, parentPath, saveNaming, saveWorktrees, setGeneral } from "../general";
 import { activeLocale, languageLoadError, LOCALES, t } from "../i18n";
 import { ManagedLock, ManagedSummary } from "../ManagedLock";
+import { chooseKeepAwake, keepAwake, keepAwakeNow, type KeepAwakeWhen } from "../keepAwake";
 import { ModelPicker } from "../ModelPicker";
 import { pref, PRESET_LABELS, PRESETS, setPref, type CompletionPreset } from "../prefs";
 import { playCompletion } from "../sound";
@@ -42,6 +43,7 @@ export function General() {
         <Analytics />
         {/* These are kept on a computer, which the hosted app doesn't have. */}
         <Show when={!hostedBrowser()}>
+          <KeepAwake />
           <UsageResume />
           <ThreadNaming />
           <Worktrees />
@@ -713,6 +715,42 @@ function About() {
               </>
             }
           />
+        </Group>
+      )}
+    </Show>
+  );
+}
+
+function KeepAwake() {
+  const [error, setError] = createSignal<string | null>(null);
+  const title = () => t("native-keep_awake", "Keep this computer awake");
+  const options = (): { value: KeepAwakeWhen; label: string }[] => [
+    { value: "pluggedIn", label: t("native-keep_awake_plugged_in", "While plugged in") },
+    { value: "always", label: t("native-keep_awake_always", "Always") },
+    { value: "never", label: t("native-keep_awake_never", "Never") },
+  ];
+  const choose = (when: KeepAwakeWhen) => {
+    setError(null);
+    chooseKeepAwake(when).catch((cause) => setError(message(cause)));
+  };
+  return (
+    <Show when={keepAwake()}>
+      {(status) => (
+        <Group title={t("native-keep_awake_group", "Sleep")}>
+          <Card>
+            <Row
+              title={title()}
+              description={
+                <>
+                  {t("native-keep_awake_detail", "Stops it from sleeping while a chat works. The screen can still turn off. Closing the lid or choosing Sleep still puts it to sleep.")}
+                  <Show when={keepAwakeNow()}>{(now) => <div role="status">{now()}</div>}</Show>
+                </>
+              }
+            >
+              <Select value={status().when} options={options()} label={title()} width={160} disabled={!!status().unavailable} onChange={choose} />
+            </Row>
+          </Card>
+          <Show when={error()}>{(value) => <ErrorStrip>{value()}</ErrorStrip>}</Show>
         </Group>
       )}
     </Show>

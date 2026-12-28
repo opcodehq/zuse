@@ -13,7 +13,7 @@ use crate::{
     text::{ContentsEntry, TextDocument},
     xml::{self, Element},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Far more chapters and headings than a real book has.
 const MAX_CHAPTERS: usize = 5_000;
@@ -45,21 +45,19 @@ pub(crate) fn open(package: Package) -> Result<TextDocument> {
         .child("spine")
         .ok_or_else(|| Error::damaged("the book has no reading order"))?;
 
-    let mut chapters = Vec::new();
-    for entry in spine.elements() {
+    let mut parts = HashSet::new();
+    let chapters: Vec<String> = spine
+        .elements()
+        .filter_map(|entry| items.get(entry.attr("idref")?))
         // An entry whose file is missing is left out, as readers do.
-        if let Some(item) = entry.attr("idref").and_then(|id| items.get(id))
-            && package.contains(&item.part)
-            && !chapters.contains(&item.part)
-            && chapters.len() < MAX_CHAPTERS
-        {
-            chapters.push(item.part.clone());
-        }
-    }
+        .filter(|item| package.contains(&item.part) && parts.insert(item.part.as_str()))
+        .take(MAX_CHAPTERS)
+        .map(|item| item.part.clone())
+        .collect();
     if chapters.is_empty() {
         return Err(Error::damaged("the book has no chapters"));
     }
-    if is_protected(&package, &chapters)? {
+    if is_protected(&package, &parts)? {
         return Err(Error::Protected);
     }
 
@@ -87,7 +85,7 @@ fn manifest(book: &Element, book_part: &str) -> HashMap<String, ManifestItem> {
 }
 
 /// Books sold with copy protection keep their chapters encrypted.
-fn is_protected(package: &Package, chapters: &[String]) -> Result<bool> {
+fn is_protected(package: &Package, chapters: &HashSet<&str>) -> Result<bool> {
     const ENCRYPTION: &str = "META-INF/encryption.xml";
     if !package.contains(ENCRYPTION) {
         return Ok(false);
@@ -100,7 +98,7 @@ fn is_protected(package: &Package, chapters: &[String]) -> Result<bool> {
             && entry
                 .find("CipherReference")
                 .and_then(|reference| resolve("", reference.attr("URI")?))
-                .is_some_and(|(part, _)| chapters.contains(&part))
+                .is_some_and(|(part, _)| chapters.contains(part.as_str()))
     }))
 }
 
