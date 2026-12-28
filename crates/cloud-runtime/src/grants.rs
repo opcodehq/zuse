@@ -992,6 +992,23 @@ mod tests {
 }
 
 impl ProviderBroker {
+    /// The next run uses `connection`. When this computer last used another
+    /// one, its login and the account it belonged to are let go of, so the
+    /// agent's next start asks the server for the new one.
+    pub async fn use_account(&self, connection: &str) {
+        let mut state = self.state.lock().await;
+        if state
+            .connection
+            .as_ref()
+            .is_none_or(|(current, _)| current == connection)
+        {
+            return;
+        }
+        state.cached = None;
+        state.connection = None;
+        state.request = None;
+        state.rejected = false;
+    }
     /// A resume checks the selected authority connection even when a cached grant
     /// has time remaining. It does not mark a valid provider token unauthorized.
     pub async fn resume_credential(&self) -> Result<()> {

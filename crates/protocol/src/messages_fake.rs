@@ -293,6 +293,7 @@ impl State {
                 SettingsView {
                     session_id: session.to_owned(),
                     settings: Some(settings.clone()),
+                    account: None,
                     revision: record.revision,
                     changed_by: Some("sender".into()),
                     changed_at: Some(record.accepted_at),
@@ -453,6 +454,7 @@ impl State {
             .unwrap_or(SettingsView {
                 session_id: session.to_owned(),
                 settings: None,
+                account: None,
                 revision: 0,
                 changed_by: None,
                 changed_at: None,

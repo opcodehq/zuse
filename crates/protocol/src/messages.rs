@@ -552,6 +552,12 @@ pub struct SettingsView {
     /// opened empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<RunSelection>,
+    /// The cloud connection its turns use, or will from the next message on.
+    /// Apart from `settings`: an app that does not know it sends the settings
+    /// back without it, and nothing changes. A message picks another one with
+    /// [`crate::cloud_account`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// Grows with every change, in the computer's one order. A view with a
     /// lower revision than the one shown is stale.
     pub revision: i64,

@@ -4,11 +4,14 @@ use zuse_cloud_runtime::mailbox::CommandKey;
 use zuse_protocol::{cloud_commands::CloudSessionCommand, session_commands::SessionCommandPayload};
 
 pub(super) fn from_run(run: &zuse_protocol::RunRequest) -> Option<wire::RunSelection> {
+    // The account a run was given is the computer's, not a choice of the turn.
+    let mut model_options = run.model_options.clone();
+    drop_device_model_options(&mut model_options);
     Some(wire::RunSelection {
         harness: run.harness?,
         model: run.model.clone()?,
         reasoning: run.reasoning,
-        model_options: run.model_options.clone(),
+        model_options,
         sandbox: run.sandbox,
         payer: None,
         plan: Some(run.plan),
