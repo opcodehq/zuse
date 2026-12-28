@@ -25,7 +25,6 @@
 
 ### Fixed
 
-- Replies from open models on credits or the Unlimited add-on, such as Kimi, GLM and Qwen, no longer miss their first word or two.
 - With several connected accounts for one agent, such as two Claude subscriptions, you can switch an open cloud chat or an Intern to another one in the model picker, as in a chat on this computer. The chat keeps its history, and new threads the Intern starts follow. Before, every open chat stayed on the first account.
 - "Include review bots" under Auto-fix works. The switch did nothing, and every bot was included.
 - Changing what reaches a chat in Settings also applies to pull requests that are already linked, unless you changed that one yourself.
