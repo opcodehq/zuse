@@ -33,6 +33,10 @@
 - When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
 - Antigravity in a cloud chat says when its quota is used up or a request failed, and shows its background agents. A turn that stopped on an error used to look finished.
 
+### Fixed
+
+- A connected computer on slow Wi-Fi no longer drops and reconnects every half minute while it's still answering.
+
 ## 0.30.1 - 2026-12-27
 
 ### Added
