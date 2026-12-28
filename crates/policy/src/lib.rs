@@ -22,7 +22,7 @@ use place::Read;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;
-use zuse_protocol::managed_policy::{ManagedPolicy, PolicyState, Problem, Rules};
+use zuse_protocol::managed_policy::{Capability, ManagedPolicy, PolicyState, Problem, Rules};
 
 /// How often the policy is read again.
 const REREAD: Duration = Duration::from_secs(30);
@@ -83,6 +83,20 @@ impl Policy {
     /// The policy now, then each change of it.
     pub fn watch(&self) -> watch::Receiver<Arc<ManagedPolicy>> {
         self.0.subscribe()
+    }
+
+    /// Resolves with the reason once `capability` isn't allowed, which may be
+    /// right away.
+    pub async fn forbidden(&self, capability: Capability) -> String {
+        let mut changes = self.watch();
+        loop {
+            if let Err(reason) = changes.borrow_and_update().require(capability) {
+                return reason;
+            }
+            if changes.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
     }
 
     pub fn replace(&self, value: ManagedPolicy) {
@@ -220,7 +234,6 @@ fn log(policy: &ManagedPolicy) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zuse_protocol::managed_policy::Capability;
 
     fn blocking(source: &str, capability: Capability) -> ManagedPolicy {
         ManagedPolicy {
@@ -243,6 +256,22 @@ mod tests {
         assert!(!seen.has_changed().unwrap(), "nothing changed");
         policy.replace(blocking("here", Capability::Sharing));
         assert!(!seen.borrow_and_update().rules.allows(Capability::Sharing));
+    }
+
+    #[tokio::test]
+    async fn whoever_needs_something_hears_when_it_is_forbidden() {
+        let policy = Policy::default();
+        let waiting = {
+            let policy = policy.clone();
+            tokio::spawn(async move { policy.forbidden(Capability::RemoteAccess).await })
+        };
+        policy.replace(blocking("here", Capability::Sharing));
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        policy.replace(blocking("here", Capability::RemoteAccess));
+        let reason = waiting.await.unwrap();
+        assert!(reason.contains("remote access"), "{reason}");
+        assert_eq!(policy.forbidden(Capability::RemoteAccess).await, reason);
     }
 
     #[test]

@@ -24,6 +24,7 @@
     "e2e:sidebar-section-move": "node e2e/sidebar-section-move.mjs",
     "e2e:sidebar-drop-gap": "node e2e/sidebar-drop-gap.mjs",
     "e2e:sidebar-drop-stay": "node e2e/sidebar-drop-stay.mjs",
+    "e2e:managed-policy": "node e2e/managed-policy.mjs",
     "test:edge": "node --test cloudflare/worker.test.mjs"
   },
   "dependencies": {

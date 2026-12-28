@@ -339,7 +339,7 @@ async fn serve(
         .serve_with_shutdown(listener, assets, tls, async move {
             let reason = tokio::select! {
                 _ = shutdown_signal() => None,
-                reason = remote_access_forbidden(&policy), if opens_to_others => Some(reason),
+                reason = policy.forbidden(Capability::RemoteAccess), if opens_to_others => Some(reason),
             };
             let _ = closing.send(reason);
         })
@@ -363,22 +363,6 @@ fn opens_to_others(args: &ServeArgs) -> bool {
         || args.lan
         || args.tailscale
         || args.account
-}
-
-/// Resolves with the reason once the policy no longer allows remote access.
-async fn remote_access_forbidden(policy: &Policy) -> String {
-    let mut changes = policy.watch();
-    loop {
-        if let Err(reason) = changes
-            .borrow_and_update()
-            .require(Capability::RemoteAccess)
-        {
-            return reason;
-        }
-        if changes.changed().await.is_err() {
-            return std::future::pending().await;
-        }
-    }
 }
 
 const IPC_RECORD: &str = "serve-ipc.json";
@@ -541,21 +525,6 @@ mod tests {
         ] {
             assert!(opens(options), "{options:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn a_later_policy_ends_the_wait_with_its_reason() {
-        use zuse_protocol::managed_policy::{ManagedPolicy, Rules};
-        let policy = Policy::default();
-        let forbidden = remote_access_forbidden(&policy);
-        tokio::pin!(forbidden);
-        assert!(futures::poll!(&mut forbidden).is_pending());
-        policy.replace(ManagedPolicy {
-            rules: Rules::strictest(),
-            organization: Some("Example Corp".into()),
-            ..Default::default()
-        });
-        assert!(forbidden.await.starts_with("Example Corp doesn’t allow"));
     }
 
     /// `zuse serve` and the WSL host both serve local RPC on what this binds.
