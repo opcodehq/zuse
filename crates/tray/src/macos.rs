@@ -24,8 +24,8 @@ use crate::{Event, faces, icons};
 /// The side of the icon and of a face, in points and in a Retina screen's pixels.
 const SIDE: f64 = 18.0;
 const SIDE_PX: u32 = 36;
-/// Around the mark, in its units, for the size other icons in the menu bar have.
-const MARGIN: f32 = 3.8;
+/// Gives the mark the size of the other icons in the menu bar.
+const MARGIN: i32 = 77;
 
 pub(crate) struct Tray {
     icon: Retained<NSStatusItem>,

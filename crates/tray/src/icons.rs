@@ -3,14 +3,22 @@
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg;
 
-/// Zuse's mark, 24 units wide and high, in the text colour around it.
-pub(crate) const LOGO: &str = include_str!("../../ui/assets/icons/zuse-logo.svg");
+/// The margin that puts the mark's edges on whole pixels in icons of 16 or 32.
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) const MARGIN: i32 = 11;
 
-/// The mark in `color` on nothing, with `margin` of its units around it.
-pub(crate) fn mark(color: &str, margin: f32, px: u32) -> Option<Pixmap> {
-    let side = 24. + 2. * margin;
-    let view_box = format!("{0} {0} {side} {side}", -margin);
-    draw(&view_box, &format!(r#"<g color="{color}">{LOGO}</g>"#), px)
+/// Zuse's mark in the text colour around it, as an SVG. `margin` is in the units
+/// of the logo, which is 484 of them wide and high.
+pub(crate) fn logo(margin: i32) -> String {
+    let logo = include_str!("../../ui/assets/icons/zuse-logo.svg");
+    let (x, y, side) = (390 - margin, 386 - margin, 484 + 2 * margin);
+    logo.replacen("390 386 484 484", &format!("{x} {y} {side} {side}"), 1)
+}
+
+/// The mark in `color` on nothing.
+pub(crate) fn mark(color: &str, margin: i32, px: u32) -> Option<Pixmap> {
+    let mark = format!(r#"<g color="{color}">{}</g>"#, logo(margin));
+    draw("0 0 24 24", &mark, px)
 }
 
 /// The square `view_box` of `shapes`, drawn `px` pixels wide.
@@ -29,14 +37,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_mark_has_one_colour_and_nothing_behind_it() {
-        const PX: u32 = 32;
-        let mark = mark("#fff", 0., PX).unwrap();
+    fn the_mark_has_one_colour_clean_edges_and_nothing_behind_it() {
+        const PX: u32 = 16;
+        let mark = mark("#fff", MARGIN, PX).unwrap();
         let alpha = |x, y| mark.pixel(x, y).unwrap().alpha();
-        assert_eq!(alpha(PX / 2, PX / 5), 255);
-        for i in 0..PX {
-            assert_eq!([alpha(i, 0), alpha(0, i)], [0; 2], "a clear edge");
-        }
+        let strongest = |y| (0..PX).map(|x| alpha(x, y)).max().unwrap();
+        assert_eq!([0, 1, PX - 2, PX - 1].map(strongest), [0, 255, 255, 0]);
         for pixel in mark.pixels() {
             let color = [pixel.red(), pixel.green(), pixel.blue()];
             assert_eq!(color, [pixel.alpha(); 3], "white, more or less clear");

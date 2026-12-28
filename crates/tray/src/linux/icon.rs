@@ -6,7 +6,8 @@ use futures::channel::mpsc::UnboundedSender;
 use zbus::zvariant::ObjectPath;
 
 use super::MENU_PATH;
-use crate::{Action, Event, icons};
+use crate::icons::{self, MARGIN};
+use crate::{Action, Event};
 
 /// The name of the icon's file. Panels draw one with this ending in the colour
 /// of their own icons.
@@ -42,7 +43,7 @@ fn svg() -> String {
         r#"<style id="current-color-scheme" type="text/css">.ColorScheme-Text {{ color: {GREY}; }}</style>"#
     );
     let path = format!(r#"{style}<path class="ColorScheme-Text""#);
-    icons::LOGO.replacen("<path", &path, 1)
+    icons::logo(MARGIN).replacen("<path", &path, 1)
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
@@ -85,7 +86,9 @@ impl Icon {
     #[zbus(property)]
     fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
         let sizes = [22, 24, 32, 48, 64];
-        let marks = sizes.into_iter().filter_map(|px| icons::mark(GREY, 0., px));
+        let marks = sizes
+            .into_iter()
+            .filter_map(|px| icons::mark(GREY, MARGIN, px));
         marks
             .map(|mark| {
                 let pixels = mark.pixels().iter().flat_map(|pixel| {
@@ -131,9 +134,9 @@ mod tests {
     #[test]
     fn the_file_is_the_mark_in_grey_or_in_the_colour_kde_writes_into_it() {
         let drawn = |svg: &str| icons::draw("0 0 24 24", svg, 32).unwrap();
-        assert_eq!(drawn(&svg()), icons::mark(GREY, 0., 32).unwrap());
+        assert_eq!(drawn(&svg()), icons::mark(GREY, MARGIN, 32).unwrap());
         let light = svg().replace(GREY, "#fcfcfc");
-        assert_eq!(drawn(&light), icons::mark("#fcfcfc", 0., 32).unwrap());
+        assert_eq!(drawn(&light), icons::mark("#fcfcfc", MARGIN, 32).unwrap());
     }
 
     #[test]

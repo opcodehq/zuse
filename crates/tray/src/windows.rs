@@ -176,7 +176,7 @@ fn run(
 /// Zuse's mark in `color`, at the size the notification area has.
 fn draw_mark(color: &str) -> windows::core::Result<Owned<HICON>> {
     let side = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    let mark = icons::mark(color, 0., side as u32).ok_or(E_FAIL)?;
+    let mark = icons::mark(color, icons::MARGIN, side as u32).ok_or(E_FAIL)?;
     let pixels = mark.pixels().iter().flat_map(|pixel| {
         let color = pixel.demultiply();
         [color.blue(), color.green(), color.red(), color.alpha()]
