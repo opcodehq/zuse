@@ -858,13 +858,13 @@ native-workspace_defaults_and_your_personal_app_preferences = 工作区默认设
 native-check_for_a_newer_version_of_zuse = 检查 { -brand-name } 是否有新版本。
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-updates_itself_from_package_manager = 通过 { $manager } 安装。{ -brand-name } 会自行更新，也可以使用 `brew upgrade`。
+native-updates_itself_from_package_manager = 通过 { $manager } 安装。{ -brand-name } 会自行更新，也可以使用 brew upgrade。
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-update_with_package_manager = 通过 { $manager } 安装。使用 `{ $command }` 更新。
+native-update_with_package_manager = 通过 { $manager } 安装。更新命令：{ $command }
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-update_with_package_manager_steps = 你通过 { $manager } 安装了 { -brand-name }。请在终端中运行 `{ $command }` 进行更新。新版本可能需要几天才能在那里提供。
+native-update_with_package_manager_steps = 你通过 { $manager } 安装了 { -brand-name }。请在终端中运行 { $command } 进行更新。新版本可能需要几天才能在那里提供。
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-copy_update_command = 复制命令

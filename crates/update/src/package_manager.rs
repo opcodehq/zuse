@@ -48,7 +48,7 @@ impl PackageManager {
         match self {
             Self::Homebrew => "Homebrew",
             Self::Winget => "winget",
-            Self::Aur => "AUR",
+            Self::Aur => "pacman",
         }
     }
 

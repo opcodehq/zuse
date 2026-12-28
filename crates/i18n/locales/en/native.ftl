@@ -581,13 +581,13 @@ native-workspace_defaults_and_your_personal_app_preferences = Workspace defaults
 native-check_for_a_newer_version_of_zuse = Check for a newer version of { -brand-name }.
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-updates_itself_from_package_manager = Installed with { $manager }. { -brand-name } updates itself, and `brew upgrade` works too.
+native-updates_itself_from_package_manager = Installed with { $manager }. { -brand-name } updates itself, and brew upgrade works too.
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-update_with_package_manager = Installed with { $manager }. Update with `{ $command }`.
+native-update_with_package_manager = Installed with { $manager }. To update, run: { $command }
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-update_with_package_manager_steps = You installed { -brand-name } with { $manager }. Run `{ $command }` in a terminal to update. A new version can take a few days to get there.
+native-update_with_package_manager_steps = You installed { -brand-name } with { $manager }. Run { $command } in a terminal to update. A new version can take a few days to get there.
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-copy_update_command = Copy command

@@ -858,13 +858,13 @@ native-workspace_defaults_and_your_personal_app_preferences = Valeurs par défau
 native-check_for_a_newer_version_of_zuse = Rechercher une nouvelle version de { -brand-name }.
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-updates_itself_from_package_manager = Installé avec { $manager }. { -brand-name } se met à jour tout seul, et `brew upgrade` fonctionne aussi.
+native-updates_itself_from_package_manager = Installé avec { $manager }. { -brand-name } se met à jour tout seul, et brew upgrade fonctionne aussi.
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-update_with_package_manager = Installé avec { $manager }. Mettez à jour avec `{ $command }`.
+native-update_with_package_manager = Installé avec { $manager }. Pour mettre à jour, exécutez : { $command }
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-update_with_package_manager_steps = Vous avez installé { -brand-name } avec { $manager }. Exécutez `{ $command }` dans un terminal pour mettre à jour. Une nouvelle version peut mettre quelques jours à y arriver.
+native-update_with_package_manager_steps = Vous avez installé { -brand-name } avec { $manager }. Exécutez { $command } dans un terminal pour mettre à jour. Une nouvelle version peut mettre quelques jours à y arriver.
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-copy_update_command = Copier la commande

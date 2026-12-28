@@ -858,13 +858,13 @@ native-workspace_defaults_and_your_personal_app_preferences = ワークスペー
 native-check_for_a_newer_version_of_zuse = { -brand-name } の新しいバージョンを確認します。
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-updates_itself_from_package_manager = { $manager } でインストールされています。{ -brand-name } は自動で更新され、`brew upgrade` も使えます。
+native-updates_itself_from_package_manager = { $manager } でインストールされています。{ -brand-name } は自動で更新され、brew upgrade も使えます。
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-update_with_package_manager = { $manager } でインストールされています。`{ $command }` で更新します。
+native-update_with_package_manager = { $manager } でインストールされています。更新コマンド: { $command }
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-update_with_package_manager_steps = { -brand-name } は { $manager } でインストールされています。更新するには、ターミナルで `{ $command }` を実行してください。新しいバージョンが届くまで数日かかることがあります。
+native-update_with_package_manager_steps = { -brand-name } は { $manager } でインストールされています。更新するには、ターミナルで { $command } を実行してください。新しいバージョンが届くまで数日かかることがあります。
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-copy_update_command = コマンドをコピー
