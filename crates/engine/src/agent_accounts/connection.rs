@@ -29,12 +29,14 @@ use zeroize::Zeroizing;
 
 use zuse_protocol::{
     ChatConfig, ClaudeConnection, ClaudeConnectionMode, HarnessId, Model, ProxyHealth, RunRequest,
+    secret_reference::{SecretProblem, saved_form, shown},
 };
 use zuse_providers::claude::{
     CONNECTION_OPTION, DIRECT_CONNECTION as DIRECT, PROXY_CONNECTION as PROXY, asks_computer,
     connection_options,
 };
 use zuse_providers::credentials::ACCOUNT_OPTION;
+use zuse_providers::onepassword;
 
 use super::{AgentAccounts, lock, write_file_atomic};
 use crate::EngineError;
@@ -161,13 +163,26 @@ impl Endpoint {
         format!("{PROXY}-{short}")
     }
 
-    fn environment(&self) -> zuse_providers::credentials::ChildEnvironment {
-        let key = self.api_key.clone().unwrap_or_else(|| NO_KEY.into());
-        zuse_providers::credentials::ChildEnvironment::new(
+    async fn environment(
+        &self,
+    ) -> Result<zuse_providers::credentials::ChildEnvironment, SecretProblem> {
+        let key = self.key().await?;
+        Ok(zuse_providers::credentials::ChildEnvironment::new(
             "ANTHROPIC_BASE_URL",
             Zeroizing::new(self.base_url.clone()),
         )
-        .and("ANTHROPIC_AUTH_TOKEN", Zeroizing::new(key))
+        .and(
+            "ANTHROPIC_AUTH_TOKEN",
+            key.unwrap_or_else(|| Zeroizing::new(NO_KEY.into())),
+        ))
+    }
+
+    /// The key itself, read from 1Password when a reference is saved.
+    async fn key(&self) -> Result<Option<Zeroizing<String>>, SecretProblem> {
+        match &self.api_key {
+            Some(key) => onepassword::resolve_key(key).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     fn host_port(&self) -> Option<(String, u16)> {
@@ -276,7 +291,8 @@ impl AgentAccounts {
         if !accepts_connections(&proxy).await {
             return Err(proxy.not_answering());
         }
-        Ok(Some(proxy.environment()))
+        let environment = proxy.environment().await;
+        environment.map(Some).map_err(|problem| problem.to_string())
     }
 
     /// The proxy in use, with its health checked.
@@ -286,13 +302,14 @@ impl AgentAccounts {
             mode: store.mode,
             base_url: proxy.as_ref().map(|p| p.base_url.clone()),
             has_key: proxy.as_ref().is_some_and(|p| p.api_key.is_some()),
+            secret_reference: proxy.as_ref().and_then(|p| shown(p.api_key.as_deref()?)),
             saved: store.proxy.is_some(),
             enabled: !store.hidden,
             health: None,
             message: None,
         };
         if let Some(proxy) = &proxy {
-            let (health, message) = match self.check_endpoint(proxy).await {
+            let (health, message) = match self.look_at_endpoint(proxy).await {
                 Ok(_) => (ProxyHealth::Connected, None),
                 Err(Check::Unreachable(m)) => (ProxyHealth::Unreachable, Some(m)),
                 Err(Check::Rejected(m)) => (ProxyHealth::Rejected, Some(m)),
@@ -318,7 +335,10 @@ impl AgentAccounts {
             let mut endpoint = parse_endpoint(address)?;
             match request.api_key.as_deref().map(str::trim) {
                 Some("") => endpoint.api_key = None,
-                Some(key) => endpoint.api_key = Some(key.to_owned()),
+                Some(key) => {
+                    let key = saved_form(key).map_err(|p| EngineError::Other(p.to_string()))?;
+                    endpoint.api_key = Some(key);
+                }
                 // Same address, no new key: keep the one in use.
                 None if endpoint.api_key.is_none() => {
                     let current = lock(&self.inner.connection).at(&endpoint.base_url);
@@ -368,12 +388,7 @@ impl AgentAccounts {
         claude: &HarnessDescriptor,
     ) -> Option<HarnessDescriptor> {
         let (proxy, store) = self.claude_proxy().await;
-        // A proxy that answers with no models has no accounts behind it yet:
-        // nothing to run on.
-        let working = self
-            .check_endpoint(proxy.as_ref()?)
-            .await
-            .is_ok_and(|listing| listing["data"].as_array().is_some_and(|m| !m.is_empty()));
+        let working = self.look_at_endpoint(proxy.as_ref()?).await;
         Some(HarnessDescriptor {
             id: HarnessId::ClaudeProxy,
             name: "CLIProxyAPI".into(),
@@ -381,7 +396,7 @@ impl AgentAccounts {
             // One found running here stays off until it is turned on in
             // Settings, which saves it.
             enabled: Some(!store.hidden && store.proxy.is_some()),
-            signed_in: Some(working),
+            signed_in: Some(working.is_ok_and(|has_models| has_models)),
             claude_default: store.proxy_is_claude_default(),
             ..claude.clone()
         })
@@ -434,6 +449,20 @@ impl AgentAccounts {
         None
     }
 
+    /// Whether the proxy has models to run. One without any has no accounts
+    /// behind it yet. Nobody asked for this look, so 1Password must not ask
+    /// for approval: a key that isn't at hand only gets the address checked.
+    async fn look_at_endpoint(&self, endpoint: &Endpoint) -> Result<bool, Check> {
+        if endpoint.api_key.as_deref().is_none_or(onepassword::at_hand) {
+            let listing = self.check_endpoint(endpoint).await?;
+            return Ok(listing["data"].as_array().is_some_and(|m| !m.is_empty()));
+        }
+        if accepts_connections(endpoint).await {
+            return Ok(true);
+        }
+        Err(Check::Unreachable(endpoint.not_answering()))
+    }
+
     /// `GET {base}/v1/models` with the key both ways proxies accept it; the
     /// listing on success.
     async fn check_endpoint(&self, endpoint: &Endpoint) -> Result<Value, Check> {
@@ -443,8 +472,11 @@ impl AgentAccounts {
             .get(format!("{}/v1/models", endpoint.base_url))
             .timeout(LIST_PROBE)
             .header("anthropic-version", "2023-06-01");
-        if let Some(key) = &endpoint.api_key {
-            request = request.header("x-api-key", key).bearer_auth(key);
+        let key = endpoint.key().await;
+        if let Some(key) = key.map_err(|p| Check::Rejected(p.to_string()))? {
+            request = request
+                .header("x-api-key", key.as_str())
+                .bearer_auth(key.as_str());
         }
         let unreachable = |error: reqwest::Error| {
             Check::Unreachable(if error.is_connect() || error.is_timeout() {

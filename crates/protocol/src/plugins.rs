@@ -1,4 +1,5 @@
 //! Managed plugin contracts shared by browser, desktop and agent gateway.
+use crate::secret_reference::holds_reference;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -147,6 +148,15 @@ pub enum PluginRequest {
 }
 
 impl PluginRequest {
+    /// Whether this asks Zuse's servers to keep a 1Password reference as a key.
+    pub fn hosts_reference(&self) -> bool {
+        let key = match self {
+            Self::Connect { api_key, .. } => api_key.as_deref(),
+            Self::AddServer { api_key, .. } => api_key.as_ref().map(|key| key.value.as_str()),
+            _ => None,
+        };
+        key.is_some_and(holds_reference)
+    }
     pub fn tenant_id(&self) -> Option<&str> {
         match self {
             Self::List { tenant_id } => tenant_id.as_deref(),

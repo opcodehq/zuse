@@ -24,6 +24,7 @@ const files = import.meta.glob(
     "../../../../../crates/i18n/locales/*/providers.ftl",
     "../../../../../crates/i18n/locales/*/projects.ftl",
     "../../../../../crates/i18n/locales/*/plugins.ftl",
+    "../../../../../crates/i18n/locales/*/secrets.ftl",
     "!../../../../../crates/i18n/locales/en/*.ftl",
   ],
   { query: "?raw", import: "default" },
