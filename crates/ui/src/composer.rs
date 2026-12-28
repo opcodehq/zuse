@@ -75,6 +75,7 @@ pub(crate) mod draft_disk;
 pub(crate) mod draft_store;
 mod editing;
 mod hidden_text;
+pub(crate) mod linked_prompt;
 mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
@@ -12631,14 +12632,7 @@ impl Composer {
     /// clear it as one undoable edit so mod+Z brings it back too.
     fn clear_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_owned();
-        if self.cleared_drafts.len() >= MAX_CLEARED_DRAFTS {
-            self.cleared_drafts.remove(0);
-        }
-        self.cleared_drafts.push(editing::RecallEntry {
-            at: chrono::Utc::now().timestamp_millis(),
-            text: text.clone(),
-        });
-        self.recall.reset();
+        self.keep_cleared(text.clone());
         self.input
             .update(cx, |input, cx| input.clear_undoable(window, cx));
         self.clear_flash(cx);
@@ -12647,6 +12641,18 @@ impl Composer {
             text,
             revision: self.input.read(cx).edit_revision,
         });
+    }
+
+    /// Keep a draft that is about to go, so Up and the search find it.
+    fn keep_cleared(&mut self, text: String) {
+        if self.cleared_drafts.len() >= MAX_CLEARED_DRAFTS {
+            self.cleared_drafts.remove(0);
+        }
+        self.cleared_drafts.push(editing::RecallEntry {
+            at: chrono::Utc::now().timestamp_millis(),
+            text,
+        });
+        self.recall.reset();
     }
 
     pub(crate) fn restore_cleared_draft(

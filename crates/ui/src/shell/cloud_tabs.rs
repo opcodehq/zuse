@@ -212,7 +212,7 @@ impl ChatSurface {
 
     /// The key the unsent new-chat canvas drafts under: its cloud canvas
     /// (in front or parked), or the local `""` draft.
-    fn unsent_canvas_key(&self, cx: &App) -> String {
+    pub(super) fn unsent_canvas_key(&self, cx: &App) -> String {
         let composer = self.chat.composer().read(cx);
         self.chat
             .cloud_tabs

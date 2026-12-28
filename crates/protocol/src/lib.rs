@@ -118,6 +118,7 @@ pub mod message_budget;
 pub mod browser_drafts;
 pub mod browser_link;
 
+pub mod prompt_link;
 pub mod provider_setup;
 
 pub mod completion_sound;

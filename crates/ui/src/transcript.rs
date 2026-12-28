@@ -68,6 +68,7 @@ pub(crate) use find::MessageTarget;
 mod image_generation;
 mod inline_images;
 mod mcp_apps;
+mod prompt_link;
 mod row_model;
 #[cfg(test)]
 pub(crate) mod shown_form;
@@ -10975,10 +10976,14 @@ impl Transcript {
                             ))
                         });
                 }
+                let prompt_link = (!coordinator)
+                    .then(|| self.prompt_link_button(row, theme, cx))
+                    .flatten();
                 let metadata = metadata
                     .child(timestamp)
                     .children(actions)
                     .children(copy)
+                    .children(prompt_link)
                     .children(fork);
                 div()
                     .h(px(Theme::SPACE_SM + Theme::SPACE_MD * 2.0))

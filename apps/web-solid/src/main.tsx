@@ -7,6 +7,7 @@ import { M } from "@/core/methods";
 import { setState, state } from "@/core/store";
 import "@/core/chat";
 import { navigate, view } from "@/core/view";
+import { PromptLinkScreen } from "@/features/prompt-links/PromptLinkScreen";
 import { signedIn } from "@/features/plugins-cloud/account";
 import { finishReturn, plugins } from "@/features/plugins-cloud/plugins/state";
 import { startAnalytics } from "@/core/analytics";
@@ -46,6 +47,6 @@ if (pluginReturn) createRoot(dispose => {
 
 installComputerBridge();
 servePageLink();
-render(() => <MultiComputerShell><App /></MultiComputerShell>, document.getElementById("root")!);
+render(() => <><MultiComputerShell><App /></MultiComputerShell><PromptLinkScreen /></>, document.getElementById("root")!);
 startAnalytics();
 void start();

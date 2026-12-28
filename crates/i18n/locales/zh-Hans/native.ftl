@@ -1549,3 +1549,76 @@ native-mcp_app_failed_result = 无法显示此视图。以下是工具的结果�
 
 # Context: Chat, an MCP server's view: button that loads the view again.
 native-mcp_app_retry = 重试
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = 该链接中没有提示词。
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = 该链接的提示词超过 8,000 个字符。
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = 该链接的提示词没有可见文本。
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = 无法读取该链接中的仓库。
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = 无法为该链接打开新聊天。
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = 复制提示词链接
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = 已复制提示词链接
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = 已复制链接，不含附件和备注
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = 超过 8,000 个字符，无法放入链接。
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = 没有可放入链接的文本。
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = 请先查看此提示词
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = 它来自一个链接。在你发送之前，不会发送任何内容。
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = 你有一份未发送的草稿
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = 将此链接的提示词添加到下方，或替换其文本。
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 已移除 1 个不可见字符。
+       *[other] 已移除 { $count } 个不可见字符。
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = 消息框会缩短网址。这里显示完整网址。
+
+# Context: Prompt links. Dialog detail label before a repository name.
+native-prompt_link_project = 项目
+
+# Context: Prompt links. Dialog detail label before an agent name.
+native-prompt_link_agent = 智能体
+
+# Context: Prompt links. Dialog detail label before a model name.
+native-prompt_link_model = 模型
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = 添加到草稿
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = 替换文本
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = 使用提示词
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } 不可用，使用默认设置
