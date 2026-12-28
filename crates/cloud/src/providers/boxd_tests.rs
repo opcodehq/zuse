@@ -112,7 +112,11 @@ async fn rpc(
             ("machineRequest", vec!["machineResponse"])
         }
         "ResumeVm" => ("machineRequest", vec!["resumeResponse"]),
-        "StartVm" | "SuspendVm" | "HibernateVm" | "WakeVm" | "DestroyVm" => {
+        "HibernateVm" if fixture.wire["sleepStatus"].is_u64() => {
+            let status = fixture.wire["sleepStatus"].as_u64().unwrap();
+            return response(&fixture, &[], status as u32);
+        }
+        "StartVm" | "StopVm" | "SuspendVm" | "HibernateVm" | "WakeVm" | "DestroyVm" => {
             ("machineRequest", vec!["emptyResponse"])
         }
         "SetAutoHibernateTimeout" => ("idleRequest", vec!["emptyResponse"]),
@@ -438,6 +442,13 @@ async fn memory_sleep_completes_in_standby_or_hibernation_but_never_after_a_stop
 
 /// A fixture Boxd whose `GetVm` reports `status`.
 async fn boxd_reporting(status: &str) -> (Boxd, Fixture, tokio::task::JoinHandle<()>) {
+    boxd_answering_sleep(status, None).await
+}
+/// [`boxd_reporting`], whose `HibernateVm` fails with this gRPC status.
+async fn boxd_answering_sleep(
+    status: &str,
+    sleep_status: Option<u32>,
+) -> (Boxd, Fixture, tokio::task::JoinHandle<()>) {
     use prost::Message;
     let mut wire: Value =
         serde_json::from_str(include_str!("../../tests/fixtures/boxd-wire.json")).unwrap();
@@ -446,6 +457,7 @@ async fn boxd_reporting(status: &str) -> (Boxd, Fixture, tokio::task::JoinHandle
     )
     .unwrap();
     machine.status = status.into();
+    wire["sleepStatus"] = json!(sleep_status);
     wire["machineResponse"] = json!(
         machine
             .encode_to_vec()
@@ -471,6 +483,40 @@ async fn boxd_reporting(status: &str) -> (Boxd, Fixture, tokio::task::JoinHandle
     let mut provider = Boxd::new("fixture-api-key".into(), Some("fixture-org".into())).unwrap();
     provider.set_test_endpoint(format!("http://{address}"));
     (provider, fixture, server)
+}
+
+/// A machine whose inside died refuses to hibernate and would stay on, billed.
+/// It is stopped instead, and only while the provider still says it runs.
+#[tokio::test]
+async fn a_machine_that_refuses_to_sleep_is_stopped() {
+    use super::contract::Provider;
+    const INTERNAL: u32 = 13;
+    const MISSING: u32 = 5;
+    for (status, refusal, slept, calls) in [
+        ("running", None, true, &["HibernateVm"][..]),
+        (
+            "running",
+            Some(INTERNAL),
+            true,
+            &["HibernateVm", "GetVm", "StopVm"],
+        ),
+        (
+            "hibernated",
+            Some(INTERNAL),
+            false,
+            &["HibernateVm", "GetVm"],
+        ),
+        ("running", Some(MISSING), false, &["HibernateVm"]),
+    ] {
+        let (provider, fixture, server) = boxd_answering_sleep(status, refusal).await;
+        assert_eq!(
+            Provider::sleep(&provider, "vm-fixture").await.is_ok(),
+            slept,
+            "{status} {refusal:?}"
+        );
+        assert_eq!(&*fixture.methods.lock().unwrap(), calls, "{status}");
+        server.abort();
+    }
 }
 
 /// Invariant: in hibernate mode no sleep completes while the machine is in
