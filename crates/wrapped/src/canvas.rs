@@ -342,8 +342,10 @@ fn encode(pixels: &Pixmap) -> Result<String, png::EncodingError> {
     encoder.set_compression(png::Compression::Balanced);
     let opaque: Vec<u8> = pixels
         .data()
-        .chunks_exact(4)
-        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
         .collect();
     encoder.write_header()?.write_image_data(&opaque)?;
     Ok(STANDARD.encode(file))
@@ -373,9 +375,11 @@ pub fn mix(from: Color, to: Color, share: f32) -> Color {
     })
 }
 
-/// Without the invisible direction marks messages put around their values.
+/// Without the invisible direction marks messages put around their values, and
+/// with a space Geist has for the wide one in Japanese and Chinese names.
 pub fn plain(text: &str) -> String {
     text.replace(['\u{2068}', '\u{2069}'], "")
+        .replace('\u{3000}', " ")
 }
 
 fn escape(text: &str) -> String {

@@ -4,9 +4,12 @@
 //! first font that has the first missing letter, and to boxes where that font
 //! lacks the others. So the fonts are picked here, and a letter that no font
 //! has is left out.
-use resvg::usvg::fontdb::{Database, FaceInfo, Family, ID, Query, Style, Weight};
+use resvg::usvg::fontdb::{Database, FaceInfo, Family, Query, Style, Weight};
 use rustybuzz::{Face, UnicodeBuffer, ttf_parser};
-use std::sync::{Arc, OnceLock};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 use zuse_i18n::Locale;
 
 const REGULAR: &[u8] = include_bytes!("../../ui/assets/fonts/Geist.ttf");
@@ -31,20 +34,20 @@ pub fn runs(text: &str, locale: Locale) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
-        let run = if foreign(first) {
+        let drawn = if foreign(first) {
             // The space that follows is Geist's: an emoji font has a wide one.
             let end = rest.find(own).unwrap_or(rest.len());
             pick(&database(true), rest[..end].trim_end(), locale)
         } else {
-            let text = &rest[..rest.find(foreign).unwrap_or(rest.len())];
-            Some(Run {
-                family: None,
-                text: text.into(),
-                width: across(geist, text),
-            })
+            set(
+                geist,
+                None,
+                &rest[..rest.find(foreign).unwrap_or(rest.len())],
+            )
         };
-        rest = &rest[run.as_ref().map_or(first.len_utf8(), |run| run.text.len())..];
-        runs.extend(run);
+        let length: usize = drawn.iter().map(|run| run.text.len()).sum();
+        rest = &rest[length.max(first.len_utf8())..];
+        runs.extend(drawn);
     }
     runs
 }
@@ -74,7 +77,7 @@ pub fn database(all: bool) -> Arc<Database> {
 
 /// The font that gets furthest in `text`, with what it can draw. The first of
 /// several: those that go well with the language, then any without serifs.
-fn pick(fonts: &Database, text: &str, locale: Locale) -> Option<Run> {
+fn pick(fonts: &Database, text: &str, locale: Locale) -> Vec<Run> {
     let of_family = |family: &str| {
         let query = Query {
             families: &[Family::Name(family)],
@@ -103,16 +106,13 @@ fn pick(fonts: &Database, text: &str, locale: Locale) -> Option<Run> {
             break;
         }
     }
-    let (face, length) = best?;
-    let (family, text) = (name(face), &text[..length]);
-    let width = fonts.with_face_data(of_family(family)?.id, |data, index| {
-        Some(across(&Face::from_slice(data, index)?, text))
+    let drawn = best.and_then(|(face, length)| {
+        let (family, text) = (name(face), &text[..length]);
+        fonts.with_face_data(of_family(family)?.id, |data, index| {
+            Some(set(&Face::from_slice(data, index)?, Some(family), text))
+        })?
     });
-    Some(Run {
-        family: Some(family.into()),
-        text: text.into(),
-        width: width.flatten()?,
-    })
+    drawn.unwrap_or_default()
 }
 
 /// Fonts that look well next to Geist: the plain ones of every system, those
@@ -177,13 +177,52 @@ fn unseen(letter: char) -> bool {
     joins || letter.is_whitespace()
 }
 
-/// How wide `text` is, in ems, once its letters are joined.
-fn across(face: &Face, text: &str) -> f32 {
+/// `text` in one font, with its letters joined.
+fn set(face: &Face, family: Option<&str>, text: &str) -> Vec<Run> {
     let mut letters = UnicodeBuffer::new();
     letters.push_str(text);
     let set = rustybuzz::shape(face, &[], letters);
-    let advances = set.glyph_positions().iter().map(|glyph| glyph.x_advance);
-    advances.sum::<i32>() as f32 / face.units_per_em() as f32
+    let ems = |units: i32| units as f32 / face.units_per_em() as f32;
+    let glyphs = set.glyph_infos().iter().zip(set.glyph_positions());
+    let glyphs = glyphs.map(|(glyph, at)| (glyph.cluster as usize, ems(at.x_advance)));
+    let pieces = pieces(glyphs, text.len()).into_iter();
+    pieces
+        .map(|(part, width)| Run {
+            family: family.map(Into::into),
+            text: text[part].into(),
+            width,
+        })
+        .collect()
+}
+
+/// How to cut a text of `length` bytes, and how wide each part is. `glyphs`
+/// says where the syllable of each one starts in the text, and its width.
+///
+/// The drawing library takes a syllable to be as wide as its widest glyph, and
+/// would put the next one on top of the others. So where a syllable has
+/// several, as in Hindi, each is a part of its own.
+fn pieces(glyphs: impl Iterator<Item = (usize, f32)>, length: usize) -> Vec<(Range<usize>, f32)> {
+    let mut syllables: Vec<(usize, f32)> = Vec::new();
+    let mut crowded = false;
+    for (start, width) in glyphs {
+        match syllables.last_mut() {
+            Some(last) if last.0 == start => {
+                crowded |= last.1 > 0. && width > 0.;
+                last.1 += width;
+            }
+            _ => syllables.push((start, width)),
+        }
+    }
+    // Text that runs to the left is one piece: its parts would switch places.
+    if !crowded || !syllables.is_sorted_by_key(|syllable| syllable.0) {
+        let width = syllables.iter().map(|syllable| syllable.1).sum();
+        return vec![(0..length, width)];
+    }
+    let ends = syllables.iter().skip(1).map(|next| next.0).chain([length]);
+    let parts = syllables.iter().zip(ends);
+    parts
+        .map(|(&(start, width), end)| (start..end, width))
+        .collect()
 }
 
 #[cfg(test)]
@@ -201,7 +240,7 @@ mod tests {
             fonts.load_font_data(font.to_vec());
         }
         let picked = |text| {
-            let run = pick(&fonts, text, Locale::En)?;
+            let run = pick(&fonts, text, Locale::En).pop()?;
             assert!(run.width > 0.5, "{run:?}");
             Some((run.family?, run.text))
         };
@@ -224,5 +263,17 @@ mod tests {
         assert!(can_write("Scout 9", Locale::En));
         // A letter that belongs to nobody.
         assert!(!can_write("Scout \u{e8ff0}", Locale::En));
+    }
+
+    #[test]
+    fn a_crowded_syllable_gets_its_whole_width() {
+        let cut = |glyphs: &[(usize, f32)]| pieces(glyphs.iter().copied(), 9);
+        // One glyph each, the second with a mark above it.
+        let plain = [(0, 0.5), (3, 0.5), (3, 0.), (6, 0.5)];
+        assert_eq!(cut(&plain), [(0..9, 1.5)]);
+        let crowded = [(0, 0.25), (0, 0.5), (6, 0.5)];
+        assert_eq!(cut(&crowded), [(0..6, 0.75), (6..9, 0.5)]);
+        let to_the_left = [(6, 0.5), (0, 0.25), (0, 0.5)];
+        assert_eq!(cut(&to_the_left), [(0..9, 1.25)]);
     }
 }

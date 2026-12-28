@@ -308,7 +308,7 @@ fn every_language_tells_the_same_cards() {
 #[test]
 fn no_letter_becomes_a_box() {
     let mut year = busy(day(1, 2), 30, 4);
-    let names = ["さくら 3", "Αλέξης", "👩‍💻 Dev", "प्रिया QA"];
+    let names = ["さくら\u{3000}3", "Αλέξης", "👩‍💻 Dev", "प्रिया QA"];
     let interns = names.iter().enumerate().map(|(at, name)| InternYear {
         id: at.to_string(),
         ..scout(20, Some(name))

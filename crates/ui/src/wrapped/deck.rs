@@ -231,10 +231,12 @@ impl Wrapped {
             let told = if card <= self.at { look.ink } else { look.line };
             div().h(px(3.)).flex_1().rounded_full().bg(told)
         });
+        // Without cards there are no bars, and the way out is in the corner.
+        let told = !self.cards().is_empty();
         div()
             .relative()
             .w_full()
-            .max_w(px(760.))
+            .when(told, |el| el.max_w(px(760.)))
             .px(px(32.))
             .pt(px(Theme::TITLEBAR_HEIGHT + 12.))
             .flex()
