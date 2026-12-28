@@ -1,16 +1,27 @@
 //! Collect workspace images and diagrams referenced by Markdown.
 use crate::markdown::parser::{Block, BlockTree, InlineRun};
+use std::collections::HashSet;
 
+/// Every image in the tree once, in reading order.
 pub(super) fn image_sources(tree: &BlockTree) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let blocks = tree.blocks.iter();
+    blocks
+        .flat_map(|top| block_images(&top.block))
+        .filter(|source| seen.insert(source.clone()))
+        .collect()
+}
+
+pub(super) fn block_images(b: &Block) -> Vec<String> {
     fn runs(runs: &[InlineRun], out: &mut Vec<String>) {
         for run in runs {
             if let Some(image) = &run.style.image {
                 // A `<picture>`'s dark variant loads alongside its default.
-                for source in std::iter::once(&image.source).chain(&image.dark_source) {
-                    if !out.contains(source) {
-                        out.push(source.clone());
-                    }
-                }
+                out.extend(
+                    std::iter::once(&image.source)
+                        .chain(&image.dark_source)
+                        .cloned(),
+                );
             }
         }
     }
@@ -35,9 +46,7 @@ pub(super) fn image_sources(tree: &BlockTree) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    for top in &tree.blocks {
-        block(&top.block, &mut out);
-    }
+    block(b, &mut out);
     out
 }
 
