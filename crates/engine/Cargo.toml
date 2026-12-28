@@ -12,6 +12,7 @@ test-support = ["zuse-plugins/test-support"]
 [dependencies]
 zuse-handoff = { path = "../handoff" }
 zuse-analytics.workspace = true
+zuse-telemetry.workspace = true
 zuse-i18n.workspace = true
 zuse-wsl.workspace = true
 zuse-simulator.workspace = true

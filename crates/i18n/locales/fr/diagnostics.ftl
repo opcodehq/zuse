@@ -39,7 +39,11 @@ diagnostics-checks = Vérifications
 # Keep zuse doctor as it is: it is a command.
 diagnostics-checks_detail = Les mêmes vérifications que zuse doctor.
 # $count is how many checks found nothing wrong.
-diagnostics-checks_fine = Tout va bien : { $count }
+diagnostics-checks_fine =
+    { $count ->
+        [one] { $count } vérification réussie
+       *[other] { $count } vérifications réussies
+    }
 diagnostics-check_again = Vérifier à nouveau
 diagnostics-checking = Vérification…
 diagnostics-copy = Copier le rapport

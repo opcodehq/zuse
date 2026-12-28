@@ -46,9 +46,13 @@ pub async fn state() -> Option<ServiceState> {
         })
     } else {
         #[cfg(windows)]
-        return Some(windows::service_state().unwrap_or(ServiceState::Unknown));
+        {
+            Some(windows::service_state().unwrap_or(ServiceState::Unknown))
+        }
         #[cfg(not(windows))]
-        None
+        {
+            None
+        }
     }
 }
 

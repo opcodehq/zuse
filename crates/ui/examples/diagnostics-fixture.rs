@@ -1,19 +1,50 @@
 //! Settings → Diagnostics over a scripted engine: the real Shell, made-up
 //! processes. `FIXTURE_SCENE` picks the state: `busy` (the default), `idle`,
-//! `loading`, `old` (an engine from before this page). `FIXTURE_LIGHT=1`
-//! draws it light. Open it with `ZUSE_OPEN_ROUTE=settings/diagnostics`; it
-//! stays open until it is stopped.
+//! `loading`, `old` (an engine from before this page). `FIXTURE_EXPORT` picks
+//! how sending to a collector goes: `off` (the default), `sent`, `failing`,
+//! `environment`. `FIXTURE_LIGHT=1` draws it light. Open it with
+//! `ZUSE_OPEN_ROUTE=settings/diagnostics`; it stays open until it is stopped.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use zuse_protocol::methods;
+use zuse_protocol::telemetry::{Change, Problem, Sending, Telemetry, Tested};
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 use zuse_ui::*;
 
 struct Engine {
     scene: String,
     started: Instant,
+    export: Mutex<Telemetry>,
+}
+
+/// A computer whose sending goes as `scene` says.
+fn export(scene: &str) -> Telemetry {
+    let sent = Sending::Sent {
+        at: chrono::Utc::now().timestamp_millis(),
+    };
+    let on = Telemetry {
+        enabled: true,
+        endpoint: "https://otel.example.com".into(),
+        has_headers: true,
+        environment: None,
+        sending: sent,
+    };
+    match scene {
+        "sent" => on,
+        "failing" => Telemetry {
+            sending: Sending::Failing {
+                problem: Problem::Refused { status: 401 },
+            },
+            ..on
+        },
+        "environment" => Telemetry {
+            environment: Some("http://localhost:4318".into()),
+            ..on
+        },
+        _ => Telemetry::default(),
+    }
 }
 
 impl Engine {
@@ -171,6 +202,31 @@ impl RpcService for Engine {
                 ]))
             }
             methods::RECENT_ERRORS => RpcReply::value(&json!([])),
+            methods::GET_TELEMETRY_SETTINGS if self.scene != "old" => {
+                RpcReply::value(&*self.export.lock().unwrap())
+            }
+            methods::SET_TELEMETRY_SETTINGS => {
+                let change: Change = serde_json::from_value(params).unwrap();
+                let mut saved = self.export.lock().unwrap();
+                saved.enabled = change.enabled;
+                saved.endpoint = change.endpoint;
+                if let Some(headers) = change.headers {
+                    saved.has_headers = !headers.is_empty();
+                }
+                saved.sending = if change.enabled {
+                    Sending::Ready
+                } else {
+                    Sending::Off
+                };
+                RpcReply::value(&*saved)
+            }
+            methods::TEST_TELEMETRY => {
+                let change: Change = serde_json::from_value(params).unwrap();
+                let nobody = change.endpoint.contains("localhost");
+                RpcReply::value(&Tested {
+                    problem: nobody.then_some(Problem::Unreachable),
+                })
+            }
             methods::LIST_AGENT_ACCOUNTS => {
                 RpcReply::value(&zuse_protocol::AgentAccountsSnapshot::default())
             }
@@ -186,6 +242,7 @@ fn main() {
     let engine = Engine {
         scene: std::env::var("FIXTURE_SCENE").unwrap_or_else(|_| "busy".into()),
         started: Instant::now(),
+        export: Mutex::new(export(&std::env::var("FIXTURE_EXPORT").unwrap_or_default())),
     };
     let client = zuse_rpc::memory_client(Arc::new(engine));
     let temp = tempfile::tempdir().unwrap();

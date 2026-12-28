@@ -219,6 +219,10 @@ pub const RUNNING_NOW: &str = "RunningNow";
 pub const STOP_RUNNING: &str = "StopRunning";
 /// The runs that failed on the device lately.
 pub const RECENT_ERRORS: &str = "RecentErrors";
+/// The user's own collector for traces and metrics ([`crate::telemetry`]).
+pub const GET_TELEMETRY_SETTINGS: &str = "GetTelemetrySettings";
+pub const SET_TELEMETRY_SETTINGS: &str = "SetTelemetrySettings";
+pub const TEST_TELEMETRY: &str = "TestTelemetry";
 /// The checks of `zuse doctor` ([`crate::doctor`]), in the caller's `language`.
 pub const EXAMINE: &str = "Examine";
 /// The device's browse roots: home plus mounted drives/volumes.

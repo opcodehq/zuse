@@ -215,7 +215,9 @@ pub(super) fn draw(theme: &Theme, chart: Chart) -> gpui::Div {
                         bounds.bottom() - px(1.0) - height * value.clamp(0.0, 1.0),
                     )
                 };
-                for (color, points) in &bands {
+                // The top one first, so that an idle one doesn't cover the
+                // line it lies on.
+                for (color, points) in bands.iter().rev() {
                     let [first, rest @ ..] = points.as_slice() else {
                         continue;
                     };

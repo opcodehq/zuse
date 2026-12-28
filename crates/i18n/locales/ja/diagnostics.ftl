@@ -39,7 +39,7 @@ diagnostics-checks = チェック
 # Keep zuse doctor as it is: it is a command.
 diagnostics-checks_detail = zuse doctor と同じチェックです。
 # $count is how many checks found nothing wrong.
-diagnostics-checks_fine = 問題なし: { $count }
+diagnostics-checks_fine = { $count } 件のチェックは問題なし
 diagnostics-check_again = 再チェック
 diagnostics-checking = チェック中…
 diagnostics-copy = レポートをコピー

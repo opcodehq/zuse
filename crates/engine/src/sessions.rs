@@ -496,6 +496,7 @@ struct CompletedTurn {
 
 struct Inner {
     analytics: OnceLock<zuse_analytics::Analytics>,
+    telemetry: OnceLock<crate::telemetry::Telemetry>,
     secret_namespace: String,
     preparation: Mutex<(u64, bool)>,
     managed_recovery: std::sync::atomic::AtomicBool,
@@ -704,6 +705,10 @@ impl SessionsEngine {
         let _ = self.inner.analytics.set(analytics);
     }
 
+    pub(crate) fn set_telemetry(&self, telemetry: crate::telemetry::Telemetry) {
+        let _ = self.inner.telemetry.set(telemetry);
+    }
+
     /// Live runtimes whose agent process is known.
     pub(crate) fn agent_processes(&self) -> Vec<AgentProcess> {
         lock(&self.inner.runs)
@@ -818,6 +823,7 @@ impl SessionsEngine {
         Self {
             inner: Arc::new(Inner {
                 analytics: OnceLock::new(),
+                telemetry: OnceLock::new(),
                 secret_namespace: new_id(),
                 preparation: Mutex::new((0, true)),
                 managed_recovery: std::sync::atomic::AtomicBool::new(false),
@@ -4328,6 +4334,43 @@ impl Inner {
             turn.earlier.iter().map(|(id, _)| id.clone()).collect()
         })
     }
+    /// Watches a turn for the user's own collector. `message` is the one that
+    /// asked for it, when it is that message's first try.
+    fn measure_turn(
+        &self,
+        doc: &crate::doc_host::DocWriter,
+        chat: &str,
+        harness: HarnessId,
+        request: &RunRequest,
+        message: Option<&str>,
+        nested: bool,
+    ) -> zuse_telemetry::Turn {
+        let Some(telemetry) = self.telemetry.get() else {
+            return Default::default();
+        };
+        telemetry.turn(
+            doc,
+            message,
+            zuse_telemetry::Started {
+                chat,
+                harness,
+                model: request.model.as_deref(),
+                queued: None,
+                nested,
+            },
+        )
+    }
+    fn turn_measured(
+        &self,
+        mut turn: zuse_telemetry::Turn,
+        status: DoneStatus,
+        error: Option<&str>,
+    ) {
+        turn.finish(status, error);
+        if let Some(telemetry) = self.telemetry.get() {
+            telemetry.turn_ended();
+        }
+    }
     /// Report where the turn stands for each of its messages: `message`, its
     /// current one, and those it joined.
     fn observe_turn(
@@ -6094,6 +6137,20 @@ async fn drive_run(
     if analytics_turn_open && let Some(analytics) = inner.analytics.get() {
         analytics.capture("turn started", analytics_turn.dimensions());
     }
+    // A turn that starts over is not one that waited.
+    let waited = !resume_state.startup_retry && !lock(&inner.continuing_turns).contains(&chat_id);
+    let mut measured = if resume_state.idle {
+        zuse_telemetry::Turn::default()
+    } else {
+        inner.measure_turn(
+            &doc,
+            &chat_id,
+            harness_id,
+            &request,
+            waited.then_some(resume_state.user_message_id.as_str()),
+            analytics_subagent,
+        )
+    };
     let mut usage_blocked = false;
     let mut usage_resets_at: Option<i64> = None;
     let mut usage_reset_unknown = false;
@@ -7011,6 +7068,7 @@ async fn drive_run(
         {
             if analytics_turn_open {
                 analytics_turn.observe(&event);
+                measured.observe(&event);
             }
             inner.publish(&chat_id, &event);
             last_subagent_activity = Some(tokio::time::Instant::now());
@@ -7555,6 +7613,7 @@ async fn drive_run(
                 resume_injected = resume_state.resume_injected,
                 "run died before session start; retrying once"
             );
+            measured.finish(DoneStatus::Errored, None);
             let retry = Unread {
                 harness: harness_id,
                 steer: RoutedSteer {
@@ -7988,8 +8047,9 @@ async fn drive_run(
             && !matches!(&event, AgentEvent::Done { .. })
         {
             analytics_turn_open = true;
-            analytics_turn = lock(&inner.last_requests)
-                .get(&chat_id)
+            let reopened = lock(&inner.last_requests).get(&chat_id).cloned();
+            analytics_turn = reopened
+                .as_ref()
                 .map(|request| {
                     zuse_analytics::turn::Turn::new(
                         harness_id,
@@ -8002,8 +8062,21 @@ async fn drive_run(
             if let Some(analytics) = inner.analytics.get() {
                 analytics.capture("turn started", analytics_turn.dimensions());
             }
+            if let Some(request) = &reopened {
+                measured = inner.measure_turn(
+                    &doc,
+                    &chat_id,
+                    harness_id,
+                    request,
+                    execution_message
+                        .as_deref()
+                        .filter(|_| !self_continued_turn),
+                    analytics_subagent,
+                );
+            }
         }
         analytics_turn.observe(&event);
+        measured.observe(&event);
         if let AgentEvent::Done { status, error, .. } = &event {
             open_tools.clear();
             if analytics_turn_open {
@@ -8016,6 +8089,7 @@ async fn drive_run(
                     analytics.capture(event, analytics_turn.finish());
                 }
                 analytics_turn_open = false;
+                inner.turn_measured(std::mem::take(&mut measured), *status, error.as_deref());
             }
             if let Some(message) = execution_message.take() {
                 if let Some(handle) = lock(&inner.runs)
@@ -8265,19 +8339,16 @@ async fn drive_run(
         }
     };
 
-    if analytics_turn_open && let Some(analytics) = inner.analytics.get() {
-        analytics.capture(
-            if final_status == SessionStatus::Errored {
-                "turn failed"
-            } else {
-                "turn interrupted"
-            },
-            analytics_turn.finish_with_status(if final_status == SessionStatus::Errored {
-                DoneStatus::Errored
-            } else {
-                DoneStatus::Interrupted
-            }),
-        );
+    if analytics_turn_open {
+        let (event, status) = if final_status == SessionStatus::Errored {
+            ("turn failed", DoneStatus::Errored)
+        } else {
+            ("turn interrupted", DoneStatus::Interrupted)
+        };
+        if let Some(analytics) = inner.analytics.get() {
+            analytics.capture(event, analytics_turn.finish_with_status(status));
+        }
+        inner.turn_measured(measured, status, None);
     }
 
     if let Some(message) = execution_message.take() {

@@ -461,6 +461,21 @@ pub const ENTRIES: &[SettingEntry] = &[
         description: "Find what is wrong with this installation and how to fix it.",
         keywords: &["doctor", "health", "error", "problem", "failed", "support"],
     },
+    SettingEntry {
+        section: SettingsSection::Diagnostics,
+        group: "Diagnostics",
+        title: "Traces and metrics",
+        description: "Send turn times, tool calls, tokens and cost to your own OpenTelemetry collector.",
+        keywords: &[
+            "otel",
+            "otlp",
+            "opentelemetry",
+            "telemetry",
+            "export",
+            "monitoring",
+            "cost",
+        ],
+    },
     // ---- Workspace ----
     SettingEntry {
         section: SettingsSection::Workspace,

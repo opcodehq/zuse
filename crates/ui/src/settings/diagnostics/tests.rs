@@ -2,6 +2,7 @@ use super::*;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use zuse_protocol::telemetry::{Change, Problem, Telemetry, Tested};
 use zuse_rpc::{RpcReply, RpcService};
 
 /// A computer that runs one agent and says that stopping it ends its run.
@@ -40,6 +41,19 @@ impl RpcService for Computer {
                 RpcReply::value(&Stopped::Stopped)
             }
             methods::STOP_RUNNING => RpcReply::value(&Stopped::EndsRun),
+            methods::GET_TELEMETRY_SETTINGS => RpcReply::value(&Telemetry::default()),
+            methods::SET_TELEMETRY_SETTINGS => {
+                let change: Change = serde_json::from_value(params).unwrap();
+                RpcReply::value(&Telemetry {
+                    enabled: change.enabled,
+                    endpoint: change.endpoint,
+                    has_headers: change.headers.is_some(),
+                    ..Default::default()
+                })
+            }
+            methods::TEST_TELEMETRY => RpcReply::value(&Tested {
+                problem: Some(Problem::Refused { status: 401 }),
+            }),
             _ => RpcReply::value(&json!({
                 "version": "1.0.0", "os": "linux", "arch": "x86_64",
                 "checks": [
@@ -219,6 +233,53 @@ fn an_older_engine_is_asked_to_update(cx: &mut TestAppContext) {
                 && matches!(&page.checks, Loadable::Error(_))
         })
     });
+}
+
+#[gpui::test]
+fn a_collector_is_set_and_tried_as_typed(cx: &mut TestAppContext) {
+    let computer = Arc::new(Computer::default());
+    let (_runtime, window) = open(&computer, cx);
+    let collector = page(&window, cx, |page, _| page.collector.clone());
+    until(cx, "the fields", |cx| {
+        collector.update(cx, |collector, _| collector.fields.is_some())
+    });
+    // Nothing to save until someone types.
+    assert!(!collector.update(cx, |collector, cx| collector.unsaved(cx)));
+    collector.update(cx, |collector, cx| {
+        let headers = collector.fields.as_ref().unwrap().headers.clone();
+        headers.update(cx, |input, cx| input.set_value("x-key=abc".into(), cx));
+    });
+    // The field takes it after this update.
+    cx.run_until_parked();
+    collector.update(cx, |collector, cx| {
+        assert!(collector.unsaved(cx));
+        collector.test(cx);
+    });
+    until(cx, "the test's answer", |cx| {
+        collector.update(
+            cx,
+            |collector, _| matches!(&collector.outcome, Some(Err(text)) if text.contains("401")),
+        )
+    });
+    collector.update(cx, |collector, cx| collector.switch(cx));
+    until(cx, "the new settings", |cx| {
+        collector.update(cx, |collector, cx| {
+            // The key is not kept in the window once it is saved.
+            collector
+                .settings
+                .as_ref()
+                .is_some_and(|saved| saved.enabled && saved.has_headers)
+                && !collector.unsaved(cx)
+        })
+    });
+    let typed = json!({
+        "enabled": true, "endpoint": "http://localhost:4318", "headers": "x-key=abc",
+    });
+    let calls = computer.calls.lock().unwrap();
+    for method in [methods::TEST_TELEMETRY, methods::SET_TELEMETRY_SETTINGS] {
+        let sent = calls.iter().find(|(name, _)| name == method).unwrap();
+        assert_eq!(sent.1, typed, "{method}");
+    }
 }
 
 #[test]

@@ -2,16 +2,18 @@
 //! what went wrong lately, and the checks of `zuse doctor`.
 
 mod chart;
+mod collector;
 
 use crate::localization::{localizer, message as tr};
 use crate::tooltip::TooltipExt as _;
 use gpui::{AnyElement, App, ClipboardItem, Context, Entity, Task, Window, div, prelude::*, px};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
-use zuse_i18n::messages::{self as msg, diagnostics as text};
+use zuse_i18n::messages::{self as msg, diagnostics as text, telemetry as export};
 use zuse_protocol::doctor::{Check, Report, Status};
 use zuse_protocol::running::{ChatName, Item, Kind, RunError, Running, StopRequest, Stopped};
 use zuse_rpc::{RpcError, methods};
+use zuse_viewport::privacy::SensitiveText;
 
 use super::storage::size;
 use super::widgets::{self, ActionTone};
@@ -20,6 +22,7 @@ use crate::popover::{self, Loadable};
 use crate::state::AppState;
 use crate::theme::Theme;
 use chart::{Chart, Charts, Owner, draw};
+use collector::Collector;
 
 /// Between two measurements while the page is on screen.
 const PACE: Duration = Duration::from_secs(2);
@@ -41,6 +44,7 @@ pub struct DiagnosticsPage {
     charts: Charts,
     errors: Vec<RunError>,
     checks: Loadable<Report>,
+    collector: Entity<Collector>,
     /// The checks that are fine are listed too.
     all_checks: bool,
     stopping: HashSet<String>,
@@ -124,8 +128,10 @@ fn plain(report: &Report) -> String {
 
 impl DiagnosticsPage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let collector = cx.new(|cx| Collector::new(state.clone(), cx));
         let mut page = Self {
             state,
+            collector,
             scroll: widgets::PageScroll::default(),
             running: Loadable::Loading,
             charts: Charts::default(),
@@ -191,7 +197,11 @@ impl DiagnosticsPage {
                                 .call_as(methods::RECENT_ERRORS, params)
                                 .await;
                             if let Ok(errors) = errors {
-                                this.update(cx, |page, _| page.errors = errors).ok();
+                                this.update(cx, |page, cx| {
+                                    page.errors = errors;
+                                    page.collector.update(cx, Collector::refresh);
+                                })
+                                .ok();
                             }
                         }
                         Some(now)
@@ -360,7 +370,7 @@ impl DiagnosticsPage {
                     div()
                         .flex()
                         .flex_wrap()
-                        .items_baseline()
+                        .items_end()
                         .gap_x(px(6.0))
                         .child(
                             div()
@@ -371,7 +381,8 @@ impl DiagnosticsPage {
                                 .text_color(theme.text_strong)
                                 .child(value),
                         )
-                        .child(small(whole)),
+                        // Lifts it to the baseline of the large figure.
+                        .child(small(whole).pb(crate::typography::ui_rems(3.5))),
                 )
                 .child(draw(theme, chart).mt(px(12.0)).w_full().h(px(72.0)))
         };
@@ -450,7 +461,10 @@ impl DiagnosticsPage {
         let meta = widgets::meta_line(
             theme,
             meta.into_iter()
-                .map(|part| div().truncate().child(part).into_any_element())
+                .map(|part| {
+                    let part = SensitiveText::new(part);
+                    div().truncate().child(part).into_any_element()
+                })
                 .collect(),
         );
         let title = div()
@@ -518,7 +532,7 @@ impl DiagnosticsPage {
                     .child(meta.when(nested, |meta| meta.mt_0())),
             )
             .child(cpu)
-            .child(memory)
+            .child(memory.ml(px(12.0)))
             // Zuse's own row keeps the others' columns in line.
             .child(
                 div()
@@ -583,7 +597,7 @@ impl DiagnosticsPage {
                     rows += 1;
                 }
                 if !self.all_checks && fine > 0 {
-                    let label = tr(cx, |l| text::checks_fine(l, fine.to_string()));
+                    let label = tr(cx, |l| text::checks_fine(l, fine));
                     card = card.child(
                         widgets::card_row(theme, rows == 0)
                             .id("diagnostics-all-checks")
@@ -671,7 +685,7 @@ fn note(theme: &Theme, first: bool, copy: String) -> gpui::Div {
         div()
             .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
             .text_color(theme.text_muted)
-            .child(copy),
+            .child(SensitiveText::new(copy)),
     )
 }
 
@@ -696,7 +710,7 @@ fn check_row(theme: &Theme, first: bool, check: &Check) -> gpui::Div {
                 .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
                 .line_height(crate::typography::ui_rems(16.))
                 .text_color(theme.text)
-                .child(fix.replace('`', ""))
+                .child(SensitiveText::new(fix.replace('`', "")))
         })))
 }
 
@@ -735,7 +749,9 @@ impl Render for DiagnosticsPage {
             ),
         };
         self.running = running;
-        let stack = stack.child(self.render_checks(&theme, cx));
+        let stack = stack
+            .child(self.render_checks(&theme, cx))
+            .child(self.collector.clone());
         let dialog = self.render_dialog(window.viewport_size(), cx);
         let scrollbar = popover::rail(self, "diagnostics-page-scrollbar", &theme, cx);
         div()

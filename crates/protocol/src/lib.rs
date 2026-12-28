@@ -142,6 +142,7 @@ pub mod drive;
 pub mod keep_awake;
 pub mod running;
 pub mod storage;
+pub mod telemetry;
 pub mod usage;
 
 pub mod keybindings;

@@ -20,6 +20,7 @@ members = [
     "crates/orb",
     "crates/veil",
     "crates/sensitive",
+    "crates/telemetry",
     "crates/theme",
     "crates/audio",
     "crates/protocol",
@@ -104,6 +105,7 @@ zuse-ui = { path = "crates/ui" }
 zuse-syntax = { path = "crates/syntax" }
 zuse-markdown = { path = "crates/markdown" }
 zuse-document-reader = { path = "crates/document-reader" }
+zuse-telemetry = { path = "crates/telemetry" }
 zuse-theme = { path = "crates/theme" }
 zuse-mcp = { path = "crates/mcp" }
 zuse-visual = { path = "crates/visual" }
