@@ -3142,6 +3142,91 @@ async fn a_sealed_message_whose_computer_did_not_start_is_woken_three_times_too(
     f.close().await;
 }
 
+/// The first start stopped at its deadline: the provider had no computer to
+/// give (`allocation/rejection.rs`). Nothing of the computer exists yet.
+async fn first_start_stopped(f: &Fixture) {
+    let stopped = json!({"version":1,"operationId":"allocate:release","generation":1,
+        "artifactId":"fixture-snapshot","machineName":"machine-release","storageIncarnationId":DISK,
+        "rejectedAt":f.now,"createReceiptState":"rejected","reason":"no-computer"});
+    sqlx::query("UPDATE api_cloud_workspaces SET state='provisioning',desired_state='ready',runtime_state='offline',status_code='cloud_provider_rejected',provider_sandbox_id=NULL,runtime_credential_hash=NULL,request_config=(request_config-'rustStorageEnrollment'-'runtimeBootstrapReceipt')||$2 WHERE workspace_id=$1")
+        .bind(WS).bind(json!({"rustAllocationOperationId":"allocate:release","rustAllocationRejection":stopped}))
+        .execute(&f.pool).await.unwrap();
+    // Its boot grant ran out long ago.
+    sqlx::query("UPDATE zuse_rust_allocations SET phase='creating',machine_id=NULL,boot_expires_at=0 WHERE workspace_id=$1")
+        .bind(WS).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_provider_creates(operation_id,workspace_id,machine_name,outcome,updated_at) VALUES('allocate:release',$1,'machine-release','rejected',$2) ON CONFLICT(operation_id) DO UPDATE SET outcome='rejected'")
+        .bind(WS).bind(f.now).execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='cloud_provider_rejected',lease_token=NULL,lease_expires_at=NULL WHERE resource_id=$1 AND kind='workspace-allocate'")
+        .bind(WS).execute(&f.pool).await.unwrap();
+}
+/// Whether the first start is being worked on again.
+async fn starting(f: &Fixture) -> bool {
+    let (job, status, stopped, granted): (String, String, bool, bool) = sqlx::query_as("SELECT j.state,w.status_code,w.request_config ? 'rustAllocationRejection',a.boot_expires_at>0 FROM zuse_rust_jobs j JOIN api_cloud_workspaces w ON w.workspace_id=j.resource_id JOIN zuse_rust_allocations a ON a.workspace_id=w.workspace_id WHERE w.workspace_id=$1 AND j.kind='workspace-allocate'")
+        .bind(WS).fetch_one(&f.application).await.unwrap();
+    let again = job == "pending";
+    assert_eq!(status == "allocating", again, "{status}");
+    assert_eq!(stopped, !again);
+    assert_eq!(granted, again, "a new computer may connect");
+    again
+}
+
+/// MSG-59: a chat whose first computer never started is started again by what
+/// waits for it, by the same rule as a sleeping one: after 30 seconds and
+/// after 5 minutes, three times in all. Then only a new wish starts it.
+/// Before, nothing did: the message waited until a person found Retry
+/// (production, 2026-12-28: an Intern stopped three such chats and sent each a
+/// new message, and none was ever taken).
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_starts_a_computer_whose_first_start_stopped() {
+    let f = idle().await;
+    sqlx::query("UPDATE api_cloud_workspaces SET state='provisioning',desired_state='ready',runtime_state='offline' WHERE workspace_id=$1")
+        .bind(WS).execute(&f.pool).await.unwrap();
+    // Sent while it was starting.
+    send(&f, run("run:first", &[]), f.now).await.unwrap();
+    let message = "m:run:first";
+    assert_eq!(
+        wake_tries(&f, message).await.0,
+        0,
+        "it was starting already"
+    );
+    first_start_stopped(&f).await;
+    assert!(!starting(&f).await);
+    drain(&f, f.now + 31_000).await;
+    assert!(starting(&f).await);
+    assert_eq!(wake_tries(&f, message).await, (1, Some(f.now + 61_000)));
+
+    // Still no computer to give.
+    first_start_stopped(&f).await;
+    drain(&f, f.now + 40_000).await;
+    assert!(!starting(&f).await, "not before its time");
+    drain(&f, f.now + 75_000).await;
+    assert!(starting(&f).await);
+    assert_eq!(wake_tries(&f, message).await, (2, Some(f.now + 375_000)));
+    first_start_stopped(&f).await;
+    drain(&f, f.now + 380_000).await;
+    assert!(starting(&f).await);
+    first_start_stopped(&f).await;
+    for tick in 1..4 {
+        drain(&f, f.now + 380_000 + 400_000 * tick).await;
+    }
+    assert!(!starting(&f).await, "no fourth");
+    let attention = (
+        w::MessageState::Held,
+        Some("computer-needs-attention".into()),
+    );
+    assert_eq!(shown(&f, message).await, attention);
+
+    // A new message is a new wish, answered at once.
+    let accepted = send(&f, run("run:again", &[]), f.now + 2_000_000)
+        .await
+        .unwrap();
+    assert_eq!(accepted["wake"]["state"], "restarting");
+    assert!(starting(&f).await);
+    assert_eq!(wakes(&f).await, 0, "there is no computer to resume");
+    f.close().await;
+}
+
 /// Model finding 12: a message sealed while its computer was starting gets
 /// its wake when that start failed, whoever noticed.
 #[tokio::test]
