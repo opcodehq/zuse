@@ -510,7 +510,12 @@ fn activate_window(
 
 /// A clicked banner: bring Zuse forward on its chat or settings destination.
 fn open_notification_target(target: String, cx: &mut App) {
-    activate_window(None, cx, |shell, cx| {
+    // The first window, as one in front may be a cloud computer's own.
+    let first = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast());
+    activate_window(first, cx, |shell, cx| {
         if target == notify::AGENT_UPDATES_TARGET {
             shell.open_settings(shell::SettingsSection::Harnesses, cx);
         } else if target == notify::PAIR_REQUESTS_TARGET {

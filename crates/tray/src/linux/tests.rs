@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use zbus::zvariant::{Array, OwnedObjectPath, OwnedValue, Value};
 use zuse_protocol::presentation::intern_mascots::default_avatar;
@@ -358,12 +358,15 @@ fn a_second_start_asks_the_zuse_that_runs_to_open_a_window() {
     let (_tray, mut events) = bus.tray();
     std::thread::scope(|scope| {
         let second = scope.spawn(|| bus.open("zuse://chat/1"));
-        let link = events.launched().accept();
-        assert_eq!(link.as_deref(), Some("zuse://chat/1"));
+        let launch = events.launched();
+        assert_eq!(launch.url.as_deref(), Some("zuse://chat/1"));
+        assert!(launch.accept());
         assert!(second.join().unwrap());
 
         let second = scope.spawn(|| bus.open(""));
-        assert_eq!(events.launched().accept(), None);
+        let launch = events.launched();
+        assert_eq!(launch.url, None);
+        assert!(launch.accept());
         assert!(second.join().unwrap());
 
         let second = scope.spawn(|| bus.open(""));

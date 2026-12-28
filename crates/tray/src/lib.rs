@@ -5,6 +5,7 @@
 //! [`Event`]s. Neither knows about the app's windows.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use futures::channel::oneshot;
@@ -33,19 +34,24 @@ pub enum Event {
     Launched(Launch),
 }
 
+/// How long a second start waits for the first one's answer.
+const REPLY_TIME: Duration = Duration::from_secs(3);
+
 /// A second start of Zuse, which waits to hear whether this process takes it
 /// over. Dropping the launch lets the second one go on by itself.
 pub struct Launch {
-    url: Option<String>,
+    /// The link it was started with.
+    pub url: Option<String>,
     accept: oneshot::Sender<()>,
+    came: Instant,
 }
 
 impl Launch {
     /// Ends the second process, for this one to open a window in its place.
-    /// Returns the link the second one was started with.
-    pub fn accept(self) -> Option<String> {
-        let _ = self.accept.send(());
-        self.url
+    /// False if it has waited so long that it may go on by itself.
+    pub fn accept(self) -> bool {
+        // The other half is for the answer to get there.
+        self.came.elapsed() < REPLY_TIME / 2 && self.accept.send(()).is_ok()
     }
 }
 
@@ -102,6 +108,7 @@ fn launched(
     let _ = events.unbounded_send(Event::Launched(Launch {
         url: Some(url).filter(|url| !url.is_empty()),
         accept,
+        came: Instant::now(),
     }));
     async { accepted.await.is_ok() }
 }
@@ -116,4 +123,23 @@ fn instance(data_dir: &Path) -> String {
         .unwrap_or_else(|_| data_dir.to_owned());
     let hash = Sha256::digest(data_dir.as_os_str().as_encoded_bytes());
     hash[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_start_that_stopped_waiting_is_not_taken_over() {
+        for (waited, taken) in [(Duration::ZERO, true), (REPLY_TIME, false)] {
+            let (accept, mut accepted) = oneshot::channel();
+            let launch = Launch {
+                url: None,
+                accept,
+                came: Instant::now() - waited,
+            };
+            assert_eq!(launch.accept(), taken);
+            assert_eq!(accepted.try_recv().is_ok(), taken);
+        }
+    }
 }

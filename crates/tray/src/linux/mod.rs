@@ -5,7 +5,6 @@
 
 use std::path::Path;
 use std::pin::pin;
-use std::time::Duration;
 
 use enumflags2::BitFlags;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -18,7 +17,7 @@ use zbus::fdo::DBusProxy;
 use zbus::names::BusName;
 use zbus::zvariant::ObjectPath;
 
-use crate::{Action, Event, Item, icons};
+use crate::{Action, Event, Item, REPLY_TIME, icons};
 
 mod menu_bar;
 use menu_bar::MenuBar;
@@ -32,8 +31,6 @@ const ICON_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
 const APP_PATH: &str = "/sh/zuse/app";
 const APP_INTERFACE: &str = "sh.zuse.app";
-/// The longest wait for a panel, or for the Zuse that runs already.
-const REPLY_TIME: Duration = Duration::from_secs(3);
 
 pub(crate) struct Tray {
     menus: UnboundedSender<Vec<Item>>,

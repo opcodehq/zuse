@@ -24,15 +24,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Owned, PCWSTR, w};
 
 use crate::menu::{Action, Item, Row};
-use crate::{Event, icons};
+use crate::{Event, REPLY_TIME, icons};
 
 const WINDOW_CLASS: PCWSTR = w!("ZuseTray");
 /// The message the icon sends the window.
 const FROM_ICON: u32 = WM_APP;
 /// Marks a message from a second Zuse, "ZUSE" in ASCII.
 const FROM_ZUSE: usize = 0x5a55_5345;
-/// The longest wait for the thread, or for the Zuse that runs already.
-const REPLY_MS: u32 = 3000;
 
 pub(crate) struct Tray {
     menu: Arc<Mutex<Vec<Item>>>,
@@ -111,7 +109,8 @@ fn send(window: HWND, message: u32, lparam: LPARAM) -> usize {
     let mut answer = 0;
     let how = SMTO_ABORTIFHUNG;
     let answer_to = Some(&raw mut answer);
-    unsafe { SendMessageTimeoutW(window, message, WPARAM(0), lparam, how, REPLY_MS, answer_to) };
+    let limit = REPLY_TIME.as_millis() as u32;
+    unsafe { SendMessageTimeoutW(window, message, WPARAM(0), lparam, how, limit, answer_to) };
     answer
 }
 

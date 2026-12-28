@@ -17,8 +17,8 @@ use crate::session_alerts::SessionAlerts;
 use crate::shell::{SettingsSection, Shell, windowless_tray_menu};
 use crate::{ReopenState, activate_window, front_window, settings};
 
-/// How long changes gather before the menu is made again. An agent at work
-/// changes something many times a second.
+/// How long changes gather before the menu and alerts are made again. An agent
+/// at work changes something many times a second.
 const GATHER: Duration = Duration::from_millis(250);
 
 struct AppTray {
@@ -29,7 +29,7 @@ struct AppTray {
     /// Whether the icon can be seen, so that Zuse can do without a window.
     shown: bool,
     refresh: Task<()>,
-    /// What the user hears about while no window is open to say it.
+    /// Follows the chats all the time, and speaks while no window is open.
     alerts: SessionAlerts,
 }
 
@@ -46,20 +46,12 @@ pub(crate) fn start(data_dir: &Path, cx: &mut App) {
     });
     let state = cx.global::<ReopenState>().state.clone();
     let subscriptions = [
-        cx.observe(&state, |_, cx| {
-            changed(cx);
-            if cx.windows().is_empty() {
-                alert(cx);
-            }
-        }),
+        cx.observe(&state, |_, cx| changed(cx)),
         cx.observe_new(|_: &mut Shell, _, cx| cx.observe_self(|_, cx| changed(cx)).detach()),
         cx.observe_global::<settings::SettingsStore>(changed),
         cx.on_window_closed(|cx, _| {
             changed(cx);
             if cx.windows().is_empty() {
-                // A window makes its own alerts. Go on from what it has seen.
-                cx.global_mut::<AppTray>().alerts = SessionAlerts::default();
-                alert(cx);
                 say_zuse_stays(cx);
             }
         }),
@@ -80,7 +72,7 @@ pub(crate) fn start(data_dir: &Path, cx: &mut App) {
     .detach();
 }
 
-/// Makes the menu again, once what changes together has changed.
+/// Makes the menu and alerts again, once what changes together has changed.
 fn changed(cx: &mut App) {
     if !cx
         .try_global::<AppTray>()
@@ -90,7 +82,10 @@ fn changed(cx: &mut App) {
     }
     let refresh = cx.spawn(async move |cx| {
         cx.background_executor().timer(GATHER).await;
-        cx.update(show_menu);
+        cx.update(|cx| {
+            show_menu(cx);
+            alert(cx);
+        });
     });
     cx.global_mut::<AppTray>().refresh = refresh;
 }
@@ -108,11 +103,17 @@ fn show_menu(cx: &mut App) {
     }
 }
 
-/// Chimes and banners for this computer's chats.
+/// Chimes and banners for this computer's chats. An open window makes them
+/// itself, so until it closes this only keeps up.
 fn alert(cx: &mut App) {
+    let mut settings = settings::current(cx);
+    if !cx.windows().is_empty() {
+        settings.sound_enabled = false;
+        settings.notifications_enabled = false;
+    }
     let mut alerts = std::mem::take(&mut cx.global_mut::<AppTray>().alerts);
     let state = cx.global::<ReopenState>().state.read(cx);
-    alerts.update(crate::computers::LOCAL, state, &settings::current(cx), cx);
+    alerts.update(crate::computers::LOCAL, state, &settings, cx);
     cx.global_mut::<AppTray>().alerts = alerts;
 }
 
@@ -128,9 +129,9 @@ fn receive(event: Event, cx: &mut App) {
         }
         Event::Picked(action) => pick(action, cx),
         // While a window is open, starting Zuse again opens one more.
-        Event::Launched(launch) => {
-            if front_window(cx).is_none() {
-                let link = launch.accept();
+        Event::Launched(mut launch) => {
+            let link = launch.url.take();
+            if front_window(cx).is_none() && launch.accept() {
                 crate::activate_main_window(cx);
                 if let Some(link) = link {
                     let state = cx.global::<ReopenState>().state.clone();

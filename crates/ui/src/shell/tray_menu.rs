@@ -66,7 +66,10 @@ pub(crate) fn windowless_tray_menu(state: &AppState, cx: &App) -> Vec<Item> {
             .map(|intern| (intern, intern_face_in(state, intern)))
             .collect(),
     };
-    let clouds = awake_cloud_rows(state, cx).collect();
+    let clouds = awake_cloud_rows(state, cx)
+        // A chat moving there from this computer keeps its own row.
+        .filter(|row| !state.cloud_chat_shown_here(&row.workspace))
+        .collect();
     menu(None, state, &[listed], clouds, cx)
 }
 
