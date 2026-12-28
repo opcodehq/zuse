@@ -314,6 +314,29 @@ pub fn success(cx: &mut App, message: impl Into<SharedString>) {
     push(cx, ToastKind::Success, message.into());
 }
 
+/// A confirmation with somewhere to go next ("View"). Matching messages and
+/// keys are merged.
+pub fn success_with_action(
+    cx: &mut App,
+    message: impl Into<SharedString>,
+    key: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    push_with_action(
+        cx,
+        ToastKind::Success,
+        message.into(),
+        Some(ToastAction {
+            key: key.into(),
+            label: label.into(),
+            title: None,
+            run: Rc::new(run),
+        }),
+        None,
+    );
+}
+
 /// A neutral notice.
 pub fn info(cx: &mut App, message: impl Into<SharedString>) {
     push(cx, ToastKind::Info, message.into());
