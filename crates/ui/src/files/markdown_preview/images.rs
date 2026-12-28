@@ -423,8 +423,9 @@ fn is_badge(image: &MediaImage) -> bool {
     image.height <= BADGE_MAX_HEIGHT && image.width <= 8.0 * BADGE_MAX_HEIGHT
 }
 
-/// The size to draw an image at when that is known: the one the document
-/// gives it, or its own for a badge, shrunk to fit the column.
+/// The size to draw an image at when that is known: the largest in its own
+/// shape within the one the document gives it, or its own for a badge, shrunk
+/// to fit the column.
 ///
 /// The box gets both sides explicitly: a percentage width with an aspect
 /// ratio measured the row at the picture's natural height, leaving a gap.
@@ -432,7 +433,9 @@ fn drawn_size(image: &InlineImage, loaded: Option<&MediaImage>, column: f32) -> 
     let ratio = loaded.map(|loaded| loaded.width / loaded.height.max(1.0));
     let side = |side: u32| side as f32;
     let (width, height) = match (image.width.map(side), image.height.map(side)) {
-        (Some(width), Some(height)) => (width, height),
+        (Some(width), Some(height)) => ratio.map_or((width, height), |ratio| {
+            (width.min(height * ratio), height.min(width / ratio))
+        }),
         (Some(width), None) => (width, width / ratio?),
         (None, Some(height)) => (height * ratio?, height),
         (None, None) => loaded
@@ -441,4 +444,37 @@ fn drawn_size(image: &InlineImage, loaded: Option<&MediaImage>, column: f32) -> 
     };
     let fit = (column / width).min(1.0);
     Some((width * fit, height * fit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn a_picture_keeps_its_shape_in_the_size_it_is_given() {
+        let mut png = Cursor::new(Vec::new());
+        image::RgbImage::new(300, 100)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let loaded = decode_image("image/png", png.into_inner()).unwrap();
+        let drawn = |width, height, column| {
+            let image = InlineImage {
+                source: "chart.png".into(),
+                alt: String::new(),
+                title: String::new(),
+                link: None,
+                width,
+                height,
+                dark_source: None,
+            };
+            drawn_size(&image, Some(&loaded), column)
+        };
+        // Word rounds sizes, and gives the size of the part it shows.
+        assert_eq!(drawn(Some(192), Some(60), 800.0), Some((180.0, 60.0)));
+        assert_eq!(drawn(Some(60), Some(192), 800.0), Some((60.0, 20.0)));
+        assert_eq!(drawn(Some(600), Some(200), 300.0), Some((300.0, 100.0)));
+        assert_eq!(drawn(None, Some(50), 800.0), Some((150.0, 50.0)));
+        assert_eq!(drawn(None, None, 800.0), None);
+    }
 }

@@ -102,7 +102,8 @@ fn open<'a>(
         view.focus.focus(window, cx);
         view
     });
-    settle(cx);
+    // Draws what the preview asks for, and no more: nobody has touched it yet.
+    cx.run_until_parked();
     (view, cx)
 }
 
@@ -227,6 +228,12 @@ fn a_file_that_changes_keeps_its_place_until_it_ends_before_it(cx: &mut TestAppC
     view.update(cx, |view, cx| view.reload_from(workbook(&[5]), cx));
     settle(cx);
     assert_eq!(page(&view, cx), (0, None));
+}
+
+#[gpui::test]
+fn a_sheet_shows_its_cells_by_itself(cx: &mut TestAppContext) {
+    let (_, cx) = open("budget.xlsx", workbook(&[500]), cx);
+    assert!(cx.debug_bounds("sheet-column-0").is_some());
 }
 
 #[gpui::test]

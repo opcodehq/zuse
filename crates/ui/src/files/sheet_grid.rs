@@ -196,10 +196,11 @@ impl SheetGrid {
             let room = next.map_or(columns.end(), |next| columns.left(next.column)) - left;
             let shown = one_line(&cell.text);
             let needed = text.width(&shown, window) + 2.0 * CELL_PADDING;
+            let own = columns.left(cell.column + cell.span) - left;
             let width = match cell.align {
                 // Text runs on over the empty cells after it.
-                Align::Left => needed.max(columns.width(cell.column)).min(room),
-                Align::Center | Align::Right => columns.width(cell.column),
+                Align::Left => needed.max(own).min(room),
+                Align::Center | Align::Right => own.min(room),
             };
             lines.retain(|line| *line <= left || *line >= left + width);
             let is_cut = needed > width || shown.as_ref() != cell.text.as_ref();
@@ -231,7 +232,6 @@ impl SheetGrid {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let entity = cx.weak_entity();
         let rail = popover::rail(self, "sheet-scrollbar", theme, cx);
         div()
             .id("sheet-cells")
@@ -260,21 +260,7 @@ impl SheetGrid {
                 .track_scroll(&self.scroll),
             )
             // Which rows and columns are drawn follows from the size.
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        let _ = entity.update(cx, |grid, cx| {
-                            if grid.bounds != bounds {
-                                grid.bounds = bounds;
-                                cx.notify();
-                            }
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(super::chrome::measure(cx, |grid| &mut grid.bounds))
             .children(rail)
             .children(self.horizontal_rail(theme, cx))
             .into_any_element()
@@ -393,6 +379,7 @@ fn letters(sheet: &Sheet, columns: &Columns, left: f32, margin: f32, theme: &The
             .flex()
             .items_center()
             .justify_center()
+            .debug_selector(move || format!("sheet-column-{column}"))
             .child(sheet.columns[column].name.clone())
     });
     div()

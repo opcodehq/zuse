@@ -28,12 +28,17 @@ struct Look {
     width: Option<f32>,
     longest: usize,
     longest_number: usize,
+    longest_title: usize,
 }
 
 impl Look {
-    /// Wide enough for every number, since part of one reads as another.
-    fn width(&self) -> f32 {
-        let given = self.width.unwrap_or(USUAL_WIDTH.max(self.longest as f32));
+    /// Wide enough for every number, since part of one reads as another. A
+    /// title also has the columns after this one, which are `room` wide.
+    fn width(&self, room: f32) -> f32 {
+        let given = self.width.unwrap_or_else(|| {
+            let title = self.longest_title as f32 - room;
+            USUAL_WIDTH.max(self.longest as f32).max(title)
+        });
         given.max(self.longest_number as f32)
     }
 }
@@ -127,13 +132,12 @@ impl<'a> Grid<'a> {
             if look.hidden {
                 continue;
             }
-            let length = text.chars().take(LONG_WIDTH).count();
-            look.longest = look.longest.max(length);
             if align == Align::Right {
-                look.longest_number = look.longest_number.max(length);
+                look.longest_number = look.longest_number.max(length(&text));
             }
             cells.push(Cell {
                 column,
+                span: 1,
                 text,
                 align: style.and_then(|style| style.align).unwrap_or(align),
             });
@@ -143,25 +147,59 @@ impl<'a> Grid<'a> {
         cells
     }
 
+    /// Reads a `mergeCell`, which makes one cell out of a range. They come
+    /// after the rows.
+    pub fn merge(&mut self, merged: &Element) {
+        let Some((row, first, last)) = merged.attr("ref").and_then(range) else {
+            return;
+        };
+        let Ok(row) = self.rows.binary_search_by_key(&row, |row| row.number) else {
+            return;
+        };
+        let cells = &mut self.rows[row].cells;
+        if let Some(cell) = cells.iter_mut().find(|cell| cell.column == first) {
+            cell.span = last.saturating_sub(first) + 1;
+        }
+    }
+
     pub fn finish(mut self) -> Sheet {
         while self.rows.last().is_some_and(|row| row.cells.is_empty()) {
             self.rows.pop();
         }
+        for row in &self.rows {
+            for cell in &row.cells {
+                let look = &mut self.looks[cell.column];
+                let is_alone = row.cells.len() == 1 && cell.align == Align::Left;
+                let longest = if is_alone || cell.span > 1 {
+                    &mut look.longest_title
+                } else {
+                    &mut look.longest
+                };
+                *longest = length(&cell.text).max(*longest);
+            }
+        }
         let last_cells = self.rows.iter().filter_map(|row| row.cells.last());
         let used = last_cells.map(|cell| cell.column + 1).max().unwrap_or(0);
         let mut columns = Vec::new();
-        let mut places = Vec::new();
-        for (index, look) in self.looks.iter().take(used).enumerate() {
-            places.push(columns.len());
+        // How many columns there are from each one on, without hidden ones.
+        let mut remaining = vec![0; used + 1];
+        let mut room = 0.0;
+        for (index, look) in self.looks.iter().enumerate().take(used).rev() {
             if !look.hidden {
+                let width = look.width(room);
+                room += width;
                 columns.push(Column {
                     name: column_name(index),
-                    width: look.width(),
+                    width,
                 });
             }
+            remaining[index] = columns.len();
         }
+        columns.reverse();
         for cell in self.rows.iter_mut().flat_map(|row| &mut row.cells) {
-            cell.column = places[cell.column];
+            let end = cell.column.saturating_add(cell.span).min(used);
+            cell.span = remaining[cell.column] - remaining[end];
+            cell.column = columns.len() - remaining[cell.column];
         }
         Sheet {
             columns,
@@ -169,6 +207,18 @@ impl<'a> Grid<'a> {
             truncated: self.truncated,
         }
     }
+}
+
+/// The row a range such as `A1:C2` starts in, and its first and last column.
+fn range(range: &str) -> Option<(usize, usize, usize)> {
+    let (first, last) = range.split_once(':')?;
+    let row = first.trim_start_matches(|letter: char| letter.is_ascii_alphabetic());
+    Some((row.parse().ok()?, column_index(first)?, column_index(last)?))
+}
+
+/// How long a text is, as far as that makes its column wider.
+fn length(text: &str) -> usize {
+    text.chars().take(LONG_WIDTH).count()
 }
 
 /// What a cell shows, or `None` when it is empty, and the side that such a

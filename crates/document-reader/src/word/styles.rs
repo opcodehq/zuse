@@ -39,6 +39,8 @@ pub(super) struct ListPlace {
     /// `None` when only the level is given.
     pub list: Option<String>,
     pub level: Option<usize>,
+    /// How deep the style's name puts the item, whatever its level.
+    pub depth: usize,
 }
 
 /// What a style, or a paragraph's own properties, say about a paragraph.
@@ -72,6 +74,7 @@ impl ParagraphStyle {
                 level: list
                     .and_then(|list| value(list, "ilvl"))
                     .and_then(|level| level.parse().ok()),
+                depth: 0,
             },
             centered: value(properties, "jc").map(|align| align == "center"),
         }
@@ -84,6 +87,7 @@ impl ParagraphStyle {
             list: ListPlace {
                 list: self.list.list.or(base.list.list),
                 level: self.list.level.or(base.list.level),
+                depth: self.list.depth.max(base.list.depth),
             },
             centered: self.centered.or(base.centered),
         }
@@ -118,15 +122,17 @@ impl Styles {
             if let Some(properties) = style.child("rPr") {
                 paragraph.text = read_text(properties);
             }
-            // The name says more than the outline level, which templates
-            // leave out of titles.
-            if let Some(level) = style
+            let name = style
                 .child("name")
                 .and_then(|name| name.attr("val"))
-                .and_then(heading_level)
-            {
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            // The name says more than the outline level, which templates
+            // leave out of titles.
+            if let Some(level) = heading_level(&name) {
                 paragraph.heading = Some(level);
             }
+            paragraph.list.depth = list_depth(&name);
             if style.attr("type") == Some("paragraph") && style.flag("default") {
                 styles.default = Some(id.to_owned());
             }
@@ -174,8 +180,7 @@ impl Styles {
 }
 
 fn heading_level(name: &str) -> Option<u8> {
-    let name = name.to_ascii_lowercase();
-    match name.as_str() {
+    match name {
         "title" => Some(1),
         "subtitle" => Some(2),
         _ => name
@@ -184,4 +189,15 @@ fn heading_level(name: &str) -> Option<u8> {
             .ok()
             .filter(|level| (1..=9).contains(level)),
     }
+}
+
+/// Word's own styles for lists within lists run from "List Bullet 2" to "List
+/// Number 5". Each one is a list by itself, and only looks nested because it
+/// is indented further.
+fn list_depth(name: &str) -> usize {
+    name.strip_prefix("list bullet ")
+        .or_else(|| name.strip_prefix("list number "))
+        .and_then(|number| number.parse().ok())
+        .filter(|number| (2..=5).contains(number))
+        .map_or(0, |number: usize| number - 1)
 }
