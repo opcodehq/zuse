@@ -3,10 +3,10 @@
 //! One account can be signed in at three places on this computer: its saved
 //! slot, the CLI's live login, and the private CLI home its chats run in
 //! (see [`selection`]). A Claude login's refresh token works once, so the
-//! first place to renew leaves the others holding dead tokens. Usage checks
-//! and account switches therefore start from the newest copy, and tokens a
-//! CLI runs on are renewed only by that CLI, under its own lock. Zuse itself
-//! renews just the slots no CLI is using.
+//! first place to renew leaves the others holding dead tokens. Usage checks,
+//! account switches and chats therefore start from the newest copy, and
+//! tokens a CLI runs on are renewed only by that CLI, under its own lock.
+//! Zuse itself renews just the slots no CLI is using.
 
 use zuse_providers::ClaudeHarness;
 
@@ -98,6 +98,26 @@ impl AgentAccounts {
                 owner: TokenOwner::ChatHome(self.chat_home(harness, &slot.id)),
             },
             false => saved,
+        }
+    }
+
+    /// What to sign the account's chat home in with, now that the saved login
+    /// has changed: that one, unless it has no tokens or chats renewed theirs
+    /// since. It can change without a new sign-in, to tokens theirs replaced.
+    pub(super) async fn chat_home_login(
+        &self,
+        harness: HarnessId,
+        slot: &Slot,
+    ) -> serde_json::Value {
+        let saved_at = renewed_at(harness, &slot.credentials);
+        match self.chat_home_credentials(harness, slot).await {
+            Some(chats)
+                if claude_signed_out(&slot.credentials)
+                    || (saved_at.is_some() && renewed_at(harness, &chats) > saved_at) =>
+            {
+                chats
+            }
+            _ => slot.credentials.clone(),
         }
     }
 

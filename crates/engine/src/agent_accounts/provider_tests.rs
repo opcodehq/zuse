@@ -14,7 +14,7 @@ pub(super) fn write(path: &Path, contents: &str) {
 }
 
 /// A JWT whose payload is `claims` (unsigned — only claims are mined).
-fn jwt(claims: serde_json::Value) -> String {
+pub(super) fn jwt(claims: serde_json::Value) -> String {
     format!(
         "e30.{}.sig",
         BASE64_URL.encode(serde_json::to_vec(&claims).unwrap())

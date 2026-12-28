@@ -105,13 +105,14 @@ impl AgentAccounts {
         );
         let marker = home.join("credential-version");
         if std::fs::read_to_string(&marker).ok().as_deref() != Some(&fingerprint) {
+            let login = self.chat_home_login(harness, &slot).await;
             let credentials = if harness == HarnessId::ClaudeCode {
                 // Keep shared MCP/plugin OAuth keys from the live store while
                 // isolating the account's own OAuth tokens, matching `activate_claude`.
                 let (live, _) = self.read_claude_credentials().await;
-                compose_claude_credentials(&slot.credentials, live.as_ref())
+                compose_claude_credentials(&login, live.as_ref())
             } else {
-                slot.credentials.clone()
+                login
             };
             self.write_chat_home_credentials(harness, &home, &credentials)
                 .await
@@ -211,6 +212,7 @@ impl CredentialResolver for CodexAccounts {
 
 #[cfg(test)]
 mod tests {
+    use super::super::provider_tests::jwt;
     use super::*;
     fn request(id: &str) -> zuse_protocol::RunRequest {
         serde_json::from_value(serde_json::json!({"prompt":"hello","cwd":"/tmp","sandbox":"workspace-write","modelOptions":{"zuseAgentAccount":id}})).unwrap()
@@ -323,6 +325,63 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+        }
+    }
+
+    /// Zuse changes the saved login when it passes on a renewed one or switches
+    /// to the account. A chat may have renewed its own since, and a login's old
+    /// tokens are dead: installing them would sign the account out.
+    #[tokio::test]
+    async fn a_changed_saved_login_never_replaces_newer_tokens() {
+        for (harness, auth) in [
+            (HarnessId::Codex, "auth.json"),
+            (HarnessId::ClaudeCode, ".credentials.json"),
+        ] {
+            let mut slot = slot("aaaaaaaaaaaaaaaa", harness);
+            // Codex says when it renewed a login, Claude when it expires.
+            let login = |token: &str, at: i64| match harness {
+                HarnessId::Codex => serde_json::json!({
+                    "tokens": {
+                        "id_token": jwt(serde_json::json!({ "email": "aaaaaaaaaaaaaaaa" })),
+                        "access_token": token,
+                    },
+                    "last_refresh": (at > 0).then_some(at),
+                }),
+                _ => serde_json::json!({
+                    "claudeAiOauth": { "accessToken": token, "expiresAt": at },
+                }),
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(dir.path()));
+            let file = accounts.chat_home(harness, &slot.id).join(auth);
+            let mut steps = vec![
+                // What a chat renewed, the saved login, and what the next chat runs on.
+                (None, login("first", 10), login("first", 10)),
+                (
+                    Some(login("chat", 30)),
+                    login("passed on", 20),
+                    login("chat", 30),
+                ),
+                (None, login("signed in", 40), login("signed in", 40)),
+                // It doesn't say how old it is.
+                (None, login("undated", 0), login("undated", 0)),
+            ];
+            if harness == HarnessId::ClaudeCode {
+                // What its CLI leaves of a login it can't renew.
+                steps.push((Some(login("chat", 50)), login("", 0), login("chat", 50)));
+            }
+            for (renewed, saved, used) in steps {
+                if let Some(renewed) = renewed {
+                    std::fs::write(&file, renewed.to_string()).unwrap();
+                }
+                slot.credentials = saved;
+                accounts.write_slot(&slot).unwrap();
+                accounts
+                    .selected_environment(harness, Some(&request(&slot.id)))
+                    .await
+                    .unwrap();
+                assert_eq!(read_json(&file), Some(used));
+            }
         }
     }
 }
