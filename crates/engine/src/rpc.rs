@@ -3801,7 +3801,7 @@ impl EngineRpc {
             return self.git_workspace(method, params).await;
         }
         if method == methods::WRITE_GIT_TEXT {
-            return self.write_git_text(params).await;
+            return Box::pin(self.write_git_text(params)).await;
         }
         if matches!(
             method,

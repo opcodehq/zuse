@@ -283,23 +283,11 @@ impl Render for ThreadNamingCard {
                 .mt_0()
                 .child(
                     widgets::card_row(&theme, true)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(widgets::row_title(
-                                    &theme,
-                                    tr(cx, msg::native::writing_model),
-                                ))
-                                .child(widgets::meta_line(
-                                    &theme,
-                                    vec![
-                                        div()
-                                            .child(tr(cx, msg::native::writing_model_description))
-                                            .into_any_element(),
-                                    ],
-                                )),
-                        )
+                        .child(widgets::row_copy(
+                            &theme,
+                            &tr(cx, msg::native::writing_model),
+                            &tr(cx, msg::native::writing_model_description),
+                        ))
                         .child(control),
                 )
                 .when_some(instructions, |view, input| {
@@ -307,19 +295,13 @@ impl Render for ThreadNamingCard {
                         widgets::card_row(&theme, false)
                             .flex_col()
                             .items_stretch()
-                            .child(widgets::row_title(
+                            .gap(px(8.))
+                            .child(div().flex().child(widgets::row_copy(
                                 &theme,
-                                tr(cx, msg::native::git_instructions),
-                            ))
-                            .child(widgets::meta_line(
-                                &theme,
-                                vec![
-                                    div()
-                                        .child(tr(cx, msg::native::git_instructions_description))
-                                        .into_any_element(),
-                                ],
-                            ))
-                            .child(input),
+                                &tr(cx, msg::native::git_instructions),
+                                &tr(cx, msg::native::git_instructions_description),
+                            )))
+                            .child(crate::popover::dialog_field(input.into_any_element())),
                     )
                 })
                 .when_some(self.error.clone(), |view, error| {

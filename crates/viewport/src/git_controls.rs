@@ -101,7 +101,7 @@ impl GitControls {
             })
         };
         let message = area("Commit message".into(), (1, 6));
-        let pr_body = area(description.into(), (2, 5));
+        let pr_body = area(description.into(), (2, 10));
         let mut subscriptions: Vec<Subscription> = [&branch, &pr_title, &pr_base, &pr_repository]
             .into_iter()
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))

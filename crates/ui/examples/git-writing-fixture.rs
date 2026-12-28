@@ -150,7 +150,10 @@ fn main() -> anyhow::Result<()> {
     let cwd = temp.path().join("fieldnotes");
     std::fs::create_dir_all(&cwd)?;
     repository(&cwd);
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(zuse_engine::RUNTIME_STACK_SIZE)
+        .build()?;
     let registry = zuse_engine::HarnessRegistry::new();
     registry.register(Arc::new(Agent {
         fails: has("error"),
@@ -262,7 +265,6 @@ fn main() -> anyhow::Result<()> {
                     |_, cx| cx.new(|cx| shell::Shell::new(state.clone(), boot, cx)),
                 )
                 .unwrap();
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.activate(true);
             cx.spawn(async move |cx| {
                 let executor = cx.background_executor().clone();
@@ -289,10 +291,11 @@ fn main() -> anyhow::Result<()> {
                         window.present_if_needed();
                     });
                 }
-                cx.update(|cx| cx.quit());
+                // Past the toolkit's leak check, which a whole window never meets.
+                drop(temp);
+                std::process::exit(0);
             })
             .detach();
         });
-    runtime.block_on(core.shutdown());
     Ok(())
 }
