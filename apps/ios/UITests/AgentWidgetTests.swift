@@ -3,7 +3,9 @@ import XCTest
 /// Widgets agents make: the card in the chat, the settings page and the Home Screen, with the
 /// samples of `--widget-preview`.
 final class AgentWidgetTests: XCTestCase {
-  private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+  @MainActor private var springboard: XCUIApplication {
+    XCUIApplication(bundleIdentifier: "com.apple.springboard")
+  }
 
   override func setUp() { continueAfterFailure = false }
 

@@ -3,7 +3,9 @@ import XCTest
 /// Running chats outside the app: the lock screen, the Dynamic Island and the widgets, with the
 /// sample `--progress-preview` puts there.
 final class ProgressTests: XCTestCase {
-  private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+  @MainActor private var springboard: XCUIApplication {
+    XCUIApplication(bundleIdentifier: "com.apple.springboard")
+  }
 
   override func setUp() { continueAfterFailure = false }
 
