@@ -2073,3 +2073,214 @@ async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
     assert_eq!(*ledger.plans.lock().unwrap(), vec![true]);
     task.abort();
 }
+
+#[test]
+fn only_open_models_of_the_faulty_provider_are_asked_over_chat() {
+    let ours = "https://api.staging.inference.boundless.network/v1/responses";
+    let chat = |url, model| chat::endpoint(chat::PROVIDER, url, model);
+    for model in ["z-ai/glm-5.3-flash", "moonshotai/kimi-k3.1-pro"] {
+        assert_eq!(
+            chat(ours, model).as_deref(),
+            Some("https://api.staging.inference.boundless.network/v1/chat/completions")
+        );
+    }
+    for model in ["openai/gpt-6-luna", "anthropic/claude-haiku-5.5"] {
+        assert_eq!(chat(ours, model), None);
+    }
+    for other in [
+        "https://example.test/v1/responses",
+        "https://notboundless.network/v1/responses",
+        "https://api.boundless.network/v1/messages",
+    ] {
+        assert_eq!(chat(other, "z-ai/glm-5.3-flash"), None, "{other}");
+    }
+}
+
+#[test]
+fn a_conversation_keeps_its_shape_over_chat() {
+    let picture = "data:image/png;base64,AA==";
+    let sent = chat::request(&json!({
+        "model": "maker/open", "stream": true, "store": false, "max_output_tokens": 50,
+        "instructions": "Be kind", "user": "owner", "prompt_cache_key": "key",
+        "reasoning": {"effort": "high", "summary": "auto"},
+        "include": ["reasoning.encrypted_content"],
+        "tools": [{"type": "function", "name": "look", "description": "Look", "parameters": {"type": "object"}, "strict": false}],
+        "tool_choice": {"type": "function", "name": "look"},
+        "input": [
+            {"role": "user", "content": [{"type": "input_text", "text": "See"}, {"type": "input_image", "image_url": picture}]},
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "I should look"}]},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Looking"}]},
+            {"type": "function_call", "call_id": "a", "name": "look", "arguments": "{}"},
+            {"type": "function_call", "call_id": "b", "name": "look", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "a", "output": [{"type": "input_text", "text": "a cat"}, {"type": "input_image", "image_url": picture}]},
+            {"type": "function_call_output", "call_id": "b", "output": "nothing"},
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Alone"}]},
+            {"role": "user", "content": [{"type": "input_text", "text": "And now?"}]},
+        ],
+    }));
+    let image = json!({"type": "image_url", "image_url": {"url": picture}});
+    let call = |id: &str| json!({"id": id, "type": "function", "function": {"name": "look", "arguments": "{}"}});
+    assert_eq!(
+        sent,
+        json!({
+            "model": "maker/open", "stream": true, "stream_options": {"include_usage": true},
+            "max_tokens": 50, "user": "owner", "prompt_cache_key": "key", "reasoning_effort": "high",
+            "tools": [{"type": "function", "function": {"name": "look", "description": "Look", "parameters": {"type": "object"}, "strict": false}}],
+            "tool_choice": {"type": "function", "function": {"name": "look"}},
+            "messages": [
+                {"role": "system", "content": "Be kind"},
+                {"role": "user", "content": [{"type": "text", "text": "See"}, image]},
+                {"role": "assistant", "content": "Looking", "reasoning_content": "I should look", "tool_calls": [call("a"), call("b")]},
+                {"role": "tool", "tool_call_id": "a", "content": "a cat"},
+                {"role": "tool", "tool_call_id": "b", "content": "nothing"},
+                {"role": "user", "content": [image]},
+                {"role": "user", "content": "And now?"},
+            ],
+        })
+    );
+}
+
+/// Chat pieces as the provider sent them on 2026-12-28. The third one ends the
+/// thinking and starts the answer: its words are what `/responses` loses.
+const CHAT: &str = concat!(
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+    ": keepalive\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Greet\"}}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\" them.\",\"content\":\"Hello\"}}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" there! 👋\"}}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_1\",\"function\":{\"arguments\":\"\",\"name\":\"read_file\"},\"type\":\"function\",\"index\":0}]}}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"path\\\":\"},\"index\":0}]}}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"README.md\\\"}\"},\"index\":0}]}}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"completion_tokens_details\":{\"reasoning_tokens\":2},\"prompt_tokens_details\":{\"cached_tokens\":4,\"cache_write_tokens\":0}}}\n\n",
+    "data: [DONE]\n\n",
+);
+
+#[tokio::test]
+async fn a_reply_over_chat_keeps_its_first_words_and_is_charged_once() {
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured = seen.clone();
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(value): Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                captured.lock().unwrap().push(value);
+                (
+                    StatusCode::OK,
+                    [("content-type", "text/event-stream")],
+                    CHAT,
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let mut inference = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    inference.endpoint = format!("http://{address}/v1/responses");
+    inference.chat_provider = "127.0.0.1";
+    let ledger = Arc::new(FakeLedger::default());
+    let response = Arc::new(inference)
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let wire = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let events = parse_sse_events(&wire);
+    let pieces = |kind: &str| -> String {
+        events
+            .iter()
+            .filter(|e| e["type"] == kind)
+            .filter_map(|e| e["delta"].as_str())
+            .collect()
+    };
+    assert_eq!(pieces("response.output_text.delta"), "Hello there! 👋");
+    assert_eq!(
+        pieces("response.reasoning_summary_text.delta"),
+        "Greet them."
+    );
+    assert_eq!(
+        pieces("response.function_call_arguments.delta"),
+        "{\"path\":\"README.md\"}"
+    );
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    let output = last["response"]["output"].as_array().unwrap();
+    assert_eq!(output.len(), 3);
+    assert_eq!(output[0]["summary"][0]["text"], "Greet them.");
+    assert_eq!(output[1]["content"][0]["text"], "Hello there! 👋");
+    assert_eq!(output[2]["call_id"], "call_1");
+    assert_eq!(output[2]["name"], "read_file");
+    assert_eq!(output[2]["arguments"], "{\"path\":\"README.md\"}");
+    let usage = &last["response"]["usage"];
+    assert_eq!(usage["input_tokens_details"]["cached_tokens"], 4);
+    assert_eq!(usage["output_tokens_details"]["reasoning_tokens"], 2);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert_eq!(seen.lock().unwrap()[0]["messages"][0]["role"], "user");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
+    task.abort();
+}
+
+#[test]
+fn a_chat_reply_ends_the_same_way_for_every_chunk_layout() {
+    let read = |wire: &str, size: usize| {
+        let mut reply = chat::Reply::default();
+        let mut accounting = stream::Accounting::default();
+        let mut out = Vec::new();
+        for part in wire.as_bytes().chunks(size) {
+            out.extend(accounting.push(&reply.push(part).unwrap()).unwrap());
+        }
+        (
+            parse_sse_events(&out),
+            accounting.terminal,
+            accounting.usage,
+        )
+    };
+    for size in [1, 7, 4096] {
+        let (events, terminal, usage) = read(CHAT, size);
+        assert!(terminal);
+        assert_eq!(usage, Some((10, 5)));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["response"]["output"].is_array())
+                .count(),
+            1
+        );
+    }
+    // Stopped at the limit: incomplete, and still charged.
+    let (events, terminal, usage) = read(&CHAT.replace("\"tool_calls\"}]", "\"length\"}]"), 64);
+    assert!(terminal);
+    assert_eq!(usage, Some((10, 5)));
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.incomplete");
+    assert_eq!(
+        last["response"]["incomplete_details"]["reason"],
+        "max_output_tokens"
+    );
+    // Cut off before the provider said why it stopped: no ending is made up.
+    let cut = &CHAT[..CHAT.find("\"finish_reason\"").unwrap()];
+    assert!(!read(cut, 64).1);
+    // An error keeps its code and none of the provider's words.
+    let (events, terminal, _) = read(
+        "data: {\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"private\"}}\n\n",
+        64,
+    );
+    assert!(!terminal);
+    assert_eq!(
+        events,
+        vec![json!({"type": "error", "error": {"code": "rate_limit_exceeded"}})]
+    );
+}

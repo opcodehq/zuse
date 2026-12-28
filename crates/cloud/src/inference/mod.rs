@@ -1,5 +1,6 @@
 //! Zuse-managed inference. The upstream key never reaches a client or a log.
 mod catalog;
+mod chat;
 mod ledger;
 mod lifecycle;
 pub(crate) mod relay;
@@ -57,6 +58,8 @@ pub struct Inference {
     models: Vec<Model>,
     accounts: Option<std::collections::BTreeSet<String>>,
     endpoint: String,
+    /// The provider asked over chat for open models ([`chat`]).
+    chat_provider: &'static str,
     http: reqwest::Client,
     slots: Arc<Semaphore>,
     /// How long the relay waits for its consumer to take the next chunk
@@ -153,6 +156,7 @@ impl Inference {
             endpoint: format!("{}/v1/responses", crate::boundless::DEFAULT_API_URL),
             #[cfg(feature = "local-acceptance")]
             endpoint: crate::local_acceptance::fixture_url("/fixture-models/v1/responses")?,
+            chat_provider: chat::PROVIDER,
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
@@ -301,6 +305,14 @@ impl Inference {
                 (true, credential.endpoint, credential.key)
             }
         };
+        let asked = body["model"].as_str().unwrap_or_default();
+        let (chat, endpoint) = match chat::endpoint(self.chat_provider, &endpoint, asked) {
+            Some(endpoint) => {
+                body = chat::request(&body);
+                (true, endpoint)
+            }
+            None => (false, endpoint),
+        };
         let permit = self.slots.clone().try_acquire_owned().map_err(|_| {
             ApiError::new(StatusCode::TOO_MANY_REQUESTS, "inference_capacity_exceeded")
         })?;
@@ -338,6 +350,7 @@ impl Inference {
                     Upstream {
                         endpoint: &endpoint,
                         bearer: &bearer,
+                        chat,
                     },
                     bytes,
                     &sender,
@@ -418,6 +431,7 @@ impl Inference {
             model,
             plan,
         } = request;
+        let upstream_chat = upstream.chat;
         let response = self
             .http
             .post(upstream.endpoint)
@@ -468,9 +482,14 @@ impl Inference {
         ledger.streaming(owner, id).await?;
         let mut stream = response.bytes_stream();
         let mut accounting = stream::Accounting::default();
+        let mut reply = upstream_chat.then(chat::Reply::default);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
-            let chunk = axum::body::Bytes::from(accounting.push(&chunk)?);
+            let chunk = match &mut reply {
+                Some(reply) => accounting.push(&reply.push(&chunk)?)?,
+                None => accounting.push(&chunk)?,
+            };
+            let chunk = axum::body::Bytes::from(chunk);
             if !chunk.is_empty() {
                 // Backpressure, never a drop: upstream is read only as fast as the
                 // consumer takes chunks, so a slow consumer still gets the whole
@@ -515,6 +534,8 @@ impl Inference {
 struct Upstream<'a> {
     endpoint: &'a str,
     bearer: &'a Zeroizing<String>,
+    /// The endpoint speaks chat, not `/responses`.
+    chat: bool,
 }
 
 pub(crate) use crate::billing::workspace_plan::{credit_eligible, require_credit_eligible};
