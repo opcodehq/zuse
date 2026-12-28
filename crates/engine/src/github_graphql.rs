@@ -80,7 +80,8 @@ query($owner: String!, $name: String!, $number: Int!) {
           viewerDidAuthor
           body
           createdAt
-          author { login avatarUrl(size: 64) }
+          authorAssociation
+          author { __typename login avatarUrl(size: 64) }
         }
       }
       reviews(first: 100) {
@@ -92,7 +93,8 @@ query($owner: String!, $name: String!, $number: Int!) {
           state
           createdAt
           submittedAt
-          author { login avatarUrl(size: 64) }
+          authorAssociation
+          author { __typename login avatarUrl(size: 64) }
         }
       }
       commits(first: 100) {
@@ -480,6 +482,7 @@ pub fn parse_pr_detail(
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        bot: v["__typename"] == "Bot",
     };
 
     let head_ref_oid = pr["headRefOid"].as_str().unwrap_or_default().to_owned();
@@ -512,6 +515,10 @@ pub fn parse_pr_detail(
                     reply_to: None,
                     viewer_did_author: n["viewerDidAuthor"].as_bool().unwrap_or(false),
                     author: actor(&n["author"]),
+                    author_association: n["authorAssociation"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
                     body: n["body"].as_str().unwrap_or_default().to_owned(),
                     state: String::new(),
                     created_at: n["createdAt"].as_str().unwrap_or_default().to_owned(),
@@ -533,6 +540,10 @@ pub fn parse_pr_detail(
                     reply_to: None,
                     viewer_did_author: n["viewerDidAuthor"].as_bool().unwrap_or(false),
                     author: actor(&n["author"]),
+                    author_association: n["authorAssociation"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
                     body: n["body"].as_str().unwrap_or_default().to_owned(),
                     state: n["state"].as_str().unwrap_or_default().to_owned(),
                     created_at: n["createdAt"].as_str().unwrap_or_default().to_owned(),

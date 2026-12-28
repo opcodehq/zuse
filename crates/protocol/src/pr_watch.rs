@@ -105,10 +105,13 @@ impl PrAutoFixScope {
 }
 
 /// Host-wide defaults for new watches (`GetPrWatchDefaults`/`SetPrWatchDefaults`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PrWatchDefaults {
     pub auto_fix: PrAutoFixScope,
+    /// Bots whose reviews and comments Auto-fix acts on; empty means none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review_bots: Vec<String>,
 }
 
 /// Initial snapshots seed silently; later failures are consumed regardless of

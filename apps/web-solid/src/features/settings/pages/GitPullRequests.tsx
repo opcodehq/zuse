@@ -483,7 +483,7 @@ export function GitPullRequests() {
                     onChange={(v) => updateOverride({ openInZuseButton: v === "org" ? null : v === "shown" })}
                   />
                 </Row>
-                <Row title="Human feedback" description="Reviews and comments from people">
+                <Row title="Human feedback" description="Reviews and comments from people who can write to the repository">
                   <Select
                     label="Human feedback"
                     width={196}
@@ -591,7 +591,7 @@ export function GitPullRequests() {
                     onChange={(v) => updateOrg({ openInZuseButton: v === "shown" })}
                   />
                 </Row>
-                <Row title="Human feedback" description="Reviews and comments from people">
+                <Row title="Human feedback" description="Reviews and comments from people who can write to the repository">
                   <Select
                     label="Human feedback"
                     width={196}
