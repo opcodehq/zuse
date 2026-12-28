@@ -149,7 +149,7 @@ function finish() {
   const name = login.flow ? providerName(login.flow.harness) : "";
   setLogin(draft => { draft["flow"] = null; });
   toast(`Signed in to ${name}`);
-  void loadAccounts(true);
+  void loadAccounts(true, true);
   void refreshHarnesses();
 }
 

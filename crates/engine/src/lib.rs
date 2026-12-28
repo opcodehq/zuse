@@ -623,6 +623,10 @@ impl EngineCore {
             }),
         );
         let (stamp_accounts, stamp_workspace) = (agent_accounts.clone(), workspace.clone());
+        let limited_accounts = agent_accounts.clone();
+        sessions.set_usage_limit_observer(Arc::new(move |harness, request, window, resets_at| {
+            limited_accounts.note_usage_limit(harness, request, window, resets_at);
+        }));
         sessions.set_request_stamp(Arc::new(move |chat_id, mut harness, request| {
             let chat = stamp_workspace.chat_config(chat_id);
             agent_accounts::claude_chat_config(

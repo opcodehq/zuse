@@ -7557,7 +7557,11 @@ impl Shell {
         }
         // Re-probe installed providers on each visit while preserving active sign-ins.
         if section == SettingsSection::Harnesses {
-            if let Some(page) = &self.harnesses_page {
+            for page in self
+                .harnesses_page
+                .iter()
+                .chain(self.computer_harnesses.values())
+            {
                 page.update(cx, |page, cx| page.refresh_on_visit(cx));
             }
         }
