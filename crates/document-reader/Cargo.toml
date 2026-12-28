@@ -1,0 +1,16 @@
+[package]
+name = "zuse-document-reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Turns the bytes of Word documents, spreadsheets and books into a model any
+# client can draw. Pure Rust and UI-free, so it also builds for the browser.
+[dependencies]
+chrono.workspace = true
+# Pages of books use the names HTML gives to characters, like `&nbsp;`.
+quick-xml = { version = "0.41", features = ["escape-html"] }
+thiserror.workspace = true
+zip.workspace = true
+zuse-markdown.workspace = true

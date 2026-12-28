@@ -904,6 +904,57 @@ mod tests {
             .unwrap();
     }
 
+    /// 2026-12-28: New Intern's Model field refused the second account as a
+    /// model setting it did not know, so a cloud Intern could only start on
+    /// the first. The account picked there is the one its launch pays with.
+    #[gpui::test]
+    fn a_new_cloud_intern_starts_on_the_account_picked_for_it(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::composer::init(cx, Default::default());
+        });
+        let choice: ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness":"claude-code","model":"opus","reasoning":null,
+            "modelOptions":{},"sandbox":"workspace-write","plan":false}))
+        .unwrap();
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            Pickers::new_for_intern(state, choice, None, true, cx)
+        });
+        handle
+            .update(cx, |picker, _, cx| {
+                let mut context = CLAUDE.context();
+                let offer = |connection: &str| {
+                    serde_json::json!({"id":connection,"agent":"claude-code","name":"Claude",
+                        "payer":{"kind":"connection","connectionId":connection,"owner":"personal"},
+                        "models":[{"id":"opus","label":"Model"}],"defaultModel":"opus"})
+                };
+                context["taskWorkspaceId"] = "w".into();
+                context["taskOffers"] = serde_json::json!(
+                    {"offers":[offer("connection_a"), offer("connection_b")]});
+                picker.seed_cloud_context_for_test(context);
+                picker.receive_cloud_models(CLAUDE.models(), cx);
+                CLAUDE.pick_the_second(picker, cx);
+                let picked = picker.automation.as_ref().unwrap().choice.clone();
+                let model = zuse_protocol::interns::InternModel {
+                    harness: String::from(picked.harness),
+                    model: picked.model,
+                    model_options: Some(picked.model_options),
+                };
+                let launch = picker.cloud_intern_choice(Some(&model)).unwrap();
+                assert_eq!(launch.connection_id(), Some("connection_b"));
+                assert!(launch.model_options.is_empty());
+                // The pick is this Intern's: new chats keep their account.
+                assert_eq!(
+                    picker.cloud_connection_of(HarnessId::ClaudeCode).as_deref(),
+                    Some("connection_a")
+                );
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn proxy_only_rail_excludes_direct_logins(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

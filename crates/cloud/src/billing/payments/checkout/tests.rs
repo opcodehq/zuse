@@ -360,7 +360,7 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
         configuration: None,
         events: Some(events::EventConfig::fixture("whsec_fixture", "price_cloud")),
         checkout: Some(ProviderCheckout {
-            trial_fee: None,
+            trial_fee: Some("price_first_week".into()),
             offers: HashMap::from([(CLOUD_OFFER.into(), "price_cloud".into())]),
             overage: Some("price_meter".into()),
             automatic_tax: true,
@@ -582,6 +582,52 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
     );
     assert_eq!(fixture.creates.load(Ordering::SeqCst), creates);
     fixture.list_mode.store(0, Ordering::SeqCst);
+    // A team that had a plan is told the first week is not for it.
+    assert_eq!(
+        post_checkout(
+            &app,
+            "admin",
+            Some("organization:org-team"),
+            plans::CLOUD_TRIAL_OFFER,
+        )
+        .await
+        .1["error"],
+        "cloud_trial_unavailable"
+    );
+    sqlx::query("DELETE FROM api_entitlements WHERE account_id='organization:org-team'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // 2026-12-28: Billing offered a new team "Start for $1" and refused the press.
+    let (status, started) = post_checkout(
+        &app,
+        "admin",
+        Some("organization:org-team"),
+        plans::CLOUD_TRIAL_OFFER,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let form = fixture.forms.lock().unwrap().last().unwrap().clone();
+    assert_eq!(form["client_reference_id"], "organization:org-team");
+    assert_eq!(form["line_items[2][price]"], "price_first_week");
+    assert_eq!(form["subscription_data[trial_period_days]"], "7");
+    // Once: a team that had one is told so.
+    sqlx::query("INSERT INTO api_cloud_trials VALUES('sub-team','organization:org-team',NULL,'ended',$1,$1)")
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        post_checkout(
+            &app,
+            "admin",
+            Some("organization:org-team"),
+            plans::CLOUD_TRIAL_OFFER,
+        )
+        .await
+        .1["error"],
+        "cloud_trial_unavailable"
+    );
     assert!(fixture.probes.load(Ordering::SeqCst) >= 3);
     assert_eq!(
         fixture.held.load(Ordering::SeqCst),

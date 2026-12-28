@@ -15008,6 +15008,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zuse-document-reader"
+version = "0.30.2"
+dependencies = [
+ "chrono",
+ "quick-xml",
+ "thiserror 2.0.20",
+ "zip",
+ "zuse-markdown",
+]
+
+[[package]]
 name = "zuse-engine"
 version = "0.30.3"
 dependencies = [
@@ -15064,6 +15075,7 @@ dependencies = [
  "zuse-handoff",
  "zuse-harness",
  "zuse-harness-extensions",
+ "zuse-keep-awake",
  "zuse-mcp",
  "zuse-message-trace",
  "zuse-model",
@@ -15163,6 +15175,15 @@ dependencies = [
 [[package]]
 name = "zuse-icons"
 version = "0.30.3"
+
+[[package]]
+name = "zuse-keep-awake"
+version = "0.30.2"
+dependencies = [
+ "base64 0.22.1",
+ "core-foundation 0.10.1",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "zuse-markdown"
@@ -15690,6 +15711,7 @@ dependencies = [
  "zuse-analytics",
  "zuse-automations",
  "zuse-doc",
+ "zuse-document-reader",
  "zuse-engine",
  "zuse-i18n",
  "zuse-icons",

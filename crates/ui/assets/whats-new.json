@@ -10,9 +10,9 @@
 				"body": "Out of usage on one subscription? Pick another connected account in the model picker. The chat or Intern goes on with its history."
 			},
 			{
-				"icon": "folder",
-				"title": "Attach files of any size",
-				"body": "In chats on your own computers, the 24 MB limit is gone. The other computer needs this version too."
+				"icon": "laptop",
+				"title": "Your computer stays awake",
+				"body": "While a chat works and the computer is plugged in, it won't go to sleep. Change it in Settings, General."
 			},
 			{
 				"icon": "monitor",
@@ -22,7 +22,7 @@
 			{
 				"icon": "chat",
 				"title": "Help in one place",
-				"body": "The button next to Settings has every way to reach us, the docs and the keyboard shortcuts."
+				"body": "The button next to Settings has the docs, every way to reach us, and bug reports you send without leaving the app."
 			}
 		]
 	},
