@@ -717,21 +717,34 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The Interns `state`'s computer lists, archived ones left out.
+    /// The Interns the sidebar lists under `state`'s computer.
     pub(super) fn listed_interns<'a>(
         &self,
         state: &'a AppState,
     ) -> impl Iterator<Item = &'a Intern> {
-        let supported = state.replacing_foreground()
-            || state
-                .engine()
-                .is_some_and(|e| e.engine_info().supports(zuse_protocol::interns::CAPABILITY));
-        state.interns.iter().filter(move |intern| {
-            supported
-                && intern.status != InternStatus::Archived
-                && (self.sidebar_owns_device(state, &intern.config.home_device_id)
-                    || state.cloud_intern_workspaces.contains_key(&intern.id))
+        state.listed_interns().filter(move |intern| {
+            self.sidebar_owns_device(state, &intern.config.home_device_id)
+                || state.cloud_intern_workspaces.contains_key(&intern.id)
         })
+    }
+
+    /// The face of an Intern that `state` lists. A cloud Intern's chats are on
+    /// its own computer, so its mood is read there once that is connected.
+    pub(super) fn listed_intern_face(
+        &self,
+        state: &AppState,
+        intern: &Intern,
+        cx: &App,
+    ) -> super::intern_avatar::InternFace {
+        let home = state
+            .cloud_intern_workspaces
+            .get(&intern.id)
+            .and_then(|workspace| {
+                self.computers
+                    .client_of(&crate::computers::cloud_key(workspace))
+            });
+        let home = home.as_ref().map_or(state, |home| home.read(cx));
+        super::intern_avatar::intern_face_in(home, intern)
     }
 
     /// `on`'s Intern rows: drawn from its state, and every listener acts on
@@ -766,11 +779,6 @@ impl Shell {
                 .get(&intern.id)
                 .map(|workspace| crate::computers::cloud_key(workspace));
             let lives_on = cloud.as_deref().unwrap_or(on.key.as_str());
-            let home = cloud
-                .as_deref()
-                .and_then(|key| self.computers.client_of(key))
-                .map(|client| client.read(cx))
-                .unwrap_or(state);
             let selected = front
                 .as_ref()
                 .filter(|front| front.computer == lives_on || front.computer == on.key)
@@ -798,7 +806,7 @@ impl Shell {
                 .is_some_and(|(computer, menu_intern, _)| {
                     computer == &on.key && menu_intern == &intern.id
                 });
-            let face = super::intern_avatar::intern_face_in(home, &intern);
+            let face = self.listed_intern_face(state, &intern, cx);
             // The row reflects both the coordinator and delegated work. A
             // quiet Intern is just its face and name.
             use zuse_protocol::presentation::intern_mascots::Mood;

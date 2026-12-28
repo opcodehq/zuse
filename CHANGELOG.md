@@ -8,6 +8,7 @@
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
 - Hide sensitive text while you share or record your screen. Turn it on in Settings → General, from the palette or with Cmd+Shift+H (Ctrl+Shift+H on Windows and Linux). It covers keys, passwords, email addresses, IP addresses and amounts of money in chats, terminals, files, diffs and settings, and pairing links and their QR codes. Copying, sending and saving still use the real text. A closed eye in the top right corner shows that it's on. Click it to show the text again.
+- Zuse has a tray icon on Windows and Linux, with the same menu as in the macOS menu bar. The menu shows what needs you first, then the chats that are working, then three recent ones. Your Interns are in a submenu. When you close the last window on Windows or Linux, Zuse stays in the tray and your agents keep working until you choose Quit Zuse. On Linux this needs a desktop that shows tray icons, such as KDE Plasma or Ubuntu. On every system, Zuse now also alerts you about your agents while no window is open.
 
 ### Changed
 
@@ -20,6 +21,7 @@
 
 - A pasted token or key is shown as connected only once it has been tried. The window said so before.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
+- In a team workspace, Import from T3 Code now names the connected computers it leaves out, such as WSL, and says to switch to your personal workspace to import from them. The dialog closes when you switch, so its list is never the other workspace's. The WSL settings say where its projects and chats are too.
 
 ## 0.30.2 - 2026-12-27
 
@@ -32,6 +34,10 @@
 
 - When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
 - Antigravity in a cloud chat says when its quota is used up or a request failed, and shows its background agents. A turn that stopped on an error used to look finished.
+
+### Fixed
+
+- A connected computer on slow Wi-Fi no longer drops and reconnects every half minute while it's still answering.
 
 ## 0.30.1 - 2026-12-27
 

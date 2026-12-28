@@ -17,6 +17,8 @@ pub(crate) struct ActiveWsl {
     pub(crate) only: bool,
     /// Why this launch runs on Windows although it is.
     pub(crate) fell_back: Option<String>,
+    /// A team workspace is open, which doesn't list it.
+    pub(crate) unlisted: bool,
 }
 
 impl ActiveWsl {
@@ -68,6 +70,9 @@ fn status_line(active: &ActiveWsl) -> String {
         return format!("{reason} Zuse is running on Windows until you restart it.");
     }
     match &active.connection {
+        ConnectionStatus::Ready if active.unlisted => {
+            "Running. Its projects and chats are in your personal workspace.".into()
+        }
         ConnectionStatus::Ready => "Running".into(),
         ConnectionStatus::Failed(message) => message.clone(),
         _ => "Starting. The first time, Zuse sets itself up there.".into(),
@@ -415,8 +420,8 @@ impl WslCard {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings in `gpui::test`, which shadows `#[test]`.
-    use super::{ActiveWsl, Distro, Shell, Theme, WslCard, WslUse, question};
-    use crate::state::AppState;
+    use super::{ActiveWsl, Distro, Shell, Theme, WslCard, WslUse, question, status_line};
+    use crate::state::{AppState, ConnectionStatus};
     use gpui::{
         AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
         Styled as _, TestAppContext, VisualTestContext, Window, div,
@@ -611,6 +616,7 @@ mod tests {
             connection: crate::state::ConnectionStatus::Ready,
             only,
             fell_back: fell_back.map(str::to_owned),
+            unlisted: false,
         };
         let restarts = |active: &ActiveWsl, next| question(active, &next).1.contains("restarts");
         let (off, own, other) = (
@@ -629,5 +635,35 @@ mod tests {
         assert!(!restarts(&beside, off));
         assert!(!restarts(&beside, WslUse::Beside("Debian".into())));
         assert!(restarts(&beside, WslUse::Only("Ubuntu".into())));
+    }
+
+    #[test]
+    fn the_status_names_the_personal_workspace_when_the_distribution_is_not_listed() {
+        let active =
+            |connection: ConnectionStatus, fell_back: Option<&str>, unlisted: bool| ActiveWsl {
+                distro: "Ubuntu".into(),
+                connection,
+                only: false,
+                fell_back: fell_back.map(str::to_owned),
+                unlisted,
+            };
+        let ready = active(ConnectionStatus::Ready, None, false);
+        assert_eq!(status_line(&ready), "Running");
+        let unlisted = active(ConnectionStatus::Ready, None, true);
+        assert_eq!(
+            status_line(&unlisted),
+            "Running. Its projects and chats are in your personal workspace."
+        );
+        let failed = active(
+            ConnectionStatus::Failed("It didn't start.".into()),
+            None,
+            true,
+        );
+        assert_eq!(status_line(&failed), "It didn't start.");
+        let fell_back = active(ConnectionStatus::Ready, Some("It didn't start."), true);
+        assert_eq!(
+            status_line(&fell_back),
+            "It didn't start. Zuse is running on Windows until you restart it."
+        );
     }
 }

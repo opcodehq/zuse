@@ -21,10 +21,6 @@ pub use zuse_protocol::notifications::NotificationSound as Sound;
 
 /// Play a chime on a background thread. Silently a no-op when disabled or no
 /// player is available.
-pub fn play(sound: Sound) {
-    play_with_completion_preset(sound, Default::default());
-}
-
 pub fn play_with_completion_preset(
     sound: Sound,
     preset: zuse_protocol::completion_sound::CompletionSoundPreset,

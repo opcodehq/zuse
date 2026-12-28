@@ -315,6 +315,25 @@ fn the_first_frame_after_a_switch_is_the_target_snapshot(cx: &mut TestAppContext
     assert_eq!(app.screen(cx), screen_of(Some("team"), "team"));
 }
 
+/// Import from T3 Code lists the computers of the open workspace, so it never
+/// stays open into another one: WSL belongs to the personal workspace only.
+#[gpui::test]
+fn the_t3_import_closes_with_its_workspace(cx: &mut TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let mut app = App::open(&runtime, cx);
+    for workspace in ["team", "personal"] {
+        app.update(cx, |shell, _, cx| {
+            shell.open_t3_import(cx);
+            assert!(shell.t3_import.read(cx).is_open());
+        });
+        app.switch(cx, workspace);
+        app.update(cx, |shell, _, cx| {
+            assert!(!shell.t3_import.read(cx).is_open(), "now in {workspace}");
+        });
+    }
+}
+
 /// An Intern's chat opened before is on screen in the first frame after the
 /// return, also when Interns of the other workspace were opened meanwhile.
 #[gpui::test]

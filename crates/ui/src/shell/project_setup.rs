@@ -387,6 +387,15 @@ impl Shell {
                 None => computers.push((client, device)),
             }
         }
+        // A team workspace leaves the others out, so the dialog names them.
+        let team = self.foreground_organization.is_some() && !self.elsewhere();
+        let personal = team.then(|| {
+            self.connected_routed_computers(cx)
+                .into_iter()
+                .filter(|device| !computers.iter().any(|(_, shown)| shown.id == device.id))
+                .map(|device| device.name)
+                .collect()
+        });
         let computers = computers
             .into_iter()
             .map(|(state, device)| crate::t3_import::Computer {
@@ -400,44 +409,69 @@ impl Shell {
             })
             .collect();
         self.t3_import
-            .update(cx, |import, cx| import.open(computers, cx));
+            .update(cx, |import, cx| import.open(computers, personal, cx));
+    }
+
+    /// This window shows another computer.
+    fn elsewhere(&self) -> bool {
+        self.boot.target.is_some() && self.boot.wsl_only().is_none()
     }
 
     /// Computers with an engine of their own (WSL, paired) that are connected
     /// now, each with its own device. Empty for a window that is itself
     /// another computer's.
     pub(super) fn project_other_computers(&self, cx: &App) -> Vec<(Entity<AppState>, Device)> {
-        let elsewhere = self.boot.target.is_some() && self.boot.wsl_only().is_none();
-        if elsewhere || self.foreground_organization.is_some() {
+        if self.elsewhere() || self.foreground_organization.is_some() {
             return Vec::new();
         }
         self.computers
             .remote()
             .iter()
-            .filter(|computer| {
-                !computer.removed && computer.health(cx) == crate::computers::Health::Connected
-            })
+            .filter_map(|computer| self.connected_remote(computer, cx))
+            .collect()
+    }
+
+    /// The user's other computers (WSL, paired, account) that are connected
+    /// now. An Intern's cloud computer has no routes and is not one of them.
+    fn connected_routed_computers(&self, cx: &App) -> Vec<Device> {
+        self.computers
+            .remote()
+            .iter()
+            .filter(|computer| computer.recipe.routes().is_some())
             .filter_map(|computer| {
-                let state = computer.client.read(cx);
-                let id = state.local_device_id.clone()?;
-                let known = state.devices.iter().find(|device| device.id == id);
-                let mut device = known.cloned().unwrap_or_else(|| Device {
-                    id,
-                    name: String::new(),
-                    platform: String::new(),
-                    last_seen_at: None,
-                    created_at: None,
-                    version: None,
-                    cursor_sdk_version: None,
-                    capabilities: Vec::new(),
-                });
-                // A distribution reports Windows' host name; say which it is.
-                if device.name.is_empty() || computer.recipe.wsl().is_some() {
-                    device.name = computer.label.clone();
-                }
-                Some((computer.client.clone(), device))
+                self.connected_remote(computer, cx)
+                    .map(|(_, device)| device)
             })
             .collect()
+    }
+
+    /// One remote computer's client and device, if it is connected.
+    fn connected_remote(
+        &self,
+        computer: &crate::computers::RemoteComputer,
+        cx: &App,
+    ) -> Option<(Entity<AppState>, Device)> {
+        if computer.removed || computer.health(cx) != crate::computers::Health::Connected {
+            return None;
+        }
+        let state = computer.client.read(cx);
+        let id = state.local_device_id.clone()?;
+        let known = state.devices.iter().find(|device| device.id == id);
+        let mut device = known.cloned().unwrap_or_else(|| Device {
+            id,
+            name: String::new(),
+            platform: String::new(),
+            last_seen_at: None,
+            created_at: None,
+            version: None,
+            cursor_sdk_version: None,
+            capabilities: Vec::new(),
+        });
+        // A distribution reports Windows' host name; say which it is.
+        if device.name.is_empty() || computer.recipe.wsl().is_some() {
+            device.name = computer.label.clone();
+        }
+        Some((computer.client.clone(), device))
     }
 
     /// Open a folder the system picker returned. One inside a WSL
@@ -2349,6 +2383,113 @@ mod tests {
                         .any(|row| matches!(row, SetupRow::Computer(d) if d.id == "linux")),
                     "the distribution is offered beside the other computers"
                 );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn t3_import_names_connected_computers_left_out_of_a_team_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let window = setup_window(cx, &directory);
+        window
+            .update(cx, |shell, _, cx| {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.local_device_id = Some("linux".into());
+                    state.devices = vec![device("linux", "DESKTOP-1")];
+                    state
+                });
+                let route = crate::state::RouteTarget::Wsl("Ubuntu".into());
+                let computer = crate::computers::RemoteComputer::new(
+                    route.key(),
+                    route.label(),
+                    crate::computers::Recipe::Routes(crate::state::ComputerRoutes::single(route)),
+                    state.clone(),
+                    cx,
+                );
+                shell.computers.add(computer);
+                state.update(cx, |state, _| {
+                    state.connection = crate::state::ConnectionStatus::Ready;
+                    state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
+                });
+                let offline_state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.local_device_id = Some("debian".into());
+                    state.devices = vec![device("debian", "DESKTOP-1")];
+                    state
+                });
+                let offline_route = crate::state::RouteTarget::Wsl("Debian".into());
+                let offline = crate::computers::RemoteComputer::new(
+                    offline_route.key(),
+                    offline_route.label(),
+                    crate::computers::Recipe::Routes(crate::state::ComputerRoutes::single(
+                        offline_route,
+                    )),
+                    offline_state,
+                    cx,
+                );
+                shell.computers.add(offline);
+                let intern_state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.local_device_id = Some("intern".into());
+                    state.devices = vec![device("intern", "Team Intern")];
+                    state.connection = crate::state::ConnectionStatus::Ready;
+                    state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
+                    state
+                });
+                let intern = crate::computers::RemoteComputer::new(
+                    "intern".into(),
+                    "Team Intern".into(),
+                    crate::computers::Recipe::Unsaved,
+                    intern_state,
+                    cx,
+                );
+                shell.computers.add(intern);
+
+                shell.open_t3_import(cx);
+                {
+                    let import = shell.t3_import.read(cx);
+                    assert!(
+                        import.shown_computers().iter().any(|(id, name)| {
+                            id.as_str() == "linux" && name.as_str() == "WSL (Ubuntu)"
+                        }),
+                        "the distribution is offered in the personal workspace"
+                    );
+                    assert_eq!(import.personal_names(), None);
+                }
+
+                shell.foreground_organization = Some("org".into());
+                shell.open_t3_import(cx);
+                {
+                    let import = shell.t3_import.read(cx);
+                    assert!(
+                        !import
+                            .shown_computers()
+                            .iter()
+                            .any(|(id, _)| id.as_str() == "linux"),
+                        "a team workspace does not offer the distribution"
+                    );
+                    assert_eq!(
+                        import.personal_names(),
+                        Some(vec!["WSL (Ubuntu)".to_owned()]),
+                        "the connected one, not the one offline or the team's Intern"
+                    );
+                }
+
+                shell.foreground_organization = None;
+                shell.open_t3_import(cx);
+                {
+                    let import = shell.t3_import.read(cx);
+                    assert!(
+                        import.shown_computers().iter().any(|(id, name)| {
+                            id.as_str() == "linux" && name.as_str() == "WSL (Ubuntu)"
+                        }),
+                        "the distribution is back in the personal workspace"
+                    );
+                    assert_eq!(import.personal_names(), None);
+                }
             })
             .unwrap();
     }
