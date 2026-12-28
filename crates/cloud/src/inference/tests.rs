@@ -2099,43 +2099,49 @@ fn only_open_models_of_the_faulty_provider_are_asked_over_chat() {
 #[test]
 fn a_conversation_keeps_its_shape_over_chat() {
     let picture = "data:image/png;base64,AA==";
-    let sent = chat::request(&json!({
+    let input = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "See"}, {"type": "input_image", "image_url": picture}]}),
+        json!({"type": "reasoning", "summary": [{"type": "summary_text", "text": "I should look"}]}),
+        json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Looking"}]}),
+        json!({"type": "function_call", "call_id": "a", "name": "look", "arguments": "{}"}),
+        json!({"type": "function_call", "call_id": "b", "name": "look", "arguments": "{}"}),
+        json!({"type": "function_call_output", "call_id": "a", "output": [{"type": "input_text", "text": "a cat"}, {"type": "input_image", "image_url": picture}]}),
+        json!({"type": "function_call_output", "call_id": "b", "output": "nothing"}),
+        json!({"type": "reasoning", "summary": [{"type": "summary_text", "text": "Alone"}]}),
+        json!({"role": "user", "content": [{"type": "input_text", "text": "And now?"}]}),
+    ];
+    let look = json!({"name": "look", "description": "Look", "parameters": {"type": "object"}, "strict": false});
+    let mut tool = look.clone();
+    tool["type"] = json!("function");
+    let mut sent = chat::request(&json!({
         "model": "maker/open", "stream": true, "store": false, "max_output_tokens": 50,
         "instructions": "Be kind", "user": "owner", "prompt_cache_key": "key",
         "reasoning": {"effort": "high", "summary": "auto"},
         "include": ["reasoning.encrypted_content"],
-        "tools": [{"type": "function", "name": "look", "description": "Look", "parameters": {"type": "object"}, "strict": false}],
+        "tools": [tool],
         "tool_choice": {"type": "function", "name": "look"},
-        "input": [
-            {"role": "user", "content": [{"type": "input_text", "text": "See"}, {"type": "input_image", "image_url": picture}]},
-            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "I should look"}]},
-            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Looking"}]},
-            {"type": "function_call", "call_id": "a", "name": "look", "arguments": "{}"},
-            {"type": "function_call", "call_id": "b", "name": "look", "arguments": "{}"},
-            {"type": "function_call_output", "call_id": "a", "output": [{"type": "input_text", "text": "a cat"}, {"type": "input_image", "image_url": picture}]},
-            {"type": "function_call_output", "call_id": "b", "output": "nothing"},
-            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Alone"}]},
-            {"role": "user", "content": [{"type": "input_text", "text": "And now?"}]},
-        ],
+        "input": input,
     }));
     let image = json!({"type": "image_url", "image_url": {"url": picture}});
     let call = |id: &str| json!({"id": id, "type": "function", "function": {"name": "look", "arguments": "{}"}});
+    let messages = vec![
+        json!({"role": "system", "content": "Be kind"}),
+        json!({"role": "user", "content": [{"type": "text", "text": "See"}, image]}),
+        json!({"role": "assistant", "content": "Looking", "reasoning_content": "I should look", "tool_calls": [call("a"), call("b")]}),
+        json!({"role": "tool", "tool_call_id": "a", "content": "a cat"}),
+        json!({"role": "tool", "tool_call_id": "b", "content": "nothing"}),
+        json!({"role": "user", "content": [image]}),
+        json!({"role": "user", "content": "And now?"}),
+    ];
+    assert_eq!(sent["messages"].take(), json!(messages));
     assert_eq!(
         sent,
         json!({
-            "model": "maker/open", "stream": true, "stream_options": {"include_usage": true},
-            "max_tokens": 50, "user": "owner", "prompt_cache_key": "key", "reasoning_effort": "high",
-            "tools": [{"type": "function", "function": {"name": "look", "description": "Look", "parameters": {"type": "object"}, "strict": false}}],
+            "model": "maker/open", "messages": null, "stream": true,
+            "stream_options": {"include_usage": true}, "max_tokens": 50,
+            "user": "owner", "prompt_cache_key": "key", "reasoning_effort": "high",
+            "tools": [{"type": "function", "function": look}],
             "tool_choice": {"type": "function", "function": {"name": "look"}},
-            "messages": [
-                {"role": "system", "content": "Be kind"},
-                {"role": "user", "content": [{"type": "text", "text": "See"}, image]},
-                {"role": "assistant", "content": "Looking", "reasoning_content": "I should look", "tool_calls": [call("a"), call("b")]},
-                {"role": "tool", "tool_call_id": "a", "content": "a cat"},
-                {"role": "tool", "tool_call_id": "b", "content": "nothing"},
-                {"role": "user", "content": [image]},
-                {"role": "user", "content": "And now?"},
-            ],
         })
     );
 }
