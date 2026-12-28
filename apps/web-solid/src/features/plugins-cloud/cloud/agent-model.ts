@@ -17,6 +17,8 @@ const ERRORS: Record<string, string> = {
   auth_account_mismatch: "That was a different account. Sign in with the original one, or add it as another account.",
   auth_identity_review_required: "This connection needs a review before it can be reused. Add another account instead.",
   auth_code_rejected: "Google didn't accept that code. Start sign-in again for a new one.",
+  auth_token_rejected: "That wasn't accepted. Make a new one and paste all of it.",
+  auth_verification_timeout: "Checking it took too long. Try again.",
   auth_tool_unavailable: "Antigravity sign-in isn't available on this server yet.",
 };
 export const authError = (code: string | null | undefined) => ERRORS[code ?? ""] ?? "Sign-in failed.";

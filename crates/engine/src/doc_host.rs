@@ -92,9 +92,10 @@ enum SyncAdmission {
 /// stalled-but-open relay link never fails on its own) and a timeout marks
 /// the link suspect; attempts retry on this backoff, cut short by the online
 /// bus / system wake.
-const TRANSFER_CHUNK_B64: usize = 60_000;
+/// 510 000 bytes: with its envelope, inside the relay's 1 MiB frame.
+const TRANSFER_CHUNK_B64: usize = 680_000;
 const TRANSFER_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-const TRANSFER_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const TRANSFER_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
 const TRANSFER_BACKOFF_BASE: std::time::Duration = std::time::Duration::from_secs(2);
 const TRANSFER_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(30);
 /// A command whose attachment bytes are still in transit waits at most this

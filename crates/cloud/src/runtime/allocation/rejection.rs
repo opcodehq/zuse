@@ -1,6 +1,8 @@
-//! A create refused for good requires an explicit authorized retry of its original intent.
-//! So does a first start that passed its deadline without a provider machine:
+//! A create refused for good is only asked for again by an authorized retry of its original intent.
+//! So is a first start that passed its deadline without a provider machine:
 //! both stop visibly (status `cloud_provider_rejected`, Retry and Delete).
+//! A person's Retry is one; a message that waits for this computer is the
+//! other, by the one rule that starts a computer (`messages/wake.rs`).
 use super::*;
 use crate::access::{Access, Permission};
 use serde::Deserialize;
@@ -55,6 +57,10 @@ pub(crate) fn metadata(row: &Value) -> Value {
     } else {
         Value::Null
     }
+}
+/// The first start stopped and can be asked for again.
+pub(in crate::runtime) fn stopped(row: &Value) -> bool {
+    !metadata(row).is_null()
 }
 /// The create journal of an operation that has no provider machine identity.
 /// `unknown`/`pending` only ever stop visibly after the start deadline; a
@@ -507,11 +513,39 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("cloud_allocation_retry_fenced"));
         }
+        let receipt = self
+            .retry_allocation_tx(
+                &mut tx,
+                &row,
+                &access.actor.account_id,
+                &input.command_id,
+                now,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(receipt)
+    }
+    /// Asks for `row`'s stopped first start again, for `actor`. The caller
+    /// holds the workspace lock and has checked that the actor may. Asking
+    /// twice with one `command` is asking once.
+    pub(in crate::runtime) async fn retry_allocation_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        actor: &str,
+        command: &str,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        let id = required(row, "workspace_id")?;
+        let operation = required(&row["request_config"], "rustAllocationOperationId")?;
+        let generation = row["request_config"]["runtimeGeneration"]
+            .as_i64()
+            .ok_or_else(|| ApiError::conflict("cloud_allocation_retry_fenced"))?;
         let op:Value=sqlx::query_scalar("SELECT to_jsonb(a) FROM zuse_rust_allocations a WHERE operation_id=$1 AND workspace_id=$2 AND generation=$3 FOR UPDATE")
-            .bind(operation).bind(id).bind(generation).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::conflict("cloud_allocation_retry_fenced"))?;
+            .bind(operation).bind(id).bind(generation).fetch_optional(&mut **tx).await?.ok_or_else(||ApiError::conflict("cloud_allocation_retry_fenced"))?;
         let mut config = row["request_config"].clone();
-        if let Some(prior) = config["rustAllocationRetries"].get(&input.command_id) {
-            if prior["actorId"] != access.actor.account_id
+        if let Some(prior) = config["rustAllocationRetries"].get(command) {
+            if prior["actorId"] != actor
                 || prior["operationId"] != operation
                 || prior["generation"] != generation
                 || prior["artifactId"] != op["snapshot_id"]
@@ -522,7 +556,7 @@ impl RuntimeControl {
             }
             return Ok(prior.clone());
         }
-        let present = machine_present(&config["rustAllocationRejection"], &row);
+        let present = machine_present(&config["rustAllocationRejection"], row);
         let phase_ok = if present {
             matches!(op["phase"].as_str(), Some("allocated" | "launching"))
                 && op["machine_id"] == config["rustAllocationRejection"]["machineId"]
@@ -530,19 +564,19 @@ impl RuntimeControl {
             matches!(op["phase"].as_str(), Some("creating" | "planned"))
                 && op["machine_id"].is_null()
         };
-        if metadata(&row).is_null()
-            || !source_matches(&row, &op, &config["rustAllocationRejection"])
+        if metadata(row).is_null()
+            || !source_matches(row, &op, &config["rustAllocationRejection"])
             || !phase_ok
             || !row["runtime_credential_hash"].is_null()
             || !config["rustStorageEnrollment"].is_null()
             || !config["runtimeBootstrapReceipt"].is_null()
-            || super::super::repair::leases_blocked(&row)
-            || super::super::recreation::leases_blocked(&row)
+            || super::super::repair::leases_blocked(row)
+            || super::super::recreation::leases_blocked(row)
         {
             return Err(ApiError::conflict("cloud_allocation_retry_unavailable"));
         }
         let receipt:Option<Value>=sqlx::query_scalar("SELECT to_jsonb(c) FROM zuse_rust_provider_creates c WHERE operation_id=$1 AND workspace_id=$2 FOR UPDATE")
-            .bind(operation).bind(id).fetch_optional(&mut *tx).await?;
+            .bind(operation).bind(id).fetch_optional(&mut **tx).await?;
         let expected = config["rustAllocationRejection"]["createReceiptState"]
             .as_str()
             .unwrap_or("rejected");
@@ -553,7 +587,7 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("cloud_allocation_retry_outcome_unknown"));
         }
-        self.allocation_capacity(&mut tx, &row, now).await?;
+        self.allocation_capacity(tx, row, now).await?;
         let ledger = config
             .get("rustAllocationRetries")
             .cloned()
@@ -562,31 +596,31 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_allocation_retry_ledger_full"));
         }
         config["rustAllocationRetries"] = ledger;
-        let receipt = json!({"version":1,"priorProviderReceipt":receipt,"commandId":input.command_id,"workspaceId":id,"operationId":operation,"actorId":access.actor.account_id,"generation":generation,"artifactId":op["snapshot_id"],"machineName":op["machine_name"],"storageIncarnationId":op["storage_incarnation_id"],"state":"accepted","requestedAt":now});
-        config["rustAllocationRetries"][&input.command_id] = receipt.clone();
+        let receipt = json!({"version":1,"priorProviderReceipt":receipt,"commandId":command,"workspaceId":id,"operationId":operation,"actorId":actor,"generation":generation,"artifactId":op["snapshot_id"],"machineName":op["machine_name"],"storageIncarnationId":op["storage_incarnation_id"],"state":"accepted","requestedAt":now});
+        config["rustAllocationRetries"][command] = receipt.clone();
         if present {
             // The deadline restarts from this Retry.
-            config["rustAllocationStartRetry"] = json!({"version":1,"operationId":operation,"commandId":input.command_id,"approvedAt":now});
+            config["rustAllocationStartRetry"] =
+                json!({"version":1,"operationId":operation,"commandId":command,"approvedAt":now});
         } else {
-            config["rustAllocationDispatchAuthorization"] = json!({"version":1,"state":"approved","commandId":input.command_id,"operationId":operation,"generation":generation,"artifactId":op["snapshot_id"],"machineName":op["machine_name"],"storageIncarnationId":op["storage_incarnation_id"],"expectedReceipt":receipt["priorProviderReceipt"],"approvedAt":now});
+            config["rustAllocationDispatchAuthorization"] = json!({"version":1,"state":"approved","commandId":command,"operationId":operation,"generation":generation,"artifactId":op["snapshot_id"],"machineName":op["machine_name"],"storageIncarnationId":op["storage_incarnation_id"],"expectedReceipt":receipt["priorProviderReceipt"],"approvedAt":now});
         }
         config
             .as_object_mut()
             .ok_or_else(|| ApiError::conflict("cloud_allocation_retry_fenced"))?
             .remove("rustAllocationRejection");
         let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='pending',due_at=$4,last_error_code=NULL,payload=payload-'launchedAt',max_attempts=GREATEST(max_attempts,attempts+120),updated_at=$4 WHERE resource_id=$1 AND resource_generation=$2 AND kind='workspace-allocate' AND payload->>'operationId'=$3 AND state='failed' AND last_error_code='cloud_provider_rejected' AND lease_token IS NULL AND lease_expires_at IS NULL")
-            .bind(id).bind(generation).bind(operation).bind(now).execute(&mut *tx).await?;
+            .bind(id).bind(generation).bind(operation).bind(now).execute(&mut **tx).await?;
         if changed.rows_affected() != 1 {
             return Err(ApiError::conflict("cloud_allocation_retry_not_required"));
         }
         // No recipient or storage has enrolled. Only an explicit authorized retry
         // can refresh an expired boot grant, preserving operation/name/disk.
         if boot_refresh_needed(op["boot_expires_at"].as_i64().unwrap_or(0), now, present) {
-            self.renew_boot_grant_tx(&mut tx, id, operation, generation, now)
+            self.renew_boot_grant_tx(tx, id, operation, generation, now)
                 .await?;
         }
-        sqlx::query("UPDATE api_cloud_workspaces SET request_config=$2,status_code='allocating',revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=$3 WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
-        tx.commit().await?;
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=$2,status_code='allocating',revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=$3 WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut **tx).await?;
         Ok(receipt)
     }
 }
