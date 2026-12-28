@@ -154,6 +154,9 @@ impl AllocationProvider for RuntimeProvider {
             .measure("providerRuntimeReadiness", self.provider.runtime_ready(id))
             .await
     }
+    async fn remove(&self, id: &str) -> Result<(), ProviderError> {
+        self.provider.delete(id).await.map(|_| ())
+    }
     async fn create(&self, snapshot: &str, name: &str) -> Result<Machine, ProviderError> {
         self.create_operation(snapshot, name, name).await
     }

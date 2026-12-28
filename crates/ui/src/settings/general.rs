@@ -235,6 +235,7 @@ impl ShortcutsPage {
             .child(appearance)
             .child(composer)
             .child(notifications)
+            .child(self.usage_resume.clone())
             .child(pull_request_preferences(theme, preferences.pr_auto_fix, cx))
             .child(tour_preferences(theme, cx))
             .child(self.privacy_preferences(theme, cx))

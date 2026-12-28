@@ -4,7 +4,7 @@
 //! `swarm(action: "add")` children asynchronously in the background: the parent
 //! ACP wire call resolves immediately once the child launches, while the
 //! child's actual thinking, tool calls, and replies are written incrementally
-//! under `~/.gemini/antigravity-acp/brain/`:
+//! under `<app data>/brain/` (`antigravity_paths::app_data_dir`):
 //!
 //! - `brain/<root>/.system_generated/subagents/<child>.json` — child registry
 //!   (`conversationId`, `subagentDescriptor: { typeName, role }`, `state`).
@@ -31,19 +31,12 @@ use zuse_protocol::{AgentEvent, DoneStatus, ToolCall};
 
 use crate::HarnessError;
 
-use super::antigravity_paths;
 use super::normalize::{
     OUTPUT_CAP, antigravity_subagent_spawn_call, antigravity_tool_name, cap_text,
     is_antigravity_mcp_tool, typed_call_from_name_and_args,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
-
-pub(crate) fn default_brain_root() -> Option<PathBuf> {
-    antigravity_paths::home()
-        .ok()
-        .map(|home| home.join("antigravity-acp").join("brain"))
-}
 
 fn tag(parent: &str, event: AgentEvent) -> AgentEvent {
     AgentEvent::Subagent {
@@ -123,7 +116,7 @@ impl AntigravityTracker {
     ) -> Self {
         Self {
             session_id,
-            brain_root: brain_root.or_else(default_brain_root),
+            brain_root,
             event_tx,
             state: Arc::new(Mutex::new(TrackerState::default())),
             stop_tx: None,

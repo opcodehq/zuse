@@ -1,0 +1,128 @@
+---
+title: "Connect Codex"
+icon: logo:openai
+navTitle: "Connect Codex"
+description: "Connect your ChatGPT plan to Zuse Cloud with a one-time code, step by step and with pictures."
+section: how-to
+order: 25
+platforms: [desktop, browser]
+providers: [codex]
+prerequisites: [/start/first-chat]
+related: [/how-to/connect-claude-code, /how-to/cloud-start-chat, /providers/codex]
+next: /how-to/cloud-start-chat
+lastVerified: "2026-12-27"
+---
+
+## Goal
+
+Let your cloud chats run Codex on your own ChatGPT plan. Zuse gives you a one-time code, you enter it on ChatGPT's page, and Zuse connects by itself. You don't need a terminal.
+
+This guide is for **cloud chats**. Chats on your own computer use the Codex installed there; see [Use Codex on this computer](#use-codex-on-this-computer).
+
+## Prerequisites
+
+- A ChatGPT account whose plan includes Codex. No plan? [Use an API key](#use-an-api-key-instead).
+- Device code sign-in turned on in ChatGPT (step 1).
+- Zuse, signed in, in the desktop app or at [code.zuse.sh](https://code.zuse.sh).
+
+## Steps
+
+<Workflow>
+<Step title="Turn on device code sign-in in ChatGPT">
+
+You do this once per ChatGPT account.
+
+- **Your own account:** on [chatgpt.com](https://chatgpt.com), open **Settings**, then **Security**, and turn on device code sign-in for Codex.
+- **A company or school workspace:** a workspace admin turns it on in the workspace's permissions. Ask them if you don't see the setting.
+
+OpenAI may move or rename this setting; its [Codex sign-in page](https://developers.openai.com/codex/auth) has the current details.
+
+</Step>
+<Step title="Open the Codex connection in Zuse">
+
+In the desktop app, open **Settings → Agent accounts**. At [code.zuse.sh](https://code.zuse.sh), open **Settings → AI subscriptions**. Choose **Connect** next to **Codex**.
+
+If you're still setting up Zuse Cloud, the same **Connect** button is on the step where you connect your coding agents.
+
+<Screenshot
+	src="/screenshots/connect-agent-accounts.webp"
+	alt="The Agent accounts page in Settings. Claude, Codex, Grok, and Antigravity each have a Connect button."
+	caption="Settings → Agent accounts in the desktop app."
+	art="observatory"
+	width={2340}
+	height={1160}
+/>
+
+</Step>
+<Step title="Copy the code">
+
+Zuse shows a one-time code after a few seconds. Click it to copy it. Leave this window open.
+
+<Screenshot
+	src="/screenshots/connect-codex-code.webp"
+	alt="The Connect Codex window: step 1 shows a one-time code with a Copy button, step 2 an Open ChatGPT button, and below it the words Waiting for you to approve on ChatGPT."
+	caption="Your code is different, and works for 15 minutes."
+	art="observatory"
+	width={766}
+	height={730}
+/>
+
+</Step>
+<Step title="Enter the code on ChatGPT">
+
+1. Choose **Open ChatGPT** (**Open OpenAI** at code.zuse.sh). Your browser opens OpenAI's sign-in page.
+2. Sign in with the ChatGPT account you want to use, if asked.
+3. Paste the code and continue.
+4. Check the account shown on the page, then approve the request.
+
+<Warning title="Only enter a code you asked for">
+Approve only a code you just copied from your own Zuse window. If someone sends you a code, don't enter it: it would sign them in to your account.
+</Warning>
+
+</Step>
+<Step title="Go back to Zuse">
+
+Zuse waits for your approval and connects by itself, usually within a few seconds. There is nothing to paste back.
+
+</Step>
+</Workflow>
+
+## Verify
+
+- Zuse says **Codex is connected**, and its row under **Agent accounts** shows **Connected**.
+- Start a [cloud chat](/how-to/cloud-start-chat/), pick a Codex model, and send a message. The reply comes from your ChatGPT plan.
+
+## Use an API key instead
+
+An API key works without a ChatGPT plan. OpenAI bills it by usage, separately from ChatGPT.
+
+1. Create a key at [platform.openai.com/api-keys](https://platform.openai.com/api-keys) and copy it.
+2. In the Codex connection window, choose **Use an API key instead**.
+3. Paste the key and choose **Connect**.
+
+<Screenshot
+	src="/screenshots/connect-codex-key.webp"
+	alt="The Connect Codex window with a field for an OpenAI API key."
+	caption="The same window, after choosing Use an API key instead."
+	art="handoff"
+	width={766}
+	height={478}
+/>
+
+## Connect again
+
+If ChatGPT signs Zuse out, the Codex row says **Signed out**. Choose **Reconnect** and enter the new code with the **same** ChatGPT account. To use a different one, choose **Add another account**.
+
+Connections belong to one workspace. If you use several workspaces, connect Codex in each one.
+
+## Use Codex on this computer
+
+Chats on your own computer don't use this connection. Open **Settings → Local agents** and sign in from the Codex row, or run `codex login` in a terminal. See [Codex](/providers/codex/).
+
+## Troubleshooting and recovery
+
+- **ChatGPT says device code sign-in is off:** finish step 1, then try the code again. In a company workspace, only an admin can turn it on.
+- **That code expired:** a code works for 15 minutes. Choose **Get a new code**.
+- **"That was a different account":** you reconnected with another ChatGPT account. Sign in with the original one, or add the other as another account.
+- **Zuse keeps waiting after you approved:** close the window, choose **Connect** again, and use the new code.
+- **The page didn't open:** allow Zuse to open your browser, then choose **Open ChatGPT** again.

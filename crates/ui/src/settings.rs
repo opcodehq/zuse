@@ -44,6 +44,7 @@ pub(crate) mod skills;
 pub mod storage;
 mod theme_community;
 pub mod thread_naming;
+mod usage_resume;
 pub mod wallpaper;
 pub mod wallpaper_colors;
 pub mod widgets;

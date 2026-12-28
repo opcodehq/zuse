@@ -136,6 +136,9 @@ impl AllocationProvider for Provider {
             .insert(machine.id.clone(), machine.clone());
         Ok(machine)
     }
+    async fn remove(&self, _: &str) -> Result<(), ProviderError> {
+        panic!("a connected computer must not be removed")
+    }
     async fn launch(&self, machine: &str, launch: &RuntimeLaunch) -> Result<(), ProviderError> {
         self.launches.lock().unwrap().insert(
             launch.workspace_id.clone(),

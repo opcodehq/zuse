@@ -157,6 +157,9 @@ pub struct TeamCard {
     invite: invite::Draft,
     welcome: Option<Welcome>,
     last_focus_refresh: Option<std::time::Instant>,
+    /// The card was drawn since the last look at its members: a card nobody
+    /// sees asks for nothing.
+    drawn: bool,
 }
 impl EventEmitter<Request> for TeamCard {}
 impl TeamCard {
@@ -168,7 +171,10 @@ impl TeamCard {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        if this.selected_org().is_some() && this.pending.is_none() {
+                        if std::mem::take(&mut this.drawn)
+                            && this.selected_org().is_some()
+                            && this.pending.is_none()
+                        {
                             this.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                         }
                     })
@@ -223,6 +229,7 @@ impl TeamCard {
             invite: Default::default(),
             welcome: None,
             last_focus_refresh: None,
+            drawn: false,
         }
     }
     /// The workspace name and invite fields with their Enter and edit handlers.

@@ -16,7 +16,7 @@ Zuse runs your installed `codex` CLI as `codex app-server` and speaks its JSON-R
 
 ## Install and sign in
 
-Choose **Install** in **Settings → Providers & accounts**, or install it yourself:
+Choose **Install** in **Settings → Local agents**, or install it yourself:
 
 ```bash
 curl -fsSL https://chatgpt.com/codex/install.sh | sh
@@ -24,6 +24,8 @@ codex login
 ```
 
 `npm install -g @openai/codex` also works. Codex runs on your ChatGPT plan; add several accounts under **Accounts** and switch whenever one runs low. Codex's browser sign-in listens on local port 1455, so close anything else using that port if sign-in fails.
+
+Cloud chats use their own connection: see [Connect Codex](/how-to/connect-codex/).
 
 ## Workflows in Zuse
 
@@ -49,4 +51,4 @@ codex --version
 codex login
 ```
 
-Then return to **Settings → Providers & accounts**, refresh, and restart the session. Update Codex with the installer or package manager you originally used.
+Then return to **Settings → Local agents**, refresh, and restart the session. Update Codex with the installer or package manager you originally used.

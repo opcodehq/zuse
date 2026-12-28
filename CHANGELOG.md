@@ -5,11 +5,26 @@
 ### Added
 
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
+- A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
+- Connecting Claude Code or Codex links to a guide with every step and pictures.
 - Hide sensitive text while you share or record your screen. Turn it on in Settings → General, from the palette or with Cmd+Shift+H (Ctrl+Shift+H on Windows and Linux). It covers keys, passwords, email addresses, IP addresses and amounts of money in chats, terminals, files, diffs and settings, and pairing links and their QR codes. Copying, sending and saving still use the real text. A closed eye in the top right corner shows that it's on. Click it to show the text again.
 
 ### Changed
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
+- An archived cloud chat with an Antigravity agent is backed up with what the agent remembers, so it goes on where it was when you open it again.
+
+## 0.30.2 - 2026-12-27
+
+### Changed
+
+- In a team workspace, the app checks once a minute that you're still a member, instead of every few seconds. A connection that drops for less than a minute no longer stops running agents.
+- The team settings read the workspace's members again only while they are on screen.
+
+### Fixed
+
+- When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
+- Antigravity in a cloud chat says when its quota is used up or a request failed, and shows its background agents. A turn that stopped on an error used to look finished.
 
 ## 0.30.1 - 2026-12-27
 

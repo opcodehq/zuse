@@ -134,9 +134,11 @@ struct State {
     receipt_cancel: CancellationToken,
     retry_after: i64,
 }
-/// How long a verified content membership is reused. Matches the five-second
-/// recheck of open private subscriptions, so revocation latency is unchanged.
-const MEMBERSHIP_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a verified content membership is reused. Every open private
+/// subscription looks every five seconds, so this is how often the server is
+/// asked and how long a removed member's own app keeps its local view open.
+/// The server refuses that member's requests at once.
+const MEMBERSHIP_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 struct Inner {
     http: reqwest::Client,
     client_id: String,
@@ -149,8 +151,11 @@ struct Inner {
         Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>,
     /// Recent content-membership answers keyed by (user, organization), so each
     /// private RPC doesn't call the API. Bounded by `MEMBERSHIP_CHECK_TTL`.
+    /// `None` is a check that got no answer.
     membership_checks:
-        Mutex<std::collections::BTreeMap<(String, String), (String, std::time::Instant)>>,
+        Mutex<std::collections::BTreeMap<(String, String), (Option<String>, std::time::Instant)>>,
+    /// Held while the server is asked, so callers at the same moment share it.
+    membership_check: AsyncMutex<()>,
     state: Mutex<State>,
     refresh: AsyncMutex<()>,
     hosted_login: Mutex<Option<(String, String, u64, i64)>>,
@@ -446,6 +451,7 @@ impl Account {
                 host_owned: std::sync::atomic::AtomicBool::new(false),
                 memberships: Mutex::new(memberships),
                 membership_checks: Mutex::default(),
+                membership_check: AsyncMutex::new(()),
                 http,
                 client_id,
                 identity_url,
@@ -592,20 +598,52 @@ impl Account {
     ) -> Result<String, AccountError> {
         let credential = self.credential().await?;
         let key = (credential.subject.clone(), organization.to_owned());
-        if let Some((membership, checked)) = self.0.membership_checks.lock().unwrap().get(&key)
-            && checked.elapsed() < MEMBERSHIP_CHECK_TTL
-        {
-            return Ok(membership.clone());
+        self.shared_membership_check(
+            key,
+            self.workspace_membership(&credential, organization, true),
+        )
+        .await
+    }
+    /// The last answer while it is fresh, or else `ask`. Of callers waiting
+    /// together one asks, and the others take what it got.
+    async fn shared_membership_check(
+        &self,
+        key: (String, String),
+        ask: impl Future<Output = Result<String, AccountError>>,
+    ) -> Result<String, AccountError> {
+        let known = |since: std::time::Instant| {
+            let checks = lock(&self.0.membership_checks);
+            let (answer, checked) = checks.get(&key)?;
+            match answer {
+                Some(membership) if checked.elapsed() < MEMBERSHIP_CHECK_TTL => {
+                    Some(Ok(membership.clone()))
+                }
+                None if *checked >= since => Some(Err(AccountError::Unavailable)),
+                _ => None,
+            }
+        };
+        let since = std::time::Instant::now();
+        if let Some(known) = known(since) {
+            return known;
         }
-        let membership = self
-            .workspace_membership(&credential, organization, true)
-            .await?;
-        self.0
-            .membership_checks
-            .lock()
-            .unwrap()
-            .insert(key, (membership.clone(), std::time::Instant::now()));
-        Ok(membership)
+        let _asking = self.0.membership_check.lock().await;
+        if let Some(known) = known(since) {
+            return known;
+        }
+        let answer = ask.await;
+        let mut checks = lock(&self.0.membership_checks);
+        match &answer {
+            Ok(membership) => {
+                checks.insert(key, (Some(membership.clone()), std::time::Instant::now()));
+            }
+            Err(AccountError::Unavailable | AccountError::InvalidResponse) => {
+                checks.insert(key, (None, std::time::Instant::now()));
+            }
+            Err(_) => {
+                checks.remove(&key);
+            }
+        }
+        answer
     }
     async fn workspace_membership(
         &self,
@@ -645,6 +683,9 @@ impl Account {
                 Ok((user.id, None))
             }
             WorkspaceId::Organization(organization) => {
+                // Someone who joined again has another membership: the views
+                // opened now ask, whatever the last answer was.
+                lock(&self.0.membership_checks).retain(|(_, checked), _| checked != organization);
                 // A workspace this account has opened before switches from its
                 // saved membership receipt, as startup does. The server check
                 // runs in the background; the profile's content-access watch
@@ -1693,6 +1734,59 @@ fn persist(path: &Path, session: &impl Serialize) -> Result<(), AccountError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn open_views_share_one_membership_check() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let account = Account::ephemeral("https://code.zuse.sh", "public-client").unwrap();
+        let asked = AtomicUsize::new(0);
+        let check = |organization: &str, answer: Result<String, AccountError>| {
+            account.shared_membership_check(("alice".into(), organization.into()), async {
+                asked.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                answer
+            })
+        };
+        for _ in 0..3 {
+            let answers =
+                futures::future::join_all((0..8).map(|_| check("org-a", Ok("member-a".into()))))
+                    .await;
+            assert!(
+                answers
+                    .iter()
+                    .all(|a| a.as_deref().ok() == Some("member-a"))
+            );
+        }
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "open views and later looks"
+        );
+        assert_eq!(
+            check("org-b", Ok("member-b".into())).await.unwrap(),
+            "member-b",
+            "another team has its own answer"
+        );
+        assert_eq!(asked.swap(0, Ordering::SeqCst), 2);
+
+        let answers = futures::future::join_all(
+            (0..8).map(|_| check("org-c", Err(AccountError::Unavailable))),
+        )
+        .await;
+        assert!(
+            answers
+                .iter()
+                .all(|a| matches!(a, Err(AccountError::Unavailable)))
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "waiters share a failure");
+        assert!(check("org-c", Ok("member-c".into())).await.is_ok());
+        assert_eq!(asked.swap(0, Ordering::SeqCst), 2, "a failure is not kept");
+
+        assert!(check("org-d", Err(AccountError::Denied)).await.is_err());
+        assert!(check("org-d", Err(AccountError::Denied)).await.is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "a refusal is not kept");
+        account.retire();
+    }
 
     #[tokio::test]
     async fn hosted_login_is_bound_to_session_state_pkce_and_expiry() {

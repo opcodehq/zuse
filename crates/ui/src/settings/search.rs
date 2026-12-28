@@ -121,6 +121,13 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::General,
+        group: "Usage limits",
+        title: "Auto-resume after usage limits",
+        description: "Continue paused chats when Claude Code or Codex limits reset.",
+        keywords: &["rate limit", "retry", "claude", "codex", "reset"],
+    },
+    SettingEntry {
+        section: SettingsSection::General,
         group: "Privacy",
         title: "Hide sensitive text",
         description: "Cover keys, passwords, email and IP addresses, and amounts of money on this screen.",
@@ -449,7 +456,7 @@ pub const ENTRIES: &[SettingEntry] = &[
     // ---- Cloud agents ----
     SettingEntry {
         section: SettingsSection::CloudAgents,
-        group: "Cloud computer",
+        group: "Workspace",
         title: "Agent accounts",
         description: "Manage the subscriptions and API keys that cloud chats run on.",
         keywords: &[
@@ -465,7 +472,7 @@ pub const ENTRIES: &[SettingEntry] = &[
     // ---- Cloud repositories ----
     SettingEntry {
         section: SettingsSection::CloudRepositories,
-        group: "Cloud computer",
+        group: "Workspace",
         title: "GitHub & repositories",
         description: "Connect GitHub and choose which repositories cloud computers can check out.",
         keywords: &["github", "git", "repos", "checkout", "connect"],

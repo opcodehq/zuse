@@ -996,7 +996,7 @@ impl SessionsEngine {
                 // Retained idle harnesses still hold live credentials and may
                 // own background tasks. Renew while a runtime exists, not only
                 // while its foreground turn is marked Working.
-                if lock(&engine.inner.runs).is_empty() {
+                if lock(&engine.inner.runs).is_empty() || !authority.renewal_due() {
                     continue;
                 }
                 if authority.refresh().await.is_err() && authority.cancelled() {
