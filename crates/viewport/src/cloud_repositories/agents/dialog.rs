@@ -48,6 +48,16 @@ pub(super) fn alternative(
     }
 }
 
+/// The page of the docs that walks through connecting this agent, with
+/// pictures. The other agents have none yet.
+fn guide(agent: AgentId) -> Option<&'static str> {
+    match agent {
+        AgentId::Claude => Some("https://docs.zuse.sh/how-to/connect-claude-code/"),
+        AgentId::Codex => Some("https://docs.zuse.sh/how-to/connect-codex/"),
+        AgentId::Grok | AgentId::Antigravity => None,
+    }
+}
+
 /// Who issues the agent's API keys.
 fn key_issuer(agent: AgentId) -> &'static str {
     match agent {
@@ -70,6 +80,12 @@ fn runs_on(agent: AgentId, method: ConnectionMethod) -> String {
         AgentId::Antigravity => "your Google account",
     }
     .into()
+}
+
+/// Whether signing in to a connection in this state renews an account that
+/// was connected before.
+fn replaces(state: ConnectionState) -> bool {
+    !matches!(state, ConnectionState::Pending | ConnectionState::Revoked)
 }
 
 impl RepositoryPanel {
@@ -151,6 +167,15 @@ impl RepositoryPanel {
                 ),
             ));
         }
+        if let Some(url) = guide(agent) {
+            // Its own row, so the link is only as wide as its words.
+            body = body.child(
+                div().flex().child(
+                    dialog::link("agent-connect-guide", "See every step, with pictures")
+                        .on_click(move |_, _, cx| cx.open_url(url)),
+                ),
+            );
+        }
         let requesting = self.agent_requesting();
         let leading =
             alternative(agent, method)
@@ -189,8 +214,8 @@ impl RepositoryPanel {
     }
 
     /// Whether the dialog signs an existing connection in again, rather
-    /// than adding one. A new sign-in's connection only joins the list
-    /// once it is connected.
+    /// than adding one. A new sign-in's connection is in the list as pending
+    /// until it is connected.
     fn agent_replacing(&self) -> bool {
         self.agents
             .selection
@@ -200,7 +225,7 @@ impl RepositoryPanel {
                 self.agents
                     .connections
                     .iter()
-                    .any(|c| c.connection_id == id && c.state != ConnectionState::Revoked)
+                    .any(|c| c.connection_id == id && replaces(c.state))
             })
     }
 
@@ -715,5 +740,30 @@ mod tests {
         );
         assert!(login_error(Some("auth_account_mismatch")).is_some());
         assert_eq!(login_error(None), None);
+    }
+
+    #[test]
+    fn a_first_sign_in_is_not_called_signing_in_again() {
+        assert!(!replaces(ConnectionState::Pending));
+        assert!(!replaces(ConnectionState::Revoked));
+        assert!(replaces(ConnectionState::Connected));
+        assert!(replaces(ConnectionState::ReconnectRequired));
+        assert!(replaces(ConnectionState::Error));
+    }
+
+    /// The pages the dialog links to are the ones the docs publish.
+    #[test]
+    fn a_guide_is_a_page_of_the_docs() {
+        let docs =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/docs/content/docs");
+        for agent in [AgentId::Claude, AgentId::Codex] {
+            let path = guide(agent)
+                .unwrap()
+                .strip_prefix("https://docs.zuse.sh/")
+                .unwrap()
+                .trim_end_matches('/');
+            assert!(docs.join(format!("{path}.mdx")).is_file(), "{path}");
+        }
+        assert_eq!(guide(AgentId::Grok), None);
     }
 }

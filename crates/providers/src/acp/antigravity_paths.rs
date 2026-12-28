@@ -18,6 +18,17 @@ pub(super) fn home() -> Result<PathBuf, HarnessError> {
     )
 }
 
+/// The folder in [`home`] this `agy` keeps its settings, sign-in and
+/// conversations in: its own default one on a cloud computer, and the one a
+/// launch names with `--app-data-dir` on the desktop.
+pub(super) fn app_data_dir(default_app_data: bool) -> &'static str {
+    if default_app_data {
+        "antigravity-cli"
+    } else {
+        "antigravity-acp"
+    }
+}
+
 pub(super) fn resolve_home(
     gemini_home: Option<&Path>,
     home: Option<&Path>,
