@@ -15009,7 +15009,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-document-reader"
-version = "0.30.2"
+version = "0.30.3"
 dependencies = [
  "chrono",
  "quick-xml",
@@ -15178,7 +15178,7 @@ version = "0.30.3"
 
 [[package]]
 name = "zuse-keep-awake"
-version = "0.30.2"
+version = "0.30.3"
 dependencies = [
  "base64 0.22.1",
  "core-foundation 0.10.1",
