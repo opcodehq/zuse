@@ -444,6 +444,8 @@ impl AuthDriver for CommandDriver {
                             Some("auth_login_expired") => "auth_login_expired",
                             Some("invalid_auth_expiry") => "invalid_auth_expiry",
                             Some("auth_code_rejected") => "auth_code_rejected",
+                            Some("auth_token_rejected") => "auth_token_rejected",
+                            Some("auth_verification_timeout") => "auth_verification_timeout",
                             Some("auth_login_failed") if interactive => "auth_login_failed",
                             _ => "auth_verification_failed",
                         });
