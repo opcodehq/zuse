@@ -15437,7 +15437,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-sensitive"
-version = "0.30.1"
+version = "0.30.2"
 
 [[package]]
 name = "zuse-serve"
