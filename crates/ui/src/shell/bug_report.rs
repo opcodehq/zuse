@@ -13,6 +13,8 @@ const DETAILS_BYTES: usize = 12_000;
 const LOG_BYTES: usize = 44_000;
 /// A longer address is cut or refused on its way to GitHub.
 const ADDRESS_BYTES: usize = 7_000;
+/// Seven lines of what happened; longer text scrolls and the dialog stays put.
+const DETAILS_HEIGHT: f32 = 140.0;
 
 pub(super) struct BugReport {
     open: bool,
@@ -175,7 +177,7 @@ impl Shell {
             ComposerInput::new("What happened, and what did you expect?", cx)
                 .with_enter_newline()
                 .with_tab_stop()
-                .with_viewport_height(112.0)
+                .with_viewport_height(DETAILS_HEIGHT)
         });
         let events = [&title, &details].map(|input| {
             cx.subscribe(input, |this: &mut Shell, _, event, cx| match event {
@@ -344,6 +346,7 @@ impl Shell {
         };
         let show_log = report.show_log;
         let failure = report.failure;
+        let details_focus = report.details.focus_handle(cx);
         let switch = widgets::toggle_switch(&theme, attached, "bug-report-log")
             .id("bug-report-log")
             .debug_selector(|| "bug-report-log".into())
@@ -360,14 +363,22 @@ impl Shell {
         let card = popover::dialog_card(&theme)
             .id("bug-report")
             .debug_selector(|| "bug-report".into())
-            .w(px(460.0))
+            .w(px(640.0))
             .child(popover::dialog_title(&theme, "Report a bug"))
             .child(div().mt(px(16.0)).child(popover::dialog_field(
                 report.title.clone().into_any_element(),
             )))
-            .child(div().mt(px(8.0)).child(popover::dialog_field(
-                report.details.clone().into_any_element(),
-            )))
+            .child(
+                div().mt(px(8.0)).child(
+                    popover::dialog_field(report.details.clone().into_any_element())
+                        .h(px(DETAILS_HEIGHT + 18.0))
+                        .cursor_text()
+                        // The empty part below the text is the field too.
+                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                            window.focus(&details_focus, cx)
+                        }),
+                ),
+            )
             .child(
                 div()
                     .mt(px(14.0))
@@ -404,7 +415,7 @@ impl Shell {
                     div()
                         .id("bug-report-log-text")
                         .mt(px(10.0))
-                        .max_h(px(180.0))
+                        .max_h(px(140.0))
                         .overflow_y_scroll()
                         .p(px(10.0))
                         .rounded(px(8.0))
