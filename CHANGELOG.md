@@ -7,6 +7,7 @@
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
+- `zuse daemon` works on Windows: Zuse runs in the background from when you sign in, starts again after a crash and restarts itself when you update. `zuse daemon logs` shows the service log on every platform.
 
 ### Changed
 

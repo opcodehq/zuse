@@ -1025,6 +1025,7 @@
     "cli-daemon_stop": "8ecc9111ccbee0a2538b6c30c636e0216c917c13f1fa57719afbd89c87436172",
     "cli-daemon_restart": "548789b1afce3836d1c26a285d674abe9531e413c08924fc368191cbe28e7fb5",
     "cli-daemon_status": "b7a65ef0882ebd601024f65a9fb7ad29b1cc3f00e7a0d1dc9495c54d008f6fff",
+    "cli-daemon_logs": "bfe6f01a41866a28687c94c6ddac3deb22dc16d98cbb1ca77ca350211aac50db",
     "cli-update": "b4dea94f69c2c0afc978036aae00943b1a072a7141e0900f6ce1fdae1016a633",
     "cli-update_check": "51bac72bc7ea178656aace2d3468a1250f586440227de38c893c98887e40ac6d",
     "cli-appshot": "97d302d71cd04c36f20b25e99dfb850b9f4d647940ff3abf634cc9b73aa6c557",

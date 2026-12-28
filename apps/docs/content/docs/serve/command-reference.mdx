@@ -30,7 +30,7 @@ zuse logout
 zuse sync
 zuse mcp
 zuse daemon install [--serve [serve options…]]
-zuse daemon uninstall | start | stop | restart | status
+zuse daemon uninstall | start | stop | restart | status | logs
 zuse update [--check]
 ```
 
@@ -97,7 +97,7 @@ Show the data directory, sign-in mode, whether an engine is running, and, when o
 
 ## zuse daemon
 
-Run Zuse as a user service on macOS (launchd) or Linux (systemd). `install` installs, enables, and starts it; `--serve` runs `zuse serve` with the arguments that follow instead of `zuse headless`. The other subcommands are `uninstall`, `start`, `stop`, `restart`, and `status`.
+Run Zuse as a user service on macOS (launchd), Linux (systemd) or Windows (a scheduled task). `install` installs, enables, and starts it; `--serve` runs `zuse serve` with the arguments that follow instead of `zuse headless`. The other subcommands are `uninstall`, `start`, `stop`, `restart`, `status`, and `logs`. See [Run it as a background service](/serve/operations/#run-it-as-a-background-service).
 
 ## zuse update
 

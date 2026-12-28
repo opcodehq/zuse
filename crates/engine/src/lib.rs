@@ -132,6 +132,7 @@ pub mod rpc;
 pub mod run_journal;
 mod secret_broker;
 pub mod sessions;
+pub mod shutdown;
 #[cfg(test)]
 mod signed_in_execution_tests;
 pub mod slack_links;
@@ -1589,7 +1590,7 @@ impl Engine {
         });
         let server = serve_ipc(config.ipc_port, service).await?;
         tokio::select! {
-            result = shutdown_signal() => result?,
+            result = shutdown::requested() => result?,
             requested = stop_rx.recv() => {
                 if requested.is_some() {
                     tracing::info!("headless shutdown requested over IPC");
@@ -1600,25 +1601,6 @@ impl Engine {
         server.abort();
         host.shutdown().await;
         Ok(())
-    }
-}
-
-/// Ctrl-C or SIGTERM. systemd/launchd stop (and the auto-updater's service
-/// restart) deliver SIGTERM — without catching it the daemon dies mid-write
-/// and every stop takes the crash-recovery path instead of the graceful drain.
-async fn shutdown_signal() -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => result,
-            _ = sigterm.recv() => Ok(()),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c().await
     }
 }
 

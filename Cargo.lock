@@ -14959,6 +14959,7 @@ dependencies = [
  "gethostname",
  "libc",
  "qrcode",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
