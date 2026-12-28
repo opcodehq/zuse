@@ -141,7 +141,11 @@ pub(crate) static COMPUTER_ROUTE: Policy = Policy {
     commit_timeout: Duration::from_secs(150),
     // A flapping link whose chunks keep landing on a later try must still
     // end, not read "Sending…" for hours.
-    budget: |chunks| Duration::from_secs((120 + 15 * chunks as u64).min(900)),
+    // Past 900 s a large file gets 2 s a chunk (about 250 KB/s).
+    budget: |chunks| {
+        let chunks = chunks as u64;
+        Duration::from_secs((120 + 15 * chunks).min(900.max(2 * chunks)))
+    },
     receipt: |_, reply| {
         reply["path"]
             .as_str()

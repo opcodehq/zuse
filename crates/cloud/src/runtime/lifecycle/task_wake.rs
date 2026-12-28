@@ -1,10 +1,12 @@
 //! Explicit command wake shares the command transaction. No network/provider
-//! operation runs under locks, no new allocation and no automatic Git changes.
+//! operation runs under locks, no new allocation (a stopped first
+//! start is asked for again under its own operation) and no automatic Git changes.
 //!
 //! A send is never refused because of what the computer is doing: the
 //! message is already admitted (it waits for its runtime) and the wake only
 //! decides how the computer gets to a runtime that can take it.
 use super::*;
+use crate::runtime::allocation::rejection;
 /// Workspace config key: the lifecycle's note that a wake was asked for while
 /// this pause was in flight. The wake rule (`messages/wake.rs`) does not need
 /// it: it looks at what waits when the pause completes. It stays for an
@@ -28,6 +30,14 @@ impl RuntimeControl {
         // A restart (Retry or Restart) brings this computer back up itself.
         if super::super::repair::leases_blocked(row) {
             require_resume_capacity(self.staging_candidate.as_deref(), tx, row, now).await?;
+            return Ok(json!({"state":"restarting"}));
+        }
+        // A first start that stopped has nobody working on it: the message
+        // asks for it again (what Retry does).
+        if rejection::stopped(row) {
+            require_resume_capacity(self.staging_candidate.as_deref(), tx, row, now).await?;
+            self.retry_allocation_tx(tx, row, actor, &format!("task-send:{}", hash(command)), now)
+                .await?;
             return Ok(json!({"state":"restarting"}));
         }
         // Already allocated/starting work is never reallocated by a follow-up.

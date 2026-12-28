@@ -1025,6 +1025,15 @@ impl Composer {
         // the editor now is not part of it. A picked issue goes along as a file.
         let (mut files, mut file_bytes) = (0, 0);
         if self.cloud.request.is_none() {
+            let large = self
+                .staged()
+                .iter()
+                .find(|file| file.bytes().len() > zuse_protocol::cloud_assets::MAX_BYTES)
+                .map(|file| file.name.clone());
+            if let Some(name) = large {
+                self.refuse(Refusal::CloudFileTooLarge(name), cx);
+                return true;
+            }
             let issue = self.pickers.read(cx).source_issue(cx);
             files = self.staged().len() + usize::from(issue.is_some());
             file_bytes = self
