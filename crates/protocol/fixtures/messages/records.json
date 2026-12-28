@@ -115,6 +115,7 @@
         "sandbox": "workspace-write",
         "plan": false
       },
+      "account": "connection_0c9f",
       "revision": 41,
       "changedBy": "user-1",
       "changedAt": 3500,

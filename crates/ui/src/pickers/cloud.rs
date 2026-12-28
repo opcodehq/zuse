@@ -79,6 +79,9 @@ pub(super) struct Cloud {
     error: Option<String>,
     local_checkout: Option<(Option<String>, CheckoutKind)>,
     connection_choices: std::cell::RefCell<ConnectionChoices>,
+    /// The account the server says an Intern's chat runs on, by chat. A bound
+    /// chat has it among its settings.
+    intern_account: Option<(String, String)>,
     pub(super) catalog: Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>,
     /// The offers `catalog` was listed from, kept with it so a selection
     /// resolves against the same server answer the menu shows.
@@ -386,6 +389,15 @@ impl Pickers {
         self.cloud.rows = vec![project.clone()];
         self.select_cloud(project, cx);
     }
+    /// The Cloud context of the open chat, as read.
+    #[cfg(test)]
+    pub(crate) fn seed_cloud_context_for_test(&mut self, context: Value) {
+        self.cloud.owner = context["accountId"].as_str().map(str::to_owned);
+        self.cloud.organization = context["organizationId"].as_str().map(str::to_owned);
+        self.cloud.task = None;
+        self.cloud.loaded = true;
+        self.cloud.context = context;
+    }
     /// The offers of the workspace a new launch would run in, as read.
     #[cfg(test)]
     pub(crate) fn seed_cloud_offers_for_test(&mut self, offers: Value) {
@@ -587,6 +599,17 @@ impl Pickers {
         cx: &mut Context<Self>,
     ) {
         let Some(binding) = &self.cloud.task_binding else {
+            let account = observed.and_then(|observed| {
+                let options = observed.config?.model_options;
+                zuse_protocol::cloud_account(&options).map(str::to_owned)
+            });
+            let chat = self.state.read(cx).selected_chat.clone();
+            let account = chat.zip(account);
+            if self.cloud.intern_account != account {
+                self.cloud.intern_account = account;
+                self.catalog_rev += 1;
+                cx.notify();
+            }
             return;
         };
         if let Some(observed) = observed {
@@ -678,11 +701,7 @@ impl Pickers {
         let target_agent = Billing::of(choice.harness, model)
             .and_then(Billing::agent)
             .unwrap_or(choice.harness);
-        let preferred_conn = self
-            .cloud
-            .connection_choices
-            .borrow()
-            .remembered(target_agent);
+        let preferred_conn = self.bound_cloud_account(target_agent);
         self.cloud
             .offers
             .offers
@@ -1331,12 +1350,13 @@ impl Pickers {
         Ok(request)
     }
     fn cloud_credential_harness(&self, harness: HarnessId) -> HarnessId {
+        let model = match self.bound_choice() {
+            Some(choice) => choice.model.as_deref(),
+            None => self.config.model.as_deref(),
+        };
         match (
             harness,
-            self.config
-                .model
-                .as_deref()
-                .and_then(zuse_protocol::cloud_catalog::native_provider),
+            model.and_then(zuse_protocol::cloud_catalog::native_provider),
         ) {
             (HarnessId::Zuse, Some("grok")) => HarnessId::Grok,
             (HarnessId::Zuse, Some("codex")) => HarnessId::Codex,
@@ -1355,13 +1375,10 @@ impl Pickers {
             agent,
         )
     }
-    /// The connections a new cloud draft for `harness` can run on. Empty
-    /// for an existing cloud chat: the server keeps its bound connection.
+    /// The connections a cloud chat for `harness` can run on, a new one or
+    /// an open one.
     pub(super) fn cloud_connection_choices(&self, harness: HarnessId) -> Vec<ConnectionChoice> {
         let harness = self.cloud_credential_harness(harness);
-        if self.cloud.task_binding.is_some() {
-            return vec![];
-        }
         let Some(owner) = self.cloud.owner.as_deref() else {
             return vec![];
         };
@@ -1375,9 +1392,6 @@ impl Pickers {
     /// Run new cloud drafts for `harness` on connection `id`.
     pub(super) fn choose_cloud_connection(&self, harness: HarnessId, id: &str) -> bool {
         let harness = self.cloud_credential_harness(harness);
-        if self.cloud.task_binding.is_some() {
-            return false;
-        }
         let Some(owner) = self.cloud.owner.as_deref() else {
             return false;
         };
@@ -1389,36 +1403,74 @@ impl Pickers {
             id,
         )
     }
-    /// The connection a cloud row runs on: the existing chat's bound one,
-    /// else the row's own (`connection`) or the draft's choice for `harness`.
+    /// Whether connection `id` is `agent`'s, as far as the context says.
+    fn account_is_for(&self, id: &str, agent: HarnessId) -> bool {
+        let rows = self.cloud.context["agentConnections"].as_array();
+        rows.into_iter()
+            .flatten()
+            .find(|row| row["connectionId"] == id)
+            .is_none_or(|row| row["agent"] == connections::agent_name(agent).as_str())
+    }
+    /// The account a bound chat runs `agent` on: the one picked or in use,
+    /// else the one its computer started with.
+    fn bound_cloud_account(&self, agent: HarnessId) -> Option<String> {
+        let binding = self.cloud.task_binding.as_ref()?;
+        let options = binding.shown.as_ref().map(|choice| &choice.model_options);
+        options
+            .and_then(zuse_protocol::cloud_account)
+            .or(binding.connection_id.as_deref())
+            .filter(|id| self.account_is_for(id, agent))
+            .map(str::to_owned)
+    }
+    /// The connection a cloud row runs on: the row's own (`connection`), the
+    /// open chat's, else what a new chat for `harness` would take.
     pub(super) fn cloud_connection_in_use(
         &self,
         harness: HarnessId,
         connection: Option<&str>,
+        cx: &App,
     ) -> Option<String> {
-        match self.cloud.task_binding.as_ref() {
-            Some(binding) => binding.connection_id.clone(),
-            None => connection
-                .map(str::to_owned)
-                .or_else(|| self.cloud_connection_for(harness)),
+        if let Some(connection) = connection {
+            return Some(connection.to_owned());
         }
+        let agent = self.cloud_credential_harness(harness);
+        let own = if self.cloud.task_binding.is_some() {
+            self.bound_cloud_account(agent)
+        } else if self.on_cloud_computer(cx) {
+            self.intern_cloud_account(agent, cx)
+        } else {
+            None
+        };
+        own.or_else(|| self.cloud_connection_for(harness))
+    }
+    /// The account an Intern's chat runs `agent` on: the one picked in it,
+    /// else the one the server says it uses.
+    fn intern_cloud_account(&self, agent: HarnessId, cx: &App) -> Option<String> {
+        let chat = self.state.read(cx).selected_chat_row()?;
+        let options = chat.config.as_ref().map(|config| &config.model_options);
+        let seen = self.cloud.intern_account.as_ref();
+        options
+            .and_then(zuse_protocol::cloud_account)
+            .or_else(|| {
+                seen.filter(|(id, _)| *id == chat.id)
+                    .map(|(_, id)| id.as_str())
+            })
+            .filter(|id| self.account_is_for(id, agent))
+            .map(str::to_owned)
     }
     pub(super) fn cloud_model_runs_on(
         &self,
         harness: HarnessId,
         connection: Option<&str>,
         model: &str,
+        cx: &App,
     ) -> Option<zuse_viewport::model_runs_on::RunsOn> {
         let harness = zuse_protocol::cloud_launch::Billing::of(harness, model)
             .and_then(zuse_protocol::cloud_launch::Billing::agent)
             .unwrap_or(harness);
-        let connection_id = self.cloud_connection_in_use(harness, connection)?;
+        let connection_id = self.cloud_connection_in_use(harness, connection, cx)?;
         let harness = self.cloud_credential_harness(harness);
-        let agent = if harness == HarnessId::ClaudeCode {
-            "claude".to_owned()
-        } else {
-            String::from(harness)
-        };
+        let agent = connections::agent_name(harness);
         let connection = self.cloud.context["agentConnections"]
             .as_array()?
             .iter()

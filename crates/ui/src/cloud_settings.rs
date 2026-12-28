@@ -18,7 +18,7 @@ use gpui::App;
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use zuse_protocol::{
-    ChatConfig, ChatConfigPatch,
+    AGENT_ACCOUNT_OPTION, ChatConfig, ChatConfigPatch,
     cloud_task_commands::RunSelection,
     messages::{MessageRecord, MessageState, SettingsView},
 };
@@ -122,8 +122,14 @@ fn in_its_agent(mut config: ChatConfig) -> ChatConfig {
 
 /// What the server's `view` of a conversation and its `records` say.
 pub(crate) fn read(view: &SettingsView, records: &[MessageRecord]) -> Observed {
+    let mut settings = view.settings.clone().map(config);
+    if let (Some(settings), Some(account)) = (&mut settings, &view.account) {
+        settings
+            .model_options
+            .insert(AGENT_ACCOUNT_OPTION.into(), account.clone().into());
+    }
     Observed {
-        config: view.settings.clone().map(config),
+        config: settings,
         revision: view.revision,
         running: records
             .iter()
@@ -160,7 +166,7 @@ impl CloudSettings {
     pub(crate) fn current(&self) -> Option<ChatConfig> {
         let state = self.0.borrow();
         match &state.saved {
-            Some(saved) => Some(state.picked.apply_to(saved)),
+            Some(saved) => Some(state.over(saved)),
             None => state.picked.complete(),
         }
     }
@@ -243,6 +249,20 @@ impl CloudSettings {
     }
 }
 impl State {
+    /// `saved` with the picks over it. A pick that names no account stays on
+    /// the one its agent already runs on, as the server reads it.
+    fn over(&self, saved: &ChatConfig) -> ChatConfig {
+        let mut config = self.picked.apply_to(saved);
+        if config.harness == saved.harness
+            && !config.model_options.contains_key(AGENT_ACCOUNT_OPTION)
+            && let Some(account) = saved.model_options.get(AGENT_ACCOUNT_OPTION)
+        {
+            config
+                .model_options
+                .insert(AGENT_ACCOUNT_OPTION.into(), account.clone());
+        }
+        config
+    }
     /// The conversation was read: drop the restored picks it has newer ones
     /// of.
     fn check(&mut self) {
@@ -258,7 +278,7 @@ impl State {
         if self
             .saved
             .as_ref()
-            .is_some_and(|saved| self.picked.apply_to(saved) == *saved)
+            .is_some_and(|saved| self.over(saved) == *saved)
         {
             self.picked = ChatConfigPatch::default();
         }
@@ -372,6 +392,38 @@ mod tests {
             }
             assert_eq!(after.current(), Some(chose("three", FULL)));
         }
+    }
+
+    /// The account is a pick like the model is: it shows at once and the
+    /// message that carries it settles it. A pick that names none, such as
+    /// another agent's model, is settled by the account the server names.
+    #[test]
+    fn a_picked_account_settles_like_any_other_pick() {
+        let on = |revision: i64, model: &str, account: &str| {
+            let view = json!({"sessionId":"s","revision":revision,"account":account,
+                "settings":{"harness":"codex","model":model,"sandbox":EDIT}});
+            read(&serde_json::from_value(view).unwrap(), &[])
+        };
+        let account = |config: Option<ChatConfig>| {
+            zuse_protocol::cloud_account(&config.unwrap().model_options).map(str::to_owned)
+        };
+        let settings = CloudSettings::default();
+        settings.observe(on(1, "one", "connection_a"));
+        assert_eq!(account(settings.current()).as_deref(), Some("connection_a"));
+
+        let mut pick = settings.current().unwrap();
+        pick.model_options
+            .insert(AGENT_ACCOUNT_OPTION.into(), "connection_b".into());
+        settings.pick(pick);
+        assert_eq!(account(settings.current()).as_deref(), Some("connection_b"));
+        assert!(settings.unsaved().is_some(), "no message carried it yet");
+        settings.observe(on(2, "one", "connection_b"));
+        assert_eq!(settings.unsaved(), None);
+
+        settings.pick(chose("two", EDIT));
+        assert_eq!(account(settings.current()).as_deref(), Some("connection_b"));
+        settings.observe(on(3, "two", "connection_b"));
+        assert_eq!(settings.unsaved(), None);
     }
 
     /// A chat opened empty takes a pick before it has any settings.
