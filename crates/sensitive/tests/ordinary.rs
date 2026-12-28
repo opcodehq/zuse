@@ -188,6 +188,11 @@ fn a_secret_name_with_an_ordinary_value() {
         "primary_key: 1234567890abcdef, public_key: 1234567890abcdef",
         "<li key={item.id}>",
         "key: \"9f8e7d6c5b4a\"",
+        "The cache key: 9f8e7d6c5b4a",
+        "CACHE_KEY=linux-v2 SORT_KEY=created_at",
+        "PUBLIC_KEY=1234567890abcdef",
+        "VK_PAD_A: XINPUT_VIRTUAL_KEY = 22528u16;",
+        "\"authorization\": \"https://auth0.example.com/oauth2/authorize\"",
         "keyboard: us, monkey: 1a2b3c4d5e",
     ]);
 }

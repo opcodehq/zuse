@@ -91,6 +91,9 @@ fn web_tokens_and_bearer_credentials() {
     expect("Authorization: Basic «dXNlcjpwYXNz»");
     expect("Authorization: token «abc123def456»");
     expect("{\"authorization\": \"Bearer «a1b2c3d4e5»\"}");
+    // With an id in front.
+    expect("Authorization: Bearer «12|#»");
+    expect("curl -H 'Authorization: Key «#:#»' example.com");
 }
 
 #[test]
@@ -198,6 +201,11 @@ fn values_a_name_calls_secret() {
         "client_secret => \"«a1b2c3d4e5f6»\"",
         "token := \"«a1b2c3d4e5f6»\"",
         "API_KEY_2=«abc»",
+        "Here is my API key: «#», try it",
+        "Secret access key: «wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY»",
+        "FAL_KEY=«#:#»",
+        "      FAL_KEY: «#»",
+        "OPENAI_KEY = \"«#»\"",
         "SMTP_PASS=«hunter2»",
         "SECRET_KEY_BASE=«whatever-it-is»",
         "SECRET_KEY = '«django-insecure-a1!b2@c3%d4»'",

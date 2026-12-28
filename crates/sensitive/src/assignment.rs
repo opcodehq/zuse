@@ -2,7 +2,7 @@
 //! `X-Api-Key: …`, `--token …`. Next to such a name, code mostly holds a
 //! type, a variable or a label, so the value has to look like a secret too.
 
-use crate::{Kind, Match, run};
+use crate::{Kind, Match, run, token};
 use std::ops::Range;
 
 /// What a name says about its value.
@@ -12,6 +12,9 @@ enum Name {
     Password,
     /// `token`, `api_key`: generated, so it does not read as words.
     Generated,
+    /// `FAL_KEY`, but also `CACHE_KEY=linux`: the value has to read as
+    /// generated.
+    Key,
     /// `Authorization`: the credential comes after a scheme.
     Authorization,
     /// `total_cost_usd`: an amount of that currency.
@@ -65,7 +68,12 @@ impl Name {
             last,
             &["token", "secret", "credential", "credentials", "apikey"],
         ) || is(last, &["key"]) && is(kind, KEY_KINDS);
-        generated.then_some(Self::Generated)
+        if generated {
+            return Some(Self::Generated);
+        }
+        // An env file names a key after its service. In code, `sort_key` and
+        // `cacheKey` are places.
+        (last == "KEY" && !matches!(kind, "" | "PUBLIC")).then_some(Self::Key)
     }
 }
 
@@ -108,6 +116,7 @@ pub(crate) fn value(line: &str, at: usize) -> Option<Match> {
         Name::Authorization => value.credentials(line)?,
         // `MAX_TOKEN=4096` counts tokens.
         _ if environment
+            && kind != Name::Key
             && value.is_literal(line)
             && (kind == Name::Password || !value.is_number(line)) =>
         {
@@ -171,7 +180,11 @@ fn name_before(line: &str, at: usize) -> Option<(&str, bool)> {
         // JSON inside a string.
         end -= usize::from(run::before(line, end) == Some(b'\\'));
     }
-    let start = run::start(line, end, |byte| run::url_safe(byte) || byte == b'.');
+    let mut start = run::start(line, end, |byte| run::url_safe(byte) || byte == b'.');
+    // People write `API key: …`.
+    if line[start..end].eq_ignore_ascii_case("key") && run::before(line, start) == Some(b' ') {
+        start = run::start(line, start - 1, run::url_safe);
+    }
     // `${TOKEN:?message}` is a shell's own syntax.
     let expansion = line[..start].ends_with("${");
     (start < end && !expansion).then(|| (&line[start..end], end == at))
@@ -275,9 +288,12 @@ impl Value {
                 || is_member_access(text.split('=').next().unwrap_or(text)))
     }
 
+    /// `4096`, `0x1f`, `22528u16`.
     fn is_number(&self, line: &str) -> bool {
         let text = self.text(line);
-        text.parse::<f64>().is_ok() || text.starts_with("0x")
+        let types = ["u8", "u16", "u32", "u64", "i32", "i64"];
+        let typed = types.iter().find_map(|name| text.strip_suffix(*name));
+        typed.unwrap_or(text).parse::<f64>().is_ok() || text.starts_with("0x")
     }
 
     /// Whether this is a value and not something that stands for one or says
@@ -309,8 +325,9 @@ impl Value {
                 let symbol = |byte: &u8| byte.is_ascii_punctuation() && !b"-_./:".contains(byte);
                 text.len() >= 4 && (digits > 0 || inner.iter().any(symbol))
             }
-            // Two digits or fewer number a variable: `token=token1`.
             _ if self.is_number(line) => false,
+            Name::Key => is_random(text),
+            // Two digits or fewer number a variable: `token=token1`.
             _ => is_random(text) || joined && digits > 2 && text.len() >= 6,
         }
     }
@@ -318,10 +335,7 @@ impl Value {
     /// The credentials of an `Authorization` header: the word behind the
     /// scheme, or the only word.
     fn credentials(&self, line: &str) -> Option<Range<usize>> {
-        let word = |start| {
-            let end = run::end(line, start, run::credential);
-            start..end
-        };
+        let word = |start| start..token::end_behind_scheme(line, start);
         let first = word(self.range.start);
         let second = word(run::end(line, first.end, |byte| byte == b' '));
         // `Basic` goes before base64, which may have no digit.
@@ -335,6 +349,7 @@ impl Value {
                 .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
             text.len() >= 8
                 && (digit || basic && encoded || is_random(text))
+                && !text.contains("://")
                 && !line[range.end..].starts_with('(')
         };
         [second, first].into_iter().find(is_credential)

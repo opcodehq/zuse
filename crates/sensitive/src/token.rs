@@ -145,6 +145,15 @@ fn credential_end(line: &str, at: usize) -> usize {
     at + line[at..end].trim_end_matches('.').len()
 }
 
+/// Where the credential that starts at `at`, behind a scheme such as `Bearer`,
+/// ends. An id may come first: `12|a1B2…`, `id:secret`.
+pub(crate) fn end_behind_scheme(line: &str, at: usize) -> usize {
+    let end = run::end(line, at, |byte| {
+        run::credential(byte) || matches!(byte, b':' | b'|')
+    });
+    at + line[at..end].trim_end_matches(['.', ':', '|']).len()
+}
+
 /// `header.payload.signature`, each part base64url. The header is a JSON
 /// object, so it starts with an encoded `{"`.
 fn web_token(line: &str, at: usize) -> Option<Range<usize>> {
@@ -165,7 +174,7 @@ fn bearer(line: &str, at: usize) -> Option<Range<usize>> {
         return None;
     }
     let start = at + SCHEME.len();
-    let value = &line[start..credential_end(line, start)];
+    let value = &line[start..end_behind_scheme(line, start)];
     // "Bearer authentication" and "Bearer YOUR_API_KEY" name no credential.
     let credential = value.len() >= 8 && value.bytes().any(|byte| byte.is_ascii_digit());
     credential.then_some(start..start + value.len())

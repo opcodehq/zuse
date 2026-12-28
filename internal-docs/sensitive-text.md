@@ -64,3 +64,7 @@ Add the prefix to `FORMATS` in `token.rs` and an example to
 `tests/sensitive.rs`. There, `«` and `»` mark what must be found, and `#` stands
 for a long made-up key, so the repository holds nothing that a secret scanner
 would report. Add names and code that look similar to `tests/ordinary.rs`.
+
+A secret without a prefix is found by the name in front of it, as in
+`DB_PASSWORD=value` or `API key: value`. Those names are in `Name::of` in
+`assignment.rs`.
