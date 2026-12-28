@@ -61,7 +61,7 @@ private struct SharePicker: View {
     let chats = workspace.sharing.chats
     NavigationStack {
       List {
-        SharePreview(share: share) { workspace.sharing.url(of: $0, in: share) }
+        SharedContent(share: share) { workspace.sharing.url(of: $0, in: share) }
         if unconfigured {
           Section {
             Button(action: connect) {
@@ -139,7 +139,7 @@ extension View {
 }
 
 /// What was shared: the start of the text, and each file with its size or why it isn't here.
-private struct SharePreview: View {
+private struct SharedContent: View {
   let share: Share
   let url: (SharedFile) -> URL
   private static let previewed = 4
