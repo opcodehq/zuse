@@ -10,6 +10,7 @@ use zuse_protocol::{
     git_workspace::{GitOperation, GitWorkspace},
     methods,
 };
+mod fields;
 mod writing;
 use writing::{Field, Writing};
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +102,7 @@ impl GitControls {
             })
         };
         let message = area("Commit message".into(), (1, 6));
-        let pr_body = area(description.into(), (2, 10));
+        let pr_body = area(description.into(), (3, 10));
         let mut subscriptions: Vec<Subscription> = [&branch, &pr_title, &pr_base, &pr_repository]
             .into_iter()
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
@@ -801,6 +802,7 @@ impl Render for GitControls {
                 view.child(line(error, colors.danger))
             });
         }
+        view = view.pb(px(10.));
         if !available {
             return view.child(line(
                 if archived {
@@ -843,17 +845,32 @@ impl Render for GitControls {
                     }));
                 return view
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(div().flex_1().min_w_0().child(self.pr_title.clone()))
-                            .children(self.write_button(Field::PullRequest, true, cx)),
+                        self.text_box(
+                            self.pr_title.focus_handle(cx).is_focused(window)
+                                || self.pr_body.focus_handle(cx).is_focused(window),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .pb(px(6.))
+                                        .border_b_1()
+                                        .border_color(colors.border)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(self.pr_title.clone()),
+                                )
+                                .child(self.pr_body.clone()),
+                            self.write_button(Field::PullRequest, true, cx)
+                                .into_iter()
+                                .collect(),
+                        ),
                     )
-                    .child(self.pr_body.clone())
                     .children(self.writing_note(Field::PullRequest, cx))
-                    .child(self.pr_base.clone())
-                    .when(show_repository, |d| d.child(self.pr_repository.clone()))
+                    .child(self.line_field(&self.pr_base, window, cx))
+                    .when(show_repository, |d| {
+                        d.child(self.line_field(&self.pr_repository, window, cx))
+                    })
                     .child(
                         div()
                             .flex()
@@ -874,10 +891,15 @@ impl Render for GitControls {
                                     },
                                 )),
                             )
+                            .child(line(
+                                tr(cx, msg::projects::pr_pane_draft).to_string(),
+                                colors.text,
+                            ))
                             .when(!show_repository, |d| {
                                 d.child(
                                     div()
                                         .id("git-create-pr-repository")
+                                        .ml(px(6.))
                                         .cursor_pointer()
                                         .text_size(px(11.))
                                         .text_color(colors.muted)
@@ -912,7 +934,7 @@ impl Render for GitControls {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(div().flex_1().min_w_0().child(self.branch.clone()))
+                        .child(self.line_field(&self.branch, window, cx))
                         .child(
                             self.button("git-branch-cancel", "Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -957,7 +979,20 @@ impl Render for GitControls {
                 };
                 let staged_count = staged.len();
                 let message_empty = self.message.read(cx).value().trim().is_empty();
-                let can_commit = staged_count > 0 && !message_empty;
+                let commit = if staged_count > 0 && !message_empty {
+                    self.primary_button("git-commit", "Commit")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let message = this.message.read(cx).value().to_string();
+                            this.send(Some(GitOperation::Commit { message }), cx);
+                        }))
+                } else {
+                    self.button("git-commit", "Commit").opacity(0.45)
+                };
+                let write = self.write_button(Field::Commit, staged_count > 0, cx);
+                let actions = write
+                    .into_iter()
+                    .chain([div().flex_1().into_any_element(), commit.into_any_element()])
+                    .collect();
                 view = view
                     .child(
                         div()
@@ -1004,24 +1039,11 @@ impl Render for GitControls {
                             .h(px(total.min(6) as f32 * ROW_HEIGHT))
                             .track_scroll(&self.scroll),
                     )
-                    .child(
-                        div()
-                            .pb(px(4.))
-                            .flex()
-                            .items_end()
-                            .gap(px(6.))
-                            .child(div().flex_1().min_w_0().child(self.message.clone()))
-                            .children(self.write_button(Field::Commit, staged_count > 0, cx))
-                            .child(if can_commit {
-                                self.primary_button("git-commit", "Commit")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let message = this.message.read(cx).value().to_string();
-                                        this.send(Some(GitOperation::Commit { message }), cx);
-                                    }))
-                            } else {
-                                self.button("git-commit", "Commit").opacity(0.45)
-                            }),
-                    )
+                    .child(self.text_box(
+                        self.message.focus_handle(cx).is_focused(window),
+                        div().child(self.message.clone()),
+                        actions,
+                    ))
                     .children(self.writing_note(Field::Commit, cx));
             }
         } else if self.error.is_none() {

@@ -218,18 +218,18 @@ impl GitControls {
             .h(px(24.))
             .flex()
             .items_center()
-            .justify_center()
+            .gap(px(5.))
+            .px(px(6.))
             .rounded(px(6.))
-            .text_size(px(12.));
+            .text_size(px(12.))
+            .text_color(colors.muted);
+        let hover = colors.border.opacity(0.6);
+        let hover = move |d: StyleRefinement| d.bg(hover).text_color(colors.text);
         if matches!(&self.writing, Writing::Running { field: running, .. } if *running == field) {
             let stop = tr(cx, msg::common::stop);
             return Some(
-                base.gap(px(5.))
-                    .px(px(8.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .text_color(colors.muted)
-                    .cursor_pointer()
+                base.cursor_pointer()
+                    .hover(hover)
                     .aria_label(stop.clone())
                     .child(crate::acp_catalog::spinner("git-writing", 12.))
                     .child(stop)
@@ -237,22 +237,21 @@ impl GitControls {
                     .into_any_element(),
             );
         }
-        let hover = colors.border.opacity(0.6);
         Some(
-            base.w(px(24.))
-                .aria_label(label.clone())
+            base.aria_label(label.clone())
                 .child(
                     svg()
                         .path("icons/magic-stick-3.svg")
                         .size(px(14.))
                         .text_color(colors.muted),
                 )
+                .child(tr(cx, msg::native::git_write))
                 .tip(label)
                 .map(|button| {
                     if enabled {
                         button
                             .cursor_pointer()
-                            .hover(move |d| d.bg(hover))
+                            .hover(hover)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.stop_writing(cx);
                                 this.start_writing(field, cx)

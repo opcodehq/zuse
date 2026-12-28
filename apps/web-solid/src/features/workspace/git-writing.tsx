@@ -3,7 +3,7 @@
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
-import { IconButton } from "@/ui/primitives";
+import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { createSignal, onCleanup, Show } from "solid-js";
 import { errorText, type Target } from "./store";
@@ -89,9 +89,14 @@ export function WriteButton(props: { writer: Writer; label: string; disabled?: b
     <Show when={props.writer.offered()}>
       <Show
         when={props.writer.outcome()?.kind === "running"}
-        fallback={<IconButton icon="magic-stick-3" size="sm" label={props.label} disabled={props.disabled || state.connection.kind !== "connected"} onClick={() => props.writer.start()} />}
+        fallback={
+          <button type="button" class="btn ws-write" data-variant="ghost" data-size="sm" title={props.label} aria-label={props.label} disabled={props.disabled || state.connection.kind !== "connected"} onClick={() => props.writer.start()}>
+            <Icon name="magic-stick-3" size={14} />
+            Write
+          </button>
+        }
       >
-        <button type="button" class="btn ws-writing" data-variant="outline" data-size="sm" onClick={() => props.writer.stop()}>
+        <button type="button" class="btn ws-write" data-variant="ghost" data-size="sm" onClick={() => props.writer.stop()}>
           <GlyphSpinner cell={1.75} decorative />
           Stop
         </button>

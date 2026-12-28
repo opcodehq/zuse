@@ -202,6 +202,9 @@ native-host_credential = Host credential
 
 native-thread_naming = Thread naming
 
+# Context: Git panel: button beside a wand; a model writes the commit message, or the pull request's title and description.
+native-git_write = Write
+
 # Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
 native-git_write_commit = Write a message from the staged changes
 

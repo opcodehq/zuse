@@ -262,11 +262,13 @@ export function GitPanel(props: { target: Target }) {
                   }}
                 >
                   <div class="ws-form-title">Create pull request</div>
-                  <div class="ws-form-row">
-                    <TextField placeholder="Title" aria-label="Pull request title" value={pr().title} onInput={(e) => setPr({ ...pr(), title: e.currentTarget.value })} ref={focusSoon} />
-                    <WriteButton writer={prWriter} label="Write the title and description" />
+                  <div class="ws-text-box">
+                    <input class="ws-text-title" placeholder="Title" aria-label="Pull request title" value={pr().title} onInput={(e) => setPr({ ...pr(), title: e.currentTarget.value })} ref={focusSoon} />
+                    <textarea placeholder="Description" aria-label="Pull request description" rows={3} value={pr().body} onInput={(e) => setPr({ ...pr(), body: e.currentTarget.value })} />
+                    <Show when={prWriter.offered()}>
+                      <div class="ws-text-actions"><WriteButton writer={prWriter} label="Write the title and description" /></div>
+                    </Show>
                   </div>
-                  <textarea class="field ws-textarea" placeholder="Description" aria-label="Pull request description" rows={4} value={pr().body} onInput={(e) => setPr({ ...pr(), body: e.currentTarget.value })} />
                   <WritingNote writer={prWriter} />
                   <TextField placeholder="Base branch (optional)" aria-label="Base branch" value={pr().base} onInput={(e) => setPr({ ...pr(), base: e.currentTarget.value })} />
                   <Show when={pr().showRepository}>
@@ -361,14 +363,13 @@ export function GitPanel(props: { target: Target }) {
                   </For>
                 </div>
                 <form
-                  class="ws-form-row ws-commit-form"
+                  class="ws-text-box"
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (canCommit()) send({ action: "commit", message: message() }, "Committing");
                   }}
                 >
                   <textarea
-                    class="field ws-textarea ws-commit-message"
                     placeholder="Commit message"
                     aria-label="Commit message"
                     rows={1}
@@ -380,10 +381,13 @@ export function GitPanel(props: { target: Target }) {
                       e.currentTarget.form?.requestSubmit();
                     }}
                   />
-                  <WriteButton writer={messageWriter} label={stagedPaths().length ? "Write a message from the staged changes" : "Stage changes to write a message"} disabled={!stagedPaths().length} />
-                  <Button size="sm" variant={canCommit() ? "primary" : "default"} type="submit" disabled={!canCommit() || !s().complete}>
-                    Commit
-                  </Button>
+                  <div class="ws-text-actions">
+                    <WriteButton writer={messageWriter} label={stagedPaths().length ? "Write a message from the staged changes" : "Stage changes to write a message"} disabled={!stagedPaths().length} />
+                    <div class="ws-grow" />
+                    <Button size="sm" variant={canCommit() ? "primary" : "default"} type="submit" disabled={!canCommit() || !s().complete}>
+                      Commit
+                    </Button>
+                  </div>
                 </form>
                 <WritingNote writer={messageWriter} />
               </Show>

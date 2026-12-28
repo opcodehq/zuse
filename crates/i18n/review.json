@@ -1461,6 +1461,7 @@
     "native-relay_url": "2becdd12010be0ec18d1089d7b1db4869349fd914bd6f5ea84a157ea0095a1a5",
     "native-host_credential": "5e2f4fe7d88d45222ce9ecad407a6087a986f90c98108bfbbe3b63a31a944ce7",
     "native-thread_naming": "1f7ba0b29b74552bcbaf838a8b014cd8adcd6e5206834586df8fb5c1f4ae2b86",
+    "native-git_write": "3f00927a719345edd4a8316599d3b328857987547f8884306861161ffa09647e",
     "native-git_write_commit": "a07c93ff7a4c457f5758cabf8cd4e70dad3c605124eff49a88c705948b7ab9ae",
     "native-git_write_stage_first": "d18dc7906a50f2f024b00155776287d48ccc7f2815220ab6cec73d2413ef37fd",
     "native-git_write_pull_request": "71d55a8b7216cbf36cc3bf66f8bb3273c0235a625038476747eb3712ead32f14",

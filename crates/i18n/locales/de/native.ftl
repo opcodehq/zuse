@@ -291,6 +291,9 @@ native-host_credential = Host-Zugangsdaten
 # Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = Thread-Benennung
 
+# Context: Git panel: button beside a wand; a model writes the commit message, or the pull request's title and description.
+native-git_write = Schreiben
+
 # Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
 native-git_write_commit = Nachricht aus den gestagten Änderungen schreiben
 

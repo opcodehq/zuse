@@ -291,6 +291,9 @@ native-host_credential = 호스트 자격 증명
 # Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = 스레드 이름 지정
 
+# Context: Git panel: button beside a wand; a model writes the commit message, or the pull request's title and description.
+native-git_write = 작성
+
 # Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
 native-git_write_commit = 스테이징된 변경 사항으로 메시지 작성
 

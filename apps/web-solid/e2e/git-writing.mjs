@@ -22,6 +22,7 @@ const MESSAGE = '[aria-label="Commit message"]';
 const typed = (text) => page.eval(`(() => { const f = document.querySelector('${MESSAGE}'); f.value = ${JSON.stringify(text)}; f.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
 const press = (label) => page.eval(`[...document.querySelectorAll('.ws-git button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label)} || b.textContent.trim() === ${JSON.stringify(label)}).click()`);
 const WRITE = "Write a message from the staged changes";
+const WRITING = "[...document.querySelectorAll('.ws-write')].some(b => b.textContent.trim() === 'Stop')";
 const answer = (text) => page.eval(`gitText.resolve(${JSON.stringify(text)})`);
 
 try {
@@ -68,7 +69,7 @@ try {
 
   await typed("wip drafts");
   await press(WRITE);
-  await page.waitFor("!!document.querySelector('.ws-writing')");
+  await page.waitFor(WRITING);
   await expect("asks about the staged changes", "gitText.asked[0].text.kind === 'commitMessage' && gitText.asked[0].targetDeviceId === 'remote'");
   await expect("typed text stays while writing", `document.querySelector('${MESSAGE}').value === 'wip drafts'`);
   await picture("commit-writing");
@@ -85,9 +86,9 @@ try {
   await picture("commit-error");
 
   await press(WRITE);
-  await page.waitFor("!!document.querySelector('.ws-writing')");
+  await page.waitFor(WRITING);
   await press("Stop");
-  await expect("stopping ends the request", "gitText.stopped === 1 && !document.querySelector('.ws-writing') && !document.querySelector('.ws-git [role=alert]')");
+  await expect("stopping ends the request", "gitText.stopped === 1 && !document.querySelector('.ws-git [role=alert]') && !" + WRITING);
 
   const menu = '[aria-label="More Git actions"]';
   await page.press(menu);
