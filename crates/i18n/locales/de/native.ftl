@@ -1450,3 +1450,31 @@ native-storage_measuring = Wird gemessen…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Aktualisiere Zuse auf diesem Computer, um seinen Speicher zu sehen.
+
+native-keep_awake_group = Ruhezustand
+
+native-keep_awake = Diesen Computer wach halten
+
+native-keep_awake_detail = Verhindert den Ruhezustand, während ein Chat arbeitet. Der Bildschirm kann sich trotzdem ausschalten. Wenn du den Deckel schließt oder den Ruhezustand wählst, schläft der Computer trotzdem.
+
+native-keep_awake_plugged_in = Wenn am Strom angeschlossen
+
+native-keep_awake_always = Immer
+
+native-keep_awake_never = Nie
+
+native-keep_awake_for_chat = Wach gehalten für „{ $chat }“
+
+native-keep_awake_for_chats_plural =
+    { $count ->
+        [one] Wach gehalten für 1 Chat
+       *[other] Wach gehalten für { $count } Chats
+    }
+
+native-keep_awake_elsewhere = Wach gehalten für einen Chat in einem anderen Arbeitsbereich
+
+native-keep_awake_on_battery = Ein Chat arbeitet, aber dieser Computer läuft im Akkubetrieb und kann in den Ruhezustand gehen.
+
+native-keep_awake_no_login_session = Hier nicht verfügbar. Linux bietet dies nur in einer Anmeldesitzung an, und Zuse läuft ohne eine.
+
+native-keep_awake_unsupported = Hier nicht verfügbar. Das System dieses Computers bietet es nicht an.

@@ -4,12 +4,12 @@
 use chrono::{DateTime, Duration, Utc};
 use gpui::{App, ClipboardItem};
 use std::path::Path;
-use zuse_message_trace::bundle::{About, bundle};
+use zuse_message_trace::bundle::{About, MAX_BYTES, bundle_within};
 
 /// How far back it goes; the bundle's own size limit usually ends it sooner.
 const BACK: Duration = Duration::hours(24);
 
-fn text(logs: &Path, about: &About<'_>, now: DateTime<Utc>) -> String {
+fn text(logs: &Path, about: &About<'_>, now: DateTime<Utc>, max: usize) -> String {
     let read = |name: &str| {
         let bytes = std::fs::read(logs.join(name)).ok()?;
         Some(String::from_utf8_lossy(&bytes).into_owned())
@@ -25,7 +25,24 @@ fn text(logs: &Path, about: &About<'_>, now: DateTime<Utc>) -> String {
     );
     let files: Vec<&str> = files.iter().map(String::as_str).collect();
     let at = |time: DateTime<Utc>| time.format("%Y-%m-%dT%H:%M:%S").to_string();
-    bundle(about, &files, &at(now - BACK), &at(now))
+    bundle_within(about, &files, &at(now - BACK), &at(now), max)
+}
+
+/// The app's recent log as a bug report carries it: the same reduced text,
+/// with at most `max` bytes of lines.
+pub(crate) fn recent(max: usize, cx: &App) -> gpui::Task<Option<String>> {
+    let Some(logs) = crate::settings::data_dir(cx).map(|dir| dir.join("logs")) else {
+        return gpui::Task::ready(None);
+    };
+    cx.background_executor().spawn(async move {
+        let about = About {
+            app: "desktop",
+            version: env!("CARGO_PKG_VERSION"),
+            os: std::env::consts::OS,
+            ..Default::default()
+        };
+        Some(text(&logs, &about, Utc::now(), max))
+    })
 }
 
 /// Copy the diagnostics; `about` is the failed message, as its workspace and
@@ -48,7 +65,7 @@ pub(crate) fn copy(about: Option<(String, String)>, cx: &mut App) {
             workspaces: &workspaces,
             messages: &messages,
         };
-        text(&logs, &about, Utc::now())
+        text(&logs, &about, Utc::now(), MAX_BYTES)
     });
     cx.spawn(async move |cx| {
         let made = made.await;
@@ -152,7 +169,7 @@ mod tests {
             workspaces: &["ws-1"],
             messages: &["m-1"],
         };
-        let made = text(logs.path(), &about, now);
+        let made = text(logs.path(), &about, now, MAX_BYTES);
         assert!(
             made.contains("workspace: ws-1") && made.contains("message: m-1"),
             "{made}"

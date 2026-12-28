@@ -4,6 +4,7 @@
 //! ZUSE_SIDEBAR_PINS keeps the pinned chats in that view too, and pins the open chat.
 //! ZUSE_SIDEBAR_WHATS_NEW opens the "What's new" dialog (a number picks a release, 0 = newest).
 //! ZUSE_SIDEBAR_WINDOW=WIDTHxHEIGHT sizes the window. ZUSE_SIDEBAR_ACTIVITY=1 (or `collapsed`) shows Activity.
+//! ZUSE_SIDEBAR_KEEP_AWAKE is what the engine says about keeping the computer awake, as JSON.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use zuse_ui::*;
 
@@ -131,6 +132,9 @@ fn main() -> anyhow::Result<()> {
             #[cfg(feature = "appshots-fixture")]
             if std::env::var_os("ZUSE_SIDEBAR_CONNECTED").is_some() {
                 shell.fixture_connected_sidebar(cx);
+            }
+            if let Ok(status) = std::env::var("ZUSE_SIDEBAR_KEEP_AWAKE") {
+                shell.fixture_keep_awake(serde_json::from_str(&status).unwrap(), cx);
             }
             // ZUSE_SIDEBAR_WHATS_NEW opens the release notes dialog; a number picks a release (0 = newest).
             match std::env::var("ZUSE_SIDEBAR_WHATS_NEW").ok().map(|v| v.parse::<usize>()) {
