@@ -211,7 +211,7 @@ mod tests {
                 }
                 Item::Separator => continue,
                 Item::Row(row) => vec![row],
-                Item::Submenu { label, rows } => {
+                Item::Submenu { label, rows, .. } => {
                     place = label;
                     rows
                 }

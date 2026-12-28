@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use futures::channel::oneshot;
 
+#[cfg(any(not(target_os = "linux"), test))]
+mod faces;
 mod icons;
 #[cfg(any(target_os = "macos", test))]
 mod key_equivalent;
