@@ -832,8 +832,8 @@ impl Shell {
             })
     }
 
-    /// The model a new cloud Intern's coordinator launches on, if this
-    /// workspace can launch the chosen one.
+    /// The model a new cloud Intern's coordinator launches on, with the
+    /// account it runs on, if this workspace can launch the chosen one.
     fn cloud_intern_launch_model(&self, cx: &App) -> Option<InternModel> {
         let choice = self
             .chat(cx)
@@ -843,10 +843,14 @@ impl Shell {
             .read(cx)
             .cloud_intern_choice(self.cloud_intern_pick(cx).as_ref())
             .ok()?;
+        let mut options = choice.model_options.clone();
+        if let Some(account) = choice.connection_id() {
+            options.insert(zuse_protocol::AGENT_ACCOUNT_OPTION.into(), account.into());
+        }
         Some(InternModel::for_launch(
             choice.agent,
             &choice.model,
-            &choice.model_options,
+            &options,
         ))
     }
 
