@@ -31,9 +31,6 @@
 - A pasted token or key is shown as connected only once it has been tried. The window said so before.
 - A cloud Intern shows as working while it or one of its threads runs, also when you haven't opened its chat.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
-- Account limits show your current usage. They could stay days old, with nothing saying so, once a chat had renewed an account's login or the login had expired. A number that can't be updated is dimmed and says why.
-- When a Claude chat reaches its session or weekly limit, the account shows it at once. A limit that has reset since the last check is no longer shown as used.
-- Refresh in the accounts list checks again and shows that it's working. A click could be dropped while the page was loading something else. When the provider asks Zuse to wait, the account says for how long.
 - In a team workspace, Import from T3 Code now names the connected computers it leaves out, such as WSL, and says to switch to your personal workspace to import from them. The dialog closes when you switch, so its list is never the other workspace's. The WSL settings say where its projects and chats are too.
 - Small diagrams in chats and pull requests, and small pictures in Markdown files, no longer have a large empty space around them.
 
