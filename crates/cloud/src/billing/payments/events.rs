@@ -42,7 +42,7 @@ pub struct Subscription {
     pub customer: Option<String>,
     /// The subscription is in its first-week trial.
     pub trialing: bool,
-    /// Fingerprint of the card paying the subscription, when known.
+    /// Fingerprint of the card or UPI address paying the subscription, when known.
     pub card_fingerprint: Option<String>,
     /// Cancelled at the end of the paid period; it keeps working until then.
     pub canceling: bool,
@@ -311,14 +311,27 @@ impl EventConfig {
             paid_through: end,
             customer: Some(text(customer, "id")?.into()),
             trialing: v["status"] == "trialing",
-            card_fingerprint: v["default_payment_method"]["card"]["fingerprint"]
-                .as_str()
-                .filter(|f| !f.is_empty() && f.len() <= 256)
-                .map(str::to_owned),
+            card_fingerprint: self.payer_fingerprint(&v["default_payment_method"]),
             canceling: v["cancel_at_period_end"] == true || v["cancel_at"].is_i64(),
         };
         sub.validate()?;
         Ok(sub)
+    }
+    /// What identifies the payer for the one first week each may have: the
+    /// card's fingerprint, or a keyed digest of the UPI address, which names a
+    /// person and so is never stored as it is.
+    fn payer_fingerprint(&self, method: &Value) -> Option<String> {
+        if let Some(card) = method["card"]["fingerprint"].as_str() {
+            return (!card.is_empty() && card.len() <= 256).then(|| card.to_owned());
+        }
+        let address = method["upi"]["vpa"].as_str()?.trim().to_lowercase();
+        if address.is_empty() || address.len() > 256 {
+            return None;
+        }
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.secret.as_bytes()).ok()?;
+        mac.update(b"zuse-upi-payer:");
+        mac.update(address.as_bytes());
+        Some(format!("upi:{:x}", mac.finalize().into_bytes()))
     }
     pub(super) fn polar_subscription(&self, id: &str, v: &Value) -> Result<Subscription, ApiError> {
         if v["id"] != id {
