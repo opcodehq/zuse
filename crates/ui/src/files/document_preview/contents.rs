@@ -6,8 +6,8 @@ use gpui::{
     AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, ScrollHandle, ScrollStrategy,
     UniformListScrollHandle, Window, div, prelude::*, px,
 };
-use std::ops::Range;
-use zuse_document_reader::{ContentsEntry, TextDocument};
+use std::{ops::Range, sync::Arc};
+use zuse_document_reader::{ContentsEntry, Document, TextDocument};
 
 const ROW_HEIGHT: f32 = 30.0;
 const MAX_HEIGHT: f32 = 360.0;
@@ -70,7 +70,7 @@ impl DocumentPreview {
         cx.notify();
     }
 
-    fn close_contents(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_contents(&mut self, cx: &mut Context<Self>) {
         if self.contents.popup.begin_close() {
             popover::reap_popup(cx, |view: &mut Self| &mut view.contents.popup);
             cx.notify();
@@ -80,7 +80,7 @@ impl DocumentPreview {
     fn choose_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_contents(cx);
         self.focus.focus(window, cx);
-        if let Some(zuse_document_reader::Document::Text(document)) = &self.document
+        if let Some(Document::Text(document)) = &self.document
             && let Some(entry) = document.contents().get(index)
         {
             let (section, anchor) = (entry.section, entry.anchor.clone());
@@ -121,7 +121,7 @@ impl DocumentPreview {
     /// The name of the chapter on show, with the list of all of them.
     pub(super) fn render_contents(
         &mut self,
-        document: &std::sync::Arc<TextDocument>,
+        document: &Arc<TextDocument>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -178,7 +178,7 @@ impl DocumentPreview {
 
     fn render_menu(
         &mut self,
-        document: &std::sync::Arc<TextDocument>,
+        document: &Arc<TextDocument>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {

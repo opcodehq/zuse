@@ -98,4 +98,12 @@ impl Document {
             Format::Excel => Self::Workbook(Arc::new(Workbook::open(package)?)),
         })
     }
+
+    /// How many chapters or sheets there are. Always at least one.
+    pub fn page_count(&self) -> usize {
+        match self {
+            Self::Text(text) => text.section_count(),
+            Self::Workbook(workbook) => workbook.sheet_names().count(),
+        }
+    }
 }

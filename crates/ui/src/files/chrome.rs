@@ -45,6 +45,18 @@ pub(super) fn capsule(theme: &Theme, shown: f32, content: impl IntoElement) -> A
         .into_any_element()
 }
 
+/// The middle of the bottom edge, for a preview's own controls.
+pub(super) fn at_bottom(capsule: impl IntoElement) -> gpui::Div {
+    div()
+        .absolute()
+        .bottom(px(INSET))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(capsule)
+}
+
 /// A round button in a capsule. One that isn't `enabled` stays in its place.
 pub(super) fn button(
     id: &'static str,

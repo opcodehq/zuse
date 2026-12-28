@@ -3,9 +3,9 @@
 use super::preview::FileEditorTooltip;
 use crate::{popover, theme::Theme, typography};
 use gpui::{
-    AnyElement, Bounds, Context, DragMoveEvent, Empty, ListHorizontalSizingBehavior, MouseButton,
-    Pixels, Point, Render, ScrollHandle, SharedString, TextRun, UniformListScrollHandle, Window,
-    canvas, div, fill, point, prelude::*, px, size,
+    AnyElement, Bounds, Context, Div, DragMoveEvent, Empty, Font, Hsla,
+    ListHorizontalSizingBehavior, MouseButton, Pixels, Point, Render, ScrollHandle, SharedString,
+    TextRun, UniformListScrollHandle, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use std::{ops::Range, rc::Rc};
 use zuse_document_reader::{Align, Cell, Sheet};
@@ -18,6 +18,8 @@ const KEY_STEP: f32 = 80.0;
 /// How much of a long text is drawn in its cell, and when pointed at.
 const MAX_SHOWN: usize = 400;
 const MAX_TOOLTIP: usize = 800;
+const TRUNCATED: &str =
+    "This sheet is too large to show in full. Open the file in another app to see the rest.";
 
 #[derive(Default)]
 pub(super) struct SheetGrid {
@@ -62,38 +64,36 @@ impl Columns {
 
 /// The type cells are set in.
 struct Type {
+    font: Font,
     size: Pixels,
-    run: TextRun,
     /// The width of a digit, which columns are measured in.
     digit: f32,
 }
 
 impl Type {
     fn new(theme: &Theme, window: &Window) -> Self {
-        let size = typography::text_sm().to_pixels(window.rem_size());
         let font = gpui::font(theme.font_sans.clone());
+        let size = typography::text_sm().to_pixels(window.rem_size());
         let system = window.text_system();
         let digit = system
             .ch_advance(system.resolve_font(&font), size)
             .unwrap_or(size * 0.6);
         Self {
+            font,
             size,
-            run: TextRun {
-                len: 0,
-                font,
-                color: theme.text,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            },
             digit: f32::from(digit),
         }
     }
 
+    /// How wide `text` is on one line.
     fn width(&self, text: &SharedString, window: &Window) -> f32 {
         let run = TextRun {
             len: text.len(),
-            ..self.run.clone()
+            font: self.font.clone(),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
         };
         let line = window
             .text_system()
@@ -124,6 +124,16 @@ impl SheetGrid {
 
     fn handle(&self) -> ScrollHandle {
         self.scroll.0.borrow().base_handle.clone()
+    }
+
+    /// How far the cells are scrolled to the right and down. The list keeps an
+    /// offset past the end until it is drawn.
+    fn scrolled(&self) -> (f32, f32) {
+        let handle = self.handle();
+        let (offset, end) = (handle.offset(), handle.max_offset());
+        let within =
+            |offset: Pixels, end: Pixels| f32::from(-offset).clamp(0.0, f32::from(end).max(0.0));
+        (within(offset.x, end.x), within(offset.y, end.y))
     }
 
     /// Scrolls the way `key` says. False when it isn't a key for that.
@@ -165,6 +175,7 @@ impl SheetGrid {
             .partition_point(|cell| cell.column <= columns.visible.start)
             .saturating_sub(1);
         let mut row = div()
+            .id(("sheet-row", index))
             .relative()
             .w(px(columns.end()))
             .h(px(ROW_HEIGHT))
@@ -186,7 +197,7 @@ impl SheetGrid {
             let needed = text.width(&shown, window) + 2.0 * CELL_PADDING;
             let width = match cell.align {
                 // Text runs on over the empty cells after it.
-                Align::Left => needed.clamp(columns.width(cell.column), room),
+                Align::Left => needed.max(columns.width(cell.column)).min(room),
                 Align::Center | Align::Right => columns.width(cell.column),
             };
             lines.retain(|line| *line <= left || *line >= left + width);
@@ -326,7 +337,6 @@ impl Render for SheetGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         let theme = &theme;
-        let note = |text: &'static str| div().text_color(theme.text_muted).child(text);
         let root = div()
             .size_full()
             .flex()
@@ -337,108 +347,108 @@ impl Render for SheetGrid {
             return root
                 .items_center()
                 .justify_center()
-                .child(note("This sheet is empty."));
+                .text_color(theme.text_muted)
+                .child("This sheet is empty.");
         };
-
-        // The list keeps an offset past the end until it is drawn.
-        let handle = self.handle();
-        let (offset, end) = (handle.offset(), handle.max_offset());
-        let left = f32::from(-offset.x).clamp(0.0, f32::from(end.x).max(0.0));
-        let top = f32::from(-offset.y).clamp(0.0, f32::from(end.y).max(0.0));
-        let (width, height) = (
-            f32::from(self.bounds.size.width),
-            f32::from(self.bounds.size.height),
-        );
-
+        let (left, top) = self.scrolled();
+        let right = left + f32::from(self.bounds.size.width);
+        let bottom = top + f32::from(self.bounds.size.height);
         let text = Type::new(theme, window);
-        let columns = Rc::new(columns(&sheet, text.digit, left..left + width));
+        let columns = Rc::new(columns(&sheet, text.digit, left..right));
         let last_number = sheet.rows.last().map_or(1, |row| row.number);
-        let gutter = text.digit * last_number.to_string().len().max(2) as f32 + 16.0;
-        let names = columns.visible.clone().map(|column| {
-            div()
-                .absolute()
-                .left(px(columns.left(column) - left))
-                .w(px(columns.width(column)))
-                .h_full()
-                .border_r_1()
-                .border_color(line_color())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(sheet.columns[column].name.clone())
-        });
-        let first = (top / ROW_HEIGHT) as usize;
-        let after = ((top + height) / ROW_HEIGHT).ceil() as usize;
-        let numbers = (first..after.min(sheet.rows.len())).map(|row| {
-            div()
-                .absolute()
-                .top(px(row as f32 * ROW_HEIGHT - top))
-                .w_full()
-                .h(px(ROW_HEIGHT))
-                .border_b_1()
-                .border_color(line_color())
-                .flex()
-                .items_center()
-                .justify_end()
-                .pr(px(8.0))
-                .child(sheet.rows[row].number.to_string())
-        });
+        let margin = text.digit * last_number.to_string().len().max(2) as f32 + 16.0;
         root.when(sheet.truncated, |el| {
             el.child(
-                note("This sheet is too large to show in full. Open the file in another app to see the rest.")
+                div()
                     .flex_none()
                     .px(px(16.0))
                     .pb(px(8.0))
-                    .text_color(theme.warning_muted),
+                    .text_color(theme.warning_muted)
+                    .child(TRUNCATED),
             )
         })
-        .child(
-            div()
-                .flex_none()
-                .h(px(HEADER_HEIGHT))
-                .flex()
-                .border_t_1()
-                .border_b_1()
-                .border_color(theme.border)
-                .text_size(typography::text_xs())
-                .text_color(theme.text_faint)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(gutter))
-                        .border_r_1()
-                        .border_color(theme.border),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .children(names.collect::<Vec<_>>()),
-                ),
-        )
+        .child(letters(&sheet, &columns, left, margin, theme))
         .child(
             div()
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(px(gutter))
-                        .h_full()
-                        .overflow_hidden()
-                        .border_r_1()
-                        .border_color(theme.border)
-                        .text_size(typography::text_xs())
-                        .text_color(theme.text_faint)
-                        .children(numbers.collect::<Vec<_>>()),
-                )
+                .child(numbers(&sheet, top..bottom, margin, theme))
                 .child(self.render_cells(sheet, columns, text, theme, cx)),
         )
     }
+}
+
+/// The names of the columns, in a row that starts after the margin.
+fn letters(sheet: &Sheet, columns: &Columns, left: f32, margin: f32, theme: &Theme) -> Div {
+    let names = columns.visible.clone().map(|column| {
+        div()
+            .absolute()
+            .left(px(columns.left(column) - left))
+            .w(px(columns.width(column)))
+            .h_full()
+            .border_r_1()
+            .border_color(line_color())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(sheet.columns[column].name.clone())
+    });
+    div()
+        .flex_none()
+        .h(px(HEADER_HEIGHT))
+        .flex()
+        .border_t_1()
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(typography::text_xs())
+        .text_color(theme.text_faint)
+        .child(
+            div()
+                .flex_none()
+                .w(px(margin))
+                .border_r_1()
+                .border_color(theme.border),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .children(names.collect::<Vec<_>>()),
+        )
+}
+
+/// The numbers of the rows in `view`, in the margin.
+fn numbers(sheet: &Sheet, view: Range<f32>, margin: f32, theme: &Theme) -> Div {
+    let first = (view.start / ROW_HEIGHT) as usize;
+    let after = (view.end / ROW_HEIGHT).ceil() as usize;
+    let numbers = (first..after.min(sheet.rows.len())).map(|row| {
+        div()
+            .absolute()
+            .top(px(row as f32 * ROW_HEIGHT - view.start))
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .border_b_1()
+            .border_color(line_color())
+            .flex()
+            .items_center()
+            .justify_end()
+            .pr(px(8.0))
+            .child(sheet.rows[row].number.to_string())
+    });
+    div()
+        .relative()
+        .flex_none()
+        .w(px(margin))
+        .h_full()
+        .overflow_hidden()
+        .border_r_1()
+        .border_color(theme.border)
+        .text_size(typography::text_xs())
+        .text_color(theme.text_faint)
+        .children(numbers.collect::<Vec<_>>())
 }
 
 /// Dragged while the horizontal scrollbar is, and never seen.
@@ -451,7 +461,7 @@ impl Render for HorizontalDrag {
     }
 }
 
-fn line_color() -> gpui::Hsla {
+fn line_color() -> Hsla {
     crate::theme::hairline(0.07)
 }
 

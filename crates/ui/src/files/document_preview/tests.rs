@@ -96,8 +96,9 @@ fn open<'a>(
         cx.set_global(Theme::dark());
     });
     let path = path.to_owned();
+    let format = Format::of(&path).unwrap();
     let (view, cx) = cx.add_window_view(|window, cx| {
-        let view = DocumentPreview::new(path, source, Rc::new(|_, _| {}), cx);
+        let view = DocumentPreview::new(path, format, source, Rc::new(|_, _| {}), cx);
         view.focus.focus(window, cx);
         view
     });

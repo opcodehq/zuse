@@ -71,6 +71,20 @@ const UNREAD: [&str; 11] = [
     "video",
 ];
 
+/// Parts of a formula that a line of text can't show.
+const STACKED: [&str; 10] = [
+    "mfrac",
+    "mover",
+    "mroot",
+    "msqrt",
+    "msub",
+    "msubsup",
+    "msup",
+    "mtable",
+    "munder",
+    "munderover",
+];
+
 pub(crate) fn read_section(package: &Package, part: &str) -> Result<Section> {
     if is_photo(part) {
         let mut line = Runs::default();
@@ -234,7 +248,13 @@ impl Writer<'_> {
                 }
                 None => {}
             },
-            "math" if let Some(text) = element.attr("alttext") => self.text(text, context),
+            // A formula that isn't one line of text reads as its description.
+            "math"
+                if STACKED.iter().any(|part| element.find(part).is_some())
+                    && let Some(text) = element.attr("alttext") =>
+            {
+                self.text(text, context);
+            }
             "pre" => {
                 let text = element.text();
                 if !text.trim().is_empty() {

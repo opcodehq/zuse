@@ -79,6 +79,8 @@ fn text_reads_as_a_page_shows_it() {
         <p>   </p>
         <div><div>inner</div> tail <span>end</span></div>
         <p><u>u</u><del>d</del><code>c</code> H<sub>2</sub>O x<sup>2</sup> <q>said</q> <ruby>字<rp>(</rp><rt>zi</rt><rp>)</rp></ruby></p>
+        <p><math alttext="no text"><mi>x</mi><mo>=</mo><mn>1</mn></math>,
+            <math alttext="a over b"><mfrac><mi>a</mi><mi>b</mi></mfrac></math></p>
         <hr/>
         <script>alert(1)</script><style>p { color: red }</style><p hidden="">not here</p>"#,
         &[
@@ -88,6 +90,7 @@ fn text_reads_as_a_page_shows_it() {
             "inner",
             "tail end",
             "_u_~d~`c` H₂O x² “said” 字(zi)",
+            "x=1, a over b",
             "---",
         ],
     );

@@ -442,16 +442,7 @@ impl Render for ImagePreview {
             .child(root)
             .child(super::chrome::hover_area(hover))
             .when(self.source.is_some() || self.paged(), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom(px(super::chrome::INSET))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(self.controls(theme, shown, cx)),
-                )
+                el.child(super::chrome::at_bottom(self.controls(theme, shown, cx)))
             })
     }
 }

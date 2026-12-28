@@ -18,12 +18,8 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString,
     Task, Window, div, prelude::*, px,
 };
-use std::rc::Rc;
-use zuse_document_reader::{Document, Format, Section, Sheet, Workbook};
-
-pub(super) fn supported(path: &str) -> bool {
-    Format::of(path).is_some()
-}
+use std::{rc::Rc, sync::Arc};
+use zuse_document_reader::{Document, Error, Format, Section, Sheet, TextDocument, Workbook};
 
 /// A chapter or sheet, ready to be drawn.
 enum Page {
@@ -42,7 +38,7 @@ enum Place {
 pub(super) struct DocumentPreview {
     pub focus: FocusHandle,
     path: String,
-    format: Option<Format>,
+    format: Format,
     source: Source,
     /// The file on show. `None` before it is read and while out of use.
     document: Option<Document>,
@@ -59,6 +55,7 @@ pub(super) struct DocumentPreview {
 impl DocumentPreview {
     pub fn new(
         path: String,
+        format: Format,
         source: Source,
         web_links: WebLinkHandler,
         cx: &mut Context<Self>,
@@ -78,8 +75,8 @@ impl DocumentPreview {
         });
         let mut view = Self {
             focus: cx.focus_handle(),
-            format: Format::of(&path),
             path,
+            format,
             source,
             document: None,
             page: 0,
@@ -106,6 +103,7 @@ impl DocumentPreview {
 
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         self.suspended = true;
+        self.close_contents(cx);
         self.task = None;
         self.document = None;
         self.text.update(cx, |text, cx| text.suspend(cx));
@@ -146,33 +144,25 @@ impl DocumentPreview {
         place: Place,
         cx: &mut Context<Self>,
     ) {
-        let Some(format) = self.format else {
-            return;
-        };
         self.page = page;
         self.error = None;
         self.suspended = false;
-        let source = self.source.clone();
-        let path = self.path.clone();
+        let (path, format, source) = (self.path.clone(), self.format, self.source.clone());
         self.task = Some(cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
             let read = async {
-                let bytes = match &document {
-                    Some(_) => None,
-                    None => Some(source.read(path).await?),
+                let document = match document {
+                    Some(document) => document,
+                    None => {
+                        let bytes = source.read(path).await?;
+                        executor
+                            .spawn(async move { Document::open(format, bytes).map_err(describe) })
+                            .await?
+                    }
                 };
-                let open = executor.spawn(async move {
-                    let document = match (document, bytes) {
-                        (Some(document), _) => document,
-                        (None, bytes) => Document::open(format, bytes.unwrap_or_default())?,
-                    };
-                    let (page, content) = read_page(&document, page)?;
-                    Ok((document, page, content))
-                });
-                open.await.map_err(|error: zuse_document_reader::Error| {
-                    tracing::warn!(?error, "document preview failed");
-                    error.to_string()
-                })
+                executor
+                    .spawn(async move { read_page(document, page).map_err(describe) })
+                    .await
             };
             let result = within(READ_LIMIT, READ_TIMED_OUT, &executor, read).await;
             let _ = view.update(cx, |view, cx| view.show(result, place, cx));
@@ -182,22 +172,24 @@ impl DocumentPreview {
 
     fn show(
         &mut self,
-        result: Result<(Document, usize, Page), String>,
+        read: Result<(Document, usize, Page), String>,
         place: Place,
         cx: &mut Context<Self>,
     ) {
         self.task = None;
-        cx.notify();
-        let (document, page, content) = match result {
-            Ok(read) => read,
-            Err(error) => {
-                self.error = Some(error);
-                return;
+        match read {
+            Ok((document, page, content)) => {
+                self.document = Some(document);
+                self.page = page;
+                self.show_page(content, place, cx);
             }
-        };
-        self.document = Some(document);
-        self.page = page;
-        match content {
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn show_page(&mut self, page: Page, place: Place, cx: &mut Context<Self>) {
+        match page {
             Page::Text(section, images) => self.text.update(cx, |text, cx| {
                 text.show_section(section, images, cx);
                 if let Place::Start(anchor) = place {
@@ -216,47 +208,30 @@ impl DocumentPreview {
         }
     }
 
-    /// How many chapters or sheets there are.
-    fn pages(&self) -> usize {
-        match &self.document {
-            Some(Document::Text(text)) => text.section_count(),
-            Some(Document::Workbook(workbook)) => workbook.sheet_names().count(),
-            None => 0,
-        }
-    }
-
-    fn turn(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if let Some(page) = self.page.checked_add_signed(delta)
-            && page < self.pages()
-        {
-            self.turn_to(page, None, cx);
-        }
+    /// Shows the page before or after this one, if there is one.
+    fn turn(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let pages = self.document.as_ref().map_or(0, Document::page_count);
+        let page = self.page.checked_add_signed(delta);
+        let Some(page) = page.filter(|page| *page < pages) else {
+            return false;
+        };
+        self.turn_to(page, None, cx);
+        true
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let modifiers = event.keystroke.modifiers;
-        let key = event.keystroke.key.as_str();
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let is_plain = modifiers == gpui::Modifiers::default();
         let is_sheet = matches!(self.document, Some(Document::Workbook(_)));
         let handled = match key {
-            // As in the programs that make them.
-            "pageup" if is_sheet && modifiers.control => {
-                self.turn(-1, cx);
-                true
-            }
-            "pagedown" if is_sheet && modifiers.control => {
-                self.turn(1, cx);
-                true
-            }
-            _ if modifiers != gpui::Modifiers::default() => false,
+            // Arrow keys scroll a sheet. These turn to another one, as they
+            // do in spreadsheet programs.
+            "pageup" if is_sheet && modifiers.control => self.turn(-1, cx),
+            "pagedown" if is_sheet && modifiers.control => self.turn(1, cx),
+            _ if !is_plain => false,
             _ if is_sheet => self.grid.update(cx, |grid, cx| grid.key(key, cx)),
-            "left" if self.pages() > 1 => {
-                self.turn(-1, cx);
-                true
-            }
-            "right" if self.pages() > 1 => {
-                self.turn(1, cx);
-                true
-            }
+            "left" => self.turn(-1, cx),
+            "right" => self.turn(1, cx),
             _ => false,
         };
         if handled {
@@ -266,13 +241,12 @@ impl DocumentPreview {
     }
 
     /// Previous and next, around the name of the chapter.
-    fn render_pager(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Document::Text(document)) = self.document.clone() else {
-            return None;
-        };
-        if document.section_count() < 2 {
-            return None;
-        }
+    fn render_pager(
+        &mut self,
+        document: &Arc<TextDocument>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let hover = SharedString::from(format!("document-preview-{}", cx.entity_id()));
         // The list stays while the pointer is on its way into it.
         let shown = if self.contents.is_mounted() {
@@ -281,10 +255,8 @@ impl DocumentPreview {
             crate::motion::hover_t(&hover)
         };
         let button = |id, label, glyph, delta: isize| {
-            let enabled = self
-                .page
-                .checked_add_signed(delta)
-                .is_some_and(|page| page < document.section_count());
+            let page = self.page.checked_add_signed(delta);
+            let enabled = page.is_some_and(|page| page < document.section_count());
             chrome::button(id, label, enabled)
                 .child(icons::icon(glyph).size(px(14.)).text_color(theme.text))
                 .when(enabled, |el| {
@@ -306,25 +278,14 @@ impl DocumentPreview {
             .items_center()
             .gap(px(1.))
             .child(previous)
-            .child(self.render_contents(&document, theme, cx))
+            .child(self.render_contents(document, theme, cx))
             .child(next);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .child(chrome::hover_area(hover))
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(chrome::INSET))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(chrome::capsule(theme, shown, bar)),
-                )
-                .into_any_element(),
-        )
+        div()
+            .absolute()
+            .inset_0()
+            .child(chrome::hover_area(hover))
+            .child(chrome::at_bottom(chrome::capsule(theme, shown, bar)))
+            .into_any_element()
     }
 
     fn render_tabs(
@@ -332,10 +293,7 @@ impl DocumentPreview {
         workbook: &Workbook,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if workbook.sheet_names().nth(1).is_none() {
-            return None;
-        }
+    ) -> AnyElement {
         let tabs = workbook.sheet_names().enumerate().map(|(index, name)| {
             let selected = index == self.page;
             div()
@@ -365,23 +323,21 @@ impl DocumentPreview {
                 }))
                 .child(div().truncate().child(name.to_owned()))
         });
-        Some(
-            div()
-                .id("document-sheets")
-                .role(gpui::Role::TabList)
-                .flex_none()
-                .w_full()
-                .px(px(8.))
-                .py(px(6.))
-                .flex()
-                .gap(px(2.))
-                .overflow_x_scroll()
-                .border_t_1()
-                .border_color(theme.border)
-                .text_size(crate::typography::text_xs())
-                .children(tabs.collect::<Vec<_>>())
-                .into_any_element(),
-        )
+        div()
+            .id("document-sheets")
+            .role(gpui::Role::TabList)
+            .flex_none()
+            .w_full()
+            .px(px(8.))
+            .py(px(6.))
+            .flex()
+            .gap(px(2.))
+            .overflow_x_scroll()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(crate::typography::text_xs())
+            .children(tabs.collect::<Vec<_>>())
+            .into_any_element()
     }
 
     fn render_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -400,9 +356,9 @@ impl DocumentPreview {
             None => super::computer_wake::loading_state(
                 "files-document-loading",
                 match self.format {
-                    Some(Format::Excel) => "Loading spreadsheet…",
-                    Some(Format::Epub) => "Loading book…",
-                    _ => "Loading document…",
+                    Format::Word => "Loading document…",
+                    Format::Excel => "Loading spreadsheet…",
+                    Format::Epub => "Loading book…",
                 },
                 theme,
             ),
@@ -414,9 +370,14 @@ impl Render for DocumentPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         let theme = &theme;
-        let tabs = match self.document.clone() {
-            Some(Document::Workbook(workbook)) => self.render_tabs(&workbook, theme, cx),
-            _ => None,
+        // With one page there is nothing to choose from.
+        let several = self.document.clone().filter(|file| file.page_count() > 1);
+        let (pager, tabs) = match several {
+            Some(Document::Text(text)) => (Some(self.render_pager(&text, theme, cx)), None),
+            Some(Document::Workbook(workbook)) => {
+                (None, Some(self.render_tabs(&workbook, theme, cx)))
+            }
+            None => (None, None),
         };
         div()
             .id("document-preview")
@@ -437,23 +398,26 @@ impl Render for DocumentPreview {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_body(theme, cx))
-                    .children(self.render_pager(theme, cx)),
+                    .children(pager),
             )
             .children(tabs)
     }
 }
 
 /// Reads the page at `index`, or the last one if there are fewer.
-fn read_page(document: &Document, index: usize) -> zuse_document_reader::Result<(usize, Page)> {
-    Ok(match document {
+fn read_page(document: Document, index: usize) -> Result<(Document, usize, Page), Error> {
+    let index = index.min(document.page_count() - 1);
+    let page = match &document {
         Document::Text(text) => {
-            let index = index.min(text.section_count() - 1);
-            let images = ImageOrigin::Document(text.clone());
-            (index, Page::Text(text.section(index)?, images))
+            Page::Text(text.section(index)?, ImageOrigin::Document(text.clone()))
         }
-        Document::Workbook(workbook) => {
-            let index = index.min(workbook.sheet_names().count() - 1);
-            (index, Page::Sheet(workbook.sheet(index)?))
-        }
-    })
+        Document::Workbook(workbook) => Page::Sheet(workbook.sheet(index)?),
+    };
+    Ok((document, index, page))
+}
+
+/// What to tell the reader about `error`, whose cause goes to the log.
+fn describe(error: Error) -> String {
+    tracing::warn!(?error, "document preview failed");
+    error.to_string()
 }

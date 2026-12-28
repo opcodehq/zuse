@@ -3,13 +3,14 @@
 //! is on, and never changed.
 use super::{
     client::{FilesClientError, FilesRequestContext, WorkspaceFilesClient},
-    document_preview::{self, DocumentPreview},
+    document_preview::DocumentPreview,
     image_preview::{self, ImagePreview},
     markdown_preview::WebLinkHandler,
     preview::HeaderPlacement,
 };
 use gpui::{AnyElement, App, AppContext, BackgroundExecutor, Entity, FocusHandle, IntoElement};
 use std::{future::Future, sync::Arc, time::Duration};
+use zuse_document_reader::Format;
 
 /// A transfer through the relay can require hundreds of round trips.
 pub(super) const READ_LIMIT: Duration = Duration::from_secs(120);
@@ -97,7 +98,7 @@ pub(super) async fn within<T>(
 }
 
 pub(super) fn supported(path: &str) -> bool {
-    image_preview::supported(path) || document_preview::supported(path)
+    image_preview::supported(path) || Format::of(path).is_some()
 }
 
 #[derive(Clone)]
@@ -108,10 +109,11 @@ pub(super) enum BinaryPreview {
 
 impl BinaryPreview {
     pub fn open(path: String, source: Source, web_links: WebLinkHandler, cx: &mut App) -> Self {
-        if document_preview::supported(&path) {
-            Self::Document(cx.new(|cx| DocumentPreview::new(path, source, web_links, cx)))
-        } else {
-            Self::Image(cx.new(|cx| ImagePreview::new(path, source, cx)))
+        match Format::of(&path) {
+            Some(format) => Self::Document(
+                cx.new(|cx| DocumentPreview::new(path, format, source, web_links, cx)),
+            ),
+            None => Self::Image(cx.new(|cx| ImagePreview::new(path, source, cx))),
         }
     }
 

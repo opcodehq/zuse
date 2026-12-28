@@ -959,16 +959,7 @@ impl Render for ArchivePreview {
                     .child(self.render_location(&theme, cx)),
             )
             .when(self.opened.is_none() && self.searchable(), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom(px(chrome::INSET))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(self.render_search(&theme, cx)),
-                )
+                el.child(chrome::at_bottom(self.render_search(&theme, cx)))
             })
     }
 }
