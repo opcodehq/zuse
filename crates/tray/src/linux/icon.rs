@@ -25,8 +25,12 @@ pub(super) struct Icon {
 impl Icon {
     /// Writes the icon's file to `folder` for panels to read.
     pub(super) fn new(folder: &Path, events: UnboundedSender<Event>) -> Self {
+        let file = folder.join(NAME).with_extension("svg");
+        // Another Zuse may be showing this file, so it is never half written.
+        let draft = file.with_extension(std::process::id().to_string());
         let written = std::fs::create_dir_all(folder)
-            .and_then(|()| std::fs::write(folder.join(NAME).with_extension("svg"), svg()))
+            .and_then(|()| std::fs::write(&draft, svg()))
+            .and_then(|()| std::fs::rename(&draft, &file))
             .and_then(|()| folder.canonicalize())
             .inspect_err(|error| tracing::warn!(%error, "could not write the tray icon"));
         let folder = written
