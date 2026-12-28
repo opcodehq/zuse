@@ -265,7 +265,8 @@ fn main() -> anyhow::Result<()> {
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.activate(true);
             cx.spawn(async move |cx| {
-                let pause = |ms| cx.background_executor().timer(Duration::from_millis(ms));
+                let executor = cx.background_executor().clone();
+                let pause = |ms| executor.timer(Duration::from_millis(ms));
                 pause(800).await;
                 window
                     .update(cx, |shell, window, cx| {
