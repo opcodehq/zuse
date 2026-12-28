@@ -6,12 +6,14 @@
 //! - [`mend`] auto-closes hanging inline markers in the streaming *display*
 //!   parse only; the canonical tree settles honestly on completion.
 
+mod file_links;
 pub mod math;
 pub mod mend;
 pub mod parser;
 pub mod visualization;
 
+pub use file_links::relative_target;
 pub use math::{AccentKind, InlineMathSpan, MathNode, MathStyle, MatrixAlign, SpaceKind};
 pub use parser::{
-    Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, TopBlock, parse_full,
+    Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, ListMarker, TopBlock, parse_full,
 };

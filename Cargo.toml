@@ -34,6 +34,7 @@ members = [
     "crates/ui",
     "crates/syntax",
     "crates/markdown",
+    "crates/document-reader",
     "crates/client",
     "crates/mcp",
     "crates/text",
@@ -59,6 +60,7 @@ members = [
     "crates/model-accounts",
     "crates/browser-page",
     "crates/message-trace",
+    "crates/tray",
 ]
 
 [workspace.package]
@@ -78,6 +80,7 @@ zuse-cloud-projection = { path = "crates/cloud-projection" }
 zuse-icons = { path = "crates/icons" }
 zuse-remote = { path = "crates/remote" }
 zuse-tailnet = { path = "crates/tailnet" }
+zuse-tray = { path = "crates/tray" }
 zuse-harness = { path = "crates/harness" }
 zuse-model-accounts = { path = "crates/model-accounts" }
 zuse-voice-session = { path = "crates/voice-session" }
@@ -96,6 +99,7 @@ zuse-update = { path = "crates/update" }
 zuse-ui = { path = "crates/ui" }
 zuse-syntax = { path = "crates/syntax" }
 zuse-markdown = { path = "crates/markdown" }
+zuse-document-reader = { path = "crates/document-reader" }
 zuse-theme = { path = "crates/theme" }
 zuse-mcp = { path = "crates/mcp" }
 zuse-visual = { path = "crates/visual" }

@@ -15009,6 +15009,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zuse-document-reader"
+version = "0.30.2"
+dependencies = [
+ "chrono",
+ "quick-xml",
+ "thiserror 2.0.20",
+ "zip",
+ "zuse-markdown",
+]
+
+[[package]]
 name = "zuse-engine"
 version = "0.30.2"
 dependencies = [
@@ -15592,6 +15603,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "zuse-tray"
+version = "0.30.2"
+dependencies = [
+ "chrono",
+ "enumflags2",
+ "futures",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "resvg",
+ "sha2 0.10.9",
+ "tracing",
+ "windows 0.61.3",
+ "zbus",
+ "zuse-i18n",
+ "zuse-protocol",
+]
+
+[[package]]
 name = "zuse-ui"
 version = "0.30.2"
 dependencies = [
@@ -15672,6 +15702,7 @@ dependencies = [
  "zuse-analytics",
  "zuse-automations",
  "zuse-doc",
+ "zuse-document-reader",
  "zuse-engine",
  "zuse-i18n",
  "zuse-icons",
@@ -15689,6 +15720,7 @@ dependencies = [
  "zuse-sync",
  "zuse-syntax",
  "zuse-theme",
+ "zuse-tray",
  "zuse-update",
  "zuse-veil",
  "zuse-viewport",

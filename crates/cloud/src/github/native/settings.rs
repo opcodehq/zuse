@@ -3,6 +3,7 @@
 use super::*;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use zuse_protocol::pull_request_links::EventPolicy;
 use zuse_protocol::pull_request_settings::{
     BotIdentity, EffectiveGitPrSettings, GitIdentitySettings, GitPrSettingsBundle,
     PullRequestPolicyOverrides, PullRequestPolicySettings, bot_login_matches,
@@ -225,6 +226,8 @@ impl NativeGithub {
         let git = git.sanitized();
         let overrides = overrides.sanitized();
         let scope = user_scope(&access.actor.account_id);
+        let mut tx = self.pool.begin().await?;
+        let linked = Self::linked_defaults(&mut tx, "actor_id", &access.actor.account_id).await?;
         sqlx::query(
             "INSERT INTO zuse_rust_github_pr_settings(scope_id,git_identity,pr_policy,updated_by,updated_at)
              VALUES($1,$2,$3,$4,$5)
@@ -239,8 +242,10 @@ impl NativeGithub {
         .bind(serde_json::to_value(&overrides).map_err(|_| unavailable())?)
         .bind(&access.actor.account_id)
         .bind(now())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        Self::follow_defaults(&mut tx, linked).await?;
+        tx.commit().await?;
         self.get_git_pr_settings(access).await
     }
 
@@ -259,6 +264,8 @@ impl NativeGithub {
             return Err(ApiError::unavailable("github_pr_settings_unavailable"));
         }
         let policy = policy.sanitized();
+        let mut tx = self.pool.begin().await?;
+        let linked = Self::linked_defaults(&mut tx, "account_id", &access.owner_id).await?;
         sqlx::query(
             "INSERT INTO zuse_rust_github_pr_settings(scope_id,git_identity,pr_policy,updated_by,updated_at)
              VALUES($1,'{}'::jsonb,$2,$3,$4)
@@ -271,9 +278,67 @@ impl NativeGithub {
         .bind(serde_json::to_value(&policy).map_err(|_| unavailable())?)
         .bind(&access.actor.account_id)
         .bind(now())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        Self::follow_defaults(&mut tx, linked).await?;
+        tx.commit().await?;
         self.get_git_pr_settings(access).await
+    }
+
+    /// The event policy each member's open linked pull requests start from,
+    /// read before their settings change. `column` is `actor_id` or
+    /// `account_id`.
+    async fn linked_defaults(
+        conn: &mut sqlx::PgConnection,
+        column: &'static str,
+        value: &str,
+    ) -> Result<Vec<(String, String, EventPolicy)>, ApiError> {
+        if !crate::db::schema::present_in(
+            &mut *conn,
+            "SELECT to_regclass('zuse_rust_pull_request_owners') IS NOT NULL",
+        )
+        .await?
+        {
+            return Ok(Vec::new());
+        }
+        let members: Vec<(String, String)> = sqlx::query_as(&format!(
+            "SELECT DISTINCT account_id,actor_id FROM zuse_rust_pull_request_owners WHERE {column}=$1 AND state='open'"
+        ))
+        .bind(value)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut defaults = Vec::with_capacity(members.len());
+        for (account, actor) in members {
+            let settings = Self::effective_pr_settings_on(&mut *conn, &account, &actor).await?;
+            defaults.push((account, actor, settings.policy.to_event_policy()));
+        }
+        Ok(defaults)
+    }
+
+    /// Move open linked pull requests still on their old defaults to the new
+    /// ones. One with its own choices keeps them.
+    async fn follow_defaults(
+        conn: &mut sqlx::PgConnection,
+        linked: Vec<(String, String, EventPolicy)>,
+    ) -> Result<(), ApiError> {
+        for (account, actor, before) in linked {
+            let after = Self::effective_pr_settings_on(&mut *conn, &account, &actor)
+                .await?
+                .policy
+                .to_event_policy();
+            if after == before {
+                continue;
+            }
+            sqlx::query("UPDATE zuse_rust_pull_request_owners SET policy=$4,updated_at=$5 WHERE account_id=$1 AND actor_id=$2 AND state='open' AND (policy=$3 OR policy='{}'::jsonb)")
+                .bind(&account)
+                .bind(&actor)
+                .bind(serde_json::to_value(&before).map_err(|_| unavailable())?)
+                .bind(serde_json::to_value(&after).map_err(|_| unavailable())?)
+                .bind(now())
+                .execute(&mut *conn)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Update `seenAt` for a listed review bot when we observe feedback from it.
