@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{Value, json};
 use zuse_protocol::{ChangeRequestComment, ChangeRequestReviewThread};
 
-const COMMENT_FIELDS: &str = "id url body createdAt diffHunk author { login avatarUrl(size: 64) } viewerDidAuthor state replyTo { id }";
+const COMMENT_FIELDS: &str = "id url body createdAt diffHunk authorAssociation author { __typename login avatarUrl(size: 64) } viewerDidAuthor state replyTo { id }";
 /// A comment of a review its author, who alone sees it, hasn't sent.
 pub(super) const PENDING: &str = "PENDING";
 const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
@@ -89,9 +89,15 @@ impl GitHubCli {
                     let mut page: Vec<ChangeRequestComment> =
                         serde_json::from_value(comments["nodes"].clone())
                             .map_err(|_| ChangeRequestError::Decode)?;
-                    // Only one that isn't sent yet has a state worth showing.
-                    for comment in page.iter_mut().filter(|c| c.state != PENDING) {
-                        comment.state.clear();
+                    for (comment, node) in page
+                        .iter_mut()
+                        .zip(comments["nodes"].as_array().into_iter().flatten())
+                    {
+                        comment.author.bot = node["author"]["__typename"] == "Bot";
+                        // Only one that isn't sent yet has a state worth showing.
+                        if comment.state != PENDING {
+                            comment.state.clear();
+                        }
                     }
                     thread.comments.extend(page);
                     let Some(after) = next_cursor(&comments, &mut seen_comments)? else {

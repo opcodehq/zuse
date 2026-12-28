@@ -59,6 +59,7 @@ members = [
     "crates/model-accounts",
     "crates/browser-page",
     "crates/message-trace",
+    "crates/tray",
 ]
 
 [workspace.package]
@@ -78,6 +79,7 @@ zuse-cloud-projection = { path = "crates/cloud-projection" }
 zuse-icons = { path = "crates/icons" }
 zuse-remote = { path = "crates/remote" }
 zuse-tailnet = { path = "crates/tailnet" }
+zuse-tray = { path = "crates/tray" }
 zuse-harness = { path = "crates/harness" }
 zuse-model-accounts = { path = "crates/model-accounts" }
 zuse-voice-session = { path = "crates/voice-session" }

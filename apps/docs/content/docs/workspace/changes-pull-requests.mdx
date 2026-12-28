@@ -106,6 +106,8 @@ Choosing a merge method is the confirmation. While checks are still running or f
 
 Zuse watches the pull request a chat opens. When CI fails, a review asks for changes, or the branch conflicts with its base, **Auto-fix CI and reviews** lets the chat's agent follow up on its own once the chat is idle, up to five times per pull request. It commits and pushes normally, and never force-pushes, merges, or replies on the pull request. Auto-fix is on by default for pull requests the chat opens itself.
 
+Auto-fix acts on reviews from people on the repository's team. To include review bots, add them to the bot list in **Settings → Git & pull requests** and turn on **Include review bots**. Comments from anyone else are ignored.
+
 Turn it on or off from the **Agent** section of the pane's **Summary** or the **Auto-fix** button above the composer. When the budget is used up, review the earlier follow-ups and choose **Restart auto-fix** for a fresh budget. A watch without auto-fix offers **Stop watching**.
 
 ## In the browser client

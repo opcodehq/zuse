@@ -165,7 +165,16 @@ fn prepare_quit(cx: &mut App) {
     for window in cx.windows() {
         if let Some(window) = window.downcast::<shell::Shell>() {
             ready &= window
-                .update(cx, |shell, _, cx| shell.prepare_quit(cx))
+                .update(cx, |shell, window, cx| {
+                    let ready = shell.prepare_quit(cx);
+                    if !ready {
+                        // The window says what keeps Zuse from quitting. Quit
+                        // may come from the tray while it is out of sight.
+                        cx.activate(true);
+                        window.activate_window();
+                    }
+                    ready
+                })
                 .unwrap_or(false);
         }
     }

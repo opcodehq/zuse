@@ -1385,6 +1385,41 @@ native-storage_confirm_limit = 大きなファイルを自動で削除します�
 # Context: Settings, Storage: dialog text. $size (string): what is removed right away.
 native-storage_confirm_limit_now = 今すぐ { $size } を削除し、以降もアーカイブがこの日数に達すると削除します。削除したファイルは元に戻せません。チャット、コード、小さなファイルは残ります。
 
+# Context: menu of Zuse's icon in the macOS menu bar or the Windows or Linux tray.
+# Heading over the chats and Interns waiting for the user's answer or approval.
+native-tray_needs_you = 対応が必要
+
+# Context: tray menu, heading over the chats whose agent is running.
+native-tray_working = 作業中
+
+# Context: tray menu, heading over the chats used last.
+native-tray_recent = 最近
+
+# Context: tray menu, last row under a heading, opens Zuse. $count (number): chats left out.
+native-tray_more_plural =
+    { $count ->
+        [one] ほか 1 件…
+       *[other] ほか { $count } 件…
+    }
+
+# Context: tray menu, a chat that has no title yet.
+native-tray_untitled_chat = 無題のチャット
+
+# Context: tray menu, captures the window in front and adds it to a chat.
+native-tray_capture_appshot = アプリのスクリーンショットを撮る…
+
+# Context: tray menu while Appshots are turned off, opens their settings.
+native-tray_set_up_appshots = アプリのスクリーンショットを設定…
+
+# Context: tray menu, shows Zuse's window.
+native-tray_open_zuse = { -brand-name } を開く
+
+# Context: notification shown once, when the last window closes and Zuse stays in the tray.
+native-tray_still_running = { -brand-name } は実行中です
+
+# Context: text of the same notification.
+native-tray_still_running_body = エージェントは作業を続けます。トレイのアイコンから { -brand-name } を開くか終了できます。
+
 # Context: Settings, Storage: kind of file, an application.
 native-storage_app = アプリ
 

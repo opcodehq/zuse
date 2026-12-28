@@ -50,7 +50,7 @@ const GITHUB_RESULT_LIMIT: &str = "20";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner,isDraft,reviewDecision";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login avatarUrl(size: 64) } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
 
-const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { assignableUsers(first: 100) { nodes { login name avatarUrl(size: 64) } } defaultBranchRef { name } pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { pageInfo { hasNextPage } nodes { number title url headRefName baseRefName isDraft isCrossRepository } } pullRequest(number: $number) { author { login avatarUrl(size: 64) } comments(first: 100) { nodes { author { login avatarUrl(size: 64) } } } reviews(first: 100) { nodes { author { login avatarUrl(size: 64) } } } headRefOid baseRefOid commits(first: 100) { nodes { commit { oid additions deletions } } } viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { assignableUsers(first: 100) { nodes { login name avatarUrl(size: 64) } } defaultBranchRef { name } pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { pageInfo { hasNextPage } nodes { number title url headRefName baseRefName isDraft isCrossRepository } } pullRequest(number: $number) { author { login avatarUrl(size: 64) } comments(first: 100) { nodes { author { __typename login avatarUrl(size: 64) } } } reviews(first: 100) { nodes { author { __typename login avatarUrl(size: 64) } } } headRefOid baseRefOid commits(first: 100) { nodes { commit { oid additions deletions } } } viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 
 fn remove_nulls(value: &mut serde_json::Value) {
     match value {
@@ -1070,6 +1070,7 @@ impl GitHubCli {
             author: zuse_protocol::ChangeRequestActor {
                 login: value["user"]["login"].as_str().unwrap_or_default().into(),
                 avatar_url: value["user"]["avatar_url"].as_str().map(str::to_owned),
+                ..Default::default()
             },
             created_at: value["created_at"].as_str().unwrap_or_default().into(),
             ..Default::default()
@@ -1312,6 +1313,7 @@ impl GitHubCli {
                     metadata.default_branch.as_deref(),
                 );
                 let avatars = metadata.avatars();
+                let bots = metadata.bots();
                 for actor in std::iter::once(&mut detail.author)
                     .chain(
                         detail
@@ -1324,6 +1326,7 @@ impl GitHubCli {
                     if let Some(url) = avatars.get(&actor.login) {
                         actor.avatar_url = Some(url.clone());
                     }
+                    actor.bot = bots.contains(&actor.login);
                 }
                 let checks = metadata.checks();
                 let base = metadata.base_ref_oid.clone();
@@ -2501,6 +2504,18 @@ impl GhPrMetadata {
             }
         }
         avatars
+    }
+    /// Logins of the apps that commented or reviewed.
+    fn bots(&self) -> std::collections::HashSet<String> {
+        [&self.comments, &self.reviews]
+            .into_iter()
+            .flatten()
+            .filter_map(|connection| connection["nodes"].as_array())
+            .flatten()
+            .map(|node| &node["author"])
+            .filter(|author| author["__typename"] == "Bot")
+            .filter_map(|author| author["login"].as_str().map(str::to_owned))
+            .collect()
     }
     fn checks(&self) -> Option<Vec<zuse_protocol::ChangeRequestCheck>> {
         match self.status_check_rollup.as_ref()? {
