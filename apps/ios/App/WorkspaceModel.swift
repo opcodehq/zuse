@@ -925,6 +925,10 @@ private struct CloudLaunch {
         "path \(path.status) wifi=\(wifi) cell=\(cellular)"
           + " expensive=\(path.isExpensive)")
       // Fires for Wi-Fi to cellular too, where the old socket is silently dead.
+      let physical = path.availableInterfaces.first {
+        [.wifi, .cellular, .wiredEthernet].contains($0.type)
+      }
+      TailnetManager.shared.networkChanged(interface: physical?.name)
       PairedNetwork.changed()
       Task { @MainActor in
         guard let self else { return }
@@ -3550,7 +3554,8 @@ private struct CloudLaunch {
   func sceneChanged(active: Bool) {
     foreground = active
     if active {
-      PairedNetwork.changed()
+      // Repairs built-in Tailscale first if iOS suspended it, then has live links look again.
+      TailnetManager.shared.wake()
       // The computer reconnect and the cloud refresh are independent: a stuck computer must not
       // delay cloud chats, and a slow cloud fetch must not delay the computer. A cloud failure
       // stays as a retryable notice rather than a one-shot alert.
