@@ -1,7 +1,6 @@
 //! Task-local gh launcher. The broker supplies one repository's user token only
 //! to the real CLI child, never to arguments, gitconfig or a global environment.
 use super::*;
-#[cfg(feature = "local-acceptance")]
 use anyhow::Context;
 use std::ffi::OsString;
 pub const MANAGED_GH: &str = "/usr/bin/gh";
@@ -382,10 +381,16 @@ pub fn run_cli(socket: &Path, repository: &str, args: &[OsString]) -> Result<i32
             eprintln!("{message}");
         }
     })?;
-    let opening = super::open_pull_request::is_create(args).then(|| {
-        let settings = super::open_pull_request::Settings::read(&response);
-        super::open_pull_request::arguments(args, &settings, super::open_pull_request::read_body)
-    });
+    let opening = if super::open_pull_request::is_create(args) {
+        use super::open_pull_request as open;
+        let settings = open::Settings::read(&response);
+        Some(
+            open::arguments(args, &settings, open::read_body, open::body_file)
+                .context("The pull request was not opened: its body could not be passed to gh")?,
+        )
+    } else {
+        None
+    };
     let args = match &opening {
         Some((args, notes)) => {
             for note in notes {

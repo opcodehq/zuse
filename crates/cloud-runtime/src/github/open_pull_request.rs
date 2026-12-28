@@ -63,12 +63,14 @@ const VALUE_FLAGS: &[&str] = &[
 const VALUE_SHORTS: &str = "aBbFHlmpRrTt";
 
 /// The arguments to run, and what to tell the agent on stderr. `read` returns
-/// the text of a `--body-file`, or of stdin for `-`.
+/// the text of a `--body-file`, or of stdin for `-`; `write` keeps a text too
+/// long for an argument in a file. Fails rather than lose a body from stdin.
 pub(super) fn arguments(
     args: &[OsString],
     settings: &Settings,
     read: impl Fn(&Path) -> Option<String>,
-) -> (Vec<OsString>, Vec<String>) {
+    write: impl Fn(&str) -> std::io::Result<std::path::PathBuf>,
+) -> std::io::Result<(Vec<OsString>, Vec<String>)> {
     let mut notes = Vec::new();
     if let Some(code) = &settings.app_refusal {
         notes.push(format!(
@@ -164,7 +166,7 @@ pub(super) fn arguments(
         }
     }
     if in_browser {
-        return (args.to_vec(), Vec::new());
+        return Ok((args.to_vec(), Vec::new()));
     }
     if settings.draft.unwrap_or(asked_draft) {
         out.push("--draft".into());
@@ -187,16 +189,11 @@ pub(super) fn arguments(
                 out[at] = linked.into();
             } else if is_file && out[at] == "-" {
                 // Stdin is already read, and this is too long for an argument.
-                match body_file(&linked) {
-                    Ok(path) => out[at] = path.into(),
-                    Err(error) => {
-                        notes.push(format!("Zuse: the body could not be passed on ({error})."));
-                    }
-                }
+                out[at] = write(&linked)?.into();
             }
         }
     }
-    (out, notes)
+    Ok((out, notes))
 }
 
 /// The values Go reads as false.
@@ -206,7 +203,7 @@ fn is_false(value: &str) -> bool {
 
 /// A private file with `text`. The launcher becomes gh, so nothing is left to
 /// remove it; it stays in the computer's temporary folder.
-fn body_file(text: &str) -> std::io::Result<std::path::PathBuf> {
+pub(super) fn body_file(text: &str) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let path = std::env::temp_dir().join(format!("zuse-pr-body-{}.md", uuid::Uuid::new_v4()));
@@ -250,9 +247,10 @@ mod tests {
             chat_url: url.then(|| URL.to_owned()),
             app_refusal: None,
         };
-        let (out, notes) = arguments(&args, &settings, |path| {
+        let read = |path: &Path| {
             (path == Path::new("body.md") || path == Path::new("-")).then(|| "From a file".into())
-        });
+        };
+        let (out, notes) = arguments(&args, &settings, read, body_file).unwrap();
         (
             out[2..]
                 .iter()
@@ -300,7 +298,7 @@ mod tests {
     fn the_agents_choice_stands_when_the_setting_is_unknown() {
         let open = |args: &[&str]| {
             let args: Vec<_> = args.iter().map(OsString::from).collect();
-            arguments(&args, &Settings::default(), |_| None)
+            arguments(&args, &Settings::default(), |_| None, body_file).unwrap()
         };
         let (draft, notes) = open(&["pr", "create", "-d"]);
         assert_eq!(draft, ["pr", "create", "--draft"]);
@@ -319,7 +317,10 @@ mod tests {
             .map(OsString::from)
             .collect();
         let long = "x".repeat(MAX_BODY);
-        let (out, notes) = arguments(&args, &settings, |_| Some(long.clone()));
+        let read = |_: &Path| Some(long.clone());
+        let full = |_: &str| Err(std::io::Error::other("disk full"));
+        assert!(arguments(&args, &settings, read, full).is_err());
+        let (out, notes) = arguments(&args, &settings, read, body_file).unwrap();
         assert!(notes.is_empty());
         assert_eq!(out[2], "-F");
         let written = std::fs::read_to_string(&out[3]).unwrap();
