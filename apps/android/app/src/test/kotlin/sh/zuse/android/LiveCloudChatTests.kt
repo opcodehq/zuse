@@ -169,6 +169,15 @@ class LiveCloudChatTests {
         assertTrue("the messages are gone", model.messages.isNotEmpty())
     }
 
+    /** The lock screen and widgets know a cloud chat by its session. */
+    @Test
+    fun aLinkToAChatsSessionOpensIt() {
+        model = WorkspaceViewModel(app)
+        until("signs in") { model.signedIn }
+        model.handleLink(Uri.parse("zuse://chat/first"))
+        until("opens", { if (model.cloudChats.isEmpty()) model.cloudChats += chat }) { model.openChatId == "thread" }
+    }
+
     @Test
     fun aChatStaysOnScreenHoweverOftenItsConnectionDrops() {
         open()

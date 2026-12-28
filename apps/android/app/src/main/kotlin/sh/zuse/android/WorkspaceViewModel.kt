@@ -1262,13 +1262,19 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun openChatLink(chatId: String) = action {
         val row =
             withTimeoutOrNull(CHAT_LINK_WAIT_MS) {
-                snapshotFlow { chatRows().firstOrNull { it.chatId == chatId && !it.archived } }.filterNotNull().first()
+                snapshotFlow { chatRows().firstOrNull { !it.archived && it.goesBy(chatId) } }.filterNotNull().first()
             }
         if (row != null) showChat(row)
         else {
             error = "That chat isn’t on this phone."
             sharing.chatMissing(chatId)
         }
+    }
+
+    /** A cloud chat's computer and the server's pushes know it by its session. */
+    private fun ChatRow.goesBy(id: String): Boolean {
+        val cloud = cloudChat(this)
+        return id == chatId || (cloud != null && (id == cloud.sessionId || id == cloud.initialSessionId))
     }
 
     /** The open chat, as the home list knows it; null on another of its sessions. */
