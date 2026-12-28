@@ -738,7 +738,7 @@ impl Shell {
                     .client_of(&crate::computers::cloud_key(workspace))
             });
         let home = home.as_ref().map_or(state, |home| home.read(cx));
-        super::intern_avatar::intern_face_in(home, intern)
+        super::intern_avatar::intern_face_in(home, state, intern, cx)
     }
 
     /// `on`'s Intern rows: drawn from its state, and every listener acts on
@@ -787,11 +787,6 @@ impl Shell {
                     .iter()
                     .any(|worker| Some(&worker.chat_id) == selected.as_ref());
             let needs = waiting_items(&intern);
-            let waiting = if needs == 1 {
-                "1 thing waiting for you".to_owned()
-            } else {
-                format!("{needs} things waiting for you")
-            };
             // Stays lit while its right-click menu is open.
             let menu_open = self
                 .intern_ui
@@ -802,18 +797,11 @@ impl Shell {
                 });
             let face = self.listed_intern_face(state, &intern, cx);
             // The row reflects both the coordinator and delegated work. A
-            // quiet Intern is just its face and name.
-            use zuse_protocol::presentation::intern_mascots::Mood;
-            let working = matches!(face.mood, Mood::Working | Mood::Delegating);
-            let news: Option<SharedString> = if intern.status != InternStatus::Active {
-                Some(format!("{:?}", intern.status).into())
-            } else if needs > 0 {
-                Some(waiting.clone().into())
-            } else if working || matches!(face.mood, Mood::Blocked | Mood::Offline) {
-                Some(face.mood.label().into())
-            } else {
-                None
-            };
+            // sleeping Intern is just its face and name.
+            let working = face.mood.busy();
+            let news = super::intern_avatar::row_news(&intern, needs, face.mood);
+            let said = news.clone().unwrap_or_else(|| face.mood.label().into());
+            let waiting = super::intern_avatar::waiting_label(needs);
             let hover = format!("sidebar-intern-{}-{}", on.key, intern.id);
             let background = if active {
                 crate::theme::glass_selected_bg()
@@ -835,9 +823,8 @@ impl Shell {
                     })
                     .role(gpui::Role::Button)
                     .aria_label(SharedString::from(format!(
-                        "{}, {}",
-                        intern.config.name,
-                        face.mood.label()
+                        "{}, {said}",
+                        intern.config.name
                     )))
                     .h(px(52.0))
                     .px(px(8.0))
@@ -902,7 +889,7 @@ impl Shell {
                                     let id = intern.id.clone();
                                     move || format!("sidebar-intern-attention-{id}")
                                 })
-                                .aria_label(SharedString::from(waiting.clone()))
+                                .aria_label(waiting.clone())
                                 .tip(waiting.clone())
                                 .size(px(MARK))
                                 .flex()
@@ -2413,7 +2400,12 @@ impl Shell {
             (false, Some(progress)) => Some(format!("{status} · {progress}")),
             (false, None) => Some(status),
         };
-        let face = super::intern_avatar::intern_face_in(self.intern_state(cx).read(cx), intern);
+        let face = super::intern_avatar::intern_face_in(
+            self.intern_state(cx).read(cx),
+            self.state.read(cx),
+            intern,
+            cx,
+        );
         let view = div()
             .flex()
             .flex_col()
