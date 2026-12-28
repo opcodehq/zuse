@@ -582,7 +582,23 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
     );
     assert_eq!(fixture.creates.load(Ordering::SeqCst), creates);
     fixture.list_mode.store(0, Ordering::SeqCst);
-    // 2026-12-28: Billing offered a team "Start for $1" and refused the press.
+    // A team that had a plan is told the first week is not for it.
+    assert_eq!(
+        post_checkout(
+            &app,
+            "admin",
+            Some("organization:org-team"),
+            plans::CLOUD_TRIAL_OFFER,
+        )
+        .await
+        .1["error"],
+        "cloud_trial_unavailable"
+    );
+    sqlx::query("DELETE FROM api_entitlements WHERE account_id='organization:org-team'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // 2026-12-28: Billing offered a new team "Start for $1" and refused the press.
     let (status, started) = post_checkout(
         &app,
         "admin",
