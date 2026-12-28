@@ -14,7 +14,6 @@
 ### Changed
 
 - Attach files of any size to chats on this computer or your other connected computers; the 24 MB limit is gone. The other computer needs this version too. Cloud chats still take files up to 20 MB each.
-- Allowed models opens as a palette like the repository picker: search, check single models or a whole provider, and see how many are allowed. Unchecking the last model no longer allows every model.
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
 - Comments on a chat's pull request reach it only from people who can write to the repository. Other people's used to wait for the next turn.
 - Auto-fix acts only on reviews from your repository's team and the bots on your list. Anyone who reviewed a public pull request could send the chat back to work.
@@ -26,7 +25,6 @@
 
 - "Include review bots" under Auto-fix works. The switch did nothing, and every bot was included.
 - Changing what reaches a chat in Settings also applies to pull requests that are already linked, unless you changed that one yourself.
-- Settings → Git & pull requests takes effect. Cloud chats commit and open pull requests as the commit author you chose, and read your settings again as each turn starts. Pull requests open ready or as a draft as set, and those a cloud chat writes a description for link back to it. New branches use your prefix, in the cloud and on your computers; naming them after the chat or at random applies on your computers.
 - A pasted token or key is shown as connected only once it has been tried. The window said so before.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
 - In a team workspace, Import from T3 Code now names the connected computers it leaves out, such as WSL, and says to switch to your personal workspace to import from them. The dialog closes when you switch, so its list is never the other workspace's. The WSL settings say where its projects and chats are too.
