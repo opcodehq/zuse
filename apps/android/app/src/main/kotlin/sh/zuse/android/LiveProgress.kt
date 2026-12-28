@@ -205,7 +205,10 @@ class LiveProgress(private val app: ZuseApplication) {
         registered = false
     }
 
-    /** An older computer doesn't know the method; its chats stay off the phone. */
+    /**
+     * An older computer doesn't know the method; its chats stay off the phone. Anyone who didn't
+     * answer is asked again with the next refresh.
+     */
     private suspend fun follow(client: RpcClient) {
         if (!followed.add(client)) return
         val key =
@@ -214,7 +217,7 @@ class LiveProgress(private val app: ZuseApplication) {
             }
         runCatching {
             client.call(FOLLOW, obj("phone" to JsonPrimitive(phoneId), "key" to JsonPrimitive(key.encoded)))
-        }
+        }.onFailure { followed.remove(client) }
     }
 
     private fun connect(setup: Setup) {
