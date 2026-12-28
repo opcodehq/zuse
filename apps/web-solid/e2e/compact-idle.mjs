@@ -61,6 +61,10 @@ while IFS= read -r prompt; do
     *) continue;;
   esac
   printf '%s\\n' "$prompt" >> '${prompts}'
+  uuid=$(printf '%s' "$prompt" | sed -n 's/.*"uuid":"\\([^"]*\\)".*/\\1/p')
+  # As the real one does, so the engine knows which turn a result ends.
+  told() { printf '{"type":"command_lifecycle","command_uuid":"%s","state":"%s"}\\n' "$uuid" "$1"; }
+  told started
   ${line({ type: "system", subtype: "init", session_id: "fixture", model: "fixture", tools: [] })}
   case "$prompt" in
     */compact*)
@@ -68,12 +72,13 @@ while IFS= read -r prompt; do
       if [ -e '${tooShort}' ]; then
         ${line({ type: "system", subtype: "status", status: null, compact_result: "failed", compact_error: "Not enough messages to compact." })}
         ${line({ type: "result", subtype: "success", session_id: "fixture", is_error: false, result: "", usage: { input_tokens: 0, output_tokens: 0 } })}
-        continue
+        told completed; continue
       fi
       ${line({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 241400, post_tokens: 9200 } })}
       ${line({ type: "result", subtype: "success", session_id: "fixture", is_error: false, result: "", usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: { fixture: { contextWindow: 1000000 } } })};;
     *) ${reply("The importer now uses the new parser, and its tests pass.", long)};;
   esac
+  told completed
 done
 `);
   chmodSync(next, 0o700);
