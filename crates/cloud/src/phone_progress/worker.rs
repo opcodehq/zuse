@@ -3,6 +3,7 @@ use super::*;
 use crate::db::wake::{Sleeper, Wakeups, Work};
 use futures::StreamExt;
 use plan::{REFRESH_MS, Shown, plan};
+use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
 
 /// Phones told at the same time.
@@ -10,13 +11,24 @@ const AT_ONCE: usize = 16;
 /// The longest pause before a push that did not go out is tried again.
 const MAX_RETRY_MS: i64 = 5 * 60_000;
 
-#[derive(sqlx::FromRow)]
 struct Due {
     account_id: String,
     phone_id: String,
     phone: sqlx::types::Json<Phone>,
     shown: sqlx::types::Json<Shown>,
     attempts: i32,
+}
+
+impl sqlx::FromRow<'_, PgRow> for Due {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            account_id: row.try_get("account_id")?,
+            phone_id: row.try_get("phone_id")?,
+            phone: row.try_get("phone")?,
+            shown: row.try_get("shown")?,
+            attempts: row.try_get("attempts")?,
+        })
+    }
 }
 
 impl PhoneProgress {
