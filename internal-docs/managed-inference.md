@@ -394,6 +394,9 @@ Configuration:
 - `BOUNDLESS_INFERENCE_URL`: responses endpoint (staging
   `https://api.staging.inference.boundless.network/v1/responses`, prod
   `https://api.inference.boundless.network/v1/responses`).
+  Open models are asked at `/v1/chat/completions` beside it, because the
+  provider's `/responses` drops the first words of their replies (INF-23 in
+  `reliability/inference-relay.md`).
 - `BOUNDLESS_UNLIMITED_MODELS`: comma-separated covered model ids, with the
   maker (`moonshotai/kimi-k3.1-pro`). A catalog entry matches by the name
   after the maker (`kimi-k3.1-pro`), so an entry under another name (`ergo-1.0`
