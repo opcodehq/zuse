@@ -1063,10 +1063,16 @@ impl RuntimeControl {
         }
         let chat = format!("chat_{}", uuid::Uuid::new_v4());
         let session = format!("s_{}", uuid::Uuid::new_v4());
-        let branch = body
-            .branch
-            .clone()
-            .unwrap_or_else(|| format!("cloud-{}", &id[10..22]));
+        let branch = match &body.branch {
+            Some(branch) => branch.clone(),
+            None => crate::github::native::NativeGithub::effective_pr_settings_on(
+                &mut tx,
+                owner,
+                &access.actor.account_id,
+            )
+            .await?
+            .branch(&format!("cloud-{}", &id[10..22])),
+        };
         if facts.get("branchInUse") == true {
             return Err(ApiError::conflict("cloud_branch_in_use"));
         }

@@ -55,6 +55,6 @@ Open the printed address on any device and confirm the code before it expires. R
 
 ## The service does not start or cannot find an agent
 
-Run `zuse daemon status`, then read the log: `daemon.log` in the data directory on macOS, or `journalctl --user -u zuse.service` on Linux. On Linux, the user needs a working systemd user session. The service only sees the `PATH` captured when you ran `zuse daemon install`; reinstall it after you install an agent CLI in a new location.
+Run `zuse daemon status`, then read the log with `zuse daemon logs`. On Linux, the user needs a working systemd user session. The service only sees the `PATH` captured when you ran `zuse daemon install`; reinstall it after you install an agent CLI in a new location. On Windows it uses the `PATH` from your Windows settings; run `zuse daemon restart` after you install an agent CLI. A company policy can keep you from creating scheduled tasks, and `zuse daemon install` then says that access is denied.
 
 <NextStep href="/serve/agent-cli/" label="Script Zuse from the command line" />

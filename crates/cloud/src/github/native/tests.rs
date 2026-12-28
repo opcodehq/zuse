@@ -70,6 +70,7 @@ mod database {
         fail_revocation: AtomicBool,
         fail_installation: AtomicBool,
         pull_request_drafts: std::sync::Mutex<Vec<bool>>,
+        pull_request_openers: std::sync::Mutex<Vec<String>>,
         outside_collaborator: AtomicBool,
         departed_member: AtomicBool,
         read_only_repository: AtomicBool,
@@ -122,9 +123,22 @@ mod database {
         (
             StatusCode::OK,
             Json(
-                json!({"id":id,"account":{"id":81,"login":"team","type":"Organization"},"repository_selection":"all","suspended_at":null}),
+                json!({"id":id,"account":{"id":81,"login":"team","type":"Organization"},"repository_selection":"all","suspended_at":null,"permissions":{"contents":"write","pull_requests":"write","checks":"write","statuses":"read"}}),
             ),
         )
+    }
+    /// GitHub refuses a token that asks for a permission the installation has
+    /// not approved; this one never approved Issues.
+    async fn installation_token(Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
+        if !body["permissions"]["issues"].is_null() {
+            return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({})));
+        }
+        assert_eq!(body["repositories"], json!(["project"]));
+        assert_eq!(
+            body["permissions"],
+            json!({"contents":"write","pull_requests":"write","checks":"read","statuses":"read"})
+        );
+        (StatusCode::CREATED, Json(json!({"token":"app-access"})))
     }
     async fn repositories(
         State(state): State<Arc<Fixture>>,
@@ -178,10 +192,11 @@ mod database {
         headers: HeaderMap,
         Json(body): Json<Value>,
     ) -> (StatusCode, Json<Value>) {
-        assert_eq!(
-            headers.get("authorization").unwrap(),
-            "Bearer repo-scoped-access"
-        );
+        state
+            .pull_request_openers
+            .lock()
+            .unwrap()
+            .push(headers["authorization"].to_str().unwrap().to_owned());
         assert_eq!(body["head"], "test/proof");
         assert_eq!(body["base"], "main");
         assert_eq!(body["title"], "Fixture proof");
@@ -648,6 +663,10 @@ mod database {
             .route("/user", get(user))
             .route("/login/oauth/access_token", post(token))
             .route("/app/installations/{id}", get(installation))
+            .route(
+                "/app/installations/{id}/access_tokens",
+                post(installation_token),
+            )
             .route("/user/installations",get(||async{Json(json!({"installations":[{"id":9,"account":{"id":81,"login":"team","type":"Organization","avatar_url":"https://avatars.githubusercontent.com/u/81?v=4"},"repository_selection":"all","suspended_at":null}]}))}))
             .route("/user/installations/{id}/repositories", get(repositories))
             .route(
@@ -1168,10 +1187,44 @@ mod database {
                 .unwrap();
             assert_eq!(pr["draft"], draft);
             assert_eq!(pr["number"], 17);
+            assert_eq!(pr["openedAs"], "user");
         }
         assert_eq!(
             *fixture.pull_request_drafts.lock().unwrap(),
             vec![false, true]
+        );
+        // "Zuse" as the commit author opens it as Zuse, also where the
+        // installation has not approved every permission.
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/0121_github_pr_settings.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO zuse_rust_github_pr_settings(scope_id,git_identity,updated_by,updated_at) VALUES('user:actor-one','{\"commitAuthor\":\"zuse-with-you-co-author\"}','actor-one',1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let pr = authority
+            .create_pull_request(
+                &access,
+                "team/project",
+                "Fixture proof",
+                "test/proof",
+                "main",
+                "Test fixture",
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(pr["openedAs"], "app");
+        assert_eq!(
+            *fixture.pull_request_openers.lock().unwrap(),
+            [
+                "Bearer repo-scoped-access",
+                "Bearer repo-scoped-access",
+                "Bearer app-access"
+            ]
         );
 
         assert!(

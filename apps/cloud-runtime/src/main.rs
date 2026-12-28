@@ -1040,8 +1040,9 @@ async fn run(args: Args) -> Result<()> {
         }
     }
     if let Some(auth) = &git_auth {
-        match auth.configure_checkout(&checkout).await {
-            Ok(()) => {}
+        let settings = auth.checkout_settings(&checkout);
+        match settings.apply().await {
+            Ok(engine) => engine.set(&core.repos),
             // Configured on its first start; git asks the helper for a fresh
             // grant on use, so a refused grant now must not stop the computer.
             // Only a fixed code: grant errors may carry URLs or bodies.
@@ -1051,6 +1052,12 @@ async fn run(args: Args) -> Result<()> {
             ),
             Err(error) => return Err(error),
         }
+        tokio::spawn(zuse_cloud_runtime::github::follow_settings(
+            settings,
+            core.repos.clone(),
+            core.sessions.watch_sessions(),
+            cancel.clone(),
+        ));
     }
         Ok(())
     };
@@ -1293,7 +1300,10 @@ async fn run(args: Args) -> Result<()> {
         } else { None };
         let preparing_mailbox = if fast_start {
             active::mailbox(&core, &authority, &identity, &bootstrap, storage.database_path(),
-                &checkout, args.test_harness, &updates, task_progress.as_ref())?
+                &checkout, args.test_harness, &updates, task_progress.as_ref(),
+                Some(&zuse_cloud_runtime::grants::ProviderBrokers::new(
+                    early_brokers.iter().map(|(_, broker)| broker.clone()).collect(),
+                )))?
         } else { None };
         let mailbox_task = preparing_mailbox.map(|mailbox| {
             let authority = authority.clone(); let updates = updates.clone(); let cancel = cycle.clone();

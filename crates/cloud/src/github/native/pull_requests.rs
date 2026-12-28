@@ -823,7 +823,7 @@ impl NativeGithub {
               AND lower(regexp_replace(regexp_replace(p.repository_url,'\.git$',''),'^https://github\.com/',''))=lower($4)
             ORDER BY w.account_id, w.last_activity_at DESC
             ON CONFLICT(account_id,repository_id,number) DO NOTHING
-            RETURNING workspace_id"#)
+            RETURNING workspace_id,account_id,actor_id"#)
             .bind(repository_id).bind(number).bind(installation_id).bind(repository)
             .bind(source.as_str()).bind(at).bind(url)
             .bind(events::clip(pr["title"].as_str().unwrap_or(""), 500))
@@ -831,6 +831,18 @@ impl NativeGithub {
             .bind(pr["head"]["sha"].as_str().filter(|s| s.len() <= 64))
             .bind(pr["base"]["ref"].as_str().filter(|r| r.len() <= 255))
             .fetch_all(&mut **tx).await?;
+        for row in &claimed {
+            let (account, actor): (String, String) =
+                (row.try_get("account_id")?, row.try_get("actor_id")?);
+            let policy = Self::effective_pr_settings_on(&mut **tx, &account, &actor)
+                .await?
+                .policy
+                .to_event_policy();
+            sqlx::query("UPDATE zuse_rust_pull_request_owners SET policy=$4 WHERE account_id=$1 AND repository_id=$2 AND number=$3")
+                .bind(&account).bind(repository_id).bind(number)
+                .bind(serde_json::to_value(&policy).map_err(|_| unavailable())?)
+                .execute(&mut **tx).await?;
+        }
         let workspaces: Vec<String> = claimed
             .iter()
             .filter_map(|row| row.try_get("workspace_id").ok())

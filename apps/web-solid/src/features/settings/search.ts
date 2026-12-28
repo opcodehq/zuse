@@ -68,6 +68,13 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
   },
   {
     section: "general",
+    group: "Sleep",
+    title: "Keep this computer awake",
+    description: "Stop this computer from sleeping while a chat works.",
+    keywords: ["sleep", "battery", "power", "lid", "suspend"],
+  },
+  {
+    section: "general",
     group: "Long chats",
     title: "Compact long Claude chats",
     description: "Compact a long chat around the time its prompt cache expires.",

@@ -1450,6 +1450,33 @@ native-storage_measuring = 正在计算…
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = 请更新这台电脑上的 Zuse 以查看其存储。
 
+native-keep_awake_group = 睡眠
+
+native-keep_awake = 让这台电脑保持唤醒
+
+native-keep_awake_detail = 聊天工作时阻止电脑睡眠。屏幕仍可关闭。合上盖子或选择睡眠时，电脑仍会睡眠。
+
+native-keep_awake_plugged_in = 接通电源时
+
+native-keep_awake_always = 始终
+
+native-keep_awake_never = 从不
+
+native-keep_awake_for_chat = 因“{ $chat }”保持唤醒
+
+native-keep_awake_for_chats_plural =
+    { $count ->
+       *[other] 因 { $count } 个聊天保持唤醒
+    }
+
+native-keep_awake_elsewhere = 因另一个工作区中的聊天保持唤醒
+
+native-keep_awake_on_battery = 有聊天正在工作，但这台电脑正在使用电池，可能会睡眠。
+
+native-keep_awake_no_login_session = 此处不可用。Linux 仅在登录会话中提供此功能，而 Zuse 在没有会话的情况下运行。
+
+native-keep_awake_unsupported = 此处不可用。这台电脑的系统不提供此功能。
+
 native-compact_idle_group = 长聊天
 
 native-compact_idle = 压缩较长的 Claude 聊天

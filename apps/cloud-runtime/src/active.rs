@@ -41,6 +41,7 @@ pub async fn run(
         let cycle = cancel.child_token();
         let mailbox = mailbox(
             core, authority, identity, &boot, database, checkout, allow_test, updates, progress,
+            broker,
         )?;
         #[cfg(target_os = "linux")]
         let preview_startup_task = preview_startup.then(|| {
@@ -176,6 +177,7 @@ pub fn mailbox(
     allow_test: bool,
     updates: &watch::Receiver<CloudRuntimeBootstrap>,
     progress: Option<&Arc<zuse_cloud_runtime::task_progress::Publisher>>,
+    accounts: Option<&zuse_cloud_runtime::grants::ProviderBrokers>,
 ) -> Result<Option<zuse_cloud_runtime::mailbox::Mailbox>> {
     Ok(
         if boot.extra.get("commandMailboxEnabled") == Some(&serde_json::json!(true)) {
@@ -190,6 +192,7 @@ pub fn mailbox(
                     checkout: checkout.into(),
                     allow_test,
                     progress: progress.cloned(),
+                    accounts: accounts.cloned(),
                     task_context: if boot.extra.get("commandAdmissionVersion")
                         == Some(&serde_json::json!(2))
                     {

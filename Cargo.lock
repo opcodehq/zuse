@@ -14959,6 +14959,7 @@ dependencies = [
  "gethostname",
  "libc",
  "qrcode",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -15075,6 +15076,7 @@ dependencies = [
  "zuse-handoff",
  "zuse-harness",
  "zuse-harness-extensions",
+ "zuse-keep-awake",
  "zuse-mcp",
  "zuse-message-trace",
  "zuse-model",
@@ -15174,6 +15176,15 @@ dependencies = [
 [[package]]
 name = "zuse-icons"
 version = "0.30.2"
+
+[[package]]
+name = "zuse-keep-awake"
+version = "0.30.2"
+dependencies = [
+ "base64 0.22.1",
+ "core-foundation 0.10.1",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "zuse-markdown"
@@ -15613,6 +15624,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "resvg",
  "sha2 0.10.9",
+ "tempfile",
  "tracing",
  "windows 0.61.3",
  "zbus",

@@ -88,12 +88,14 @@ impl Fixture {
             .await
             .unwrap();
         let path = PathBuf::from(&worktree.path);
-        assert!(
-            git(&path, &["config", "--get-regexp", "^branch\\."])
-                .lines()
-                .all(|line| !line.starts_with(&format!("branch.{}.", worktree.branch))),
-            "the fresh branch must not track the base's upstream"
-        );
+        // `remote` and `merge` are what tracking is; Zuse's own mark is not.
+        let config = git(&path, &["config", "--get-regexp", "^branch\\."]);
+        for key in ["remote", "merge"] {
+            assert!(
+                !config.contains(&format!("branch.{}.{key} ", worktree.branch)),
+                "the fresh branch must not track the base's upstream"
+            );
+        }
         let head = git(&path, &["rev-parse", "HEAD"]);
         (head, seen.lock().unwrap().clone())
     }

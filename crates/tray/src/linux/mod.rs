@@ -3,7 +3,7 @@
 //! most others take such icons, GNOME with the AppIndicator extension that
 //! Ubuntu ships. On a panel that does not, there is no tray.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 
 use enumflags2::BitFlags;
@@ -15,11 +15,12 @@ use zbus::Connection;
 use zbus::connection::Builder;
 use zbus::fdo::DBusProxy;
 use zbus::names::BusName;
-use zbus::zvariant::ObjectPath;
 
-use crate::{Action, Event, Item, REPLY_TIME, icons};
+use crate::{Event, Item, REPLY_TIME};
 
+mod icon;
 mod menu_bar;
+use icon::Icon;
 use menu_bar::MenuBar;
 
 #[cfg(test)]
@@ -38,18 +39,22 @@ pub(crate) struct Tray {
 
 impl Tray {
     pub(crate) fn start(data_dir: &Path, events: UnboundedSender<Event>) -> Self {
-        Self::on(Builder::session, bus_name(data_dir), events)
+        let folder = data_dir.join("tray");
+        Self::on(Builder::session, bus_name(data_dir), folder, events)
     }
 
-    /// `bus` is the session bus, or a test's own.
+    /// `bus` is the session bus, or a test's own. The icon's file goes into
+    /// `folder`.
     fn on(
         bus: impl FnOnce() -> zbus::Result<Builder<'static>> + Send + 'static,
         name: String,
+        folder: PathBuf,
         events: UnboundedSender<Event>,
     ) -> Self {
         let (menus, shown) = mpsc::unbounded();
         let run = move || {
-            let ended = bus().and_then(|bus| block_on(run(bus, &name, shown, &events)));
+            let icon = Icon::new(&folder, events.clone());
+            let ended = bus().and_then(|bus| block_on(run(bus, &name, icon, shown, &events)));
             if let Err(error) = ended {
                 tracing::info!(%error, "no tray on this session bus");
             }
@@ -85,10 +90,11 @@ fn bus_name(data_dir: &Path) -> String {
     format!("sh.zuse.app.tray-{}", crate::instance(data_dir))
 }
 
-/// Shows the icon with the latest of `menus`, until that ends or the bus does.
+/// Shows `icon` with the latest of `menus`, until that ends or the bus does.
 async fn run(
     bus: Builder<'_>,
     name: &str,
+    icon: Icon,
     mut menus: UnboundedReceiver<Vec<Item>>,
     events: &UnboundedSender<Event>,
 ) -> zbus::Result<()> {
@@ -115,14 +121,15 @@ async fn run(
         while show_next().await? {}
         Ok(())
     };
-    select(pin!(show), pin!(keep_icon_up(&bus, name, events)))
+    select(pin!(show), pin!(keep_up(&icon, &bus, name, events)))
         .await
         .factor_first()
         .0
 }
 
-/// Gives the icon to every panel that comes, and says when it can be seen.
-async fn keep_icon_up(
+/// Gives `icon` to every panel that comes, and says when it can be seen.
+async fn keep_up(
+    icon: &Icon,
     bus: &Connection,
     name: &str,
     events: &UnboundedSender<Event>,
@@ -155,9 +162,7 @@ async fn keep_icon_up(
             return Ok(false);
         }
         // Not sooner, because some panels search the bus for icons.
-        bus.object_server()
-            .at(ICON_PATH, Icon(events.clone()))
-            .await?;
+        bus.object_server().at(ICON_PATH, icon.clone()).await?;
         watcher.register_status_notifier_item(name).await?;
         zbus::Result::Ok(true)
     };
@@ -197,72 +202,6 @@ trait Watcher {
 
     #[zbus(signal)]
     fn status_notifier_host_unregistered(&self) -> zbus::Result<()>;
-}
-
-struct Icon(UnboundedSender<Event>);
-
-#[zbus::interface(name = "org.kde.StatusNotifierItem")]
-impl Icon {
-    #[zbus(property)]
-    fn category(&self) -> &str {
-        "ApplicationStatus"
-    }
-
-    #[zbus(property)]
-    fn id(&self) -> &str {
-        "zuse"
-    }
-
-    #[zbus(property)]
-    fn title(&self) -> &str {
-        "Zuse"
-    }
-
-    #[zbus(property)]
-    fn status(&self) -> &str {
-        "Active"
-    }
-
-    /// Several sizes of the icon: width, height, and the pixels from the top
-    /// left, each as alpha, red, green, blue.
-    #[zbus(property)]
-    fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
-        let sizes = [22, 24, 32, 48, 64];
-        let tiles = sizes.into_iter().filter_map(icons::tile);
-        tiles
-            .map(|tile| {
-                let pixels = tile.pixels().iter().flat_map(|pixel| {
-                    let color = pixel.demultiply();
-                    [color.alpha(), color.red(), color.green(), color.blue()]
-                });
-                (tile.width() as i32, tile.height() as i32, pixels.collect())
-            })
-            .collect()
-    }
-
-    /// False, so that a click opens Zuse and the menu keeps to the right button.
-    #[zbus(property)]
-    fn item_is_menu(&self) -> bool {
-        false
-    }
-
-    #[zbus(property)]
-    fn menu(&self) -> ObjectPath<'_> {
-        ObjectPath::from_static_str_unchecked(MENU_PATH)
-    }
-
-    fn activate(&self, _x: i32, _y: i32) {
-        let _ = self.0.unbounded_send(Event::Picked(Action::OpenZuse));
-    }
-
-    fn secondary_activate(&self, x: i32, y: i32) {
-        self.activate(x, y);
-    }
-
-    /// The panel shows the menu itself.
-    fn context_menu(&self, _x: i32, _y: i32) {}
-
-    fn scroll(&self, _delta: i32, _orientation: &str) {}
 }
 
 /// What a second Zuse on the same data asks this one.

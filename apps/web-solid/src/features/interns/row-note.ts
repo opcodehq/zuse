@@ -4,10 +4,10 @@ import { needsCount, needsLabel } from "./cloud-model";
 import { moodLabel, type Mood } from "./mascot-motion";
 
 const STATUS: Partial<Record<Intern["status"], string>> = { paused: "Paused", stopped: "Stopped", archived: "Archived" };
-const NEWS: ReadonlySet<Mood> = new Set(["working", "delegating", "blocked", "offline"]);
+const QUIET: ReadonlySet<Mood> = new Set(["resting", "awake"]);
 
-/** Its status when it isn't active, then what waits for the person, then what it is doing. Null when nothing is new. */
+/** Its status when it isn't active, then what waits for the person, then what it is doing. Null when nothing is going on: it is asleep. */
 export function rowNote(intern: Pick<Intern, "status" | "decisions" | "issues">, mood: Mood): string | null {
   const waiting = needsCount(intern);
-  return STATUS[intern.status] ?? (waiting ? needsLabel(waiting) : NEWS.has(mood) ? moodLabel[mood] : null);
+  return STATUS[intern.status] ?? (waiting ? needsLabel(waiting) : QUIET.has(mood) ? null : moodLabel[mood]);
 }

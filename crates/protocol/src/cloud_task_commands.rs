@@ -72,6 +72,11 @@ pub fn unmark_cut_off(prompt: &str) -> (&str, bool) {
         .strip_prefix(CUT_OFF_MARK)
         .map_or((prompt, false), |written| (written, true))
 }
+/// A run names the account it uses ([`crate::cloud_account`]). When it is not
+/// the one the computer last used, the computer lets go of that login and
+/// starts the agent again on the new one, with the conversation kept. An older
+/// computer fails the turn when its login changes under a running agent.
+pub const CHAT_ACCOUNT_CAPABILITY: &str = "rust-chat-account-v1";
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";
@@ -178,7 +183,8 @@ impl RunSelection {
     ///
     /// Access mode is not compared: a steer joins the running turn as it
     /// is (its payload carries only the text), so a per-message access
-    /// change applies to the next run, never to the turn being steered.
+    /// change applies to the next run, never to the turn being steered. The
+    /// same goes for the account ([`crate::cloud_account`]).
     pub fn steers_into(
         &self,
         active: &RunSelection,
@@ -218,7 +224,9 @@ impl RunSelection {
             })
             .unwrap_or_default();
         for (id, value) in &self.model_options {
-            options.insert(id.clone(), text(value));
+            if id != crate::AGENT_ACCOUNT_OPTION {
+                options.insert(id.clone(), text(value));
+            }
         }
         (
             model.map_or_else(|| self.model.clone(), |model| model.id.clone()),
