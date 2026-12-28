@@ -67,6 +67,26 @@ Shown to Cloud subscribers: **Overview**, **Environments**, **Machine**, and **Y
 | **Agent accounts** | The subscriptions and API keys cloud chats run on. See [Connect Claude Code](/how-to/connect-claude-code/) and [Connect Codex](/how-to/connect-codex/) |
 | **GitHub & repositories** | GitHub, and the repositories cloud computers can check out |
 
+## Keep this computer awake
+
+A sleeping computer stops the agents on it. **Settings → General → Keep this computer awake** decides when Zuse prevents that:
+
+| Choice | What it does |
+| --- | --- |
+| **While plugged in** | The default. On battery the computer sleeps as usual, so a chat you forgot can't drain a laptop in a bag |
+| **Always** | Also on battery |
+| **Never** | The computer sleeps as usual |
+
+Zuse keeps the computer awake only while a turn, a background agent or a call runs in a chat. It stops when the work finishes or fails, when the agent waits for your answer, and when Zuse quits. A dev server left running doesn't count. While it is active, the sidebar shows a cup. Point at it to see which chat it is for.
+
+The screen can still turn off and lock. These still put the computer to sleep:
+
+- Closing the lid of a laptop.
+- Choosing **Sleep** yourself.
+- A battery that runs out, or a system that forces sleep to save it. Windows laptops with Modern Standby can do that on battery.
+
+The choice is kept on the computer that runs the agents. When you are connected to more than one computer, each has its own row. A computer running `zuse serve` has the setting too. On Linux it needs a login session, which a server without one doesn't have, and the setting then says that it isn't available. [Cloud computers](/how-to/choose-cloud-provider) sleep and wake by themselves and don't use this setting.
+
 ## Where preferences are stored
 
 Zuse saves app preferences, including your keyboard shortcuts, in `ui-settings.json` inside its data directory: `~/.zuse-native` on macOS and Linux, or `%LOCALAPPDATA%\Zuse` on Windows. `ZUSE_DATA_DIR` selects another data directory.

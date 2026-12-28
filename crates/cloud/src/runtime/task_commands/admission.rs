@@ -752,6 +752,12 @@ impl RuntimeControl {
     ) -> Result<Value, ApiError> {
         // The stored presentation identity and actual guest user entry must
         // agree, including when a caller omitted an optional steer MID.
+        let picked_account = match payload {
+            SessionCommandPayload::Run { request, .. } => {
+                zuse_protocol::cloud_account(&request.model_options).map(str::to_owned)
+            }
+            _ => None,
+        };
         let canonical_payload = match payload {
             SessionCommandPayload::Run { message_id, .. } if message_id != message => {
                 return Err(error("cloud_task_message_identity_conflict"));
@@ -774,7 +780,28 @@ impl RuntimeControl {
             }
             _ => payload.clone(),
         };
+        // The picked account is the computer's from this run on.
+        let mut switched = None;
+        if let (Some(picked), SessionCommandPayload::Run { request, .. }) =
+            (&picked_account, &canonical_payload)
+        {
+            let (policy, _) = self.task_policy_tx(tx, row).await?;
+            let agent = super::require_offered(
+                &policy,
+                request.harness,
+                request.model.as_deref(),
+                request.reasoning,
+                &request.model_options,
+            )?
+            .payer;
+            if agent != "zuse" {
+                switched = self.switch_account_tx(tx, row, agent, picked, now).await?;
+            }
+        }
+        let row = switched.as_ref().unwrap_or(row);
         let payload = &canonical_payload;
+        // The account the run names to its computer.
+        let mut run_account = None;
         let id = required(row, "workspace_id")?;
         let owner = &access.owner_id;
         // A chat being handed off, or already moved to a device, takes no new
@@ -924,9 +951,17 @@ impl RuntimeControl {
                 )
                 .await?;
             }
+            // The launch connection goes unnamed until another was picked.
+            let pinned = super::super::grants::agents::binding(&row["request_config"], requested)?;
+            if runtime.has(wire::CHAT_ACCOUNT_CAPABILITY) {
+                run_account = pinned.map(|binding| binding.connection_id);
+            }
             let member_only = zuse_protocol::cloud_computers::AgentId::member_only_id(requested);
             if requested != "zuse" && (requested != initial || shared_edit || member_only) {
                 let binding = self.bind_task_agent_tx(tx, row, requested).await?;
+                if requested != initial && runtime.has(wire::CHAT_ACCOUNT_CAPABILITY) {
+                    run_account = binding.as_ref().map(|b| b.connection_id.clone());
+                }
                 if shared_edit && binding.is_none() {
                     return Err(ApiError::forbidden(
                         "workspace_model_connection_required_for_shared_edit",
@@ -1022,10 +1057,18 @@ impl RuntimeControl {
             }
             _ => None,
         };
+        let mut named = payload.clone();
+        if let (Some(account), SessionCommandPayload::Run { request, .. }) =
+            (run_account, &mut named)
+        {
+            request
+                .model_options
+                .insert(zuse_protocol::AGENT_ACCOUNT_OPTION.into(), json!(account));
+        }
         let native = CloudSessionCommand {
             command_id: command.into(),
             session_id: session.into(),
-            payload: payload.clone(),
+            payload: named,
             based_on,
             expires_at: None,
             author: None,

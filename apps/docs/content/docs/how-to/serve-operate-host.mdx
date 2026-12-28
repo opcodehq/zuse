@@ -13,11 +13,11 @@ next: /serve/operations
 lastVerified: "2026-11-27"
 ---
 
-Turn a Linux or macOS machine without a display into a Zuse computer you reach from your phone, browser, or desktop app.
+Turn a machine without a display into a Zuse computer you reach from your phone, browser, or desktop app.
 
 ## Applicability
 
-Use this guide for a home server, a spare Mac, or a VM. `zuse daemon` supports macOS (launchd) and Linux (systemd user services). On Windows, run `zuse serve` from the portable archive without a service.
+Use this guide for a home server, a spare Mac, or a VM. The steps are for Linux and macOS. On Windows, extract the portable archive, run `bin\zuse.exe` instead of installing in step 1, and follow the same steps from there; the service runs while you are signed in to Windows.
 
 ## Prerequisites
 
@@ -96,7 +96,7 @@ The service only sees the `PATH` captured when you ran `zuse daemon install`. Ma
 
 ### The service does not start
 
-On Linux, read `journalctl --user -u zuse.service`. On macOS, read `daemon.log` in the data directory. See [Serve troubleshooting](/serve/troubleshooting/) for specific errors.
+Read `zuse daemon logs`. See [Serve troubleshooting](/serve/troubleshooting/) for specific errors.
 
 ### The pairing link only works on this computer
 

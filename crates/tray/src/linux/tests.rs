@@ -5,17 +5,18 @@ use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use zbus::zvariant::{Array, OwnedObjectPath, OwnedValue, Value};
-use zuse_protocol::presentation::intern_mascots::default_avatar;
+use tempfile::TempDir;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::*;
-use crate::menu::{Face, Row};
+use crate::{Action, Row};
 
 const NAME: &str = "sh.zuse.app.tray-test";
 
 struct Bus {
     daemon: Child,
     address: String,
+    data: TempDir,
 }
 
 impl Bus {
@@ -28,8 +29,11 @@ impl Bus {
         let mut address = String::new();
         let mut output = BufReader::new(daemon.stdout.take().unwrap());
         output.read_line(&mut address).unwrap();
-        let address = address.trim().to_owned();
-        Self { daemon, address }
+        Self {
+            daemon,
+            address: address.trim().to_owned(),
+            data: TempDir::new().unwrap(),
+        }
     }
 
     fn builder(&self) -> Builder<'static> {
@@ -41,7 +45,9 @@ impl Bus {
         let (events, received) = mpsc::unbounded();
         let address = self.address.clone();
         let bus = move || Builder::address(address.as_str());
-        (Tray::on(bus, NAME.to_owned(), events), Events(received))
+        let folder = self.data.path().join("tray");
+        let tray = Tray::on(bus, NAME.to_owned(), folder, events);
+        (tray, Events(received))
     }
 
     /// Starts one that only quits, and waits until it has the icon or waits
@@ -146,6 +152,12 @@ trait IconOnPanel {
     fn activate(&self, x: i32, y: i32) -> zbus::Result<()>;
 
     #[zbus(property)]
+    fn icon_name(&self) -> zbus::Result<String>;
+
+    #[zbus(property)]
+    fn icon_theme_path(&self) -> zbus::Result<String>;
+
+    #[zbus(property)]
     fn icon_pixmap(&self) -> zbus::Result<Vec<(i32, i32, Vec<u8>)>>;
 
     #[zbus(property)]
@@ -191,19 +203,13 @@ impl Panel {
     }
 }
 
-/// The entries of the menu with their numbers, submenus indented.
+/// The entries of the menu with their numbers.
 fn read(menu: &MenuOnPanelProxy<'_>) -> Vec<(i32, String)> {
     let (_, (_, _, entries)) = block_on(menu.get_layout(0, -1, &[])).unwrap();
-    entries
-        .iter()
-        .flat_map(|entry| outline(entry, ""))
-        .collect()
+    entries.iter().map(|entry| outline(entry)).collect()
 }
 
-fn outline(entry: &Value<'_>, indent: &str) -> Vec<(i32, String)> {
-    if let Value::Value(entry) = entry {
-        return outline(entry, indent);
-    }
+fn outline(entry: &Value<'_>) -> (i32, String) {
     let Value::Structure(entry) = entry else {
         panic!("not an entry");
     };
@@ -221,20 +227,13 @@ fn outline(entry: &Value<'_>, indent: &str) -> Vec<(i32, String)> {
         .get::<_, bool>(&"enabled")
         .unwrap()
         .unwrap_or(true);
-    let png = properties.get::<_, &Array>(&"icon-data").unwrap();
-    let line = match (text("type").as_deref(), text("children-display").as_deref()) {
-        (Some("separator"), _) => "---".to_owned(),
-        (_, Some("submenu")) => format!("{label} >"),
+    let line = match text("type").as_deref() {
+        Some("separator") => "---".to_owned(),
         _ if !enabled => format!("# {label}"),
-        _ if png.is_some_and(|png| png[1..4] == b"PNG".map(Value::from)) => {
-            format!("[face] {label}")
-        }
         _ => label,
     };
-    let deeper = format!("{indent}  ");
-    std::iter::once((*id, format!("{indent}{line}")))
-        .chain(entries.iter().flat_map(|entry| outline(entry, &deeper)))
-        .collect()
+    assert!(entries.is_empty(), "entries in {line}");
+    (*id, line)
 }
 
 fn row(label: &str, action: Action) -> Row {
@@ -255,22 +254,14 @@ fn a_panel_shows_the_menu_and_sends_back_what_is_picked() {
     let icon = panel.icon();
     assert_eq!(icon.inner().destination().as_str(), NAME);
 
-    let ada = Row {
-        face: Some(Face {
-            avatar: default_avatar("ada"),
-            picture: None,
-            mood: Default::default(),
-            style: Default::default(),
-        }),
-        ..row("Ada", Action::OpenSettings)
-    };
     tray.show(vec![
         Item::Heading("Working".to_owned()),
         Item::Row(row("Fix read_file", Action::NewChat)),
         Item::Separator,
         Item::Submenu {
             label: "Interns".to_owned(),
-            rows: vec![ada],
+            rows: vec![row("Ada", Action::OpenSettings)],
+            action: Action::OpenInterns,
         },
         Item::Separator,
         Item::Row(row("Quit Zuse", Action::Quit)),
@@ -284,8 +275,7 @@ fn a_panel_shows_the_menu_and_sends_back_what_is_picked() {
             "# Working",
             "Fix read__file",
             "---",
-            "Interns >",
-            "  [face] Ada",
+            "Interns",
             "---",
             "Quit Zuse",
         ]
@@ -293,13 +283,13 @@ fn a_panel_shows_the_menu_and_sends_back_what_is_picked() {
 
     let number = |line: usize| entries[line].0;
     block_on(async {
-        menu.event(number(4), "hovered", &0.into(), 0).await?;
-        menu.event(number(4), "clicked", &0.into(), 0).await?;
+        menu.event(number(3), "hovered", &0.into(), 0).await?;
+        menu.event(number(3), "clicked", &0.into(), 0).await?;
         menu.event(number(0), "clicked", &0.into(), 0).await?;
         icon.activate(0, 0).await
     })
     .unwrap();
-    assert_eq!(events.picked(), Action::OpenSettings);
+    assert_eq!(events.picked(), Action::OpenInterns);
     assert_eq!(events.picked(), Action::OpenZuse);
 }
 
@@ -316,11 +306,21 @@ fn the_icon_comes_with_a_menu() {
 }
 
 #[test]
-fn a_panel_gets_the_icon_as_pixels() {
+fn a_panel_gets_the_icon_as_a_file_and_as_pixels() {
     let bus = Bus::start();
     let mut panel = Panel::on(&bus);
     let _tray = bus.tray();
-    let sizes = block_on(panel.icon().icon_pixmap()).unwrap();
+    let icon = panel.icon();
+    let file = async {
+        let (folder, name) = (icon.icon_theme_path().await?, icon.icon_name().await?);
+        zbus::Result::Ok(Path::new(&folder).join(name).with_extension("svg"))
+    };
+    let file = block_on(file).unwrap();
+    // Panels draw a file with this ending in the colour of their own icons.
+    assert!(file.ends_with("zuse-symbolic.svg"));
+    assert!(std::fs::read_to_string(file).unwrap().contains("<svg"));
+
+    let sizes = block_on(icon.icon_pixmap()).unwrap();
     assert!(!sizes.is_empty());
     for (width, height, pixels) in sizes {
         assert_eq!(pixels.len() as i32, width * height * 4);
@@ -328,9 +328,8 @@ fn a_panel_gets_the_icon_as_pixels() {
             let start = (y * width + x) as usize * 4;
             <[u8; 4]>::try_from(&pixels[start..start + 4]).unwrap()
         };
-        assert_eq!(pixel(0, 0)[0], 0, "a clear corner");
-        assert_eq!(pixel(width / 2, 0), [255, 0, 0, 0], "a black tile");
-        assert_eq!(pixel(width / 2, height / 4), [255; 4], "a white mark");
+        assert_eq!(pixel(width / 2, 0)[0], 0, "a clear edge");
+        assert_eq!(pixel(width / 2, height / 4), [255, 136, 136, 136]);
     }
 }
 
@@ -348,7 +347,8 @@ fn the_icon_shows_while_there_is_a_panel_for_it() {
 
     drop(tray);
     assert!(!events.shown());
-    assert_eq!(bus.in_line(), 0);
+    // The bus hears of it a moment later.
+    wait_for("free name", || (bus.in_line() == 0).then_some(()));
 }
 
 #[test]

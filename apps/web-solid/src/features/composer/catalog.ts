@@ -392,10 +392,11 @@ function launchModel(harness: string | undefined, models: Model[], wanted: strin
   return (wanted && harness ? resolveModel(harness, models, wanted) : undefined) ?? models.find(model => model.id === fallback);
 }
 
-/** Who pays stays as it is for as long as the model does. */
-export function cloudPayer(chatId: string, harness: string, model: string) {
+/** Who pays stays as it is for as long as the model and the account do. */
+export function cloudPayer(chatId: string, harness: string, model: string, account?: unknown) {
   const now = cloudSettings(chatId);
-  return now?.payer && now.harness === harness && now.model === model ? { payer: now.payer } : {};
+  const same = now?.harness === harness && now.model === model && (account === undefined || account === now.modelOptions?.[ACCOUNT_OPTION]);
+  return now?.payer && same ? { payer: now.payer } : {};
 }
 /** The settings of the open chat nobody can change. */
 export const fixedSettings = () => cloudFixed(selectedChat()?.id);
@@ -477,7 +478,7 @@ export async function changeConfig(change: { accountId?: string | null; harness?
   if (openCloud) {
     const modelChanged = change.harness !== undefined || change.accountId !== undefined || change.model !== undefined || change.reasoning !== undefined || !!change.option;
     pickSettings(chat.id, {
-      ...(modelChanged && next.model ? { model: { harness: next.harness, model: next.model, ...(next.reasoning ? { reasoning: next.reasoning } : {}), modelOptions: next.modelOptions, ...cloudPayer(chat.id, next.harness, next.model) } } : {}),
+      ...(modelChanged && next.model ? { model: { harness: next.harness, model: next.model, ...(next.reasoning ? { reasoning: next.reasoning } : {}), modelOptions: next.modelOptions, ...cloudPayer(chat.id, next.harness, next.model, next.modelOptions[ACCOUNT_OPTION]) } } : {}),
       ...(change.sandbox !== undefined ? { access: next.sandbox } : {}),
       ...(change.plan !== undefined ? { plan: next.plan } : {}),
     });

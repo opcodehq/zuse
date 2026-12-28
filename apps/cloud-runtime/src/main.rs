@@ -1293,7 +1293,10 @@ async fn run(args: Args) -> Result<()> {
         } else { None };
         let preparing_mailbox = if fast_start {
             active::mailbox(&core, &authority, &identity, &bootstrap, storage.database_path(),
-                &checkout, args.test_harness, &updates, task_progress.as_ref())?
+                &checkout, args.test_harness, &updates, task_progress.as_ref(),
+                Some(&zuse_cloud_runtime::grants::ProviderBrokers::new(
+                    early_brokers.iter().map(|(_, broker)| broker.clone()).collect(),
+                )))?
         } else { None };
         let mailbox_task = preparing_mailbox.map(|mailbox| {
             let authority = authority.clone(); let updates = updates.clone(); let cancel = cycle.clone();

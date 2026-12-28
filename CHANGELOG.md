@@ -4,12 +4,14 @@
 
 ### Added
 
+- Zuse keeps your computer awake while a chat works, so a long run is not cut off when you walk away. By default it does so only while plugged in. A cup in the sidebar names the chat, and Settings, General has the choice. On macOS, Windows and Linux, in the app and under `zuse serve`.
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
 - Word documents, Excel spreadsheets and EPUB books open in the Files panel, read-only, from any connected computer. A spreadsheet has a tab for each sheet and shows its first 10,000 rows and 256 columns. A book has a list of its chapters.
-- A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
+- A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below. A bug report becomes a GitHub issue without leaving the app, from your own GitHub account. The app log goes along only if you switch it on, and you see exactly what is posted.
 - Set the price of a model that Usage lists as unpriced, per million input, output and cached tokens, or say it costs the same as another model. Your totals and history use it at once, and you can remove it again. On the desktop and the web.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
-- Zuse has a tray icon on Windows and Linux, with the same menu as in the macOS menu bar. The menu shows what needs you first, then the chats that are working, then three recent ones. Your Interns are in a submenu. When you close the last window on Windows or Linux, Zuse stays in the tray and your agents keep working until you choose Quit Zuse. On Linux this needs a desktop that shows tray icons, such as KDE Plasma or Ubuntu. On every system, Zuse now also alerts you about your agents while no window is open.
+- Zuse has a tray icon on Windows and Linux, with the same menu as in the macOS menu bar. The menu shows what needs you first, then the chats that are working, then three recent ones. Your Interns are in a submenu, except on Linux, where Interns opens them in Zuse. When you close the last window on Windows or Linux, Zuse stays in the tray and your agents keep working until you choose Quit Zuse. On Linux this needs a desktop that shows tray icons, such as KDE Plasma or Ubuntu. On every system, Zuse now also alerts you about your agents while no window is open.
+- `zuse daemon` works on Windows: Zuse runs in the background from when you sign in, starts again after a crash and restarts itself when you update. `zuse daemon logs` shows the service log on every platform.
 
 ### Changed
 
@@ -24,11 +26,13 @@
 ### Fixed
 
 - In the web client, Escape closes the dialogs in Settings.
+- With several connected accounts for one agent, such as two Claude subscriptions, you can switch an open cloud chat or an Intern to another one in the model picker, as in a chat on this computer. The chat keeps its history, and new threads the Intern starts follow. Before, every open chat stayed on the first account.
 - "Include review bots" under Auto-fix works. The switch did nothing, and every bot was included.
 - Changing what reaches a chat in Settings also applies to pull requests that are already linked, unless you changed that one yourself.
 - A pasted token or key is shown as connected only once it has been tried. The window said so before.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
 - In a team workspace, Import from T3 Code now names the connected computers it leaves out, such as WSL, and says to switch to your personal workspace to import from them. The dialog closes when you switch, so its list is never the other workspace's. The WSL settings say where its projects and chats are too.
+- Small diagrams in chats and pull requests, and small pictures in Markdown files, no longer have a large empty space around them.
 
 ## 0.30.2 - 2026-12-27
 

@@ -20,6 +20,10 @@ pub struct Global {
     /// Loopback RPC port of the engine; defaults to ZUSE_IPC_PORT or 27654.
     #[arg(long, global = true, value_name = "PORT")]
     pub ipc_port: Option<u16>,
+    /// End like Ctrl-C when stdin closes. The Windows service starts its
+    /// engine with this.
+    #[arg(long, global = true, hide = true)]
+    pub stop_with_stdin: bool,
 }
 impl Global {
     pub fn ipc_port(&self) -> u16 {
@@ -158,6 +162,15 @@ pub enum DaemonCommand {
     Stop,
     Restart,
     Status,
+    Logs,
+    /// What the scheduled task runs: the service, for as long as it is on.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Run,
+    /// For Setup: uninstall, unless the service runs another copy of Zuse.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    UninstallOwn,
 }
 
 #[derive(Args, Debug)]
@@ -231,6 +244,7 @@ fn subcommand_about(path: &str, l10n: &Localizer) -> Option<String> {
         "daemon stop" => m::daemon_stop(l10n),
         "daemon restart" => m::daemon_restart(l10n),
         "daemon status" => m::daemon_status(l10n),
+        "daemon logs" => m::daemon_logs(l10n),
         _ => return None,
     })
 }

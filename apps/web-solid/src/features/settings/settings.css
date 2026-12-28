@@ -119,6 +119,7 @@
 .st-row-text { flex: 1; min-width: 160px; display: flex; flex-direction: column; gap: 2px; }
 .st-row-title { min-width: 0; font-size: var(--settings-row-title); line-height: 16px; font-weight: 500; color: var(--text-strong); }
 .st-desc { font-size: var(--settings-row-description); line-height: 16px; color: var(--text-muted); }
+.st-desc [role="status"] { margin-top: 2px; }
 .st-row-control { flex: none; min-height: 28px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .st-muted { color: var(--text-muted); }
 .st-mono { font-family: var(--font-mono); }
