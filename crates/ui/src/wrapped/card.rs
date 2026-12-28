@@ -29,6 +29,9 @@ struct Look {
     line: Hsla,
     /// What the card points at.
     mark: Hsla,
+    /// The accent is too pale for paper by itself: there it goes under ink or
+    /// inside a line of it.
+    outline: Option<Hsla>,
     /// Space between things and size of pictures, 1 in a window tall enough
     /// and less in a shorter one.
     air: f32,
@@ -49,6 +52,7 @@ impl Look {
                 muted: ink.opacity(0.72),
                 line: ink.opacity(0.18),
                 mark: ink,
+                outline: None,
                 air,
             };
         }
@@ -59,6 +63,7 @@ impl Look {
                 muted: color(0xb9b9b9),
                 line: white().opacity(0.16),
                 mark: color(ACCENT),
+                outline: None,
                 air,
             }
         } else {
@@ -67,8 +72,8 @@ impl Look {
                 ink: color(0x0d0d0e),
                 muted: color(0x5f5f64),
                 line: color(0x0d0d0e).opacity(0.14),
-                // The accent itself is too pale to read on paper.
-                mark: color(0x707609),
+                mark: color(ACCENT),
+                outline: Some(color(0x0d0d0e)),
                 air,
             }
         }
@@ -336,8 +341,10 @@ impl Wrapped {
         let letters = card.figure.chars().count().max(3) as f32;
         let largest = if opening { 220. } else { 150. };
         let tall = f32::from(room.height) * 0.26 * look.air;
-        let size = (across / (letters * 0.6)).min(largest).min(tall);
-        let figure_color = if opening { look.mark } else { look.ink };
+        // The year stands out in the accent, or on it where that is too pale.
+        let block = opening && look.outline.is_some();
+        let pad = if block { 0.16 } else { 0. };
+        let size = (across / (letters * 0.6 + 2. * pad)).min(largest).min(tall);
         div()
             .relative()
             .flex()
@@ -355,7 +362,8 @@ impl Wrapped {
             .child(arrive(
                 div()
                     .relative()
-                    .mt(px(8.))
+                    .mt(px(if block { 16. } else { 8. }))
+                    .when(block, |el| el.mb(px(8.)))
                     .flex()
                     .flex_wrap()
                     .items_end()
@@ -365,7 +373,15 @@ impl Wrapped {
                             .text_size(px(size))
                             .line_height(relative(1.08))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(figure_color)
+                            .map(|el| match (block, opening) {
+                                (true, _) => el
+                                    .px(px(size * pad))
+                                    .rounded(px(size * 0.12))
+                                    .bg(look.mark)
+                                    .text_color(rgb(ACCENT_INK)),
+                                (_, true) => el.text_color(look.mark),
+                                _ => el,
+                            })
                             .child(card.figure.clone()),
                     )
                     .children((!card.unit.is_empty()).then(|| {
@@ -518,13 +534,11 @@ impl Wrapped {
             .iter()
             .enumerate()
             .map(|(index, value)| {
-                let color = if index == marked {
-                    look.mark
-                } else {
-                    look.muted
-                };
+                let marked = index == marked;
+                let color = if marked { look.mark } else { look.muted };
                 Column {
                     segments: vec![(f64::from(*value), color)],
+                    outline: look.outline.filter(|_| marked),
                     label: value.to_string().into(),
                 }
             })
@@ -558,7 +572,9 @@ impl Wrapped {
             .flex_col()
             .gap(px(16. * look.air))
             .children(rows.iter().enumerate().map(|(index, row)| {
-                let color = if index == 0 { look.mark } else { look.muted };
+                let first = index == 0;
+                let color = if first { look.mark } else { look.muted };
+                let outline = look.outline.filter(|_| first);
                 div()
                     .flex()
                     .flex_col()
@@ -577,7 +593,8 @@ impl Wrapped {
                                 .h_full()
                                 .w(relative(row.share))
                                 .rounded_full()
-                                .bg(color),
+                                .bg(color)
+                                .when_some(outline, |el, line| el.border_1().border_color(line)),
                         ),
                     )
             }))

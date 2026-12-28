@@ -14,7 +14,10 @@ use std::{
 use zuse_i18n::{Locale, Localizer, messages::wrapped as text};
 use zuse_protocol::{
     interns::InternAvatar,
-    presentation::intern_mascots::{Act, SIDE, draw, resolve, still_pose},
+    presentation::{
+        WEBSITE,
+        intern_mascots::{Act, SIDE, draw, resolve, still_pose},
+    },
 };
 
 const WIDTH: f32 = 1080.;
@@ -140,6 +143,15 @@ fn svg(poster: &Poster, locale: Locale) -> String {
         size: 38.,
         color: INK,
         width: 600.,
+        medium: true,
+    });
+    let website = WEBSITE.trim_start_matches("https://www.");
+    page.text(Line {
+        text: website,
+        at: (WIDTH - MARGIN - advance(website, 30.), 114.),
+        size: 30.,
+        color: MUTED,
+        width: 200.,
         medium: true,
     });
 

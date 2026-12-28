@@ -13,6 +13,9 @@ const CELL: f32 = 2.0;
 #[derive(Clone, Debug, Default)]
 pub struct Column {
     pub segments: Vec<(f64, Hsla)>,
+    /// Fills the column solid inside a line of this color, for a color too
+    /// pale to stand on the background by itself.
+    pub outline: Option<Hsla>,
     pub label: SharedString,
 }
 impl Column {
@@ -65,11 +68,14 @@ pub fn column_cell(x: usize, r: usize, lit: usize) -> ColumnCell {
 
 fn paint_column(
     bounds: Bounds<Pixels>,
-    segments: &[(f64, Hsla)],
+    column: &Column,
     max: f64,
     floor: Hsla,
     window: &mut Window,
 ) {
+    let Column {
+        segments, outline, ..
+    } = column;
     let scale = window.scale_factor().max(1.0);
     let snap = |value: Pixels| px((f32::from(value) * scale).round() / scale);
     let columns = (f32::from(bounds.size.width) / CELL) as usize;
@@ -103,6 +109,7 @@ fn paint_column(
         for x in 0..columns {
             let fill = match column_cell(x, r, lit) {
                 ColumnCell::Cap | ColumnCell::On => color,
+                ColumnCell::Faint if outline.is_some() => color,
                 ColumnCell::Faint => color.opacity(0.22),
                 ColumnCell::Floor => floor,
                 ColumnCell::Empty => continue,
@@ -113,6 +120,11 @@ fn paint_column(
             );
             window.paint_quad(gpui::fill(Bounds::new(at, size(px(CELL), px(CELL))), fill));
         }
+    }
+    if let Some(line) = outline {
+        let area = size(px(columns as f32 * CELL), px(lit as f32 * CELL));
+        let area = Bounds::new(point(left, bottom - area.height), area);
+        window.paint_quad(gpui::outline(area, *line, BorderStyle::Solid));
     }
 }
 
@@ -133,7 +145,7 @@ pub fn columns(
         .h(px(height))
         .w_full();
     for (i, column) in data.into_iter().enumerate() {
-        let segments = column.segments.clone();
+        let painted = column.clone();
         row = row.child(
             div()
                 .id((id, i))
@@ -150,7 +162,7 @@ pub fn columns(
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
-                            paint_column(bounds, &segments, max, floor, window)
+                            paint_column(bounds, &painted, max, floor, window)
                         },
                     )
                     .absolute()

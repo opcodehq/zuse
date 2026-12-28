@@ -52,6 +52,7 @@ wrapped-note_missing =
        *[other] { $names }을(를) 집계할 수 없어 해당 채팅이 빠졌습니다.
     }
 wrapped-note_cloud = 클라우드 컴퓨터의 채팅은 집계하지 않습니다.
+wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
        *[other] 시간의 에이전트 작업

@@ -273,6 +273,7 @@ fn the_picture_is_drawn_and_described_in_every_language() {
         });
         let png = story.picture.expect("a picture");
         assert!(png.starts_with("iVBOR"), "{}", locale.code());
+        assert!(story.picture_alt.contains("Zuse Wrapped"));
         assert!(story.picture_alt.contains("60"));
         // Nothing about the computers reaches what people share.
         assert!(!story.picture_alt.contains("Studio"));

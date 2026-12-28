@@ -60,6 +60,7 @@ wrapped-note_missing =
        *[other] { $names } n'ont pas pu être comptés, leurs chats manquent donc.
     }
 wrapped-note_cloud = Les chats sur les ordinateurs cloud ne sont pas comptés.
+wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
         [one] heure de travail d'agent

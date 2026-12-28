@@ -7,6 +7,7 @@
   --wr-mark: #e6f451;
   --wr-mark-rgb: 230, 244, 81;
   --wr-quiet-rgb: 185, 185, 185;
+  --wr-room: calc(min(100vw, 840px) - 80px);
   position: fixed;
   inset: 0;
   z-index: 80;
@@ -25,9 +26,8 @@
   --wr-ink: #0d0d0e;
   --wr-muted: #5f5f64;
   --wr-line: rgb(13 13 14 / 0.14);
-  /* The accent itself is too pale to read on paper. */
-  --wr-mark: #707609;
-  --wr-mark-rgb: 112, 118, 9;
+  /* The accent is too pale for paper by itself: it goes under ink or inside a line of it. */
+  --wr-outline: #0d0d0e;
   --wr-quiet-rgb: 95, 95, 100;
 }
 .wr.wr[data-kind="time"] {
@@ -56,9 +56,10 @@
 .wr-stage { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .wr-stage > * { margin-block: auto; }
 .wr-lead { color: var(--wr-muted); font-size: 24px; line-height: 32px; }
-.wr-figure { margin-top: 8px !important; font-size: min(150px, 26vh, calc((min(100vw, 840px) - 80px) / var(--letters) / 0.6)); line-height: 1.08; letter-spacing: -0.045em; }
+.wr-figure { margin-top: 8px !important; font-size: min(150px, 26vh, calc(var(--wr-room) / var(--letters) / 0.6)); line-height: 1.08; letter-spacing: -0.045em; }
 .wr-figure small { font-size: 40px; font-weight: 400; letter-spacing: -0.03em; }
-.wr-card[data-opening] .wr-figure { color: var(--wr-mark); font-size: min(220px, 26vh, calc((min(100vw, 840px) - 80px) / var(--letters) / 0.6)); }
+.wr-card[data-opening] .wr-figure { color: var(--wr-mark); font-size: min(220px, 26vh, calc(var(--wr-room) / var(--letters) / 0.6)); }
+[data-theme="light"] .wr-card[data-opening] .wr-figure { width: fit-content; margin: 16px 0 22px !important; padding: 0 0.16em; border-radius: 0.12em; background: var(--wr-mark); color: #10110c; font-size: min(220px, 26vh, calc(var(--wr-room) / (var(--letters) * 0.6 + 0.32))); }
 .wr-detail { margin-top: 14px !important; max-width: 560px; color: var(--wr-muted); font-size: 19px; line-height: 29px; text-wrap: pretty; }
 .wr-chart { margin-top: 44px; }
 .wr-notes { color: var(--wr-muted); font-size: 14px; line-height: 22px; }
@@ -72,6 +73,8 @@
 .wr-ranks li span:nth-child(2) { color: var(--wr-muted); }
 .wr-ranks i { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: linear-gradient(var(--wr-muted) 0 0) 0 / calc(var(--share) * 100%) 100% no-repeat var(--wr-line); }
 .wr-ranks li:first-child i { background-image: linear-gradient(var(--wr-mark) 0 0); }
+[data-theme="light"] .wr-ranks li:first-child i { background-size: 0; }
+[data-theme="light"] .wr-ranks li:first-child i::before { content: ""; display: block; box-sizing: border-box; width: calc(var(--share) * 100%); height: 8px; margin-top: -1px; border: 1px solid var(--wr-outline); border-radius: 4px; background: var(--wr-mark); }
 .wr-faces { display: flex; flex-wrap: wrap; gap: 28px; }
 .wr-faces figure { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .wr-faces figcaption { max-width: 134px; overflow: hidden; font-size: 16px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
@@ -92,8 +95,9 @@
 .wr .wr-outcome[data-failed] { color: var(--danger); }
 
 @media (max-width: 720px) {
+  .wr { --wr-room: calc(100vw - 48px); }
   .wr-head, .wr-stage, .wr-foot { padding-inline: 24px; }
-  .wr-figure, .wr-card[data-opening] .wr-figure { font-size: min(150px, 24vh, calc((100vw - 48px) / var(--letters) / 0.6)); }
+  .wr-figure, .wr-card[data-opening] .wr-figure { font-size: min(150px, 24vh, calc(var(--wr-room) / var(--letters) / 0.6)); }
   .wr-figure small { font-size: 28px; }
   .wr-faces { gap: 16px; }
   .wr-share { flex-direction: column; align-items: flex-start; gap: 24px; }

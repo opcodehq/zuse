@@ -52,6 +52,7 @@ wrapped-note_missing =
        *[other] { $names } を集計できなかったため、そのチャットは含まれていません。
     }
 wrapped-note_cloud = クラウドコンピューターのチャットは含みません。
+wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
        *[other] 時間のエージェント作業

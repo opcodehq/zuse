@@ -52,6 +52,7 @@ wrapped-note_missing =
        *[other] 无法统计 { $names }，因此缺少其中的对话。
     }
 wrapped-note_cloud = 云端计算机上的对话不计入。
+wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
        *[other] 小时智能体工作

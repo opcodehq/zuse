@@ -282,6 +282,7 @@ fn chart(breakdown: &Breakdown, start: i64, by_minutes: bool) -> Div {
                         .map(|k| (day[k as usize] as f64, k.color()))
                         .collect()
                 },
+                outline: None,
                 label: label.into(),
             }
         })

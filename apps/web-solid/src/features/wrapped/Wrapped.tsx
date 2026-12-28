@@ -216,7 +216,7 @@ function Columns(props: { values: number[]; marked: number; from: string; to: st
     const rgb = (name: string) => style.getPropertyValue(name).split(",").map(Number);
     const most = Math.max(...values);
     paintDitherColumns(ctx, across, HEIGHT, most, values.map((value, index) => (index === marked ? 0 : value)), rgb("--wr-quiet-rgb"));
-    paintDitherColumns(ctx, across, HEIGHT, most, values.map((value, index) => (index === marked ? value : 0)), rgb("--wr-mark-rgb"));
+    paintDitherColumns(ctx, across, HEIGHT, most, values.map((value, index) => (index === marked ? value : 0)), rgb("--wr-mark-rgb"), style.getPropertyValue("--wr-outline").trim());
   });
   return (
     <div>

@@ -74,6 +74,9 @@ try {
   assert.match(await figure(), /412/, "a click on the left goes back");
   await key("ArrowRight");
   await shoot("web-models-dark");
+  await read("parity.theme('light')");
+  await shoot("web-models-light");
+  await read("parity.theme('dark')");
   await key("ArrowRight");
   await shoot("web-busiest-dark");
   await read("parity.theme('light')");
@@ -95,7 +98,12 @@ try {
     await fits(await figure());
   }
   await shoot("web-opening-narrow");
+  await read("parity.theme('light')");
+  await shoot("web-opening-light-narrow");
+  await fits("the year on its block");
   await page.call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+  await shoot("web-opening-light");
+  await read("parity.theme('dark')");
   await key("Escape");
   await page.waitFor("!document.querySelector('.wr')");
 

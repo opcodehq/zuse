@@ -42,7 +42,7 @@ export function paintDitherAreas(
   }
 }
 
-/** Viewport dither_columns.rs: dense floor, dissolving body, solid cap on a 2px cell grid. */
+/** Viewport dither_columns.rs: dense floor, dissolving body, solid cap on a 2px cell grid. An outlined column is solid inside its line. */
 export function paintDitherColumns(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -50,6 +50,7 @@ export function paintDitherColumns(
   max: number,
   values: readonly number[],
   color: readonly number[],
+  outline?: string,
 ): void {
   const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
   if (!values.length || width <= 0 || height <= 0 || max <= 0) return;
@@ -63,8 +64,12 @@ export function paintDitherColumns(
       const cap = row + 1 === lit;
       const threshold = (bayer[(row & 3) * 4 + (x & 3)]! + 0.5) / 16;
       const on = 0.3 + 0.7 * (1 - row / lit) > threshold;
-      ctx.fillStyle = `rgba(${red},${green},${blue},${cap || on ? 1 : 0.22})`;
+      ctx.fillStyle = `rgba(${red},${green},${blue},${cap || on || outline ? 1 : 0.22})`;
       ctx.fillRect(left + x * 2, height - (row + 1) * 2, 2, 2);
+    }
+    if (outline && lit) {
+      ctx.strokeStyle = outline;
+      ctx.strokeRect(left + 0.5, height - lit * 2 + 0.5, columnWidth - 1, lit * 2 - 1);
     }
   }
 }

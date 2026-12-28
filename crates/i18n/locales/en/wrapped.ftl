@@ -83,6 +83,8 @@ wrapped-note_missing =
 wrapped-note_cloud = Chats on cloud computers are not counted.
 
 # The picture to share. Each line stands beside or below its number.
+# Heads the picture: people who see it should know which app made it.
+wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
         [one] hour of agent work

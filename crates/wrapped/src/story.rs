@@ -361,7 +361,7 @@ impl Teller {
             facts.push((self.number(opened), text::share_pull_requests(w, opened)));
         }
         Poster {
-            title: text::title(w, self.year.to_string()),
+            title: text::share_name(w, self.year.to_string()),
             hero,
             facts,
             model: ranked(&self.told.models)
