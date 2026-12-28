@@ -16,7 +16,7 @@ Zuse runs Cursor's agent through a pinned version of the Cursor SDK (`@cursor/sd
 
 ## Install and sign in
 
-Zuse detects Cursor through its CLI, `cursor-agent`. Choose **Install** in **Settings → Providers & accounts**, or install it yourself:
+Zuse detects Cursor through its CLI, `cursor-agent`. Choose **Install** in **Settings → Local agents**, or install it yourself:
 
 ```bash
 curl https://cursor.com/install -fsS | bash
@@ -42,6 +42,6 @@ Cursor's question tool is turned off in Zuse sessions, because the SDK has no wa
 Account limits, model access, and network availability are controlled by Cursor. If a session fails:
 
 1. Check that `cursor-agent` is installed and Node.js is available.
-2. Sign in again from the Cursor row, then refresh **Settings → Providers & accounts**.
+2. Sign in again from the Cursor row, then refresh **Settings → Local agents**.
 3. Update the CLI with `cursor-agent update`.
 4. Start or restart the session.

@@ -22,8 +22,8 @@ fn source_matches(row: &Value, op: &Value, marker: &Value) -> bool {
             == op["storage_incarnation_id"]
 }
 /// Marker state for a start whose provider machine exists but never enrolled
-/// a runtime before the deadline. Its Retry runs the start again on that same
-/// machine; no create is involved.
+/// a runtime before the deadline. Its Retry runs the start again: a machine
+/// that had its time is replaced first (`replacement`).
 const MACHINE_PRESENT: &str = "machine-present";
 /// The job error of a start stopped because its enrolled runtime never came
 /// online before the deadline.
@@ -129,9 +129,9 @@ impl RuntimeControl {
     /// Stops a first start whose provider machine exists but has not enrolled
     /// a runtime within `ALLOCATION_START_DEADLINE_MS`, whatever kept it (a
     /// helper that keeps refusing, a runtime that never came up). Like the
-    /// machine-less case it stops visibly with Retry and Delete; Retry runs the
-    /// start again on the same machine. The machine itself stays under the
-    /// awake backstop until Retry or Delete.
+    /// machine-less case it stops visibly with Retry and Delete. By then the start
+    /// has replaced its computer once (`replacement`); Retry may replace it
+    /// again. The machine itself stays under the awake backstop until then.
     ///
     /// A start whose runtime did enroll but is not online by then is stopped
     /// by [`Self::stop_overdue_enrolled_allocation`] instead, under the same
@@ -546,8 +546,8 @@ impl RuntimeControl {
         let expected = config["rustAllocationRejection"]["createReceiptState"]
             .as_str()
             .unwrap_or("rejected");
-        // A machine-present start already has its machine: nothing is created
-        // again, so there is no create receipt to reconcile.
+        // A machine-present start has its machine, or replaces it: there is no
+        // uncertain create receipt to reconcile.
         if !present
             && receipt_state(receipt.as_ref(), required(&op, "machine_name")?) != Some(expected)
         {
@@ -582,17 +582,8 @@ impl RuntimeControl {
         // No recipient or storage has enrolled. Only an explicit authorized retry
         // can refresh an expired boot grant, preserving operation/name/disk.
         if boot_refresh_needed(op["boot_expires_at"].as_i64().unwrap_or(0), now, present) {
-            let boot = Zeroizing::new(format!(
-                "rust_boot_{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            ));
-            let sealed = self
-                .master
-                .seal_api(&boot_context(id, operation, generation), &boot)
-                .map_err(|_| ApiError::unavailable("cloud_boot_grant_unavailable"))?;
-            sqlx::query("UPDATE zuse_rust_allocations SET sealed_boot_token=$2,boot_expires_at=$3,updated_at=$4 WHERE operation_id=$1").bind(operation).bind(sealed).bind(now+BOOT_TTL).bind(now).execute(&mut *tx).await?;
-            sqlx::query("UPDATE api_cloud_workspaces SET runtime_boot_token_hash=$2,runtime_boot_token_expires_at=$3 WHERE workspace_id=$1").bind(id).bind(hash(&boot)).bind(now+BOOT_TTL).execute(&mut *tx).await?;
+            self.renew_boot_grant_tx(&mut tx, id, operation, generation, now)
+                .await?;
         }
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=$2,status_code='allocating',revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=$3 WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
         tx.commit().await?;

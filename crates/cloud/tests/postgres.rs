@@ -2363,6 +2363,9 @@ mod runtime_engine {
             }
             Ok(machine)
         }
+        async fn remove(&self, _: &str) -> Result<(), zuse_cloud::providers::ProviderError> {
+            panic!("a connected computer must not be removed")
+        }
         async fn launch(
             &self,
             _machine: &str,

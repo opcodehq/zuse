@@ -5,6 +5,8 @@
 ### Added
 
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
+- A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
+- Connecting Claude Code or Codex links to a guide with every step and pictures.
 
 ### Changed
 
@@ -20,6 +22,7 @@
 
 ### Fixed
 
+- When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
 - Antigravity in a cloud chat says when its quota is used up or a request failed, and shows its background agents. A turn that stopped on an error used to look finished.
 
 ## 0.30.1 - 2026-12-27

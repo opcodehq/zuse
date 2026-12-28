@@ -124,6 +124,7 @@ mod tests {
         // Published again from the state whenever its engine changes.
         ("computers.rs", "ThisComputerEngine"),
         // Views that compare theirs with the state's and take the new one.
+        ("composer/tray.rs", "UsageRecovery"),
         ("desktop_import.rs", "Onboarding"),
         ("files/git_status.rs", "GitStatusSource"),
         ("files/mod.rs", "FilesSurface"),
@@ -136,6 +137,7 @@ mod tests {
         ("settings/analytics.rs", "AnalyticsCard"),
         ("settings/managed_access.rs", "ManagedAccessCard"),
         ("settings/pairing.rs", "PairingCard"),
+        ("settings/usage_resume.rs", "UsageResumeCard"),
         ("shell/search_warm.rs", "SearchWarm"),
         ("shell/sidebar_pins.rs", "PendingSidebarPins"),
         ("state/pull_request_route.rs", "PullRequestRoute"),
