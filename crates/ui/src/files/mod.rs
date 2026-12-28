@@ -29,7 +29,7 @@ mod context_menu;
 mod create;
 pub mod document;
 mod document_preview;
-mod download;
+pub(crate) mod download;
 mod drag;
 pub mod editor;
 pub mod editor_adapter;

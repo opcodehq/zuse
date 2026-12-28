@@ -23,6 +23,7 @@ members = [
     "crates/audio",
     "crates/protocol",
     "crates/usage",
+    "crates/wrapped",
     "crates/preview",
     "crates/doc",
     "crates/sync",
@@ -76,6 +77,7 @@ zuse-simulator = { path = "crates/simulator" }
 zuse-revyl = { path = "crates/revyl" }
 zuse-automations = { path = "crates/automations" }
 zuse-usage = { path = "crates/usage" }
+zuse-wrapped = { path = "crates/wrapped" }
 zuse-cloud-projection = { path = "crates/cloud-projection" }
 zuse-icons = { path = "crates/icons" }
 zuse-remote = { path = "crates/remote" }

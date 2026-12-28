@@ -38,15 +38,7 @@ impl FileDownload {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("download");
-        let directory = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(std::path::PathBuf::from)
-            .map(|home| {
-                let downloads = home.join("Downloads");
-                if downloads.is_dir() { downloads } else { home }
-            })
-            .unwrap_or_default();
-        let destination = cx.prompt_for_new_path(&directory, Some(filename));
+        let destination = cx.prompt_for_new_path(&downloads_folder(), Some(filename));
         let path = self.path.clone();
         let client = self.client.clone();
         let checkout = self.checkout.clone();
@@ -78,6 +70,20 @@ impl FileDownload {
         }));
         cx.notify();
     }
+}
+
+/// Where a save dialog starts. A Finder-launched app's working directory is
+/// `/`, so it starts somewhere the user can write.
+pub(crate) fn downloads_folder() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .map(|home| {
+            let downloads = home.join("Downloads");
+            if downloads.is_dir() { downloads } else { home }
+        })
+        .unwrap_or_default()
 }
 
 async fn save_download(

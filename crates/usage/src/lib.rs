@@ -3,6 +3,7 @@ pub mod aggregate;
 pub mod import;
 pub mod ledger;
 pub mod pricing;
+pub mod turns;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,9 @@ pub struct Data {
     pub session_links: Vec<SessionLink>,
     pub funding_windows: Vec<FundingWindow>,
     pub service_tier_windows: Vec<ServiceTierWindow>,
+    /// From chats in Zuse only; other sources have no turns.
+    pub turns: Vec<turns::Turn>,
+    pub pull_requests: Vec<turns::OpenedPullRequest>,
 }
 
 impl Data {

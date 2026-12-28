@@ -138,6 +138,7 @@ pub mod drive;
 
 pub mod storage;
 pub mod usage;
+pub mod wrapped;
 
 pub mod keybindings;
 pub mod list_delta;

@@ -9,6 +9,7 @@
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
 - Zuse has a tray icon on Windows and Linux, with the same menu as in the macOS menu bar. The menu shows what needs you first, then the chats that are working, then three recent ones. Your Interns are in a submenu. When you close the last window on Windows or Linux, Zuse stays in the tray and your agents keep working until you choose Quit Zuse. On Linux this needs a desktop that shows tray icons, such as KDE Plasma or Ubuntu. On every system, Zuse now also alerts you about your agents while no window is open.
+- Wrapped 2026: a short story of your year with agents, one card at a time, with a picture to save or share. Open it from the card in the sidebar until mid January, or any time from the command palette. It counts your connected computers and uploads nothing.
 
 ### Changed
 

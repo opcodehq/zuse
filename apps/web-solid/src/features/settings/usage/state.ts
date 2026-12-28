@@ -145,9 +145,8 @@ export function currentProject() {
   return { id: space.id, label: space.name?.trim() || space.path.split(/[/\\]/).filter(Boolean).pop() || space.path, deviceId: space.deviceId, key: projectKey(space) };
 }
 
-/** The computers in scope, this one first: every one, or those with the project. Phones record no usage, and cloud
- * computers have their own view. */
-export function usageComputers(): UsageComputer[] {
+/** Every computer whose usage counts, this one first. Phones record none, and cloud computers have their own view. */
+export function accountComputers(): UsageComputer[] {
   const project = currentProject();
   const local = state.localDeviceId;
   const spaces = project ? Object.values(state.spaces).filter((space) => projectKey(space) === project.key) : [];
@@ -156,9 +155,10 @@ export function usageComputers(): UsageComputer[] {
     .filter((device) => device.id !== local && !device.id.startsWith("cloud:") && !["ios", "ipados", "android"].includes(device.platform))
     .map((device) => computer(device.id, device.name, deviceOnline(device.id)))
     .sort((a, b) => a.label.localeCompare(b.label));
-  const all = [computer(local ?? "", (local && state.devices[local]?.name) || "This computer", true), ...others];
-  return usage.projectScope ? all.filter((entry) => entry.project) : all;
+  return [computer(local ?? "", (local && state.devices[local]?.name) || "This computer", true), ...others];
 }
+/** The computers in scope: every one, or those with the project. */
+export const usageComputers = () => accountComputers().filter((entry) => !usage.projectScope || entry.project);
 /** The computers shown: the picked one, or all in scope. */
 const shown = () => usageComputers().filter((computer) => usage.computer === null || computer.id === usage.computer);
 const online = () => shown().filter((computer) => computer.online);

@@ -145,6 +145,7 @@ mod workspace_identity;
 mod workspace_layout;
 #[cfg(test)]
 mod workspace_switch_tests;
+mod wrapped;
 use side_chats::SideChatTab;
 use sidebar_model::RowId;
 mod cloud_activity;
@@ -2746,6 +2747,8 @@ pub struct Shell {
     bedtime_page: Option<Entity<settings::bedtime::BedtimePage>>,
     /// The bedtime lock screen, while it covers this window.
     bedtime_lock: Option<Entity<crate::bedtime::lock_screen::LockScreen>>,
+    /// The story of the year, while it covers this window.
+    wrapped: Option<Entity<crate::wrapped::Wrapped>>,
     pr_settings_page: Option<Entity<settings::pull_requests::PullRequestsPage>>,
     shortcuts_page: Option<Entity<ShortcutsPage>>,
     workspace_card: Option<Entity<zuse_viewport::workspace_team::TeamCard>>,
@@ -3660,6 +3663,7 @@ impl Shell {
             notifications_page: None,
             bedtime_page: None,
             bedtime_lock: None,
+            wrapped: None,
             pr_settings_page: None,
             shortcuts_page: None,
             workspace_card: None,
@@ -12870,6 +12874,7 @@ impl Shell {
             .is_none()
             .then(|| self.render_github_star_banner(theme, cx))
             .flatten();
+        let wrapped_card = self.render_wrapped_card(theme, cx);
         let whats_new_card = self.render_whats_new_card(theme, cx);
 
         let rail = self.rail_enabled();
@@ -12908,6 +12913,7 @@ impl Shell {
             // "Star on GitHub" banner until dismissed (persisted), above the
             // footer, below the lists. App updates live in the footer itself.
             .when_some(github_star_banner, |el, banner| el.child(banner))
+            .children(wrapped_card)
             // The running release's notes, until dismissed (persisted per version).
             .when_some(whats_new_card, |el, card| el.child(card))
             .children(setup_checklist)
@@ -17148,12 +17154,25 @@ impl Shell {
         };
         lock.update(cx, |lock, cx| lock.set_locked(locked, working, window, cx));
         self.render_time = None;
+        self.render_takeover("bedtime-root", gpui::rgb(0x050505).into(), lock, window, cx)
+    }
+
+    /// A window that shows only `content`, with its own frame and caption
+    /// controls, in place of the app.
+    fn render_takeover(
+        &mut self,
+        id: &'static str,
+        ground: gpui::Hsla,
+        content: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let font = Theme::of(cx).font_sans.clone();
         let root = div()
-            .id("bedtime-root")
+            .id(id)
             .relative()
             .size_full()
-            .bg(gpui::rgb(0x050505))
+            .bg(ground)
             .font(gpui::Font {
                 family: font,
                 fallbacks: Some(zuse_viewport::language_fonts::fallbacks(
@@ -17165,13 +17184,13 @@ impl Shell {
             .when(Self::linux_window_floating(window), |el| {
                 el.rounded(px(LINUX_WINDOW_CORNER_RADIUS)).overflow_hidden()
             })
-            .child(lock);
+            .child(content);
         let root = if cfg!(target_os = "macos") {
             root
         } else {
             root.child(
                 self.titlebar_drag_region(
-                    "bedtime-titlebar-drag",
+                    "takeover-titlebar-drag",
                     div()
                         .absolute()
                         .top_0()
@@ -17301,6 +17320,9 @@ impl Render for Shell {
             return self.render_bedtime_lock(locked, window, cx);
         }
         self.bedtime_lock = None;
+        if let Some(wrapped) = self.wrapped.clone() {
+            return self.render_wrapped(wrapped, window, cx);
+        }
         let active_files_key = self.panel_key(cx);
         let explorers = self
             .chat(cx)

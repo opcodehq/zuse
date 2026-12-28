@@ -80,6 +80,7 @@ mod visuals;
 mod voice_chat;
 mod voice_remote;
 mod workspace_authority;
+mod wrapped;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -3939,6 +3940,8 @@ impl EngineRpc {
                 let request = parse_params(params)?;
                 RpcReply::value(&self.intern_usage(request).await?)
             }
+            zuse_protocol::wrapped::YEAR => self.wrapped_year(parse_params(params)?).await,
+            zuse_protocol::wrapped::STORY => self.wrapped_story(parse_params(params)?).await,
             zuse_protocol::usage::SUMMARY => {
                 let scope: zuse_protocol::usage::SummaryRequest = parse_params(params)?;
                 if scope

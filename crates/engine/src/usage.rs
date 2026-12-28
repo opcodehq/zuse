@@ -188,6 +188,10 @@ impl Usage {
             RpcError::Failed("Local usage history could not be read. Retry to scan again.".into())
         })?
     }
+    /// Everything recorded on this computer, at most a minute old.
+    pub async fn recorded(&self) -> Result<Arc<Data>, RpcError> {
+        self.data(false, Duration::from_secs(60)).await
+    }
     pub async fn attributed(
         &self,
         workspace: &crate::workspace_host::WorkspaceHost,

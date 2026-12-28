@@ -966,6 +966,8 @@ pub const METHODS: &[Method] = &[
     // Billing and usage stay outside the cloud computers kill switch.
     m(CLOUD_BILLING_SUMMARY).route(Cloud).read().hosted(),
     m(USAGE_SUMMARY).device().read(),
+    m(WRAPPED_YEAR).device().read().deadline(120),
+    m(WRAPPED_STORY).read(),
     m(INTERN_USAGE_SUMMARY)
         .device()
         .read()

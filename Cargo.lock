@@ -15093,6 +15093,7 @@ dependencies = [
  "zuse-update",
  "zuse-usage",
  "zuse-visual",
+ "zuse-wrapped",
 ]
 
 [[package]]
@@ -15906,6 +15907,20 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "zuse-remote",
+]
+
+[[package]]
+name = "zuse-wrapped"
+version = "0.30.2"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "chrono-tz",
+ "resvg",
+ "ttf-parser",
+ "zuse-i18n",
+ "zuse-protocol",
+ "zuse-usage",
 ]
 
 [[package]]

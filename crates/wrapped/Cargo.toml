@@ -1,0 +1,16 @@
+[package]
+name = "zuse-wrapped"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zuse-i18n.workspace = true
+zuse-protocol.workspace = true
+zuse-usage.workspace = true
+base64 = "0.22"
+chrono.workspace = true
+chrono-tz = "0.10"
+resvg = { version = "0.46", default-features = false, features = ["system-fonts", "text"] }
+ttf-parser = "0.25"

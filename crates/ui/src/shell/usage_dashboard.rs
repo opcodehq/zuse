@@ -64,7 +64,11 @@ impl Shell {
     /// The computers whose usage is shown: this one, the account's other
     /// computers, and paired ones only this app is connected to. Cloud
     /// computers have their own view.
-    fn usage_computers(&self, project: Option<&zuse_protocol::Space>, cx: &App) -> Vec<Computer> {
+    pub(super) fn usage_computers(
+        &self,
+        project: Option<&zuse_protocol::Space>,
+        cx: &App,
+    ) -> Vec<Computer> {
         let state = self.state.read(cx);
         let key = project.map(zuse_protocol::view::project_key);
         let project_on = |spaces: &[zuse_protocol::Space], device: &str| {
@@ -122,6 +126,19 @@ impl Shell {
         computers[1..].sort_by_key(|computer| computer.label.to_lowercase());
         computers
     }
+    /// Who to ask about a computer's usage. One this app is connected to
+    /// answers itself; this computer's engine reaches the account's others.
+    pub(super) fn usage_engine(
+        &self,
+        computer: Option<&str>,
+        cx: &App,
+    ) -> Option<crate::state::EngineHandle> {
+        computer
+            .and_then(|id| self.computers.get(id, cx))
+            .filter(|c| c.health(cx) == crate::computers::Health::Connected)
+            .and_then(|c| c.client.read(cx).engine().cloned())
+            .or_else(|| crate::computers::local_engine(cx))
+    }
     pub(super) fn hide_usage_dashboard(&self, cx: &mut Context<Self>) {
         if let Some(dashboard) = &self.usage_dashboard
             && dashboard.read(cx).visible()
@@ -166,15 +183,7 @@ impl Shell {
                     method,
                     params,
                 } => {
-                    // A computer this app is connected to answers itself; this
-                    // computer's engine reaches the account's others.
-                    let Some(engine) = computer
-                        .as_deref()
-                        .and_then(|id| this.computers.get(id, cx))
-                        .filter(|c| c.health(cx) == crate::computers::Health::Connected)
-                        .and_then(|c| c.client.read(cx).engine().cloned())
-                        .or_else(|| crate::computers::local_engine(cx))
-                    else {
+                    let Some(engine) = this.usage_engine(computer.as_deref(), cx) else {
                         dashboard.update(cx, |dashboard, cx| {
                             dashboard.receive(
                                 *id,

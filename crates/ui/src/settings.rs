@@ -1313,6 +1313,9 @@ pub struct UiSettings {
     /// sidebar card returns when the running version's notes are unseen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub whats_new_seen_version: Option<String>,
+    /// The Wrapped whose sidebar card was hidden, by its year.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrapped_dismissed_year: Option<i32>,
     /// The last selected space — restored on boot when the row still exists;
     /// also the new-tab default when the sidebar filter is "All".
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1575,6 +1578,7 @@ impl Default for UiSettings {
             github_star_banner_dismissed: false,
             tray_notice_shown: false,
             whats_new_seen_version: None,
+            wrapped_dismissed_year: None,
             last_space_id: None,
             last_project_action_by_space_id: std::collections::HashMap::new(),
             open_tabs: None,
@@ -2528,6 +2532,7 @@ impl UiSettings {
             github_star_banner_dismissed,
             tray_notice_shown,
             whats_new_seen_version,
+            wrapped_dismissed_year,
             last_space_id,
             last_project_action_by_space_id,
             open_tabs,
