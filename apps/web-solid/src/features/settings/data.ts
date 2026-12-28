@@ -153,10 +153,10 @@ onConnected(() => {
 
 export const harnessList = () => state.harnesses as unknown as HarnessDescriptor[];
 
-export async function loadAccounts(forceUsage: boolean) {
+export async function loadAccounts(forceUsage: boolean, manual = false) {
   setData(draft => { draft["accountsLoading"] = true; });
   try {
-    const snapshot = await rpc.call<AccountsSnapshot>(M.LIST_AGENT_ACCOUNTS, { forceUsage });
+    const snapshot = await rpc.call<AccountsSnapshot>(M.LIST_AGENT_ACCOUNTS, { forceUsage, manual });
     setData(draft => { { const next = snapshot; if (draft["accounts"] == null) draft["accounts"] = next; else reconcile(next, "id")(draft["accounts"]); } });
     setData(draft => { draft["accountsError"] = null; });
   } catch (error) {

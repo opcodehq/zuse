@@ -7,7 +7,11 @@ use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
-use zuse_protocol::plugins::{PluginRequest, PluginResponse, PluginTenant, PluginToolRequest};
+use zuse_protocol::{
+    plugin_setup::HOSTED_REFERENCE,
+    plugins::{PluginRequest, PluginResponse, PluginTenant, PluginToolRequest},
+    secret_reference::SecretProblem,
+};
 
 pub mod local;
 
@@ -47,6 +51,12 @@ pub enum PluginError {
     PermissionRequired,
     #[error("{0}")]
     Local(&'static str),
+    /// A variable or header of a local server that 1Password gave no value for.
+    #[error("{name}: {problem}")]
+    Secret {
+        name: String,
+        problem: SecretProblem,
+    },
 }
 
 /// A snapshot from the account authority. Token refresh belongs to that authority.
@@ -110,6 +120,9 @@ impl PluginClient {
         request: &PluginRequest,
         cancel: &CancellationToken,
     ) -> Result<PluginResponse, PluginError> {
+        if request.hosts_reference() {
+            return Err(PluginError::Local(HOSTED_REFERENCE));
+        }
         let tenant = request.tenant_id();
         let response = self.post("/v1/plugins", tenant, request, cancel).await?;
         if let PluginResponse::Snapshot { tenant_id, .. } = &response {

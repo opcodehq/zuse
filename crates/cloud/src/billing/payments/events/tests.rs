@@ -75,6 +75,19 @@ fn trialing_cloud_subscriptions_carry_the_trial_and_card() {
     assert!(sub.trialing);
     assert_eq!(sub.card_fingerprint.as_deref(), Some("fp_card"));
     assert_eq!(sub.paid_through - sub.period_start, 7 * 86_400_000);
+    // A UPI address identifies its payer too, however it is written, and is
+    // not stored as it is.
+    let upi = |address: &str| {
+        let mut value = value.clone();
+        value["default_payment_method"] = json!({"type":"upi","upi":{"vpa":address}});
+        let sub = config.stripe_subscription("sub_trial", &value).unwrap();
+        sub.card_fingerprint
+    };
+    let payer = upi("asha@bank").unwrap();
+    assert!(payer.starts_with("upi:") && !payer.contains("asha"));
+    assert_eq!(upi(" Asha@Bank "), Some(payer.clone()));
+    assert_ne!(upi("ravi@bank"), Some(payer));
+    assert_eq!(upi(""), None);
     let mut active = value.clone();
     active["status"] = json!("active");
     active["default_payment_method"] = json!("pm_unexpanded");

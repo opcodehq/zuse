@@ -1,4 +1,6 @@
 // Status, setup and removal surfaces shared by the browse page, the detail page and the installed list.
+import { holdsReference } from "@/core/secretReference";
+import { ReferenceCheck, referenceRefusal } from "@/features/settings/ReferenceCheck";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { Button, Dialog, IconButton } from "@/ui/primitives";
@@ -6,7 +8,7 @@ import { createSignal, Show } from "solid-js";
 import { accountError, accountSession, login, signedIn, signIn } from "../account";
 import { ErrorStrip, Segmented } from "../ui";
 import { catalog, type PluginDefinition } from "./catalog";
-import { connectRequest, LOCAL_CONFIG_TEMPLATE, localRequest, serverRequest, type ServerAuth } from "./setup";
+import { connectRequest, LOCAL_CONFIG_TEMPLATE, localConfigValues, localRequest, serverRequest, type ServerAuth } from "./setup";
 import { activeAttempt, cancelAttempt, canManage, clearError, closeSetup, confirmRemoval, dismissRemoval, plugins, submitSetup, tenant, } from "./state";
 
 export function LoginPrompt() {
@@ -111,6 +113,7 @@ function ServerForm() {
   const [secret, setSecret] = createSignal("");
   const [config, setConfig] = createSignal(LOCAL_CONFIG_TEMPLATE);
   const [error, setError] = createSignal<string | null>(null);
+  const references = () => (local() === "local" ? localConfigValues(config()) : [secret()]).filter(holdsReference);
   const organization = () => plugins.snapshot?.tenants.find((t) => t.id === target)?.name ?? "organization";
   const submit = (event?: Event) => {
     event?.preventDefault();
@@ -120,8 +123,9 @@ function ServerForm() {
         ? localRequest(target, { name: name(), config: config() })
         : serverRequest(target, { name: name(), url: url(), auth: auth(), header: header(), secret: secret() });
     if ("error" in result) return setError(result.error);
-    setError(null);
-    submitSetup(result.ok);
+    const refused = referenceRefusal(references());
+    setError(refused);
+    if (!refused) submitSetup(result.ok);
   };
   const edited = <T,>(set: (value: T) => void) => (value: T) => {
     set(value);
@@ -158,7 +162,7 @@ function ServerForm() {
               <textarea class="field pc-textarea" rows={8} spellcheck="false" value={config()} onInput={(e) => edited(setConfig)(e.currentTarget.value)} />
               <small>
                 Runs on the computer hosting this Zuse engine, in your personal workspace. Paste one stdio server configuration, including command, args, and optional env. Desktop apps a server
-                depends on must be installed there.
+                depends on must be installed there. A value in env can be a 1Password reference.
               </small>
             </label>
           }
@@ -183,11 +187,14 @@ function ServerForm() {
           <Show when={auth() !== "automatic"}>
             <label class="pc-field">
               <span>{auth() === "bearer" ? "Token" : "Value"}</span>
-              <input class="field pc-mono" type="password" autocomplete="new-password" value={secret()} placeholder="API key" onInput={(e) => edited(setSecret)(e.currentTarget.value)} />
-              <small>Keys are encrypted on Zuse servers and never reach agent machines.</small>
+              <input class="field pc-mono" type={references().length ? "text" : "password"} autocomplete="new-password" value={secret()} placeholder="API key or 1Password reference" onInput={(e) => edited(setSecret)(e.currentTarget.value)} />
+              <Show when={!references().length}>
+                <small>Keys are encrypted on Zuse servers and never reach agent machines.</small>
+              </Show>
             </label>
           </Show>
         </Show>
+        <ReferenceCheck values={references()} />
         <Show when={error()}>
           {(text) => (
             <div class="pc-form-error" role="alert">

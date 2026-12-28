@@ -112,13 +112,14 @@ function usageEntries(): Entry[] {
           const first = acct.usageWindows[0];
           return first ? `${percentLeft(first)}% left` : undefined;
         },
+        get metaOld() { return !!acct.usageError; },
         content: () => <ProviderDetail name={label} icon={provider.icon} account={acct} />,
       });
     }
   }
   entries.push(
     { kind: "separator" },
-    { kind: "item", label: "Refresh usage", icon: "refresh", keepOpen: true, get disabled() { return account.pending.usage; }, onSelect: () => loadUsage(true) },
+    { kind: "item", label: "Refresh usage", icon: "refresh", keepOpen: true, get disabled() { return account.pending.usage; }, onSelect: () => loadUsage(true, true) },
     { kind: "item", label: "Full usage", icon: "dashboard-speed", onSelect: () => navigate({ kind: "usage" }) },
   );
   return entries;

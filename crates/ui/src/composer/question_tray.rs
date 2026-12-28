@@ -25,7 +25,7 @@ impl Composer {
             self.private_input
                 .as_ref()
                 .unwrap()
-                .1
+                .input
                 .clone()
                 .into_any_element()
         } else {
@@ -38,11 +38,15 @@ impl Composer {
             });
             self.input.clone().into_any_element()
         };
-        let can_submit = if secret {
-            let input = &self.private_input.as_ref().unwrap().1;
-            !input.read(cx).value(cx).is_empty()
-        } else {
-            wizard.can_answer(self.input.read(cx).text())
+        let private = self.private_input.as_ref().filter(|_| secret);
+        let (can_submit, references) = match private {
+            Some(private) => {
+                let value = private.input.read(cx).value(cx);
+                let references = private.references.clone();
+                references.update(cx, |check, cx| check.set_values([value.as_str()], cx));
+                (!value.is_empty(), Some(references))
+            }
+            None => (wizard.can_answer(self.input.read(cx).text()), None),
         };
         let picks = question.options.len();
         let accent = crate::popover::action_fill(&theme);
@@ -155,7 +159,13 @@ impl Composer {
         } else {
             "Continue"
         };
-        let hint = if secret {
+        let hint = if references
+            .as_ref()
+            .is_some_and(|check| check.read(cx).is_shown())
+        {
+            // The line under the field already says where the value goes.
+            String::new()
+        } else if secret {
             "Private · used once · kept out of chat".to_owned()
         } else if picks > 1 {
             format!(
@@ -244,6 +254,7 @@ impl Composer {
                     .pb(px(8.))
                     .child(editor),
             )
+            .children(references.map(|check| div().px(px(16.)).pb(px(8.)).child(check)))
             .child(footer);
         // Where the tray is drawn: an answer's move starts there.
         let open_card = self.open_card_bounds.clone();

@@ -158,3 +158,24 @@ for the customer, checking customer, mode and status on each page. Conflicting
 duplicates, repeated cursors, malformed pages or more than 100 pages stop with
 `workspace_invoice_reconciliation_required` for an operator to review. The check
 never forgives or changes balances.
+
+## Prices in rupees and UPI
+
+UPI pays only for prices set in rupees. Stripe converts dollar prices for
+customers abroad, but a converted subscription takes only cards and wallets.
+
+Each Stripe price a Cloud checkout uses therefore has a rupee amount in its
+`currency_options`: the plan, the pay-as-you-go price and the first-week fee.
+Checkout then uses rupees for customers in India by itself; if one of the
+prices has no rupee amount, the whole checkout falls back to converted dollars
+and UPI is gone. Price ids stay the same, so nothing here depends on currency.
+
+- **A rupee amount is final.** Stripe neither changes nor removes a currency on
+  a price. Another amount needs a new price and its id in the environment.
+- Automatic UPI payments stop at 15,000 rupees each. Stripe does not offer UPI
+  on dearer plans.
+- Later UPI payments take a day or more: Stripe tells the customer first. The
+  subscription stays active meanwhile.
+- A customer keeps the currency of their first invoice. One billed in rupees
+  has no dollar invoice credit.
+- The one first week per person also counts UPI addresses, kept as a keyed digest.

@@ -3,7 +3,8 @@
 //! proper signed-out screen and the sign-in flow drawn in place.
 use super::*;
 use zuse_protocol::{
-    AgentAccount, AgentLoginMode, AgentLoginPoll, AgentLoginStart, AgentLoginStatus,
+    AgentAccount, AgentAccountsSnapshot, AgentLoginMode, AgentLoginPoll, AgentLoginStart,
+    AgentLoginStatus,
 };
 use zuse_viewport::provider_signin::{login_command, login_options};
 
@@ -33,6 +34,7 @@ pub(super) struct AccountsState {
     pub code: Entity<ComposerInput>,
     pub task: Option<Task<()>>,
     pub poll_task: Option<Task<()>>,
+    pub refresh_task: Option<Task<()>>,
     pub refreshing: bool,
     /// Account labels ("Work", "Personal") the model picker shows, keyed
     /// `harness/accountId`.
@@ -69,6 +71,7 @@ impl AccountsState {
             code,
             task: None,
             poll_task: None,
+            refresh_task: None,
             refreshing: false,
             labels: Default::default(),
             editing_label: None,
@@ -110,6 +113,10 @@ fn reset_in(at: Option<chrono::DateTime<chrono::Utc>>) -> Option<String> {
         m => format!("resets in {}d", m / (24 * 60)),
     })
 }
+
+/// The least time Refresh shows it is working: an answer can come back too
+/// fast to see that anything happened.
+const REFRESH_SHOWN_FOR: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl HarnessesPage {
     fn accounts_call(
@@ -200,10 +207,31 @@ impl HarnessesPage {
         );
     }
 
-    fn apply_snapshot(&mut self, result: Result<serde_json::Value, String>) -> bool {
+    /// Show `snapshot` here and wherever else this computer's accounts are,
+    /// like the composer's usage ring.
+    pub(super) fn show_accounts(
+        &mut self,
+        snapshot: AgentAccountsSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let key = accounts::AccountsSnapshotCache::key(
+            self.state.read(cx),
+            self.target_device.as_deref(),
+        );
+        cx.default_global::<accounts::AccountsSnapshotCache>()
+            .0
+            .insert(key, snapshot.clone());
+        self.browser.accounts = Some(snapshot);
+    }
+
+    fn apply_snapshot(
+        &mut self,
+        result: Result<serde_json::Value, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match result.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())) {
             Ok(snapshot) => {
-                self.browser.accounts = Some(snapshot);
+                self.show_accounts(snapshot, cx);
                 self.logins.error = None;
                 true
             }
@@ -214,18 +242,31 @@ impl HarnessesPage {
         }
     }
 
-    /// Re-read logins and re-probe usage (the engine rate-limits probes).
-    pub(super) fn refresh_usage(&mut self, cx: &mut Context<Self>) {
-        self.logins.refreshing = true;
-        self.browser.accounts_task = self.accounts_call(
+    /// Re-read logins and re-probe usage. `manual`: someone is waiting for
+    /// it, so the engine also checks accounts it would leave alone for now.
+    /// Runs apart from the page's other loads, which would cut it short.
+    pub(super) fn refresh_usage(&mut self, manual: bool, cx: &mut Context<Self>) {
+        let refreshed = self.accounts_call(
             methods::LIST_AGENT_ACCOUNTS,
-            serde_json::json!({ "forceUsage": true }),
+            serde_json::json!({ "forceUsage": true, "manual": manual }),
             cx,
-            |page, result, _| {
-                page.logins.refreshing = false;
-                page.apply_snapshot(result);
+            |page, result, cx| {
+                page.apply_snapshot(result, cx);
             },
         );
+        self.logins.refreshing = refreshed.is_some();
+        self.logins.refresh_task = refreshed.map(|refreshed| {
+            cx.spawn(async move |this, cx| {
+                let shown = cx.background_executor().timer(REFRESH_SHOWN_FOR);
+                refreshed.await;
+                shown.await;
+                this.update(cx, |page, cx| {
+                    page.logins.refreshing = false;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
         cx.notify();
     }
 
@@ -247,7 +288,7 @@ impl HarnessesPage {
             cx,
             |page, result, cx| {
                 page.logins.busy = None;
-                if page.apply_snapshot(result) {
+                if page.apply_snapshot(result, cx) {
                     // Sign-in state feeds the list dots and the composer;
                     // this page reloads through the same notice.
                     crate::pickers::agent_accounts_changed(cx);
@@ -359,7 +400,7 @@ impl HarnessesPage {
                                     AgentLoginStatus::Pending => false,
                                     AgentLoginStatus::Done => {
                                         page.logins.login = None;
-                                        page.refresh_usage(cx);
+                                        page.refresh_usage(true, cx);
                                         crate::pickers::agent_accounts_changed(cx);
                                         true
                                     }
@@ -409,7 +450,7 @@ impl HarnessesPage {
             |page, result, cx| match result {
                 Ok(value) => {
                     page.logins.login = None;
-                    page.apply_snapshot(Ok(value));
+                    page.apply_snapshot(Ok(value), cx);
                     crate::pickers::agent_accounts_changed(cx);
                 }
                 Err(error) => {
@@ -520,13 +561,22 @@ impl HarnessesPage {
                     .aria_label("Refresh usage")
                     .tooltip(widgets::text_tooltip("Refresh usage"))
                     .hover(|s| s.bg(theme.settings_frame_bg()))
-                    .when(self.logins.refreshing, |el| el.opacity(0.5))
-                    .on_click(cx.listener(|page, _, _, cx| page.refresh_usage(cx)))
-                    .child(
+                    .on_click(cx.listener(|page, _, _, cx| page.refresh_usage(true, cx)))
+                    .child(if self.logins.refreshing {
+                        crate::loaders::mini_mono_spinner(
+                            "accounts-refresh-spinner",
+                            1.5,
+                            theme.text_muted,
+                            cx.entity_id(),
+                            cx,
+                        )
+                        .into_any_element()
+                    } else {
                         crate::icons::icon(crate::icons::REFRESH)
                             .size(px(14.))
-                            .text_color(theme.text_muted),
-                    ),
+                            .text_color(theme.text_muted)
+                            .into_any_element()
+                    }),
             )
             .when(!accounts::keeps_one_login(harness), |el| {
                 el.children(options.into_iter().enumerate().map(|(ix, option)| {
@@ -637,12 +687,16 @@ impl HarnessesPage {
         let label = self.logins.labels.get(&label_key).cloned();
         let editing = self.logins.editing_label.as_deref() == Some(label_key.as_str());
 
-        // Usage: one tiny meter per window, the reset time on hover.
+        let now = chrono::Utc::now();
+        let age = accounts::usage_age(account, now);
+
+        // Usage: one tiny meter per window, its reset and age on hover.
         let meters = div()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(14.))
+            .when(accounts::usage_is_old(account, now), |el| el.opacity(0.6))
             .children(account.usage_windows.iter().enumerate().map(|(wix, w)| {
                 let used = w.used_fraction.clamp(0.0, 1.0);
                 let color = if used >= 0.9 {
@@ -657,14 +711,16 @@ impl HarnessesPage {
                     l if l.contains("week") => "Week".to_owned(),
                     _ => w.label.clone(),
                 };
-                let tip = match reset_in(w.resets_at) {
-                    Some(reset) => format!(
-                        "{} · {}% used · {reset}",
-                        w.label,
-                        (used * 100.0).round() as i32
-                    ),
-                    None => format!("{} · {}% used", w.label, (used * 100.0).round() as i32),
-                };
+                let tip: Vec<String> = [
+                    Some(w.label.clone()),
+                    Some(format!("{}% used", (used * 100.0).round() as i32)),
+                    reset_in(w.resets_at),
+                    age.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let tip = tip.join(" · ");
                 div()
                     .id(SharedString::from(format!("usage-{ix}-{wix}")))
                     .flex()
@@ -693,9 +749,8 @@ impl HarnessesPage {
                             ))),
                     )
             }));
-        let usage_note = (account.usage_windows.is_empty())
-            .then(|| account.usage_error.clone())
-            .flatten();
+        let usage_note = account.usage_error.clone();
+        let has_windows = !account.usage_windows.is_empty();
 
         let mut actions = div().flex_none().flex().items_center().gap(px(4.));
         if confirming {
@@ -927,13 +982,22 @@ impl HarnessesPage {
             })
             .child(meters)
             .when_some(usage_note, |el, note| {
+                let tip = match age {
+                    Some(age) if has_windows => format!("{note} · {age}"),
+                    _ => note.clone(),
+                };
                 el.child(
                     div()
+                        .id(("usage-note", ix))
                         .flex_none()
                         .max_w(px(200.))
                         .truncate()
                         .text_size(px(11.))
-                        .text_color(theme.text_muted)
+                        .text_color(match has_windows {
+                            true => theme.warning,
+                            false => theme.text_muted,
+                        })
+                        .tooltip(widgets::text_tooltip(tip))
                         .child(SharedString::from(note)),
                 )
             })

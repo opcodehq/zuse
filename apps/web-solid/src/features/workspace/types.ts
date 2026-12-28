@@ -39,6 +39,10 @@ export interface GitWorkspace {
   complete: boolean;
   revision: string;
   createdPullRequestUrl?: string | null;
+  /** Said beside it, such as that it was opened as the user, not as Zuse. */
+  createdPullRequestNote?: string | null;
+  /** How the user's settings open a new pull request. */
+  openAs?: "ready" | "draft";
 }
 
 export interface SourceControlFrame {
