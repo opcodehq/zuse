@@ -1415,8 +1415,20 @@ impl Pickers {
             .filter(|id| self.account_is_for(id, agent))
             .map(str::to_owned)
     }
+    /// The account `options` (a saved choice's) name for `agent`, if any.
+    fn saved_cloud_account(
+        &self,
+        options: Option<&serde_json::Map<String, Value>>,
+        agent: HarnessId,
+    ) -> Option<String> {
+        options
+            .and_then(zuse_protocol::cloud_account)
+            .filter(|id| self.account_is_for(id, agent))
+            .map(str::to_owned)
+    }
     /// The connection a cloud row runs on: the row's own (`connection`), the
-    /// open chat's, else what a new chat for `harness` would take.
+    /// saved choice's or open chat's, else what a new chat for `harness`
+    /// would take.
     pub(super) fn cloud_connection_in_use(
         &self,
         harness: HarnessId,
@@ -1427,7 +1439,9 @@ impl Pickers {
             return Some(connection.to_owned());
         }
         let agent = self.cloud_credential_harness(harness);
-        let own = if self.cloud.task_binding.is_some() {
+        let own = if let Some(saved) = &self.automation {
+            self.saved_cloud_account(Some(&saved.choice.model_options), agent)
+        } else if self.cloud.task_binding.is_some() {
             self.bound_cloud_account(agent)
         } else if self.on_cloud_computer(cx) {
             self.intern_cloud_account(agent, cx)

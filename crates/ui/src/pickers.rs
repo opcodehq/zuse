@@ -5958,13 +5958,10 @@ impl Pickers {
                 .model_id
                 .or_else(|| selection.model.map(|m| m.id.as_str()))
                 == Some(row.model.id.as_str())
-            && row
-                .account_id
-                .as_deref()
-                .is_none_or(|id| {
-                    let agent = self.row_agent(row, cx);
-                    self.effective_account_id(agent, cx).as_deref() == Some(id)
-                })
+            && row.account_id.as_deref().is_none_or(|id| {
+                let agent = self.row_agent(row, cx);
+                self.effective_account_id(agent, cx).as_deref() == Some(id)
+            })
     }
 
     /// The card's settings: the live ones when its model is the selected
