@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- With several connected accounts for one agent, such as two Claude subscriptions, you can switch an open cloud chat or an Intern to another one in the model picker, as in a chat on this computer. The chat keeps its history, and new threads the Intern starts follow. Before, every open chat stayed on the first account.
 - A pasted token or key is shown as connected only once it has been tried. The window said so before.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
 - In a team workspace, Import from T3 Code now names the connected computers it leaves out, such as WSL, and says to switch to your personal workspace to import from them. The dialog closes when you switch, so its list is never the other workspace's. The WSL settings say where its projects and chats are too.
