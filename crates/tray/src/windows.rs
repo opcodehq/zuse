@@ -14,7 +14,9 @@ use windows::Win32::Graphics::Gdi::{
     HBITMAP,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -24,7 +26,7 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Owned, PCWSTR, w};
+use windows::core::{HSTRING, Owned, PCSTR, PCWSTR, w};
 
 use crate::menu::{Action, Item, Row};
 use crate::{Event, REPLY_TIME, faces, icons};
@@ -213,6 +215,31 @@ fn taskbar_is_light() -> bool {
     read.is_ok() && light != 0
 }
 
+/// Makes this program's menus dark if the user has dark apps, and light again if
+/// not. Windows has no public way, only these functions without a name, which
+/// many other programs use as well.
+fn follow_dark_theme() {
+    const SET_PREFERRED_APP_MODE: usize = 135;
+    const FLUSH_MENU_THEMES: usize = 136;
+    const ALLOW_DARK: i32 = 1;
+    unsafe {
+        let library = w!("uxtheme.dll");
+        let Ok(library) = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
+            return;
+        };
+        let function = |number: usize| GetProcAddress(library, PCSTR(number as _));
+        let (set, flush) = (
+            function(SET_PREFERRED_APP_MODE),
+            function(FLUSH_MENU_THEMES),
+        );
+        if let (Some(set), Some(flush)) = (set, flush) {
+            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+            set(ALLOW_DARK);
+            flush();
+        }
+    }
+}
+
 fn has_contrast_theme() -> bool {
     let mut contrast = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
@@ -327,6 +354,7 @@ impl State {
     fn choose(&self, window: HWND, x: i32, y: i32) -> windows::core::Result<Option<Action>> {
         let menu = self.menu.lock().unwrap().clone();
         let popup = Popup::new(&menu)?;
+        follow_dark_theme();
         let how = TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN;
         let row = unsafe {
             // A menu closes on a click elsewhere only if its window is in
