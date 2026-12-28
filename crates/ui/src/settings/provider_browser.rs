@@ -250,11 +250,11 @@ impl HarnessesPage {
             methods::LIST_AGENT_ACCOUNTS,
             serde_json::json!({ "forceUsage": false }),
             cx,
-            |page, result, _| {
+            |page, result, cx| {
                 if let Ok(snapshot) =
                     result.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
                 {
-                    page.browser.accounts = Some(snapshot);
+                    page.show_accounts(snapshot, cx);
                 }
             },
         );
@@ -288,7 +288,7 @@ impl HarnessesPage {
         cx.notify();
     }
 
-    fn ensure_tab_data(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ensure_tab_data(&mut self, cx: &mut Context<Self>) {
         let Some(harness) = self.expanded_harness else {
             return;
         };
@@ -300,7 +300,7 @@ impl HarnessesPage {
             && !self.usage_probed
         {
             self.usage_probed = true;
-            self.refresh_usage(cx);
+            self.refresh_usage(false, cx);
         }
         match self.browser.tab {
             ProviderTab::Models if !self.browser.models.contains_key(&harness) => {

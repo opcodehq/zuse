@@ -2196,6 +2196,8 @@ impl Composer {
                 cx.background_executor().timer(pause).await;
             }
         });
+        self.account_usage
+            .update(cx, |usage, cx| usage.show_limit(cx));
         self.tray.usage_recovery = Some(UsageRecovery {
             key,
             target,
@@ -2867,10 +2869,11 @@ impl Composer {
         else {
             return false;
         };
+        use crate::settings::accounts::AccountsSnapshotCache;
         let target = self.login_target(cx);
-        let owner = self.state.read(cx).cloud_user_id().map(str::to_owned);
-        cx.try_global::<crate::settings::accounts::AccountsSnapshotCache>()
-            .and_then(|cache| cache.0.get(&(target, owner)))
+        let key = AccountsSnapshotCache::key(self.state.read(cx), target.as_deref());
+        cx.try_global::<AccountsSnapshotCache>()
+            .and_then(|cache| cache.0.get(&key))
             .is_some_and(|snapshot| {
                 crate::settings::accounts::provider_accounts(snapshot, harness).len() > 1
             })
@@ -3906,12 +3909,17 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         let mut sets = Vec::new();
+        let mut account_lists = Vec::new();
         while let Ok(frame) = requests.try_recv() {
             let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-            if frame.method.as_deref() == Some(methods::SET_USAGE_RESUME) {
-                sets.push(frame);
+            match frame.method.as_deref() {
+                Some(methods::SET_USAGE_RESUME) => sets.push(frame),
+                Some(methods::LIST_AGENT_ACCOUNTS) => account_lists.push(frame.params),
+                _ => {}
             }
         }
+        // The usage ring fills at once, from what the computer counted.
+        assert_eq!(account_lists, [serde_json::json!({"forceUsage": false})]);
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].params["chatId"], "limited");
         assert_eq!(sets[0].params["enabled"], true);

@@ -310,6 +310,9 @@ impl HarnessesPage {
 
     pub(crate) fn refresh_on_visit(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
+        // Usage goes on changing while the page is away.
+        self.usage_probed = false;
+        self.ensure_tab_data(cx);
     }
 
     /// Sign in row for agents whose own CLI owns sign-in (no Accounts section):
@@ -600,6 +603,11 @@ impl HarnessesPage {
         self.browser.connection = Loadable::Idle;
         self.browser.connection_error = None;
         self.browser.proxy_editing = false;
+        // So are its accounts.
+        self.browser.accounts = None;
+        self.logins.refresh_task = None;
+        self.logins.refreshing = false;
+        self.usage_probed = false;
         self.acp.snapshot = None;
         self.expanded_harness = None;
         self.error = None;
@@ -1172,6 +1180,7 @@ impl Render for HarnessesPage {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.check_updates(cx);
                                 this.load(cx);
+                                this.refresh_usage(true, cx);
                                 cx.notify();
                             }))
                             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -1180,6 +1189,7 @@ impl Render for HarnessesPage {
                                 {
                                     this.check_updates(cx);
                                     this.load(cx);
+                                    this.refresh_usage(true, cx);
                                     cx.notify();
                                     cx.stop_propagation();
                                 }
@@ -1349,5 +1359,65 @@ mod tests {
             assert!(matches!(page.harnesses, Loadable::Loading));
         });
         assert!(catalog_bumps.get() >= 1, "composer pickers re-read too");
+    }
+
+    /// Any other load of the page used to drop the request a click on Refresh
+    /// had just sent, and the composer never saw its answer.
+    #[gpui::test]
+    fn a_click_on_refresh_is_answered_whatever_else_the_page_loads(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init(cx);
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            gpui_base::init(cx);
+            cx.set_global(crate::theme::Theme::default());
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, mut requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (replies, receive) = tokio::sync::mpsc::channel(64);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.set_test_engine(engine);
+            state.local_device_id = Some("desk".into());
+            state
+        });
+        let page = cx.new(|cx| HarnessesPage::new(state, cx));
+        page.update(cx, |page, cx| {
+            page.refresh_usage(true, cx);
+            page.load(cx);
+        });
+        cx.run_until_parked();
+        let asked = std::iter::from_fn(|| requests.try_recv().ok())
+            .map(|frame| serde_json::from_str::<zuse_rpc::ClientFrame>(&frame).unwrap())
+            .find(|frame| frame.params["manual"] == true)
+            .unwrap();
+        assert_eq!(asked.method.as_deref(), Some(methods::LIST_AGENT_ACCOUNTS));
+        assert_eq!(asked.params["forceUsage"], true);
+
+        let account = serde_json::json!({"id": "a", "harness": "claude-code", "active": true});
+        let answer = serde_json::json!({"accounts": [account], "warnings": []});
+        replies
+            .try_send(serde_json::json!({"id": asked.id, "ok": answer}).to_string())
+            .unwrap();
+        runtime.block_on(tokio::task::yield_now());
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.browser.accounts.as_ref().unwrap().accounts.len(), 1);
+            // The composer reads this computer's list here.
+            let shared = cx.global::<accounts::AccountsSnapshotCache>();
+            let desk = &shared.0[&(Some("desk".to_owned()), None)];
+            assert_eq!(desk.accounts.len(), 1);
+            assert!(page.logins.refreshing, "too fast to be seen working");
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| assert!(!page.logins.refreshing));
     }
 }
