@@ -181,7 +181,11 @@ async fn get(
         .send()
         .await
         .map_err(|_| unavailable())?;
-    match response.status().as_u16() {
+    let status = response.status().as_u16();
+    if super::Throttle::from_headers(response.headers()).refused(status, &Value::Null) {
+        return Err(unavailable());
+    }
+    match status {
         200 => {}
         401 => return Err(reconnect()),
         403 | 404 => return Err(ApiError::forbidden("github_repository_access_denied")),
