@@ -509,7 +509,8 @@ pub(super) struct FileEditorTooltip {
 pub(super) enum HeaderPlacement {
     /// A row of capsules above text, which nothing should cover.
     Text,
-    /// A row above a native page, which cannot sit beneath capsules.
+    /// A row above a document, or a native page that cannot sit beneath
+    /// capsules.
     Page,
     /// Over an image or PDF while the pointer is there.
     Media,
@@ -543,8 +544,8 @@ impl FilesSurface {
                     v.set_presentation(crate::browser::model::Presentation::Hidden, cx)
                 });
             }
-            if let Some(view) = &document.image {
-                view.update(cx, |view, cx| view.suspend(cx));
+            if let Some(view) = &document.binary {
+                view.suspend(cx);
             }
             if let Some(view) = &document.archive {
                 view.update(cx, |view, cx| view.suspend(cx));
@@ -558,9 +559,9 @@ impl FilesSurface {
             .active
             .as_ref()
             .and_then(|path| self.preview.documents.get(path))
-            .and_then(|d| d.image.clone())
+            .and_then(|d| d.binary.as_ref())
         {
-            let focus = view.read(cx).focus.clone();
+            let focus = view.focus(cx);
             window.defer(cx, move |window, cx| focus.focus(window, cx));
             return;
         }
@@ -1203,8 +1204,8 @@ impl FilesSurface {
             );
             self.read_file(path, cx);
         } else if self.preview.documents.get(&path).is_some_and(|d| {
-            d.image.is_none()
-                && (super::image_preview::supported(&path)
+            d.binary.is_none()
+                && (super::binary_preview::supported(&path)
                     || (d.file.is_none()
                         && d.web_bytes.is_none()
                         && d.media.is_none()
@@ -1233,8 +1234,8 @@ impl FilesSurface {
     }
 
     fn read_file(&mut self, path: String, cx: &mut Context<Self>) {
-        if super::image_preview::supported(&path) {
-            self.read_image_file(path, cx);
+        if super::binary_preview::supported(&path) {
+            self.read_binary_file(path, cx);
             return;
         }
         let Some(context) = self.request_context.clone() else {
@@ -1353,7 +1354,7 @@ impl FilesSurface {
         cx.notify();
     }
 
-    fn read_image_file(&mut self, path: String, cx: &mut Context<Self>) {
+    fn read_binary_file(&mut self, path: String, cx: &mut Context<Self>) {
         // A rename can give an edited text buffer an image extension. Never
         // discard that buffer (or an in-flight save) to create a preview.
         if self.preview.documents.get(&path).is_some_and(|d| {
@@ -1371,14 +1372,20 @@ impl FilesSurface {
             return;
         };
         let client = WorkspaceFilesClient::new(engine, context.clone());
-        let view =
-            cx.new(|cx| super::image_preview::ImagePreview::new(path.clone(), context, client, cx));
-        if !self.preview.images_visible {
-            view.update(cx, |view, cx| view.suspend(cx));
-        }
+        let source = super::binary_preview::Source::Workspace(context, client);
+        let web_links = Self::web_link_handler(cx);
         if let Some(document) = self.preview.documents.get_mut(&path) {
             document.begin_load();
-            document.image = Some(view);
+            let view = if let Some(view) = document.binary.take() {
+                view.reload(source, cx);
+                view
+            } else {
+                super::binary_preview::BinaryPreview::open(path, source, web_links, cx)
+            };
+            if !self.preview.images_visible {
+                view.suspend(cx);
+            }
+            document.binary = Some(view);
             document.file = None;
             document.editor = None;
             document.editor_events = None;
@@ -1851,21 +1858,21 @@ impl FilesSurface {
     }
 
     pub(super) fn reconcile_document(&mut self, path: String, cx: &mut Context<Self>) {
-        if super::image_preview::supported(&path)
+        if super::binary_preview::supported(&path)
             && !self.preview.documents.get(&path).is_some_and(|d| {
                 d.is_dirty() || d.pending_save.is_some() || matches!(d.phase, DocumentPhase::Saving)
             })
         {
             if self.preview.documents.contains_key(&path) {
                 if self.preview.images_visible && self.preview.active.as_deref() == Some(&path) {
-                    self.read_image_file(path, cx);
+                    self.read_binary_file(path, cx);
                 } else if let Some(view) = self
                     .preview
                     .documents
                     .get(&path)
-                    .and_then(|d| d.image.clone())
+                    .and_then(|d| d.binary.as_ref())
                 {
-                    view.update(cx, |view, cx| view.suspend(cx));
+                    view.suspend(cx);
                 }
             }
             return;
@@ -2064,8 +2071,8 @@ impl FilesSurface {
         for (document_path, document) in &mut self.preview.documents {
             if path_is_same_or_descendant(document_path, path) {
                 document.mark_deleted();
-                if let Some(view) = &document.image {
-                    view.update(cx, |view, cx| view.deleted(cx));
+                if let Some(view) = &document.binary {
+                    view.deleted(cx);
                 }
                 changed = true;
             }
@@ -2093,7 +2100,7 @@ impl FilesSurface {
         let image_renames: HashSet<_> = renames
             .iter()
             .filter(|(old, new)| {
-                super::image_preview::supported(old) || super::image_preview::supported(new)
+                super::binary_preview::supported(old) || super::binary_preview::supported(new)
             })
             .map(|(_, new)| new.clone())
             .collect();
@@ -2101,9 +2108,7 @@ impl FilesSurface {
             let Some(mut document) = self.preview.documents.remove(old_document_path) else {
                 continue;
             };
-            if let Some(view) = document.image.take() {
-                view.update(cx, |view, cx| view.suspend(cx));
-            }
+            document.binary = None;
             document.generation = document.generation.wrapping_add(1);
             let needs_review =
                 document.is_dirty() || matches!(document.phase, DocumentPhase::Saving);
@@ -2519,8 +2524,8 @@ impl FilesSurface {
             } else {
                 HeaderPlacement::Page
             }
-        } else if document.image.is_some() {
-            HeaderPlacement::Media
+        } else if let Some(view) = &document.binary {
+            view.header_placement()
         } else if document.show_web && super::web_preview::supported(path) {
             HeaderPlacement::Page
         } else {
@@ -2826,7 +2831,7 @@ impl FilesSurface {
             // Diff/Edit only means something for a text file git can compare:
             // images, untracked files and files without changes leave it out.
             .when(
-                !super::image_preview::supported(path)
+                !super::binary_preview::supported(path)
                     && (!super::web_preview::supported(path) || super::web_preview::is_html(path))
                     && self
                         .git_decoration(path, false, cx)
@@ -3048,7 +3053,7 @@ impl FilesSurface {
         }
     }
 
-    fn markdown_web_link_handler(cx: &Context<Self>) -> super::markdown_preview::WebLinkHandler {
+    fn web_link_handler(cx: &Context<Self>) -> super::markdown_preview::WebLinkHandler {
         let owner = cx.weak_entity();
         Rc::new(move |activation, cx| {
             let _ = owner.update(cx, |surface, cx| {
@@ -3082,11 +3087,11 @@ impl FilesSurface {
             .markdown
             .get_or_insert_with(|| {
                 let owner = cx.weak_entity();
-                let web_links = Self::markdown_web_link_handler(cx);
+                let web_links = Self::web_link_handler(cx);
                 cx.new(|cx| {
                     let mut view = super::markdown_preview::MarkdownPreview::new(
                         path.to_string(),
-                        Rc::new(move |path, cx| {
+                        Rc::new(move |path, _, cx| {
                             let _ =
                                 owner.update(cx, |surface, cx| surface.open_tree_file(path, cx));
                         }),
@@ -3114,7 +3119,7 @@ impl FilesSurface {
             document.file.as_ref().unwrap().checkout_id.clone(),
         );
         view.update(cx, |view, cx| {
-            view.media_client = media_client;
+            view.images_from = super::markdown_preview::ImageOrigin::Workspace(media_client);
             view.editor = editor.map(|editor| editor.downgrade());
             view.activate(path, &location, cx);
         });
@@ -3181,11 +3186,8 @@ impl FilesSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.target_change_pending && super::image_preview::supported(path) {
-            return centered_state(
-                "Workspace changed. Image preview suspended.",
-                theme.text_muted,
-            );
+        if self.target_change_pending && super::binary_preview::supported(path) {
+            return centered_state("Workspace changed. Preview suspended.", theme.text_muted);
         }
         self.preview.images_visible = true;
         if self
@@ -3342,10 +3344,10 @@ impl FilesSurface {
             .preview
             .documents
             .get(path)
-            .and_then(|d| d.image.clone())
+            .and_then(|d| d.binary.clone())
         {
-            view.update(cx, |view, cx| view.activate(cx));
-            return view.into_any_element();
+            view.activate(cx);
+            return view.into_element();
         }
         self.apply_pending_external_reload(path, window, cx);
         if self.pending_line_navigation.is_some()
@@ -4376,7 +4378,7 @@ mod markdown_buffer_tests {
                 assert!(document.is_dirty());
                 assert!(document.is_editable());
                 assert_eq!(document.editor.as_ref(), Some(&editor));
-                assert!(document.image.is_none());
+                assert!(document.binary.is_none());
                 assert!(matches!(
                     document.phase,
                     DocumentPhase::ExternallyModified { .. }
@@ -4386,7 +4388,7 @@ mod markdown_buffer_tests {
                 document.phase = DocumentPhase::Ready;
                 assert!(document.can_save());
                 let pending = document.begin_save("unsaved text".into()).unwrap();
-                surface.read_image_file("drawing.svg".into(), cx);
+                surface.read_binary_file("drawing.svg".into(), cx);
                 let document = &surface.preview.documents["drawing.svg"];
                 assert_eq!(document.pending_save.as_ref(), Some(&pending));
                 assert_eq!(document.editor.as_ref(), Some(&editor));
