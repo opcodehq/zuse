@@ -325,10 +325,11 @@ async fn serve(
             }
         }))
     });
-    let result = match tls {
-        Some(tls) => browser.serve_tls(listener, assets, tls).await,
-        None => browser.serve(listener, assets).await,
-    };
+    let result = browser
+        .serve_with_shutdown(listener, assets, tls, async {
+            let _ = zuse_engine::shutdown::requested().await;
+        })
+        .await;
     drop(remote_setup);
     shutdown.cancel();
     ipc_task.abort();

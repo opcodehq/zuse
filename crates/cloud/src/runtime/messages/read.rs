@@ -468,6 +468,7 @@ impl RuntimeControl {
             .unwrap_or_else(|| SettingsView {
                 session_id: session.to_owned(),
                 settings: None,
+                account: None,
                 revision: 0,
                 changed_by: None,
                 changed_at: None,

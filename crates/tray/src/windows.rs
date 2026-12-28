@@ -8,23 +8,28 @@ use std::sync::{Arc, Mutex, OnceLock};
 use futures::channel::mpsc::UnboundedSender;
 use futures::executor::block_on;
 use resvg::tiny_skia::Pixmap;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, HBITMAP,
+    BITMAPINFO, BITMAPINFOHEADER, COLOR_WINDOW, CreateDIBSection, DIB_RGB_COLORS, GetSysColor,
+    HBITMAP,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, WaitForSingleObject};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4,
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Owned, PCWSTR, w};
+use windows::core::{HSTRING, Owned, PCSTR, PCWSTR, w};
 
 use crate::menu::{Action, Item, Row};
-use crate::{Event, REPLY_TIME, icons};
+use crate::{Event, REPLY_TIME, faces, icons};
 
 const WINDOW_CLASS: PCWSTR = w!("ZuseTray");
 /// The message the icon sends the window.
@@ -132,7 +137,8 @@ fn run(
         let state = State {
             menu,
             events,
-            icon: load_icon(program)?,
+            white: draw_mark("#fff")?,
+            black: draw_mark("#000")?,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
         STATE.with(|cell| cell.set(state).ok());
@@ -169,22 +175,79 @@ fn run(
     Ok(())
 }
 
-/// The program's own icon, at the size the notification area has.
-fn load_icon(program: HINSTANCE) -> windows::core::Result<HICON> {
-    let of_program = PCWSTR(1 as _);
+/// Zuse's mark in `color`, at the size the notification area has.
+fn draw_mark(color: &str) -> windows::core::Result<Owned<HICON>> {
+    let side = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    let mark = icons::mark(color, icons::MARGIN, side as u32).ok_or(E_FAIL)?;
+    let pixels = mark.pixels().iter().flat_map(|pixel| {
+        let color = pixel.demultiply();
+        [color.blue(), color.green(), color.red(), color.alpha()]
+    });
+    let pixels: Vec<_> = pixels.collect();
+    // Windows wants a mask as well, but the alpha of the pixels is what counts.
+    let mask = vec![0; pixels.len()];
     unsafe {
-        let side = GetSystemMetrics(SM_CXSMICON);
-        LoadImageW(
-            Some(program),
-            of_program,
-            IMAGE_ICON,
-            side,
-            side,
-            LR_DEFAULTCOLOR,
-        )
-        .map(|icon| HICON(icon.0))
-        .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+        let icon = CreateIcon(None, side, side, 1, 32, mask.as_ptr(), pixels.as_ptr())?;
+        Ok(Owned::new(icon))
     }
+}
+
+/// Whether the taskbar is light. The user chooses that, and without a choice it
+/// is dark. A contrast theme gives it the colour of windows instead.
+fn taskbar_is_light() -> bool {
+    if has_contrast_theme() {
+        let color = unsafe { GetSysColor(COLOR_WINDOW) }.to_le_bytes();
+        return color.into_iter().map(u32::from).sum::<u32>() > 3 * 127;
+    }
+    let mut light = 0u32;
+    let mut size = size_of_val(&light) as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok() && light != 0
+}
+
+/// Makes this program's menus dark if the user has dark apps, and light again if
+/// not. Windows has no public way, only these functions without a name, which
+/// many other programs use as well.
+fn follow_dark_theme() {
+    const SET_PREFERRED_APP_MODE: usize = 135;
+    const FLUSH_MENU_THEMES: usize = 136;
+    const ALLOW_DARK: i32 = 1;
+    unsafe {
+        let library = w!("uxtheme.dll");
+        let Ok(library) = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
+            return;
+        };
+        let function = |number: usize| GetProcAddress(library, PCSTR(number as _));
+        let (set, flush) = (
+            function(SET_PREFERRED_APP_MODE),
+            function(FLUSH_MENU_THEMES),
+        );
+        if let (Some(set), Some(flush)) = (set, flush) {
+            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+            set(ALLOW_DARK);
+            flush();
+        }
+    }
+}
+
+fn has_contrast_theme() -> bool {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let (size, to) = (contrast.cbSize, Some((&raw mut contrast).cast()));
+    let read = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, to, Default::default()) };
+    read.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 
 thread_local! {
@@ -195,7 +258,9 @@ thread_local! {
 struct State {
     menu: Arc<Mutex<Vec<Item>>>,
     events: UnboundedSender<Event>,
-    icon: HICON,
+    /// Zuse's mark for a dark taskbar and for a light one.
+    white: Owned<HICON>,
+    black: Owned<HICON>,
     /// Every window hears this when the taskbar starts, or starts again.
     taskbar_created: u32,
 }
@@ -241,6 +306,13 @@ impl State {
                 let taken = block_on(crate::launched(&self.events, url));
                 return Some(LRESULT(taken.into()));
             }
+            // Among other changes, the taskbar's from dark to light.
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+                let mut icon = icon_of(window);
+                icon.uFlags = NIF_ICON;
+                icon.hIcon = self.mark();
+                let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) };
+            }
             WM_DESTROY => unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &icon_of(window));
                 PostQuitMessage(0);
@@ -255,7 +327,7 @@ impl State {
         let mut icon = icon_of(window);
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         icon.uCallbackMessage = FROM_ICON;
-        icon.hIcon = self.icon;
+        icon.hIcon = self.mark();
         icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         write(&mut icon.szTip, "Zuse");
         let shown = unsafe {
@@ -263,6 +335,15 @@ impl State {
                 && Shell_NotifyIconW(NIM_SETVERSION, &icon).as_bool()
         };
         let _ = self.events.unbounded_send(Event::Shown(shown));
+    }
+
+    /// Zuse's mark in the colour of the taskbar's own icons.
+    fn mark(&self) -> HICON {
+        if taskbar_is_light() {
+            *self.black
+        } else {
+            *self.white
+        }
     }
 
     fn pick(&self, action: Action) {
@@ -273,6 +354,7 @@ impl State {
     fn choose(&self, window: HWND, x: i32, y: i32) -> windows::core::Result<Option<Action>> {
         let menu = self.menu.lock().unwrap().clone();
         let popup = Popup::new(&menu)?;
+        follow_dark_theme();
         let how = TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN;
         let row = unsafe {
             // A menu closes on a click elsewhere only if its window is in
@@ -307,7 +389,7 @@ impl Popup {
                 match item {
                     Item::Heading(label) => AppendMenuW(menu, MF_GRAYED, 0, &text(label))?,
                     Item::Row(row) => popup.add(menu, row)?,
-                    Item::Submenu { label, rows } => {
+                    Item::Submenu { label, rows, .. } => {
                         // The menu it is in destroys it.
                         let submenu = CreatePopupMenu()?;
                         AppendMenuW(menu, MF_POPUP, submenu.0 as usize, &text(label))?;
@@ -327,7 +409,7 @@ impl Popup {
         let number = self.actions.len();
         unsafe { AppendMenuW(menu, MF_STRING, number, &text(&row.label))? };
         let side = unsafe { GetSystemMetrics(SM_CXSMICON) } as u32;
-        let face = row.face.as_ref().and_then(|face| icons::face(face, side));
+        let face = row.face.as_ref().and_then(|face| faces::draw(face, side));
         if let Some(face) = face {
             let face = bitmap(&face)?;
             let item = MENUITEMINFOW {

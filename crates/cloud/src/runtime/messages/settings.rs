@@ -25,6 +25,24 @@ fn with_intern(row: &Value, session: &str) -> bool {
     })
 }
 
+/// Takes the picked account out of the settings an app reads; without one, it
+/// is the one their turns use now.
+fn take_account(row: &Value, settings: &mut wire::RunSelection) -> Option<String> {
+    let picked = zuse_protocol::cloud_account(&settings.model_options).map(str::to_owned);
+    settings
+        .model_options
+        .remove(zuse_protocol::AGENT_ACCOUNT_OPTION);
+    let agent = zuse_protocol::cloud_launch::Billing::of(settings.harness, &settings.model)
+        .and_then(super::super::task_commands::agents::payer_agent)?;
+    let account = row["account_id"].as_str()?;
+    picked.or_else(|| {
+        super::super::grants::agents::in_use(&row["request_config"], agent, account)
+            .ok()
+            .flatten()
+            .map(|used| used.connection_id)
+    })
+}
+
 fn invalid() -> ApiError {
     error("cloud_task_session_config_invalid")
 }
@@ -66,9 +84,14 @@ impl RuntimeControl {
                 serde_json::from_value(selection).map_err(|_| invalid())
             })
             .transpose()?;
+        let mut settings: Option<wire::RunSelection> = settings;
+        let account = settings
+            .as_mut()
+            .and_then(|settings| take_account(row, settings));
         Ok(SettingsView {
             session_id: session.into(),
             settings,
+            account,
             revision: entry["settings_revision"].as_i64().unwrap_or(0),
             changed_by: entry["settings_actor_id"].as_str().map(str::to_owned),
             changed_at: entry["settings_updated_at"].as_i64(),
@@ -153,9 +176,22 @@ impl RuntimeControl {
         if !metadata.is_object() {
             return Err(ApiError::unavailable("cloud_task_session_unavailable"));
         }
+        let recorded = &metadata["config"];
+        // The picked account stays until another is picked or the agent
+        // changes; an app that names none did not change it.
+        let account = zuse_protocol::cloud_account(&selection.model_options)
+            .or_else(|| {
+                (recorded["harness"] == json!(selection.harness))
+                    .then(|| recorded["modelOptions"].as_object())
+                    .flatten()
+                    .and_then(zuse_protocol::cloud_account)
+            })
+            .map(str::to_owned);
         let mut options = selection.model_options.clone();
         drop_device_model_options(&mut options);
-        let recorded = &metadata["config"];
+        if let Some(account) = account {
+            options.insert(zuse_protocol::AGENT_ACCOUNT_OPTION.into(), json!(account));
+        }
         let same = recorded["harness"] == json!(selection.harness)
             && recorded["model"] == selection.model.as_str();
         let known = metadata.get("payer").cloned().filter(|_| same);

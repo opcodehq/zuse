@@ -97,7 +97,8 @@ jobs:
   homebrew:
     needs: definitions
     if: needs.definitions.outputs.homebrew == 'true'
-    runs-on: macos-latest
+    # GitHub is often out of Apple silicon Macs and then drops the job.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -118,6 +119,7 @@ jobs:
           # Installing by full name trusts the cask by itself; auditing doesn't.
           brew trust --cask opcodehq/tap/zuse
           brew audit --cask --strict --online opcodehq/tap/zuse
+          brew fetch --cask --arch=all opcodehq/tap/zuse
           brew untrust --cask opcodehq/tap/zuse
       - name: Install, start and uninstall
         run: |

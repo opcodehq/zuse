@@ -9,18 +9,21 @@ struct Contact {
     /// Shown at the end of the row where the label alone doesn't say it.
     detail: Option<&'static str>,
     url: &'static str,
+    /// The label for someone without a paid plan, where it differs.
+    unpaid: Option<&'static str>,
 }
 
 const EMAIL: &str = "support@zuse.sh";
 const DOCS_URL: &str = "https://docs.zuse.sh/start";
 
-const CONTACTS: [Contact; 4] = [
+const CONTACTS: [Contact; 3] = [
     Contact {
         id: "help-discord",
         glyph: icons::DISCORD_MARK,
         label: "Join our Discord",
         detail: None,
         url: "https://discord.gg/wzTGEwnDX2",
+        unpaid: None,
     },
     Contact {
         id: "help-call",
@@ -28,6 +31,7 @@ const CONTACTS: [Contact; 4] = [
         label: "Book a call",
         detail: None,
         url: "https://cal.com/swaraj-zuse",
+        unpaid: Some("Want to upgrade? Book a call"),
     },
     Contact {
         id: "help-x",
@@ -35,15 +39,15 @@ const CONTACTS: [Contact; 4] = [
         label: "Message us on X",
         detail: Some("@zuse_sh"),
         url: "https://x.com/zuse_sh",
-    },
-    Contact {
-        id: "help-bug",
-        glyph: icons::SITE_GITHUB,
-        label: "Report a bug",
-        detail: None,
-        url: "https://github.com/opcodehq/zuse/issues/new",
+        unpaid: None,
     },
 ];
+
+impl Contact {
+    fn label(&self, unpaid: bool) -> &'static str {
+        self.unpaid.filter(|_| unpaid).unwrap_or(self.label)
+    }
+}
 
 /// A new email to us. It names the version and system, which is the first
 /// thing we would ask, and nothing else about the person or their work.
@@ -187,6 +191,7 @@ impl Shell {
 
     fn render_help_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let theme = &theme.for_popup();
+        let unpaid = self.state.read(cx).cloud_access().withholds_cloud();
         let link = |row: gpui::Stateful<gpui::Div>, url: SharedString, cx: &mut Context<Self>| {
             row.on_click(cx.listener(move |this, _, _, cx| {
                 this.close_help_menu(cx);
@@ -218,7 +223,7 @@ impl Shell {
                     help_row(
                         contact.id,
                         contact.glyph,
-                        contact.label,
+                        contact.label(unpaid),
                         contact.detail,
                         theme,
                     ),
@@ -226,6 +231,14 @@ impl Shell {
                     cx,
                 )
             }))
+            .child(
+                help_row("help-bug", icons::SITE_GITHUB, "Report a bug", None, theme).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.close_help_menu(cx);
+                        this.open_bug_report(cx);
+                    }),
+                ),
+            )
             .child(popover::menu_separator())
             .child(link(
                 help_row("help-docs", icons::DOCUMENT, "Docs", None, theme),
@@ -280,6 +293,14 @@ mod tests {
         let ids: std::collections::HashSet<_> = CONTACTS.iter().map(|c| c.id).collect();
         assert_eq!((urls.len(), ids.len()), (CONTACTS.len(), CONTACTS.len()));
         assert!(urls.iter().all(|url| url.starts_with("https://")));
+    }
+
+    #[test]
+    fn only_the_call_reads_differently_without_a_paid_plan() {
+        let differs = |contact: &&Contact| contact.label(true) != contact.label(false);
+        let calls: Vec<_> = CONTACTS.iter().filter(differs).map(|c| c.id).collect();
+        assert_eq!(calls, ["help-call"]);
+        assert_eq!(CONTACTS[1].label(false), "Book a call");
     }
 
     #[gpui::test]

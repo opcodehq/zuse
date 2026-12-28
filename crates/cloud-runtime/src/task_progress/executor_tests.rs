@@ -284,6 +284,7 @@ async fn exercise_asset_turn(stop_inputs: bool) {
             TaskContext::new(authority.clone(), updates.clone(), &checkout).unwrap(),
         ),
         progress: Some(progress.clone()),
+        accounts: None,
     });
     let mailbox = Arc::new(Mailbox::new(&database, &boot, key, executor).unwrap());
     let cancel = CancellationToken::new();
@@ -636,6 +637,7 @@ async fn start_rig(answer: StartAnswer) -> StartRig {
             TaskContext::new(authority.clone(), updates.clone(), &checkout).unwrap(),
         ),
         progress: Some(progress.clone()),
+        accounts: None,
     });
     let key = CommandKey::parse(&B64.encode([49; 32])).unwrap();
     let mailbox = Arc::new(Mailbox::new(&database, &boot, key, executor.clone()).unwrap());

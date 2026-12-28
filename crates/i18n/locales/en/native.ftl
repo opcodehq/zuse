@@ -1102,3 +1102,43 @@ native-storage_measuring = Measuring…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Update Zuse on this computer to see its storage.
+
+# Context: Settings, General: heading of the keep awake setting, about the computer going to sleep.
+native-keep_awake_group = Sleep
+
+# Context: Settings, General: when chats at work keep the computer from sleeping.
+native-keep_awake = Keep this computer awake
+
+# Context: Settings, General: under "Keep this computer awake".
+native-keep_awake_detail = Stops it from sleeping while a chat works. The screen can still turn off. Closing the lid or choosing Sleep still puts it to sleep.
+
+# Context: Choice of "Keep this computer awake": not on battery.
+native-keep_awake_plugged_in = While plugged in
+
+# Context: Choice of "Keep this computer awake": also on battery.
+native-keep_awake_always = Always
+
+# Context: Choice of "Keep this computer awake".
+native-keep_awake_never = Never
+
+# Context: Settings and sidebar tooltip: the computer does not sleep because of this chat. $chat (string): its title.
+native-keep_awake_for_chat = Kept awake for "{ $chat }"
+
+# Context: Settings and sidebar tooltip: the computer does not sleep because of these chats. $count (number): chats at work.
+native-keep_awake_for_chats_plural =
+    { $count ->
+        [one] Kept awake for 1 chat
+       *[other] Kept awake for { $count } chats
+    }
+
+# Context: Settings and sidebar tooltip: the computer does not sleep because of a chat in a Zuse workspace that is not on screen.
+native-keep_awake_elsewhere = Kept awake for a chat in another workspace
+
+# Context: Settings: under "Keep this computer awake" when it is set to "While plugged in".
+native-keep_awake_on_battery = A chat is working, but this computer is on battery and may sleep.
+
+# Context: Settings: under "Keep this computer awake" on a Linux server.
+native-keep_awake_no_login_session = Not available here. Linux offers it only in a login session, and Zuse runs without one.
+
+# Context: Settings: under "Keep this computer awake".
+native-keep_awake_unsupported = Not available here. This computer's system doesn't offer it.
