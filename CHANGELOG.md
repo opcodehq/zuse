@@ -11,7 +11,6 @@
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
 - Zuse has a tray icon on Windows and Linux, with the same menu as in the macOS menu bar. The menu shows what needs you first, then the chats that are working, then three recent ones. Your Interns are in a submenu, except on Linux, where Interns opens them in Zuse. When you close the last window on Windows or Linux, Zuse stays in the tray and your agents keep working until you choose Quit Zuse. On Linux this needs a desktop that shows tray icons, such as KDE Plasma or Ubuntu. On every system, Zuse now also alerts you about your agents while no window is open.
 - `zuse daemon` works on Windows: Zuse runs in the background from when you sign in, starts again after a crash and restarts itself when you update. `zuse daemon logs` shows the service log on every platform.
-- Review a pull request in Zuse on desktop and web: comment on lines, reply, resolve threads, then approve or request changes. Your comments stay drafts on your computer until you send them, and Viewed files match GitHub.
 
 ### Changed
 
