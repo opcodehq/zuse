@@ -277,6 +277,7 @@ fn money_amounts() {
         "«€7» or «£12.50»",
         "«12.50 €», «0.42 USD», «USD 12.50»",
         "US«$5.00» each",
+        "Refunds: «$(1,234.50)», «(12.50) €», («$3.75»)",
         "{\"total_cost_usd\":«0.0421»,\"turns\":3}",
     ] {
         expect(line);

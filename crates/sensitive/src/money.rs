@@ -1,4 +1,4 @@
-//! Money amounts: `$12.50`, `€1,200`, `0.42 USD`.
+//! Money amounts: `$12.50`, `€1,200`, `0.42 USD`, `$(1,234.50)`.
 
 use crate::run;
 use std::ops::Range;
@@ -84,7 +84,20 @@ struct Number {
 }
 
 impl Number {
+    /// The number at `at`. Accounts put one below zero in parentheses.
     fn at(line: &str, at: usize) -> Option<Self> {
+        if !line[at..].starts_with('(') {
+            return Self::positive(line, at);
+        }
+        // `$(12)` is code.
+        let number = Self::positive(line, at + 1).filter(|number| number.exact)?;
+        line[number.end..].starts_with(')').then_some(Self {
+            end: number.end + 1,
+            ..number
+        })
+    }
+
+    fn positive(line: &str, at: usize) -> Option<Self> {
         let digit = |byte: u8| byte.is_ascii_digit();
         let bytes = line.as_bytes();
         let whole = run::end(line, at, digit);

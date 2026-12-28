@@ -208,6 +208,7 @@ fn dollar_signs_that_are_not_money() {
         "values.map { Cell(x: $0.0, y: $0.1) }",
         "shrl $16, %eax",
         "$PATH $(pwd) $HOME/bin",
+        "$(call copy,$(1),$(12))",
         "cost`$` and a$b$c",
         "INS_$7B",
     ]);
