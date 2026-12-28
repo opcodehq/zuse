@@ -111,9 +111,9 @@ pub(crate) fn value(line: &str, at: usize) -> Option<Match> {
             && value.is_literal(line)
             && (kind == Name::Password || !value.is_number(line)) =>
         {
-            value.range
+            value.with_ending(line)
         }
-        _ if value.is_secret(line, kind, joined) => value.range,
+        _ if value.is_secret(line, kind, joined) => value.with_ending(line),
         _ => return None,
     };
     Some(Match {
@@ -228,12 +228,33 @@ impl Value {
 
     /// Alone on its line, as in an env file, an assignment that starts at
     /// `name` gives the value all that is left, whatever characters it has.
+    /// Only a comment may follow.
     fn take_rest_of_line(&mut self, line: &str, name: usize) {
         let before = line[..name].trim_matches(['+', '-', ' ', '\t']);
-        let rest = line[self.start..].trim_end();
-        if before.is_empty() && !self.quoted && !rest.contains(char::is_whitespace) {
-            self.range = self.start..self.start + rest.len();
+        let rest = &line[self.start..];
+        let (value, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let after = after.trim_start();
+        let alone = before.is_empty() && (after.is_empty() || after.starts_with('#'));
+        if alone && !self.quoted {
+            self.range = self.start..self.start + value.len();
         }
+    }
+
+    /// The value of a secret with what sticks to its end, so that no part of
+    /// `hunter2&3` shows. What starts another name, a tag or a call is not
+    /// the value's: `token=abc123&lang=en`, `hunter2</b>`.
+    fn with_ending(&self, line: &str) -> Range<usize> {
+        let end = run::end(line, self.range.end, |byte| {
+            !byte.is_ascii_whitespace() && !b"=:<>([{\\\"'`".contains(&byte)
+        });
+        let next = line.as_bytes().get(end);
+        if next.is_some_and(|byte| b"=:([{".contains(byte)) {
+            return self.range.clone();
+        }
+        let ending = &line[self.range.end..end];
+        // Punctuation goes with the text around the value.
+        let ending = ending.trim_end_matches(|c: char| c.is_ascii_punctuation());
+        self.range.start..self.range.end + ending.len()
     }
 
     fn text<'a>(&self, line: &'a str) -> &'a str {

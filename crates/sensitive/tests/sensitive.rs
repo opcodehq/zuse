@@ -213,6 +213,28 @@ fn a_hidden_value_leaves_no_character_behind() {
     expect(r#"password: "«a1\"b2»""#);
     // An env file gives a value the rest of its line.
     expect("DB_PASSWORD=«!a&b;c(d»\n+DB_PASSWORD=«x7)K)»\n  - DB_PASSWORD=«a|b»");
+    // Not through `expect`, which reads the `#` of a comment as a key.
+    let commented = "DB_PASSWORD=x7)K # staging";
+    let marked = mark(commented, &find(commented));
+    assert_eq!(marked, "DB_PASSWORD=«x7)K» # staging");
+    // Elsewhere, what sticks to a value belongs to it.
+    expect("password: «Tr0ub4dor&3»");
+    expect("Log in as jane, password: «Tr0ub;4dor)3», then restart.");
+}
+
+#[test]
+fn a_hidden_value_leaves_the_text_around_it() {
+    for line in [
+        "Server=db;Password=«hunter2»;User=sa",
+        "password=«hunter2»,user=jane",
+        "connect(password=«hunter2»).cursor()",
+        "{user: jane, password: «hunter2»}",
+        "<b>password: «hunter2»</b>",
+        r#""password=«hunter2»\nuser=jane""#,
+        "(password: «hunter2».)",
+    ] {
+        expect(line);
+    }
 }
 
 #[test]
