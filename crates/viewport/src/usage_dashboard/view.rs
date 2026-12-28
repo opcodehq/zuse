@@ -245,6 +245,7 @@ impl UsageDashboard {
             previous_by_model: Vec::new(),
             previous_by_project: Vec::new(),
             sources: Vec::new(),
+            custom_prices: None,
         };
         body = body.child(self.usage_chart(&chart, wide, window, cx));
 
@@ -724,7 +725,7 @@ impl UsageDashboard {
                 .py(px(24.));
             body = body
                 .child(self.usage_chart(&report, wide, window, cx))
-                .child(self.metrics(&report, wide))
+                .child(self.metrics(&report, wide, cx))
                 .child(self.limits(wide, cx))
                 .child(self.contributors(&report, window, cx))
                 .child(self.sessions(&report, window, cx));
@@ -754,7 +755,9 @@ impl UsageDashboard {
                         .to_string()
                     }),
             );
-            root = root.child(self.scroll_view(body, cx));
+            root = root
+                .child(self.scroll_view(body, cx))
+                .children(self.prices.clone());
         } else if refreshing {
             root = root.child(self.skeleton(wide));
         } else {
@@ -877,6 +880,8 @@ impl UsageDashboard {
                 "{} usage records across cloud machines in this period.",
                 report.summary.record_count
             )
+        } else if self.cost && report.custom_prices.as_ref().is_some_and(|p| !p.is_empty()) {
+            tr(cx, msg::usage::prices_total)
         } else if self.cost {
             "Estimated from local usage at published provider rates. Actual billing may vary."
                 .into()
@@ -1175,19 +1180,21 @@ impl UsageDashboard {
             )
             .into_any_element()
     }
-    fn metrics(&self, report: &Overview, wide: bool) -> AnyElement {
+    fn metrics(&mut self, report: &Overview, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let summary = &report.summary;
         let previous = report.previous_summary.as_ref();
         let rows = [
             (
                 "Cost",
                 money(summary.cost_usd),
-                match summary.cost_status {
-                    CostStatus::Partial => "Some models are unpriced",
-                    CostStatus::Unknown => "Pricing unavailable",
-                    CostStatus::Known => "Estimated from local usage",
-                }
-                .into(),
+                tr(
+                    cx,
+                    match summary.cost_status {
+                        CostStatus::Partial => msg::usage::prices_some_missing,
+                        CostStatus::Unknown => msg::usage::prices_all_missing,
+                        CostStatus::Known => msg::usage::prices_estimated,
+                    },
+                ),
                 delta(summary.cost_usd, previous.and_then(|s| s.cost_usd)),
             ),
             (
@@ -1233,6 +1240,7 @@ impl UsageDashboard {
             ),
         ];
         let mut content = div().grid().grid_cols(if wide { 4 } else { 2 }).gap(px(4.));
+        let mut prices = self.prices_link(report, cx);
         for (name, value, hint, change) in rows {
             content = content.child(
                 card()
@@ -1254,10 +1262,12 @@ impl UsageDashboard {
                             .truncate(),
                     )
                     .child(
-                        label(hint, 10.)
-                            .text_color(rgb(MUTED))
+                        row()
+                            .gap(px(6.))
                             .mt(px(8.))
-                            .truncate(),
+                            .child(label(hint, 10.).text_color(rgb(MUTED)).truncate())
+                            // The first card is the cost.
+                            .children(prices.take()),
                     ),
             );
         }
@@ -1486,7 +1496,11 @@ impl UsageDashboard {
         }
         let headers = [title.into(), "Share".into(), "Tokens".into(), "Cost".into()];
         let mut values = Vec::new();
-        for group in rows {
+        let custom = report.custom_prices.as_ref().filter(|_| contributor == 1);
+        for mut group in rows {
+            if custom.is_some_and(|prices| prices.contains_key(&group.key)) {
+                group.label = tr(cx, |l| msg::usage::prices_yours(l, group.label.clone()));
+            }
             let previous = previous.iter().find(|p| p.key == group.key);
             let change = delta(
                 Some(group.summary.tokens.total() as f64),

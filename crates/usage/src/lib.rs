@@ -7,7 +7,7 @@ pub mod pricing;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-pub use zuse_protocol::usage::*;
+pub use zuse_protocol::{usage::*, usage_prices::*};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +78,8 @@ pub struct Data {
     pub session_links: Vec<SessionLink>,
     pub funding_windows: Vec<FundingWindow>,
     pub service_tier_windows: Vec<ServiceTierWindow>,
+    /// The prices the user set, as the estimates in `records` used them.
+    pub custom_prices: CustomPrices,
 }
 
 impl Data {

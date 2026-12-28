@@ -36,6 +36,9 @@
 //! member of a workspace whose repositories are on GitHub who hasn't linked
 //! their own GitHub yet. `FIXTURE_CLOUD_GITHUB_LINK=1` shows the composer's
 //! status line for a cloud computer that stopped until GitHub is linked.
+//! `FIXTURE_PRICES` leaves two models without a price; see its module.
+#[path = "settings-cloud-fixture/prices.rs"]
+mod prices;
 use chrono::{Duration, Utc};
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use serde_json::{Value, json};
@@ -400,6 +403,7 @@ fn overview() -> Overview {
                 warning: None,
             },
         ],
+        custom_prices: None,
     }
 }
 fn sessions() -> SessionsPage {
@@ -529,6 +533,7 @@ struct Controller {
     /// An organization installation arrives after the first GitHub read.
     new_install: bool,
     github_reads: std::sync::atomic::AtomicU32,
+    prices: prices::Prices,
 }
 impl Controller {
     fn login(&self, state: &str) -> Result<RpcReply, RpcError> {
@@ -743,7 +748,8 @@ impl RpcService for Controller {
                 &json!({"accountId": OWNER, "organizationId": organization(),
                 "workspaces": MACHINES.iter().map(|(ws, chat, branch)| json!({"workspaceId": ws, "chatId": chat, "branch": branch, "state": "ready"})).collect::<Vec<_>>()}),
             ),
-            zuse_protocol::usage::OVERVIEW => RpcReply::value(&overview()),
+            zuse_protocol::usage::OVERVIEW => RpcReply::value(&self.prices.apply(overview())),
+            zuse_protocol::usage_prices::SET_PRICE => self.prices.set(_params).await,
             zuse_protocol::usage::SESSIONS => RpcReply::value(&sessions()),
             methods::LIST_AGENT_ACCOUNTS => {
                 RpcReply::value(&zuse_protocol::AgentAccountsSnapshot::default())
@@ -769,6 +775,7 @@ fn main() {
         polls: Default::default(),
         new_install: std::env::var("FIXTURE_NEW_INSTALL").is_ok(),
         github_reads: Default::default(),
+        prices: Default::default(),
     }));
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().to_path_buf();

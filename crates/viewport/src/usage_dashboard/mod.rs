@@ -3,6 +3,7 @@ mod chart;
 mod computers;
 mod format;
 mod menu;
+mod prices;
 mod scroll;
 mod table;
 mod view;
@@ -11,6 +12,7 @@ use chrono::{DateTime, Duration, Local, TimeZone, Utc};
 pub use computers::Computer;
 use gpui::{prelude::*, *};
 use menu::Menu;
+use prices::{Choices, PriceDialog, PriceEvent};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use zuse_protocol::{
@@ -72,6 +74,7 @@ enum Kind {
     Report,
     Sessions,
     Limits,
+    Price,
 }
 #[derive(Clone)]
 enum Action {
@@ -94,6 +97,7 @@ enum Action {
     Page(usize),
     Day(usize),
     ClearDay,
+    Prices,
 }
 pub struct UsageDashboard {
     properties: Properties,
@@ -125,6 +129,9 @@ pub struct UsageDashboard {
     page_error: Option<String>,
     accounts: AgentAccountsSnapshot,
     limits_error: Option<String>,
+    prices: Option<Entity<PriceDialog>>,
+    /// Computers that refused the price being saved, and why.
+    price_errors: Vec<String>,
     next: u64,
     requests: BTreeMap<u64, (Kind, String)>,
     query: Entity<TextInput>,
@@ -202,6 +209,8 @@ impl UsageDashboard {
             page_error: None,
             accounts: Default::default(),
             limits_error: None,
+            prices: None,
+            price_errors: Vec::new(),
             next: 0,
             requests: Default::default(),
             query,
@@ -294,6 +303,7 @@ impl UsageDashboard {
         self.cloud_machine = None;
         self.cloud_chat = None;
         self.cloud_intern = None;
+        self.prices = None;
     }
     pub fn open(&mut self, properties: Properties, project: bool, cx: &mut Context<Self>) {
         let previous_report_key = self.report_key();
@@ -337,6 +347,7 @@ impl UsageDashboard {
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
         self.cancel_all(cx);
+        self.prices = None;
         self.query_task = None;
         self.menu = None;
         self.menu_focus = None;
@@ -405,6 +416,7 @@ impl UsageDashboard {
                     self.page_error = Some("Computer unavailable. Reconnect and retry.".into())
                 }
                 Kind::Limits => self.limits_error = Some("Computer unavailable.".into()),
+                Kind::Price => self.price_errors.push("Computer unavailable.".into()),
             };
             cx.notify();
             return;
@@ -513,7 +525,11 @@ impl UsageDashboard {
                     Err(error) => self.report_error = Some(error),
                 }
             }
-            Kind::Report => self.receive_report(computer, result),
+            Kind::Report => {
+                self.receive_report(computer, result);
+                self.refresh_choices(cx);
+            }
+            Kind::Price => self.receive_price(computer, result, cx),
             Kind::Sessions => self.receive_sessions(computer, result, cx),
             Kind::Limits => self.receive_limits(computer, result),
         }
@@ -521,6 +537,7 @@ impl UsageDashboard {
     }
     fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            Action::Prices => self.open_prices(window, cx),
             Action::Refresh => {
                 if !self.pending(Kind::Report) {
                     self.refresh(true, cx);
