@@ -68,33 +68,6 @@ fn all_plans() -> Vec<&'static str> {
     PlanId::ALL.into_iter().map(PlanId::as_str).collect()
 }
 
-/// Whether `owner` pays for a non-trial workspace plan.
-async fn paid_subscription_in(
-    connection: &mut sqlx::PgConnection,
-    tables: &Tables,
-    owner: &str,
-    now: i64,
-) -> Result<bool, ApiError> {
-    let plans: Vec<&str> = PlanId::ALL
-        .into_iter()
-        .filter(|plan| *plan != PlanId::CloudTrial)
-        .map(PlanId::as_str)
-        .collect();
-    Ok(active_plan_in(connection, tables, owner, now, &plans)
-        .await?
-        .is_some())
-}
-
-#[cfg(test)]
-pub(crate) async fn paid_subscription(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-) -> Result<bool, ApiError> {
-    let tables = Tables::read(&mut *connection).await?;
-    paid_subscription_in(connection, &tables, owner, now).await
-}
-
 /// Whether `owner` may use credit models (any active plan period, trials included).
 pub(crate) async fn credit_eligible(
     connection: &mut sqlx::PgConnection,
@@ -182,7 +155,11 @@ async fn billing_required_in(
             return Ok(false);
         }
     }
-    Ok(!paid_subscription_in(connection, tables, owner, now).await?)
+    // The $1 first week is a plan like the others: what it includes is all its
+    // computers get (`plans::refresh_hold`).
+    Ok(active_plan_in(connection, tables, owner, now, &all_plans())
+        .await?
+        .is_none())
 }
 
 /// Unified workspace entitlement view separating UI subscription visibility
@@ -304,11 +281,11 @@ mod tests {
             now,
         )
         .await;
-        assert!(
-            billing_required(&mut db, "organization:team", now)
-                .await
-                .unwrap()
-        );
+        // The team's own $1 first week admits it like any plan (2026-12-28: the
+        // app sold it to teams and the server refused both it and its use).
+        require_plan(&mut db, "organization:team", now)
+            .await
+            .unwrap();
         sqlx::query("UPDATE api_cloud_billing_periods SET plan_id='cloud' WHERE account_id='organization:team'").execute(&pool).await.unwrap();
         require_plan(&mut db, "organization:team", now)
             .await

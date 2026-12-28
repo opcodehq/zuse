@@ -416,3 +416,151 @@ async fn a_steer_naming_a_model_that_is_not_offered_is_refused_when_no_turn_runs
     assert_eq!(conversation(&f).await, before);
     f.close().await;
 }
+
+/// Two more connected Codex accounts, on a computer whose runtime changes
+/// accounts (`switches`) or one from before it did.
+async fn more_accounts(f: &Fixture, switches: bool) {
+    let owner = access().owner_id;
+    for id in ["connection_b", "connection_c"] {
+        sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES($1,$2,$1,'fixture','codex','api-key','connected','synthetic-not-opened',$3,$3)")
+            .bind(id).bind(&owner).bind(f.now).execute(&f.pool).await.unwrap();
+    }
+    super::message_record::restarted(f, 1, true).await;
+    let mut capabilities = vec![
+        w::MESSAGE_LIFECYCLE_CAPABILITY,
+        w::MESSAGE_ACCESS_MODE_CAPABILITY,
+    ];
+    if switches {
+        capabilities.push(w::CHAT_ACCOUNT_CAPABILITY);
+    }
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1")
+        .bind(WS).bind(json!(capabilities)).execute(&f.pool).await.unwrap();
+}
+fn on(account: &str) -> Value {
+    let mut settings = settings(CODEX, "fixture");
+    settings["modelOptions"] = json!({"zuseAgentAccount":account});
+    settings
+}
+/// The account the picker shows, and the one the computer's turns use.
+async fn accounts(f: &Fixture) -> (Value, Value) {
+    let view = f
+        .control
+        .conversation_settings(WS, &access(), SESSION)
+        .await
+        .unwrap();
+    let view = json!(view);
+    assert_eq!(
+        view["settings"]["modelOptions"].get("zuseAgentAccount"),
+        None,
+        "a released app reads its settings back unchanged"
+    );
+    let config: Value =
+        sqlx::query_scalar("SELECT request_config FROM api_cloud_workspaces WHERE workspace_id=$1")
+            .bind(WS)
+            .fetch_one(&f.application)
+            .await
+            .unwrap();
+    assert_eq!(config["agentConnectionId"], "connection");
+    let used = config["agentConnectionBindings"]["codex"]["connectionId"].clone();
+    (view["account"].clone(), used)
+}
+async fn named(f: &Fixture, command: &str) -> Value {
+    sealed(f, command).await["payload"]["request"]["modelOptions"]["zuseAgentAccount"].clone()
+}
+
+/// 2026-12-28: a second Claude subscription was connected and picked, and
+/// every turn of the open chat still ran on the first. The account is a
+/// setting like the model: a pick is the conversation's at once, the running
+/// turn keeps its own, and every turn sealed after it runs on the new one,
+/// a message that already waited included.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_picked_account_is_the_one_every_later_turn_runs_on() {
+    let f = idle().await;
+    more_accounts(&f, true).await;
+    let codex = json!([CODEX, "fixture"]);
+    let now = f.now + 100_000;
+    submit(&f, "one", "run", Some(settings(CODEX, "fixture")), now).await;
+    assert_eq!(named(&f, "send:one").await, Value::Null, "the launch one");
+    assert_eq!(accounts(&f).await, (json!("connection"), Value::Null));
+    runs(&f, "send:one", now + 1).await;
+
+    // Picked while a turn runs: that turn keeps the login it started with.
+    submit(&f, "pick", "join-turn", Some(on("connection_b")), now + 2).await;
+    assert_eq!(accounts(&f).await, (json!("connection_b"), Value::Null));
+    submit(&f, "two", "run", None, now + 3).await;
+    next_runs_with(&f, &["send:one", "send:pick"], "two", &codex, now + 4).await;
+    assert_eq!(named(&f, "two:1").await, "connection_b");
+    let b = json!("connection_b");
+    assert_eq!(accounts(&f).await, (b.clone(), b.clone()));
+
+    // An account saved on a device is not one of the cloud's.
+    let now = now + 100_000;
+    submit(&f, "three", "run", Some(on("device-account")), now).await;
+    assert_eq!(accounts(&f).await, (b.clone(), b));
+    runs(&f, "send:three", now + 1).await;
+
+    // A message that waits runs on the account picked after it, and so does
+    // the one that brought the pick, which stays behind it.
+    submit(&f, "waits", "queue", Some(on("connection_b")), now + 2).await;
+    submit(&f, "again", "join-turn", Some(on("connection_c")), now + 3).await;
+    next_runs_with(&f, &["send:three"], "waits", &codex, now + 4).await;
+    assert_eq!(named(&f, "waits:1").await, "connection_c");
+    drain(&f, now + 80_000).await;
+    execute(
+        &f.control,
+        "again:1",
+        &[E::Starting, E::Completed],
+        now + 80_001,
+    )
+    .await;
+    assert_eq!(named(&f, "again:1").await, "connection_c");
+    let c = json!("connection_c");
+    assert_eq!(accounts(&f).await, (c.clone(), c.clone()));
+
+    // One that is signed out runs nothing, and no other takes its place.
+    sqlx::query("UPDATE cloud_agent_connections SET state='reconnect-required' WHERE connection_id='connection_b'")
+        .execute(&f.pool).await.unwrap();
+    let gone = json!({"messageId":"gone","content":{"text":"Say gone"},"intent":"run","settings":on("connection_b")});
+    let _ = f
+        .control
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            serde_json::from_value(gone).unwrap(),
+            now + 100_000,
+        )
+        .await;
+    assert_eq!(attempt(&f, "send:gone").await, Value::Null);
+    assert_eq!(accounts(&f).await.1, c);
+    f.close().await;
+}
+
+/// A runtime from before accounts could change would keep the old login: the
+/// message that needs the new one waits for its update, and one that names no
+/// account, or the one in use, runs as before.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_older_computer_never_runs_a_picked_account_on_its_old_login() {
+    let f = idle().await;
+    more_accounts(&f, false).await;
+    let now = f.now + 100_000;
+    submit(&f, "same", "run", Some(on("connection")), now).await;
+    assert_ne!(attempt(&f, "send:same").await, Value::Null, "it runs");
+    execute(&f.control, "send:same", &[E::Starting, E::Completed], now).await;
+    let other = json!({"messageId":"other","content":{"text":"Say other"},"intent":"run","settings":on("connection_b")});
+    let _ = f
+        .control
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            serde_json::from_value(other).unwrap(),
+            now + 1,
+        )
+        .await;
+    assert_eq!(attempt(&f, "send:other").await, Value::Null, "it waits");
+    assert_eq!(accounts(&f).await.1, Value::Null);
+    f.close().await;
+}

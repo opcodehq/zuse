@@ -550,8 +550,16 @@ impl EngineRpc {
             }
         };
         let cwd = restored.cwd.to_string_lossy().into_owned();
-        let config: Option<ChatConfig> =
+        let mut config: Option<ChatConfig> =
             serde_json::from_value(conversation["config"].clone()).unwrap_or(None);
+        // A cloud account is not one of this computer's.
+        if let Some(config) = &mut config
+            && zuse_protocol::cloud_account(&config.model_options).is_some()
+        {
+            config
+                .model_options
+                .remove(zuse_protocol::AGENT_ACCOUNT_OPTION);
+        }
         self.workspace.create_chat(
             chat_id,
             Some(&space_id),

@@ -25,6 +25,7 @@ zeroize = "1"
 unicode-segmentation = "1"
 zuse-serve.workspace = true
 zuse-remote.workspace = true
+zuse-keep-awake.workspace = true
 zuse-tailnet.workspace = true
 zuse-harness.workspace = true
 zuse-harness-extensions = { path = "../harness-extensions" }

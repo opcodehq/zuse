@@ -113,6 +113,7 @@ export interface Records {
       sandbox: string;
       plan: boolean;
     };
+    account?: string;
     revision: number;
     changedBy?: string;
     changedAt?: number;
