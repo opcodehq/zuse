@@ -58,8 +58,25 @@ impl Provider for Boxd {
         let (vcpu, memory) = plan_size(size)?;
         self.apply_plan_size(id, vcpu, memory).await
     }
+    /// The runtime has shut down or is gone by now, so nothing in memory is
+    /// needed. A machine whose inside died can't be hibernated and stays on,
+    /// billed, however often it is asked: that one is stopped, disk kept.
     async fn sleep(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
-        self.hibernate(id).await?;
+        if let Err(error) = self.hibernate(id).await {
+            let refused = matches!(
+                error,
+                ProviderError::OutcomeUnknown | ProviderError::Conflict
+            );
+            let running = refused
+                && Boxd::inspect(self, id)
+                    .await?
+                    .is_some_and(|machine| machine.state == MachineState::Running);
+            if !running {
+                return Err(error);
+            }
+            tracing::warn!(machine = id, "Computer can't be put to sleep; stopping it");
+            self.stop(id).await?;
+        }
         Ok(ProviderOperation {
             resource_id: id.into(),
             operation_id: None,

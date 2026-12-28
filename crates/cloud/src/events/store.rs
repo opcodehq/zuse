@@ -9,6 +9,10 @@ use sqlx::{PgPool, Row};
 pub const MIGRATION: &str = include_str!("../../migrations/0017_account_events.sql");
 pub const BATCH: i64 = 128;
 pub const PAGE: i64 = 128;
+pub const PRUNE_BATCH: i64 = 2048;
+/// An app that was away for longer asks for its lists again, as it does on
+/// every start, so older hints help nobody.
+pub const RETENTION_MS: i64 = 86_400_000;
 #[derive(Clone)]
 pub struct EventStore {
     pool: PgPool,
@@ -146,11 +150,19 @@ SELECT owner_id,max(sequence)::bigint,count(*)::bigint FROM inserted GROUP BY ow
             reset_required,
         })
     }
-    /// Retention is independent of computer lifecycle. Falling behind the retained
-    /// window produces an explicit resync, never a fabricated transcript cursor.
+    /// Drops everything older than `older_than`, in small batches so no lock is
+    /// held for long. Retention is independent of computer lifecycle. Falling
+    /// behind the retained window produces an explicit resync, never a
+    /// fabricated transcript cursor.
     pub async fn prune(&self, older_than: i64) -> Result<u64, ApiError> {
-        let result=sqlx::query("DELETE FROM zuse_rust_account_events WHERE (owner_id,sequence) IN (SELECT owner_id,sequence FROM zuse_rust_account_events WHERE created_at<$1 ORDER BY created_at LIMIT 2048)").bind(older_than).execute(&self.pool).await?;
-        Ok(result.rows_affected())
+        let mut dropped = 0;
+        loop {
+            let batch=sqlx::query("DELETE FROM zuse_rust_account_events WHERE (owner_id,sequence) IN (SELECT owner_id,sequence FROM zuse_rust_account_events WHERE created_at<$1 ORDER BY created_at LIMIT $2)").bind(older_than).bind(PRUNE_BATCH).execute(&self.pool).await?.rows_affected();
+            dropped += batch;
+            if batch < PRUNE_BATCH as u64 {
+                return Ok(dropped);
+            }
+        }
     }
 }
 /// Called in the canonical history publication transaction. Token-only streaming
@@ -175,4 +187,58 @@ pub async fn projection_summary(
     sqlx::query("WITH changed AS (INSERT INTO zuse_rust_account_event_summaries(workspace_id,session_id,signature) VALUES($1,$2,$3) ON CONFLICT(workspace_id,session_id) DO UPDATE SET signature=EXCLUDED.signature WHERE zuse_rust_account_event_summaries.signature<>EXCLUDED.signature RETURNING workspace_id) INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) SELECT w.account_id,'conversation',$2,w.workspace_id,$4,$5 FROM api_cloud_workspaces w JOIN changed c ON c.workspace_id=w.workspace_id")
         .bind(workspace).bind(session).bind(signature).bind(summary).bind(now).execute(&mut **tx).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An hour's prune ends with nothing old left, however much there was, and
+    /// an app that was away longer is told to read its lists again.
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn a_prune_leaves_nothing_older_than_a_day() {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL")
+            .expect("isolated localhost PostgreSQL required");
+        let mut scoped = reqwest::Url::parse(&url).unwrap();
+        assert!(matches!(
+            scoped.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1")
+        ));
+        let admin = PgPool::connect(&url).await.unwrap();
+        let schema = format!("event_prune_{}", uuid::Uuid::new_v4().simple());
+        sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        scoped
+            .query_pairs_mut()
+            .append_pair("options", &format!("-csearch_path={schema}"));
+        let pool = PgPool::connect(scoped.as_str()).await.unwrap();
+        let log = &MIGRATION[MIGRATION
+            .find("CREATE TABLE zuse_rust_account_event_cursors")
+            .unwrap()
+            ..MIGRATION.find("-- Ciphertext publication").unwrap()];
+        sqlx::raw_sql(log).execute(&pool).await.unwrap();
+        let now = 10 * RETENTION_MS;
+        let (old, kept) = (2 * PRUNE_BATCH + 1, 2);
+        sqlx::query("INSERT INTO zuse_rust_account_events SELECT 'ada',n,'github','r',NULL,'{}',CASE WHEN n<=$1 THEN $3-1 ELSE $3 END FROM generate_series(1,$2) n")
+            .bind(old).bind(old + kept).bind(now - RETENTION_MS).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_account_event_cursors VALUES('ada',$1)")
+            .bind(old + kept + 1)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let store = EventStore::new(pool);
+        assert_eq!(store.prune(now - RETENTION_MS).await.unwrap(), old as u64);
+        assert_eq!(store.prune(now - RETENTION_MS).await.unwrap(), 0);
+        assert_eq!(store.replay("ada", old).await.unwrap().events.len(), 2);
+        assert!(store.replay("ada", 1).await.unwrap().reset_required);
+
+        sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
 }

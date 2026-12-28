@@ -11,6 +11,17 @@ use zuse_protocol::{cloud_computers::AgentId, cloud_connections::*};
 
 mod dialog;
 
+/// A pasted token or key: saving it answers at once, whether it works comes
+/// later, when the server has tried it.
+#[derive(PartialEq, Debug)]
+enum Check {
+    None,
+    /// The new connection the server is trying.
+    Waiting(String),
+    /// It didn't work, with the server's reason.
+    Refused(Option<String>),
+}
+
 pub(super) struct AgentView {
     connections: Vec<AgentConnection>,
     /// Recent sign-ins that ended without ever connecting. They are not
@@ -45,6 +56,8 @@ pub(super) struct AgentView {
     /// The agent whose sign-in just finished in the dialog, which shows it
     /// connected until dismissed.
     connected: Option<AgentId>,
+    /// How the token or key pasted in the open form is doing.
+    check: Check,
     /// Agents whose account list was opened or closed by hand. Others show
     /// their accounts only while one needs attention.
     expanded: Vec<(AgentId, bool)>,
@@ -144,6 +157,7 @@ impl AgentView {
             abandoned: None,
             copied: None,
             connected: None,
+            check: Check::None,
             expanded: vec![],
             _submit: submit,
         }
@@ -169,6 +183,7 @@ impl AgentView {
         self.abandoned = None;
         self.copied = None;
         self.connected = None;
+        self.check = Check::None;
         self.expanded.clear();
         self.secret
             .update(cx, |input, cx| input.set_value(String::new(), cx));
@@ -191,6 +206,7 @@ impl AgentView {
     /// Closes the inline connect form without touching any sign-in state.
     fn close_edit(&mut self, cx: &mut Context<RepositoryPanel>) {
         self.edit = None;
+        self.check = Check::None;
         self.selection = None;
         self.managed_connection = None;
         self.recovery_open = false;
@@ -404,12 +420,21 @@ impl RepositoryPanel {
             "agents" => {
                 match serde_json::from_value::<Vec<AgentConnection>>(data["connections"].clone()) {
                     Ok(mut connections) => {
-                        // A sign-in that never connected is not an account.
-                        // Servers before `failedSignIns` still list them.
-                        connections.retain(|c| !c.failed_sign_in());
                         let failed: Vec<AgentConnection> =
                             serde_json::from_value(data["failedSignIns"].clone())
                                 .unwrap_or_default();
+                        if let Check::Waiting(id) = &self.agents.check
+                            && let Some(tried) = connections
+                                .iter()
+                                .chain(&failed)
+                                .find(|c| &c.connection_id == id)
+                                .cloned()
+                        {
+                            self.agent_checked(&tried, cx);
+                        }
+                        // A sign-in that never connected is not an account.
+                        // Servers before `failedSignIns` still list them.
+                        connections.retain(|c| !c.failed_sign_in());
                         // A hidden row stays hidden until the server agrees
                         // it is gone; a stale reply can't bring it back.
                         self.agents.disconnecting.retain(|id| {
@@ -495,7 +520,7 @@ impl RepositoryPanel {
                     self.agents
                         .connections
                         .retain(|c| c.connection_id != connection.connection_id);
-                    self.agents.connections.push(connection);
+                    self.agents.connections.push(connection.clone());
                     if let Some(operation) = proposal {
                         self.receive_agents(
                             "agent-login",
@@ -503,13 +528,12 @@ impl RepositoryPanel {
                             cx,
                         );
                     } else {
-                        if let Some((agent, _)) = self.agents.edit
-                            && self.agents.form_owner != ConnectionOwner::Shared
-                        {
-                            self.agents.connected = Some(agent);
-                        }
-                        self.agents.edit = None;
                         self.agents.login_binding = None;
+                        if self.agents.form_owner == ConnectionOwner::Shared {
+                            self.agents.edit = None;
+                        } else if self.agents.edit.is_some() {
+                            self.agent_checked(&connection, cx);
+                        }
                         // A new key joins the connection order.
                         self.call(
                             "model-preferences",
@@ -650,8 +674,31 @@ impl RepositoryPanel {
         self.schedule_agent_poll(cx);
         cx.notify();
     }
+    /// What the server says about the token or key the open form waits for:
+    /// the form stays until it is known to work.
+    fn agent_checked(&mut self, tried: &AgentConnection, cx: &mut Context<Self>) {
+        match tried.state {
+            ConnectionState::Pending => {
+                self.agents.check = Check::Waiting(tried.connection_id.clone());
+            }
+            ConnectionState::Connected => {
+                self.agents.connected = Some(tried.agent);
+                self.agents.close_edit(cx);
+            }
+            _ => {
+                self.agents.check = Check::Refused(tried.error_code.clone());
+                // The next one is a new request, not this one repeated.
+                if let Some(binding) = self.agents.selection.as_mut() {
+                    binding.idempotency_key = uuid::Uuid::new_v4().to_string();
+                }
+            }
+        }
+    }
     fn schedule_agent_poll(&mut self, cx: &mut Context<Self>) {
-        if self.account_feed_live {
+        // Someone is watching a check, so it doesn't rely on a hint that a
+        // list already on its way would swallow.
+        let watched = matches!(self.agents.check, Check::Waiting(_));
+        if self.account_feed_live && !watched {
             return;
         }
         let login = self
@@ -800,6 +847,7 @@ impl RepositoryPanel {
                 }),
         );
         self.agents.edit = Some((agent, method));
+        self.agents.check = Check::None;
         self.agents.connected = None;
         self.agents
             .secret
@@ -819,6 +867,10 @@ impl RepositoryPanel {
             return;
         }
         self.agents.error = None;
+        if matches!(self.agents.check, Check::Waiting(_)) {
+            return;
+        }
+        self.agents.check = Check::None;
         if method == ConnectionMethod::GoogleSignIn && self.send_agent_login_code(agent, cx) {
             return;
         }
@@ -1286,6 +1338,7 @@ impl RepositoryPanel {
         self.agents.managed_connection = None;
         self.agents.error = None;
         self.agents.edit = Some((agent, method));
+        self.agents.check = Check::None;
         self.agents.connected = None;
         self.agents
             .secret

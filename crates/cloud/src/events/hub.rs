@@ -70,7 +70,8 @@ impl Hub {
         tokio::spawn(async move {
             // Keep the waker (and its LISTEN connection) alive with the dispatcher.
             let wakeups = wakeups;
-            let mut last_prune = std::time::Instant::now();
+            // Due at once: a server restarted within the hour must prune too.
+            let mut last_prune: Option<std::time::Instant> = None;
             let mut failures = 0u32;
             // Drain once at startup: rows may have committed while no one listened.
             let mut wait = Duration::ZERO;
@@ -147,12 +148,12 @@ impl Hub {
                     // A full burst left rows behind: continue right away.
                     wait = Duration::ZERO;
                 }
-                if last_prune.elapsed() >= Duration::from_secs(3600) {
+                if last_prune.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600)) {
                     let _ = hub
                         .events
-                        .prune(chrono::Utc::now().timestamp_millis() - 7 * 86400_000)
+                        .prune(chrono::Utc::now().timestamp_millis() - super::store::RETENTION_MS)
                         .await;
-                    last_prune = std::time::Instant::now();
+                    last_prune = Some(std::time::Instant::now());
                 }
                 // Do not retain the authority across an idle wait after shutdown.
                 if Arc::strong_count(&hub) == 1 {

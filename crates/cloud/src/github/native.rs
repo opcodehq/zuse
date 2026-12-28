@@ -329,6 +329,15 @@ impl NativeGithub {
         } else {
             serde_json::from_slice(&bytes).map_err(|_| unavailable())?
         };
+        if throttle.refused(status, &value) {
+            tracing::warn!(
+                status,
+                retry_after = throttle.retry_after.as_deref().unwrap_or(""),
+                rate_limit_reset = throttle.reset.as_deref().unwrap_or(""),
+                "GitHub's request limit is reached"
+            );
+            return Err(unavailable());
+        }
         Ok((status, throttle, value))
     }
     fn api(&self, path: &str) -> reqwest::Url {
@@ -1219,6 +1228,17 @@ impl Throttle {
             reset: get("x-ratelimit-reset"),
         }
     }
+    /// GitHub answers "too many requests" with 429 or with the same 403 it
+    /// uses for "no access". Only the second says anything about access.
+    fn refused(&self, status: u16, value: &Value) -> bool {
+        status == 429
+            || status == 403
+                && (self.retry_after.is_some()
+                    || self.remaining.as_deref() == Some("0")
+                    || failure_message(value)
+                        .to_ascii_lowercase()
+                        .contains("rate limit"))
+    }
 }
 /// GitHub's error `message`, bounded and on one line, for logs.
 fn failure_message(value: &Value) -> String {
@@ -1249,6 +1269,35 @@ mod scoped_token_failure_tests {
                 reset: None,
             }
         );
+    }
+
+    #[test]
+    fn a_reached_request_limit_is_not_missing_access() {
+        let limit = |status, retry: Option<&str>, remaining: &str, message: &str| {
+            Throttle {
+                retry_after: retry.map(str::to_owned),
+                remaining: Some(remaining.into()),
+                reset: None,
+            }
+            .refused(status, &json!({ "message": message }))
+        };
+        assert!(limit(429, None, "12", ""));
+        assert!(limit(403, None, "0", "API rate limit exceeded for user"));
+        assert!(limit(403, Some("60"), "4000", ""));
+        assert!(limit(
+            403,
+            None,
+            "4000",
+            "You have exceeded a secondary rate limit"
+        ));
+        assert!(!limit(
+            403,
+            None,
+            "4000",
+            "Resource not accessible by integration"
+        ));
+        // The last allowed request may still succeed or name a missing page.
+        assert!(!limit(200, None, "0", "") && !limit(404, None, "0", "Not Found"));
     }
 
     #[test]
