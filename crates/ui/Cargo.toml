@@ -97,6 +97,10 @@ name = "desktop-pane-fixture"
 required-features = ["cloud-computer-fixture"]
 
 [[example]]
+name = "diagnostics-fixture"
+required-features = ["cloud-computer-fixture"]
+
+[[example]]
 name = "remote-access-fixture"
 required-features = ["cloud-computer-fixture"]
 

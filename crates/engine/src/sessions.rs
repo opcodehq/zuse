@@ -687,6 +687,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Text a feature wants in front of a chat's next prompt, taken when read.
 pub(crate) type PromptContext = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// The process of a chat's live agent.
+pub(crate) struct AgentProcess {
+    pub chat: String,
+    pub pid: u32,
+    pub harness: HarnessId,
+}
+
 #[derive(Clone)]
 pub struct SessionsEngine {
     inner: Arc<Inner>,
@@ -697,12 +704,27 @@ impl SessionsEngine {
         let _ = self.inner.analytics.set(analytics);
     }
 
-    /// Live runtimes whose agent process is known: `(chat id, agent pid)`.
-    pub(crate) fn agent_processes(&self) -> Vec<(String, u32)> {
+    /// Live runtimes whose agent process is known.
+    pub(crate) fn agent_processes(&self) -> Vec<AgentProcess> {
         lock(&self.inner.runs)
             .iter()
-            .filter_map(|(chat, handle)| Some((chat.clone(), handle.turn.agent_pid()?)))
+            .filter_map(|(chat, handle)| {
+                Some(AgentProcess {
+                    chat: chat.clone(),
+                    pid: handle.turn.agent_pid()?,
+                    harness: handle.runtime_config.harness_id,
+                })
+            })
             .collect()
+    }
+
+    /// The runs that failed since `since`, the newest first.
+    pub(crate) fn failures(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+        most: usize,
+    ) -> Result<Vec<crate::run_journal::Failure>, EngineError> {
+        Ok(self.inner.journal.failures(since, most)?)
     }
 
     /// Put an error notice into the chat's live run, shown in its transcript.

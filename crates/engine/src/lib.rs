@@ -134,6 +134,7 @@ pub mod registry;
 pub mod repos;
 pub mod rpc;
 pub mod run_journal;
+mod running;
 mod secret_broker;
 pub mod sessions;
 pub mod shutdown;

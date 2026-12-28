@@ -1323,6 +1323,42 @@
     "desktop-runningAgents_one": "df5eba601e2f3425172fd0aeb3c00c453136baf245fbe16ed4cb53848d390797",
     "desktop-runningAgents_other": "aa9a4c6f83dd616a6d8beddaae51b9994e71515e512833b2c87f1a81937d7c02",
     "desktop-runningAgents-plural": "1cf846013e4ef1d7386b7970a0d0e72352a8a81086b6ff83abbf7a0a539b21f5",
+    "diagnostics-title": "268f14bbfe119c1e92150583af960a086d7db9619a097f8aa72ff6779842f610",
+    "diagnostics-description": "7c0152942b0c69211b31c6168e5b3ac6e02cafc2674cc68d7a5a51d0ce747527",
+    "diagnostics-cpu": "54aac653f06e8f298e547bfae26e1226cf14e373a6fe4ea8a041915ca132d01b",
+    "diagnostics-memory": "c3963aedaac6c83c04cf8fb997b479c61e66b3caeecfadd2f2d4bd5b0aef1778",
+    "diagnostics-of_cores": "4a9f1e66bea1e34ed427ad90785a19206814d37dfc4705fac245d9d310947d98",
+    "diagnostics-of_memory": "4d57e326d5e795fe3c24f3e22d388b623c6b7b7f0c178af5b3ee9d6ceb3eaf88",
+    "diagnostics-peak": "98746e82ef2e96dca9b01b7d2297c556a8447acdbe216fddf01a112143c22bfe",
+    "diagnostics-running": "cb9581b3d253e0642f5c219cfe60b1832655c688efcc7a180b43ddc444591f51",
+    "diagnostics-running_detail": "0766c7c85fa305aa13da225f056993d7d894d59a602588d49493bb52c4393ba3",
+    "diagnostics-idle": "0dca3d6a886dc1c1cbe209d045d240c919132f3d8144770997d1965142c44be9",
+    "diagnostics-kind_zuse": "c4c4b13d02b477c63744ff22f58e8c30c1fe587d69e06e66f5577af4fb902266",
+    "diagnostics-kind_agent": "11b39c93777e8f1f3983bdba7c72b22fe68cfea20c677e9de53e17cb7dbfb19f",
+    "diagnostics-kind_mcp_server": "d938c8168e3acbba8c9bc7f55dfec4cc5a3cd2a5891778b6605112f43167c8dd",
+    "diagnostics-kind_tool": "713166971d730f81fcf8b757f2ea239d1a0360d9f74e8f5afe60fba97105879c",
+    "diagnostics-kind_terminal": "e0926fdac700b09497b5f0218ea3dd54fa13c0bdeaee6caa7b85e50b852aa05f",
+    "diagnostics-kind_dev_server": "ad9a41b04cd8817193124a966244d105edb9c1673e2457ad383760977d8835c6",
+    "diagnostics-kind_other": "90920d93e2c7e6323a947c6edb0e31a9702002e329af32a67fea53f221983cb0",
+    "diagnostics-untitled": "4d4e126c2185da5e86b7478f0f12fc30009339941ef0d8627959aeb4641b6f69",
+    "diagnostics-stop": "cae7d57bc067a514b8e34c9589631a95c7dc051638ddd2a190773269279a99df",
+    "diagnostics-stopping": "bbe8574175aba84f29afa398a91f00ad7598ff0b98e3ae1ddc5473d1b8c0b0ee",
+    "diagnostics-confirm": "664e6a52d8c484cd41adabcbc51e67967e96737451acb038d2a606cc170587e7",
+    "diagnostics-confirm_run": "9fb17d81b677b233fea8cfdf01be025e27aa9af63e2ac31eeac2bbe1dd8d601d",
+    "diagnostics-confirm_program": "cf417f4debcfed4059dbef40516c527bc524f230d93557200dac2b9e309a7d88",
+    "diagnostics-errors": "799b25b8c943ec5bbf6a6a2107f57f43e540cdc1b9fe46efe9ecebc964a4108d",
+    "diagnostics-errors_detail": "4894b47233819fb5cced926facea5551d1a3ff03f427fc9897c01da490fd86a8",
+    "diagnostics-errors_none": "9972e56a9857a2641f15dd8df1cebd7fa51096fc8a0c2846d9423c950615cd8b",
+    "diagnostics-checks": "de07d07209556c79b9ebb275d801fb2074d1460474841a5d9d8b0475d01dc826",
+    "diagnostics-checks_detail": "d23c22512946ddb7408488e52af7be491bec05768737d11d0bd6720f0686559b",
+    "diagnostics-checks_fine": "cab2b0586370ed27ae67d3498016104397fb03dd76bda6db68899340221e756e",
+    "diagnostics-check_again": "fb7099ad8e818d42eceefe0d97c824fd54ddb0eeef54c263ec72c77d39198ac9",
+    "diagnostics-checking": "ec963ffc911b840134fc738b41a8bb0493489c402a4a761efd36c16dea7d984b",
+    "diagnostics-copy": "ffedb1c8424a6b447027695bf12c1854996f8ea19484e55cb07b271fd6c03b7d",
+    "diagnostics-copied": "d0170b294f2d4ffbbb2eb05abf85462d03eab60515608e06f5471b66fb244450",
+    "diagnostics-measuring": "a1f421df5e5094b6ae873c432d8334301475a87878e21c12fbb93cbb859ef445",
+    "diagnostics-offline": "dc5685b9d621f6042bb9d3638a042cef85e3dc16e207438b49ba5b120923edfd",
+    "diagnostics-outdated": "762542458b86b9c2dc059cebdb04453af941150e4d82c8c495665883adeb18f9",
     "doctor-title_engine": "8e75ebbdb21505d2f18439f43fe046abc67fc567515bb1d53b855a020a179092",
     "doctor-title_account": "7e1b0d5641f2640ce9a953ec231eea2c27a2a7633f7d3c273e5735e2b30c10b7",
     "doctor-title_data_folder": "3e55f576865bc2e1fd8feb91dfcdf3deab7dd777d18b2d29fd77e586d5ee48a4",
@@ -4736,6 +4772,14 @@
       "doctor-agent_off": {
         "status": "needs-review",
         "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
+      },
+      "diagnostics-checks_detail": {
+        "status": "needs-review",
+        "sourceHash": "d0e865783629e489823b2fdf625978d34b5b1704d3d56167197751a10588282b"
+      },
+      "diagnostics-running_detail": {
+        "status": "needs-review",
+        "sourceHash": "a7a7e7a25c094a3087e2bbf2c176153df2d0cea9fdf977da6d8888f8f69e6c58"
       }
     },
     "zh-Hant": {
@@ -4850,6 +4894,14 @@
       "doctor-agent_off": {
         "status": "needs-review",
         "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
+      },
+      "diagnostics-checks_detail": {
+        "status": "needs-review",
+        "sourceHash": "d0e865783629e489823b2fdf625978d34b5b1704d3d56167197751a10588282b"
+      },
+      "diagnostics-running_detail": {
+        "status": "needs-review",
+        "sourceHash": "a7a7e7a25c094a3087e2bbf2c176153df2d0cea9fdf977da6d8888f8f69e6c58"
       }
     },
     "ja": {
@@ -4964,6 +5016,14 @@
       "doctor-agent_off": {
         "status": "needs-review",
         "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
+      },
+      "diagnostics-checks_detail": {
+        "status": "needs-review",
+        "sourceHash": "d0e865783629e489823b2fdf625978d34b5b1704d3d56167197751a10588282b"
+      },
+      "diagnostics-running_detail": {
+        "status": "needs-review",
+        "sourceHash": "a7a7e7a25c094a3087e2bbf2c176153df2d0cea9fdf977da6d8888f8f69e6c58"
       }
     },
     "de": {
@@ -5078,6 +5138,14 @@
       "doctor-agent_off": {
         "status": "needs-review",
         "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
+      },
+      "diagnostics-checks_detail": {
+        "status": "needs-review",
+        "sourceHash": "d0e865783629e489823b2fdf625978d34b5b1704d3d56167197751a10588282b"
+      },
+      "diagnostics-running_detail": {
+        "status": "needs-review",
+        "sourceHash": "a7a7e7a25c094a3087e2bbf2c176153df2d0cea9fdf977da6d8888f8f69e6c58"
       }
     },
     "ko": {
@@ -5192,6 +5260,14 @@
       "doctor-agent_off": {
         "status": "needs-review",
         "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
+      },
+      "diagnostics-checks_detail": {
+        "status": "needs-review",
+        "sourceHash": "d0e865783629e489823b2fdf625978d34b5b1704d3d56167197751a10588282b"
+      },
+      "diagnostics-running_detail": {
+        "status": "needs-review",
+        "sourceHash": "a7a7e7a25c094a3087e2bbf2c176153df2d0cea9fdf977da6d8888f8f69e6c58"
       }
     },
     "fr": {
@@ -5306,6 +5382,14 @@
       "doctor-agent_off": {
         "status": "needs-review",
         "sourceHash": "b00da3a6c70a57950fd7d76c857c4918dff578da5843f2a3c06d72bf91df3bb0"
+      },
+      "diagnostics-checks_detail": {
+        "status": "needs-review",
+        "sourceHash": "d0e865783629e489823b2fdf625978d34b5b1704d3d56167197751a10588282b"
+      },
+      "diagnostics-running_detail": {
+        "status": "needs-review",
+        "sourceHash": "a7a7e7a25c094a3087e2bbf2c176153df2d0cea9fdf977da6d8888f8f69e6c58"
       }
     }
   }

@@ -758,7 +758,7 @@ fn ui_font(theme: &Theme, mono: bool, w: FontWeight, italic: bool) -> gpui::Font
     if italic {
         font.style = FontStyle::Italic;
     }
-    font.features = gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
+    font.features = crate::typography::tabular();
     font
 }
 

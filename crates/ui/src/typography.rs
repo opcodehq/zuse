@@ -188,6 +188,11 @@ pub const TERMINAL_FONT_SIZE_DEFAULT: f32 = 13.0;
 pub const FONT_SIZE_MIN: f32 = 8.0;
 pub const FONT_SIZE_MAX: f32 = 32.0;
 
+/// Digits of one width, so columns of numbers align and don't jump.
+pub(crate) fn tabular() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
 /// Clamp an absolute code/terminal pixel size into the supported range.
 pub fn clamp_font_size(size: f32) -> f32 {
     size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)

@@ -79,6 +79,8 @@ fff-search.workspace = true
 
 same-file = "1"
 subtle.workspace = true
+# The processes Zuse runs, for Settings → Diagnostics.
+sysinfo = { version = "0.40.3", default-features = false, features = ["system"] }
 tempfile.workspace = true
 if-addrs = "0.15"
 

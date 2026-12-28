@@ -69,6 +69,7 @@ mod list_watch;
 pub(crate) mod mcp_access;
 mod message_search;
 pub(crate) mod port_tunnels;
+mod running;
 mod simulators;
 mod storage;
 mod t3_import;
@@ -7005,6 +7006,10 @@ impl EngineRpc {
             methods::CLEAR_ARCHIVE_FILES => {
                 RpcReply::value(&self.clear_archive_files(parse_params(params)?).await?)
             }
+            methods::RUNNING_NOW => self.running_now().await,
+            methods::STOP_RUNNING => self.stop_running(parse_params(params)?).await,
+            methods::RECENT_ERRORS => self.recent_errors().await,
+            methods::EXAMINE => self.examine(params).await,
             zuse_protocol::project_creation::GITHUB_STATUS => {
                 RpcReply::value(&self.github.project_auth_status().await)
             }

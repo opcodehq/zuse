@@ -617,13 +617,15 @@ pub enum SettingsSection {
     Archived,
     /// What Zuse keeps on a computer's disk, and removing it.
     Storage,
+    /// What Zuse runs on a computer, recent errors and the checks.
+    Diagnostics,
 }
 
 impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
     /// App settings first, followed by the workspace, plan, local agents and
     /// cloud computer. See [`Self::heading`].
-    pub const ALL: [SettingsSection; 25] = [
+    pub const ALL: [SettingsSection; 26] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
@@ -645,6 +647,7 @@ impl SettingsSection {
         SettingsSection::Defaults,
         SettingsSection::Devices,
         SettingsSection::Storage,
+        SettingsSection::Diagnostics,
         SettingsSection::Cloud,
         SettingsSection::CloudEnvironments,
         SettingsSection::CloudMachine,
@@ -791,6 +794,7 @@ impl SettingsSection {
             SettingsSection::Experimental => "experimental",
             SettingsSection::Archived => "archived",
             SettingsSection::Storage => "storage",
+            SettingsSection::Diagnostics => "diagnostics",
         }
     }
 
@@ -823,6 +827,7 @@ impl SettingsSection {
             "experimental" => SettingsSection::Experimental,
             "archived" => SettingsSection::Archived,
             "storage" => SettingsSection::Storage,
+            "diagnostics" => SettingsSection::Diagnostics,
             _ => return None,
         })
     }
@@ -857,6 +862,7 @@ impl SettingsSection {
             SettingsSection::Experimental => "Experimental",
             SettingsSection::Archived => "Archived chats",
             SettingsSection::Storage => "Storage",
+            SettingsSection::Diagnostics => "Diagnostics",
         }
     }
 }
@@ -2737,6 +2743,8 @@ pub struct Shell {
     archived_page: Option<Entity<ArchivedPage>>,
     /// Settings → Storage, by computer.
     storage_pages: std::collections::HashMap<String, Entity<settings::storage::StoragePage>>,
+    diagnostics_pages:
+        std::collections::HashMap<String, Entity<settings::diagnostics::DiagnosticsPage>>,
     archive_project: Option<String>,
     usage_settings_tokens: bool,
     agent_usage: agent_usage::AgentUsage,
@@ -3655,6 +3663,7 @@ impl Shell {
             cloud_computers_page: None,
             archived_page: None,
             storage_pages: Default::default(),
+            diagnostics_pages: Default::default(),
             archive_project: None,
             usage_settings_tokens: false,
             agent_usage: Default::default(),
@@ -4426,6 +4435,7 @@ impl Shell {
         self.reset_pull_request_pane();
         self.archived_page = None;
         self.storage_pages.clear();
+        self.diagnostics_pages.clear();
         self.project_archives.clear();
         self.project_archive_events.clear();
         self.archive_project = None;
@@ -7129,7 +7139,9 @@ impl Shell {
                     SettingsSection::Notifications => SettingsPage::Notifications,
                     // Counted with General until analytics has its own names
                     // for these pages.
-                    SettingsSection::Bedtime | SettingsSection::Storage => SettingsPage::General,
+                    SettingsSection::Bedtime
+                    | SettingsSection::Storage
+                    | SettingsSection::Diagnostics => SettingsPage::General,
                     SettingsSection::PullRequests => SettingsPage::PullRequests,
                     SettingsSection::Voice => SettingsPage::Voice,
                     SettingsSection::Shortcuts => SettingsPage::Shortcuts,
@@ -7578,6 +7590,11 @@ impl Shell {
                 page.update(cx, |page, cx| page.on_visit(cx));
             }
         }
+        if section == SettingsSection::Diagnostics && self.route != Route::Settings(section) {
+            for page in self.diagnostics_pages.values() {
+                page.update(cx, |page, cx| page.on_visit(cx));
+            }
+        }
         if !matches!(self.route, Route::Settings(_)) {
             self.settings_focus_pending = true;
             self.settings_return_route = self.route;
@@ -7648,6 +7665,10 @@ impl Shell {
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             SettingsSection::Storage => self
                 .storage_pages
+                .get(&self.settings_states(cx).0)
+                .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
+            SettingsSection::Diagnostics => self
+                .diagnostics_pages
                 .get(&self.settings_states(cx).0)
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             SettingsSection::PullRequests => self
@@ -8219,6 +8240,7 @@ impl Shell {
             SettingsSection::Experimental => self.experimental_settings(window, cx),
             SettingsSection::Archived => self.computer_archived_page(cx),
             SettingsSection::Storage => self.computer_storage_page(cx),
+            SettingsSection::Diagnostics => self.computer_diagnostics_page(cx),
         }
     }
 
@@ -10368,6 +10390,7 @@ impl Shell {
             SettingsSection::Experimental => icons::FLAG,
             SettingsSection::Archived => icons::ARCHIVE_MINIMALISTIC,
             SettingsSection::Storage => icons::HARD_DRIVE,
+            SettingsSection::Diagnostics => icons::DASHBOARD_SPEED,
             SettingsSection::CloudRepositories => icons::GIT_BRANCH,
             SettingsSection::CloudEnvironments => icons::TERMINAL,
             SettingsSection::CloudMachine => icons::MONITOR,

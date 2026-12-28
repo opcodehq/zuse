@@ -214,6 +214,13 @@ pub const GET_STORAGE_USAGE: &str = "GetStorageUsage";
 pub const SET_STORAGE_SETTINGS: &str = "SetStorageSettings";
 /// Permanently remove large files from one archive.
 pub const CLEAR_ARCHIVE_FILES: &str = "ClearArchiveFiles";
+/// What Zuse runs on the device and what it uses ([`crate::running`]).
+pub const RUNNING_NOW: &str = "RunningNow";
+pub const STOP_RUNNING: &str = "StopRunning";
+/// The runs that failed on the device lately.
+pub const RECENT_ERRORS: &str = "RecentErrors";
+/// The checks of `zuse doctor` ([`crate::doctor`]), in the caller's `language`.
+pub const EXAMINE: &str = "Examine";
 /// The device's browse roots: home plus mounted drives/volumes.
 pub const LIST_DRIVES: &str = "ListDrives";
 /// Make one empty folder inside an existing one (new-project picker).

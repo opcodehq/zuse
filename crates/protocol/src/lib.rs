@@ -140,6 +140,7 @@ pub mod cloud_assets;
 pub mod drive;
 
 pub mod keep_awake;
+pub mod running;
 pub mod storage;
 pub mod usage;
 

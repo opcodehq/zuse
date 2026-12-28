@@ -437,6 +437,30 @@ pub const ENTRIES: &[SettingEntry] = &[
         description: "Clear large files automatically some days after a chat is archived.",
         keywords: &["archive", "cleanup", "automatic", "days", "age", "disk"],
     },
+    // ---- Diagnostics ----
+    SettingEntry {
+        section: SettingsSection::Diagnostics,
+        group: "Diagnostics",
+        title: "Running now",
+        description: "See the processor and memory use of agents, MCP servers, terminals and dev servers, and stop them.",
+        keywords: &[
+            "process",
+            "cpu",
+            "ram",
+            "slow",
+            "kill",
+            "stop",
+            "port",
+            "task manager",
+        ],
+    },
+    SettingEntry {
+        section: SettingsSection::Diagnostics,
+        group: "Diagnostics",
+        title: "Checks",
+        description: "Find what is wrong with this installation and how to fix it.",
+        keywords: &["doctor", "health", "error", "problem", "failed", "support"],
+    },
     // ---- Workspace ----
     SettingEntry {
         section: SettingsSection::Workspace,

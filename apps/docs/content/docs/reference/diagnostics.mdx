@@ -20,6 +20,16 @@ When a chat, a connection, or the interface stops behaving predictably, first fi
 
 Run `zuse doctor` in a terminal. It checks Zuse, your agents and their sign-ins, Git, disk space and remote access, and says how to fix each problem. See [zuse doctor](/serve/command-reference/#zuse-doctor).
 
+## See what is running
+
+Open **Settings → Diagnostics** in the desktop app. It shows what Zuse is running on the selected computer right now: agents and the commands they run, MCP servers, terminals and dev servers. Each row has the chat it belongs to and its processor and memory use over the last five minutes. Processor use is a share of the whole computer, so the rows add up to the total. Zuse measures only while the page is open.
+
+Select **Stop** to end one of them. Zuse asks first when that would end an agent's run or a program in a terminal.
+
+Below that are the runs that failed in the last 24 hours and the same checks as `zuse doctor`, with a button that copies the report. To see a connected computer, pick it at the top of the page. It needs a Zuse version that has this page.
+
+A program that detached itself from its agent or terminal is not listed. On Windows, a dev server is listed under the terminal or agent that started it.
+
 ## Start with the boundary
 
 1. **Agent**: installation, sign-in, version, rate limit, or the agent process.

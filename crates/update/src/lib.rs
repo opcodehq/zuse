@@ -1437,6 +1437,10 @@ impl Updater {
         Self::spawn_role(edge_url, Role::Desktop, Some(data_dir))
     }
 
+    pub fn edge_url(&self) -> &str {
+        &self.edge_url
+    }
+
     fn channel(&self) -> anyhow::Result<ReleaseChannel> {
         self.channel_profile
             .as_deref()
