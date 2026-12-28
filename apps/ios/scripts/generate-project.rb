@@ -132,8 +132,7 @@ configure(share, {
   'MARKETING_VERSION' => MARKETING_VERSION,
   'TARGETED_DEVICE_FAMILY' => '1,2',
   'SKIP_INSTALL' => 'YES',
-  # It opens its app through UIApplication, which the extension-only check doesn't let through.
-  'APPLICATION_EXTENSION_API_ONLY' => 'NO'
+  'APPLICATION_EXTENSION_API_ONLY' => 'YES'
 })
 ios.add_dependency(share)
 embed = ios.new_copy_files_build_phase('Embed Foundation Extensions')

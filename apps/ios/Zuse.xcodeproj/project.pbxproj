@@ -37,7 +37,6 @@
 		2FE941A021AEB91B2CFF4A4D69B68494 /* SSHSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3466F86211299CE4740C8C9C49C38BFF /* SSHSession.swift */; };
 		3109566B80BDDC4A31683C836B6BBCCA /* TranscriptItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = CED9C4E10721E6F37517FFAD0A32F5E3 /* TranscriptItems.swift */; };
 		325C446F6CE83D7FA18C8E9EFE386A4A /* ZuseApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF2A51AEB40B058A5C76D44F4DD20CEA /* ZuseApp.swift */; };
-		32C814DC6641864BCF814FB9AA482EA6 /* SharedContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 776A26BECF0D1D2854D0149007862AAC /* SharedContent.swift */; };
 		341799C58C7DC6C14EF0BD4D75768E1B /* Mermaid.js in Resources */ = {isa = PBXBuildFile; fileRef = DAC92FE34FA04AC3084CADF17624D025 /* Mermaid.js */; };
 		36CC454BC770C41FE0C6FB7847ED5867 /* InternStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 601AD0BAAFBFAA552D47B357AFD532B2 /* InternStore.swift */; };
 		383FCD4FAEEA57C4EE84D7C67091554E /* AddComputerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 271D697D4876375B64878A6D3CA9CDE4 /* AddComputerView.swift */; };
@@ -67,6 +66,7 @@
 		5522A632D0AF9E487553D9DC9B994CFA /* FileContentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 692BF999C2E85F0511304B592D36B926 /* FileContentsView.swift */; };
 		580BFF408FEF66C8FDC58A27321C5BA4 /* ComputerConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC931616F5874DACFFA14E712689DB31 /* ComputerConnection.swift */; };
 		5B05C19F6DB481FA727C7FEAFA4874FE /* TerminalPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF6E276881B3FA5D5164CF199E5D6F9A /* TerminalPane.swift */; };
+		5CA9CEB9F3B218ED896D2CEABC38D3F7 /* ZuseShare in Frameworks */ = {isa = PBXBuildFile; productRef = 66A006E6664DEFF5B5964BE013F3B755 /* ZuseShare */; };
 		5DF3726F4B67BBB4CED98C81523A43ED /* AddProjectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F2B9C90DDF59D2C7D780A2254838669 /* AddProjectView.swift */; };
 		5E57000831404A6502F2D21E192565CF /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F593B5205F179E9D1CCE3CC38A5D9A91 /* SettingsView.swift */; };
 		5FE6B616F78C788D77901BBCEBDA8318 /* TailscaleSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F886B236947A41994568C9FB02F52FA5 /* TailscaleSettingsView.swift */; };
@@ -87,6 +87,7 @@
 		717D576202536286975B3E82F3D21B35 /* ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = EB02D09B0D77F95D23F2F968A5FD2F6F /* ThirdPartyNotices.txt */; };
 		71E845E4D526099E2E053F23679FD6EE /* AppTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B18D7126E072081D9A7A727D254EE602 /* AppTabs.swift */; };
 		724458485DDFBD61DBC871DDA24AA6DE /* ChatsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3815261AED0DF06C9148516C451CD4D /* ChatsTab.swift */; };
+		72692F3668B4193394F78D958C0706FA /* SharedContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 776A26BECF0D1D2854D0149007862AAC /* SharedContent.swift */; };
 		736867FDE14946A1272E311A90AA8638 /* TabletShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9326E46C0C7679EA80A817FA84CB6569 /* TabletShell.swift */; };
 		75B3456D8AD6392FA19B54DF7C36F4BC /* AIConsent.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEC78A2C3D52E4B657B62D19E1D90F91 /* AIConsent.swift */; };
 		7642BF8B49623131F7E3DB698B5FCA41 /* FileContentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 692BF999C2E85F0511304B592D36B926 /* FileContentsView.swift */; };
@@ -105,7 +106,6 @@
 		826BFB7ECA4242BD8626ACC8E500A8E5 /* ZuseCore in Frameworks */ = {isa = PBXBuildFile; productRef = C3BD060A94983BCBE854DECDFB92C3EF /* ZuseCore */; };
 		82A19E27B55E8E79DBE2FC4CCD552AD6 /* AddProjectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F2B9C90DDF59D2C7D780A2254838669 /* AddProjectView.swift */; };
 		84FAC06153A3424C7A15F532AEE5EAEC /* AppTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B18D7126E072081D9A7A727D254EE602 /* AppTabs.swift */; };
-		861A2A5EF6784DB9A4811C6583582FA8 /* ZuseShare in Frameworks */ = {isa = PBXBuildFile; productRef = 8AD27EA79A98FBDC0C78934054F6414F /* ZuseShare */; };
 		8710ACBFFD2AEFBCB93494216713B8BC /* InternDrive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D807C3DF4EACAF2998A7BA3B16EB15 /* InternDrive.swift */; };
 		873B3AEFEB1DCA44B17476E04B190A06 /* PullRequestMergeSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 376B9293B8F57583D6C3F39D8F41F11D /* PullRequestMergeSheet.swift */; };
 		893E9CA4B109D1B80254AA9BE5FF2B03 /* MessageDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 392CCF3F86BB303B3301B16514A2C0E0 /* MessageDetails.swift */; };
@@ -114,15 +114,14 @@
 		8E07B74248A3D8C70C469D51D72391DC /* ComposerFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D191BD128774F4C7291611A37679DC2 /* ComposerFiles.swift */; };
 		8E55F1F066C8CC6D1CAB97DCF6B76628 /* ChatMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC6AB2008A40901F9B0DAE9CB5977357 /* ChatMarkdown.swift */; };
 		934584F67916BD4D11C0504BFB1D5C18 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F593B5205F179E9D1CCE3CC38A5D9A91 /* SettingsView.swift */; };
+		9CB345BF5037357E5414C9D1CBBFED70 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8247D216F7B8AD926FB2B0CD8E8F6061 /* ShareViewController.swift */; };
 		9D151462782B14CB48AB11AAF94B5189 /* TabletSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D1B5C6A9B612313C1572D8F3EE7273F /* TabletSearch.swift */; };
 		9D7CDF79D0F2E32B7F21079351165DFB /* PullRequestNavigator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24246606B9E765236DE5C4B8C994DBF0 /* PullRequestNavigator.swift */; };
 		9E89FA51D38ED23384869B33DAA54B99 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F5131047758CF9FFD9B13EB3EE9954A9 /* PrivacyInfo.xcprivacy */; };
 		9F52BD2E1BE48D0BBB2AF91015DFA6CC /* ZuseCore in Frameworks */ = {isa = PBXBuildFile; productRef = 7647EE9E11E021B90A643379EFA9CB74 /* ZuseCore */; };
-		9F6251C7356DA94B385A9B2281DE40A2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F5131047758CF9FFD9B13EB3EE9954A9 /* PrivacyInfo.xcprivacy */; };
 		A2F346106537A2870868542081DF20C7 /* ZuseShare in Frameworks */ = {isa = PBXBuildFile; productRef = 61A99183CCF44E937CDF5EB91AA0EF38 /* ZuseShare */; };
 		A44BC78874CE9210476FC7F70BA3DF97 /* TabletSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D1B5C6A9B612313C1572D8F3EE7273F /* TabletSearch.swift */; };
 		A5783914B0015B3C4C683F3EFACD67F4 /* PullRequestActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A378387B0E0F84D3A0161C55C730EB4B /* PullRequestActivityView.swift */; };
-		A6C596CDACF4901906A8C48353097D40 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8247D216F7B8AD926FB2B0CD8E8F6061 /* ShareViewController.swift */; };
 		AA24DC2C2DBFED8FB74CBD31ADCE4038 /* PullRequestDetailModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37AAE5B948581266F734901AE3688938 /* PullRequestDetailModel.swift */; };
 		AAEB2AB03F76EC51643D433B57645005 /* SubagentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7B91649A1312546AB9F82D7F4AEB028 /* SubagentViews.swift */; };
 		AB043D381BB1F17DA6B4A6364C0223D1 /* ShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2E131692423830BFAB5753315F1722 /* ShareTests.swift */; };
@@ -160,6 +159,7 @@
 		CF8E9EA52F25C7EDE5C2B6D4B8210C54 /* QueuedMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7963267EF142BDB5B03C194D1D6BF90C /* QueuedMessages.swift */; };
 		D3EC183F526CCC62BF6244D8AB8D49B6 /* InternStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 601AD0BAAFBFAA552D47B357AFD532B2 /* InternStore.swift */; };
 		D4BDE502088D69DDCF1D045484CED35A /* PullRequestPreviewData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 448E7E96376E23A53B642755DB4BEFC4 /* PullRequestPreviewData.swift */; };
+		D5930DCAFEDDA0D6E7F6AA30D0A070AE /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F5131047758CF9FFD9B13EB3EE9954A9 /* PrivacyInfo.xcprivacy */; };
 		D85640F26854DED32E4B8956A75F48A7 /* NativeChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D4D94FB167D927C16F6F23C9FF84E85 /* NativeChatTests.swift */; };
 		DB37CECA61E9762724B0874632F45925 /* SenderSuiteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F052112834DEE38115783A6D3C32550 /* SenderSuiteTests.swift */; };
 		DBF0066F033CB744059833866B3B8CE3 /* ReplyText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70F18184B760227E44E2E6B85380AE30 /* ReplyText.swift */; };
@@ -198,11 +198,11 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		98F610F537BD96613D42A3BD3D67915A /* PBXContainerItemProxy */ = {
+		2D6E567CE35FD122A3FC3455B1F01744 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = DA8795FAF9DBE501F340039E98E6358D /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = 7EAA410723DA5198601BFE05B4BC665B;
+			remoteGlobalIDString = 42632EC022C1A7552403FD803A62052A;
 			remoteInfo = ZuseShareExtension;
 		};
 		9DD35F69F5C80C09FEECFC8B6152F994 /* PBXContainerItemProxy */ = {
@@ -381,11 +381,11 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		B3AB733EAE58CA4ACBF24EA2B4A2E019 /* Frameworks */ = {
+		C9D38F9D23FFA3D0F2458CAC0BD37628 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				861A2A5EF6784DB9A4811C6583582FA8 /* ZuseShare in Frameworks */,
+				5CA9CEB9F3B218ED896D2CEABC38D3F7 /* ZuseShare in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -572,7 +572,7 @@
 			buildRules = (
 			);
 			dependencies = (
-				46C4CE2016DDF1ABFB3ADCE1981A4095 /* PBXTargetDependency */,
+				80585B771B2ACBB47065B5221DF7911A /* PBXTargetDependency */,
 			);
 			name = Zuse;
 			packageProductDependencies = (
@@ -585,13 +585,13 @@
 			productReference = 5950A29B2A8423A7E56FD7DDA325C445 /* Zuse Native.app */;
 			productType = "com.apple.product-type.application";
 		};
-		7EAA410723DA5198601BFE05B4BC665B /* ZuseShareExtension */ = {
+		42632EC022C1A7552403FD803A62052A /* ZuseShareExtension */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 1EB294F430F3679D6313562DF4600D14 /* Build configuration list for PBXNativeTarget "ZuseShareExtension" */;
+			buildConfigurationList = 25C949CBC238DA44108508C60C140305 /* Build configuration list for PBXNativeTarget "ZuseShareExtension" */;
 			buildPhases = (
-				B93CCFFD14096545AB6E63B3EDCE5600 /* Sources */,
-				B3AB733EAE58CA4ACBF24EA2B4A2E019 /* Frameworks */,
-				81A50645588B8653869382D0DD16ED4E /* Resources */,
+				EFAADFAE93BAF4A8981436806877FB5D /* Sources */,
+				C9D38F9D23FFA3D0F2458CAC0BD37628 /* Frameworks */,
+				69295C7F16CE4F1CC287AB796D0E2DE1 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -599,7 +599,7 @@
 			);
 			name = ZuseShareExtension;
 			packageProductDependencies = (
-				8AD27EA79A98FBDC0C78934054F6414F /* ZuseShare */,
+				66A006E6664DEFF5B5964BE013F3B755 /* ZuseShare */,
 			);
 			productName = ZuseShareExtension;
 			productReference = CD94EBDC4EF457882898625F580D1DBD /* ZuseShareExtension.appex */;
@@ -716,7 +716,7 @@
 			targets = (
 				404B889CD082B6E4AF1411132DF11A74 /* Zuse */,
 				841B55C5550777F2D446C6CFCDDB99EA /* ZuseMac */,
-				7EAA410723DA5198601BFE05B4BC665B /* ZuseShareExtension */,
+				42632EC022C1A7552403FD803A62052A /* ZuseShareExtension */,
 				9565A767E8E30AFCF36CCE2E232C7485 /* ZuseUITests */,
 				B136CFC90AE933B003F833A0EFF0F0EE /* ZuseMacUITests */,
 				A248D9FC4446B4A377355ADF878C97FF /* ZuseMacModelTests */,
@@ -729,6 +729,14 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		69295C7F16CE4F1CC287AB796D0E2DE1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D5930DCAFEDDA0D6E7F6AA30D0A070AE /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -757,14 +765,6 @@
 				BC61C4FABAE8BE77D468BC7E1AD6BFE0 /* Mermaid-LICENSE.txt in Resources */,
 				2240732B6205D4CE91D07CF1C22AF883 /* ThirdPartyNotices.txt in Resources */,
 				9E89FA51D38ED23384869B33DAA54B99 /* PrivacyInfo.xcprivacy in Resources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		81A50645588B8653869382D0DD16ED4E /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				9F6251C7356DA94B385A9B2281DE40A2 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -887,15 +887,6 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		B93CCFFD14096545AB6E63B3EDCE5600 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A6C596CDACF4901906A8C48353097D40 /* ShareViewController.swift in Sources */,
-				32C814DC6641864BCF814FB9AA482EA6 /* SharedContent.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		C63683D818181C3C750CF1A001C0F201 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -990,14 +981,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		EFAADFAE93BAF4A8981436806877FB5D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9CB345BF5037357E5414C9D1CBBFED70 /* ShareViewController.swift in Sources */,
+				72692F3668B4193394F78D958C0706FA /* SharedContent.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		46C4CE2016DDF1ABFB3ADCE1981A4095 /* PBXTargetDependency */ = {
+		80585B771B2ACBB47065B5221DF7911A /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			name = ZuseShareExtension;
-			target = 7EAA410723DA5198601BFE05B4BC665B /* ZuseShareExtension */;
-			targetProxy = 98F610F537BD96613D42A3BD3D67915A /* PBXContainerItemProxy */;
+			target = 42632EC022C1A7552403FD803A62052A /* ZuseShareExtension */;
+			targetProxy = 2D6E567CE35FD122A3FC3455B1F01744 /* PBXContainerItemProxy */;
 		};
 		B78B1CDC555E3968D6E1454558FFBE59 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -1020,6 +1020,28 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		111713E70A735911090454F379404174 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = App/Zuse.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = HMCST4VV42;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 2.2.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zuse.sh.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		14085C5C7EB67D53B7A3F84830B18DFA /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1127,6 +1149,29 @@
 			};
 			name = Release;
 		};
+		3DE612C540CD4C85922371A1226E704A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = App/Zuse.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = HMCST4VV42;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 2.2.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zuse.sh.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 		490074F4BEC59443FC677E16995CA164 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1196,29 +1241,6 @@
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
-		};
-		9E76763A5B0B59A4997C1E4AEB28E5ED /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = NO;
-				CLANG_ENABLE_OBJC_WEAK = NO;
-				CODE_SIGN_ENTITLEMENTS = App/Zuse.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = HMCST4VV42;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ShareExtension/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 2.2.2;
-				PRODUCT_BUNDLE_IDENTIFIER = com.zuse.sh.share;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				VALIDATE_PRODUCT = YES;
-			};
-			name = Release;
 		};
 		A2F64DE6E0F526037A1D4EEC30151613 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -1316,28 +1338,6 @@
 			};
 			name = Debug;
 		};
-		FA1051BBFB98AF6E0EBBAA4001E6D7E4 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = NO;
-				CLANG_ENABLE_OBJC_WEAK = NO;
-				CODE_SIGN_ENTITLEMENTS = App/Zuse.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = HMCST4VV42;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ShareExtension/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 2.2.2;
-				PRODUCT_BUNDLE_IDENTIFIER = com.zuse.sh.share;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Debug;
-		};
 		FEE36A73E2060F2EAD5072E171A2ECD3 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1372,11 +1372,11 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		1EB294F430F3679D6313562DF4600D14 /* Build configuration list for PBXNativeTarget "ZuseShareExtension" */ = {
+		25C949CBC238DA44108508C60C140305 /* Build configuration list for PBXNativeTarget "ZuseShareExtension" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				9E76763A5B0B59A4997C1E4AEB28E5ED /* Release */,
-				FA1051BBFB98AF6E0EBBAA4001E6D7E4 /* Debug */,
+				3DE612C540CD4C85922371A1226E704A /* Release */,
+				111713E70A735911090454F379404174 /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -1480,6 +1480,11 @@
 			package = B3CBECAB856FBD72455B0BD95C3989F5 /* XCRemoteSwiftPackageReference "textual" */;
 			productName = Textual;
 		};
+		66A006E6664DEFF5B5964BE013F3B755 /* ZuseShare */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 188C851380514EAB765C30A8FF8261B9 /* XCLocalSwiftPackageReference "." */;
+			productName = ZuseShare;
+		};
 		6EAED5D7D2488E3823414FBB52E31D27 /* Citadel */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = B484E39A03814038DC3BEEEF9B102974 /* XCRemoteSwiftPackageReference "Citadel" */;
@@ -1494,11 +1499,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 188C851380514EAB765C30A8FF8261B9 /* XCLocalSwiftPackageReference "." */;
 			productName = ZuseCore;
-		};
-		8AD27EA79A98FBDC0C78934054F6414F /* ZuseShare */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 188C851380514EAB765C30A8FF8261B9 /* XCLocalSwiftPackageReference "." */;
-			productName = ZuseShare;
 		};
 		C3BD060A94983BCBE854DECDFB92C3EF /* ZuseCore */ = {
 			isa = XCSwiftPackageProductDependency;

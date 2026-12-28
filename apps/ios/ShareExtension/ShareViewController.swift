@@ -56,7 +56,10 @@ final class ShareViewController: UIViewController {
       beat.cancel()
       guard !Task.isCancelled else { return }
       inbox.finish(share)
-      if await openZuse() { close() } else { status.phase = .saved }
+      status.phase = .opening
+      // The card says so when iOS leaves opening Zuse to the person.
+      try? await Task.sleep(for: .seconds(2))
+      if status.phase == .opening { status.phase = .saved }
     } catch {
       status.phase = .failed("It couldn’t be saved. Free up some space and share it again.")
     }
@@ -67,22 +70,13 @@ final class ShareViewController: UIViewController {
     extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
   }
   private func close() { extensionContext?.completeRequest(returningItems: nil) }
-  /// A share extension has no call of its own to open its app; the app object up the chain does.
-  private func openZuse() async -> Bool {
-    var responder: UIResponder? = self
-    while let current = responder {
-      if let application = current as? UIApplication {
-        return await application.open(ShareInbox.link)
-      }
-      responder = current.next
-    }
-    return false
-  }
 }
 
 @MainActor @Observable final class ShareStatus {
   enum Phase: Equatable {
     case adding(Int, of: Int)
+    /// Kept, and Zuse is asked to come forward.
+    case opening
     /// Kept, but Zuse didn't come forward.
     case saved
     case failed(String)
@@ -96,13 +90,15 @@ private struct ShareCard: View {
   let done: () -> Void
   /// Text and small files are gone before a card would be worth reading.
   @State private var shown = false
+  @Environment(\.openURL) private var openURL
   var body: some View {
     ZStack {
-      if shown || !adding {
+      if shown || !busy {
         Color.black.opacity(0.25).ignoresSafeArea()
         VStack(spacing: 14) {
           content
           Button(adding ? "Cancel" : "Done") { if adding { cancel() } else { done() } }
+            .disabled(status.phase == .opening)
             .font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
             .background(.quaternary, in: Capsule())
         }
@@ -118,7 +114,14 @@ private struct ShareCard: View {
       try? await Task.sleep(for: .milliseconds(400))
       shown = true
     }
+    .onChange(of: status.phase) { _, phase in
+      guard phase == .opening else { return }
+      openURL(ShareInbox.link) { opened in
+        if opened { done() } else { status.phase = .saved }
+      }
+    }
   }
+  private var busy: Bool { adding || status.phase == .opening }
   private var adding: Bool {
     if case .adding = status.phase { return true }
     return false
@@ -129,6 +132,9 @@ private struct ShareCard: View {
       ProgressView()
       Text(count > 1 ? "Adding \(index + 1) of \(count) to Zuse" : "Adding to Zuse")
         .font(.headline)
+    case .opening:
+      ProgressView()
+      Text("Opening Zuse").font(.headline)
     case .saved:
       Image(systemName: "checkmark.circle").font(.title2).foregroundStyle(.secondary)
       Text("Saved to Zuse").font(.headline)

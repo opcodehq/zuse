@@ -78,7 +78,13 @@ final class ShareTests: XCTestCase {
     if !zuse.waitForExistence(timeout: 10) { capture("share-sheet-without-zuse") }
     capture("share-sheet")
     zuse.tap()
-    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+    // iOS may leave opening Zuse to the person; what was shared waits there either way.
+    if !app.wait(for: .runningForeground, timeout: 10) {
+      XCTAssertTrue(safari.staticTexts["Saved to Zuse"].exists)
+      capture("share-saved")
+      safari.buttons["Done"].firstMatch.tap()
+      app.activate()
+    }
     XCTAssertTrue(app.navigationBars["Add to a chat"].waitForExistence(timeout: 15))
     capture("share-from-safari")
   }
