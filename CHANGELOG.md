@@ -12,6 +12,11 @@
 
 - On GitHub, mention @zusehq or start a line with /zuse to hand Zuse an issue or pull request. @zuse still works, but it's someone else's account and may notify them.
 - An archived cloud chat with an Antigravity agent is backed up with what the agent remembers, so it goes on where it was when you open it again.
+- Connecting a coding agent says when a token or key was refused or the check took too long. A plan that has used up its limit can be connected.
+
+### Fixed
+
+- A pasted token or key is shown as connected only once it has been tried. The window said so before.
 
 ## 0.30.2 - 2026-12-27
 

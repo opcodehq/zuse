@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 
@@ -285,7 +286,7 @@ def google_login(home, env, timeout, configured, codes=None):
         os.close(master)
 
 
-def run(command, home, env, timeout=30, input_text=None):
+def run(command, home, env, timeout=30, input_text=None, statuses=(0,)):
     try:
         result = subprocess.run(command, cwd=home, env=env, input=input_text, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, timeout=timeout, check=False)
@@ -293,7 +294,7 @@ def run(command, home, env, timeout=30, input_text=None):
         raise AuthFailure("auth_tool_unavailable") from None
     except subprocess.TimeoutExpired:
         raise AuthFailure("auth_verification_timeout") from None
-    if result.returncode != 0 or len(result.stdout) > 1024 * 1024:
+    if result.returncode not in statuses or len(result.stdout) > 1024 * 1024:
         raise AuthFailure("auth_verification_failed")
     return result.stdout
 
@@ -404,14 +405,28 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise AuthFailure("auth_verification_redirect")
 
 
+def check_refusal(status):
+    """Returns for a login that is known but over its limit: it is the right one
+    and works again when the limit resets. Every other refusal fails, by reason."""
+    if status == 429:
+        return
+    raise AuthFailure("auth_token_rejected" if status in (401, 403) else "auth_verification_failed")
+
+
 def verify_key(agent, method, secret, home, env):
     if agent == "claude" and method == "setup-token":
         secret = re.sub(r"\s", "", secret)
         env["CLAUDE_CODE_OAUTH_TOKEN"] = secret
+        # A refused request ends with status 1 and still says why in its result.
         raw = run([binary(agent), "-p", "Reply only OK.", "--max-turns", "1", "--tools", "", "--output-format", "json",
-                   "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", ""], home, env)
-        result = json.loads(raw)
-        if result.get("type") != "result" or result.get("subtype") != "success" or result.get("is_error") is not False or not result.get("result", "").strip():
+                   "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", ""], home, env, statuses=(0, 1))
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            raise AuthFailure("auth_verification_failed") from None
+        if result.get("is_error") is not False:
+            check_refusal(result.get("api_error_status"))
+        elif result.get("type") != "result" or result.get("subtype") != "success" or not result.get("result", "").strip():
             raise AuthFailure("auth_verification_failed")
     elif method == "api-key":
         endpoint = {"claude": "https://api.anthropic.com/v1/models", "codex": "https://api.openai.com/v1/models", "grok": "https://api.x.ai/v1/models"}[agent]
@@ -424,6 +439,8 @@ def verify_key(agent, method, secret, home, env):
             with urllib.request.build_opener(NoRedirect).open(urllib.request.Request(endpoint, headers=headers), timeout=20) as response:
                 if response.status != 200:
                     raise AuthFailure("auth_verification_failed")
+        except urllib.error.HTTPError as error:
+            check_refusal(error.code)
         except Exception:
             raise AuthFailure("auth_verification_failed") from None
     else:

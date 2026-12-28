@@ -39,6 +39,26 @@ for line in sys.stdin:
             self.assertEqual(refreshed['refreshToken'],'rotated-test-refresh')
             self.assertEqual(refreshed['providerAccountId'],'test-account')
 
+    def check_setup_token(self,exit_status,answer):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);home=root/'profile';home.mkdir();fake=root/'claude'
+            fake.write_text(f'#!/bin/sh\ncat <<"END"\n{answer}\nEND\nexit {exit_status}\n');fake.chmod(0o700)
+            with patch.dict(os.environ,{'ZUSE_AUTH_CLAUDE_BINARY':str(fake)}):
+                return driver.verify_key('claude','setup-token','sk-ant-oat01-te st\n',home,driver.isolated_environment(home))
+
+    def test_a_setup_token_fails_by_reason_and_a_used_up_plan_is_no_failure(self):
+        def refused(status):
+            return json.dumps({'type':'result','subtype':'success','is_error':True,'api_error_status':status,'result':'API Error'})
+        works=json.dumps({'type':'result','subtype':'success','is_error':False,'result':'OK'})
+        for exit_status,answer in [(0,works),(1,refused(429))]:
+            self.assertTrue(self.check_setup_token(exit_status,answer))
+        for answer,code in [(refused(401),'auth_token_rejected'),(refused(403),'auth_token_rejected'),
+                            (refused(529),'auth_verification_failed'),(refused(None),'auth_verification_failed'),
+                            ('not json','auth_verification_failed')]:
+            with self.assertRaises(driver.AuthFailure) as failure:
+                self.check_setup_token(1,answer)
+            self.assertEqual(str(failure.exception),code)
+
     def test_challenges_do_not_allow_foreign_hosts_or_credential_urls(self):
         for url in ['https://attacker.example/device','https://auth.openai.com.attacker.example/device','https://user:secret@auth.openai.com/device','https://auth.openai.com/device#secret']:
             with self.assertRaises(driver.AuthFailure):
