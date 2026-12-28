@@ -4,6 +4,7 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import type { Chat } from "@/core/protocol";
 import { RpcError } from "@/core/rpc";
+import { holdsReference } from "@/core/secretReference";
 import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
 import { readCloudTarget } from "@/features/connection/cloud";
@@ -63,10 +64,20 @@ export function respondInput(chatId: string, requestId: string, answers: InputAn
   );
 }
 
-export function submitSecret(chatId: string, requestId: string, secretId: string, value: string, decline: boolean) {
-  return answer(chatId, requestId, "Secret", () =>
-    rpc.call(M.SUBMIT_PRIVATE_SECRET, chatRequest(chatId, { requestId, secretId, decline, value: decline ? "" : value })),
-  );
+/** Resolves to what is wrong with a 1Password reference: its card stays open until the engine has read it. */
+export async function submitSecret(chatId: string, requestId: string, secretId: string, value: string, decline: boolean): Promise<string | null> {
+  const send = () => rpc.call(M.SUBMIT_PRIVATE_SECRET, chatRequest(chatId, { requestId, secretId, decline, value: decline ? "" : value }));
+  if (decline || !holdsReference(value)) {
+    await answer(chatId, requestId, "Secret", send);
+    return null;
+  }
+  try {
+    await send();
+    setAnswered(draft => { draft[requestId] = true; });
+    return null;
+  } catch (error) {
+    return errorText(error);
+  }
 }
 
 // ---------------------------------------------------------------------------

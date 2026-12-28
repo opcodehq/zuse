@@ -7,7 +7,7 @@
 use crate::*;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use zeroize::{Zeroize, Zeroizing};
 /// Most values the filter holds at once. A computer with an open pull request
@@ -32,6 +32,12 @@ struct Secret {
 }
 #[derive(Default)]
 pub struct Secrets(Mutex<Vec<Secret>>);
+/// The values people gave to agents on this computer outside a chat. Its engine
+/// hides them in everything an agent says.
+pub fn handed_over() -> Arc<Secrets> {
+    static VALUES: OnceLock<Arc<Secrets>> = OnceLock::new();
+    VALUES.get_or_init(Arc::default).clone()
+}
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -121,6 +127,12 @@ impl Secrets {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
+    }
+    fn is_empty(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
     }
     pub fn contains(&self, text: &str) -> bool {
         self.0
@@ -297,6 +309,9 @@ impl Events {
         keys.into_iter().flat_map(|key| self.flush(&key)).collect()
     }
     pub fn push(&mut self, event: AgentEvent) -> Vec<AgentEvent> {
+        if self.pending.is_empty() && self.secrets.is_empty() {
+            return vec![event];
+        }
         let mut parents = Vec::new();
         let mut leaf = event;
         while let AgentEvent::Subagent {
@@ -544,8 +559,14 @@ impl Harness for Filtered {
     fn authoritative_prompt_end(&self) -> bool {
         self.inner.authoritative_prompt_end()
     }
+    fn stall_timeout(&self) -> Option<std::time::Duration> {
+        self.inner.stall_timeout()
+    }
     fn stops_turn_in_place(&self) -> bool {
         self.inner.stops_turn_in_place()
+    }
+    fn parked_idle_window(&self) -> Option<std::time::Duration> {
+        self.inner.parked_idle_window()
     }
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         self.inner.reconfigures_in_place(live, next)

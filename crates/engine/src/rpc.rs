@@ -3862,13 +3862,18 @@ impl EngineRpc {
                     let serde_json::Value::String(value) = value else {
                         return Err(unavailable());
                     };
+                    // A reference that can't be read leaves the card open.
+                    let value = zeroize::Zeroizing::new(value);
+                    let value = zuse_providers::onepassword::resolve(&value)
+                        .await
+                        .map_err(|problem| RpcError::Failed(problem.to_string()))?;
                     crate::secret_broker::shared()
                         .submit_routed(
                             self.sessions.secret_namespace(),
                             &id,
                             &chat,
                             &request,
-                            zeroize::Zeroizing::new(value),
+                            value,
                         )
                         .map_err(|_| unavailable())?;
                 } else {
@@ -5004,6 +5009,12 @@ impl EngineRpc {
                 .await
                 .unwrap_or_default();
                 reply(catalog)
+            }
+            methods::CHECK_SECRET_REFERENCE => {
+                let p: zuse_protocol::secret_reference::CheckSecretReference =
+                    parse_params(params)?;
+                let read = zuse_providers::onepassword::check(&p.reference).await;
+                RpcReply::value(&zuse_protocol::secret_reference::SecretReferenceCheck::from(read))
             }
             methods::GET_CLAUDE_CONNECTION => {
                 RpcReply::value(&self.agent_accounts.get_claude_connection().await)

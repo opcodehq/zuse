@@ -1519,6 +1519,11 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
+        // An agent may print a key it was given outside the chat.
+        let given = zuse_providers::credentials::redaction::handed_over();
+        core.registry.set_secret_filter(given.clone());
+        core.sessions.set_secret_filter(given.clone());
+        core.doc_host.set_secret_filter(given);
         boot.mark("core");
         let preview_workspace = core.workspace.clone();
         let preview_device = core.device_id.clone();

@@ -79,6 +79,9 @@ pub const LIST_COMMANDS: &str = "ListCommands";
 /// Transient secret submission; never enqueue or persist its parameters.
 pub const REQUEST_PRIVATE_OPERATION: &str = "RequestPrivateOperation";
 pub const SUBMIT_PRIVATE_SECRET: &str = "SubmitPrivateSecret";
+/// Read a 1Password reference on this computer and say what went wrong, if
+/// anything. `CheckSecretReference` → `SecretReferenceCheck`, never the value.
+pub const CHECK_SECRET_REFERENCE: &str = "CheckSecretReference";
 pub const QUEUE_COMMAND: &str = "QueueCommand";
 pub const TAKE_PROJECT_ACTION_SETUP: &str = "TakeProjectActionSetup";
 /// Peer-to-peer delivery fallback: the SENDER's engine forwards a queued

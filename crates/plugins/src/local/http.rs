@@ -10,7 +10,11 @@ use rmcp::{
     },
 };
 use sse_stream::{Sse, SseStream};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+use zeroize::Zeroizing;
 
 pub(super) type Headers = HashMap<HeaderName, HeaderValue>;
 type Failure = StreamableHttpError<std::io::Error>;
@@ -20,7 +24,7 @@ fn fail(message: &'static str) -> Failure {
 }
 
 /// Validated header pairs as sensitive header values.
-pub(super) fn headers(raw: &std::collections::BTreeMap<String, String>) -> Option<Headers> {
+pub(super) fn headers(raw: &BTreeMap<String, Zeroizing<String>>) -> Option<Headers> {
     raw.iter()
         .map(|(name, value)| {
             let mut value = HeaderValue::from_str(value).ok()?;
