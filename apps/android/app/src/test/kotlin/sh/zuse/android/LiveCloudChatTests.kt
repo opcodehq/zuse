@@ -1,5 +1,6 @@
 package sh.zuse.android
 
+import android.net.Uri
 import android.os.Looper
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.test.core.app.ApplicationProvider
@@ -7,6 +8,7 @@ import java.io.File
 import java.security.*
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -41,6 +43,9 @@ class LiveCloudChatTests {
 
     /** The chat's computer can't be reached. */
     @Volatile private var asleep = false
+
+    /** Holds back the end of an upload until it is counted down. */
+    @Volatile private var uploads = CountDownLatch(0)
     private val chat = CloudChat("w", "cloud-project", "thread", "first", title = "Chat", repositoryDisplayName = "acme/web", state = "ready", runtimeState = "online")
     private lateinit var model: WorkspaceViewModel
 
@@ -66,7 +71,10 @@ class LiveCloudChatTests {
         when {
             item != null -> socket.send("""{"id":$id,"item":$item}""")
             request.text("method") == "ListHarnesses" -> socket.send("""{"id":$id,"ok":[]}""")
-            request.text("method") == "UploadCommit" -> socket.send("""{"id":$id,"ok":{"path":"/uploads/notes.txt"}}""")
+            request.text("method") == "UploadCommit" -> {
+                uploads.await()
+                socket.send("""{"id":$id,"ok":{"path":"/uploads/notes.txt"}}""")
+            }
             request.text("method") != null -> socket.send("""{"id":$id,"ok":{"deviceId":"d"}}""")
         }
     }
@@ -221,6 +229,23 @@ class LiveCloudChatTests {
         assertEquals("notes.txt", model.attachments.single().text("originalName"))
         assertTrue(app.shares.shares.value.isEmpty())
         assertEquals("it is still to be sent", "Look at this\n\nhttps://example.com/report", model.draft)
+    }
+
+    /** A share picked for a chat in the share sheet opens that chat while its file is on its way. */
+    @Test
+    fun aFileStaysInTheMessageWhenItsChatIsOpenedMeanwhile() {
+        open()
+        uploads = CountDownLatch(1)
+        runBlocking {
+            app.shares.receive("", listOf(ShareInbox.Offer("notes.txt", "text/plain") { "hello".byteInputStream() }), "thread")
+        }
+        until("sends the file") { model.sharing.sending != null }
+        model.handleLink(Uri.parse("zuse://chat/thread"))
+        until("opens the chat") { model.chatsShown == 1 && model.inputsReady }
+        assertTrue(model.attachments.isEmpty())
+        uploads.countDown()
+        until("has the file") { model.attachments.isNotEmpty() }
+        assertEquals("notes.txt", model.attachments.single().text("originalName"))
     }
 
     /** A share for a new chat outlives the app until that chat is started. */

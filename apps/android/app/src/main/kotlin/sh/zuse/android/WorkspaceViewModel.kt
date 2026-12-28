@@ -4022,7 +4022,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         try {
             val ref = withContext(Dispatchers.IO) { upload(chat) }
             vault.updateMetadata(key) { it.copy(attachments = it.attachments + ref) }
-            if (current == sessionGeneration) attachments.add(ref)
+            // Also when the chat was opened anew meanwhile, as a link to it does.
+            if (selectedSession?.let(::archiveKey) == key) attachments.add(ref)
             return true
         } finally {
             if (current == sessionGeneration) uploading = false
