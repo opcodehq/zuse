@@ -79,8 +79,17 @@ async fn start(
     options: &[&str],
 ) -> Result<Started, Error> {
     let program = bundle.program();
+    // The administrator's rules for this computer hold inside it too.
+    let policy = zuse_policy::Policy::machine()
+        .handover()
+        .map(|(name, value)| format!("{name}={value}"));
+    let command: Vec<&str> = std::iter::once("env")
+        .chain(policy.as_deref())
+        .chain([program.as_str(), "wsl-host"])
+        .chain(options.iter().copied())
+        .collect();
     let mut child = launcher
-        .exec(distro, &[&["env", &program, "wsl-host"], options].concat())
+        .exec(distro, &command)
         .stdin(Stdio::piped())
         .spawn()
         .map_err(spawn_error)?;

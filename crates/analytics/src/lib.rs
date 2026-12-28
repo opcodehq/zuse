@@ -29,6 +29,8 @@ struct Inner {
 }
 struct State {
     preference: Preference,
+    /// Why nothing may be sent, whatever the preference.
+    blocked: Option<String>,
     account: Option<String>,
     generation: u64,
     collection_epoch: String,
@@ -53,6 +55,18 @@ pub struct Status {
     pub configured: bool,
     #[serde(default)]
     pub collection_epoch: String,
+}
+
+impl State {
+    fn sends(&self) -> bool {
+        self.preference.enabled && self.blocked.is_none()
+    }
+    /// Leave behind what was captured until now.
+    fn start_over(&mut self) {
+        self.generation += 1;
+        self.collection_epoch = uuid::Uuid::new_v4().to_string();
+        self.identity_since = std::time::Instant::now();
+    }
 }
 
 pub fn account_id(id: &str) -> String {
@@ -103,6 +117,7 @@ impl Analytics {
             path,
             state: Mutex::new(State {
                 preference,
+                blocked: None,
                 account: None,
                 generation: 0,
                 collection_epoch: uuid::Uuid::new_v4().to_string(),
@@ -122,18 +137,32 @@ impl Analytics {
     pub fn status(&self) -> Status {
         let state = self.0.state.lock().unwrap();
         Status {
-            enabled: state.preference.enabled,
+            enabled: state.sends(),
             configured: self.0.configured,
             collection_epoch: state.collection_epoch.clone(),
         }
     }
 
+    /// Send nothing for the given reason, or go by the preference again. The
+    /// preference itself stays what the person chose.
+    pub fn set_blocked(&self, reason: Option<String>) {
+        let mut state = self.0.state.lock().unwrap();
+        if state.blocked == reason {
+            return;
+        }
+        state.blocked = reason;
+        state.start_over();
+        drop(state);
+        self.0.changed.notify_one();
+    }
+
     pub fn set_enabled(&self, enabled: bool) -> std::io::Result<Status> {
         let mut state = self.0.state.lock().unwrap();
+        if let Some(reason) = state.blocked.as_ref().filter(|_| enabled) {
+            return Err(std::io::Error::other(reason.clone()));
+        }
         // Revoke in memory first, even if the disk write fails.
-        state.generation += 1;
-        state.collection_epoch = uuid::Uuid::new_v4().to_string();
-        state.identity_since = std::time::Instant::now();
+        state.start_over();
         if !enabled {
             state.preference.enabled = false;
         }
@@ -164,9 +193,7 @@ impl Analytics {
             let _ = save(&self.0.path, &state.preference);
         }
         state.account = next;
-        state.generation += 1;
-        state.collection_epoch = uuid::Uuid::new_v4().to_string();
-        state.identity_since = std::time::Instant::now();
+        state.start_over();
         drop(state);
         self.0.changed.notify_one();
     }
@@ -226,7 +253,7 @@ impl Analytics {
         let Some(mut properties) = sanitize_with_models(event, properties, &state.models) else {
             return;
         };
-        if !self.0.configured || !state.preference.enabled {
+        if !self.0.configured || !state.sends() {
             return;
         }
         if let Some(client) = client {
@@ -568,10 +595,7 @@ async fn deliver(
         };
         let (enabled, generation) = {
             let state = owner.state.lock().unwrap();
-            (
-                owner.configured && state.preference.enabled,
-                state.generation,
-            )
+            (owner.configured && state.sends(), state.generation)
         };
         batch.retain(|(g, _)| enabled && *g == generation);
         if !batch.is_empty() {
@@ -585,7 +609,7 @@ async fn deliver(
                 std::pin::pin!(owner.changed.notified()).enable();
                 let current = {
                     let state = owner.state.lock().unwrap();
-                    state.preference.enabled && state.generation == generation
+                    state.sends() && state.generation == generation
                 };
                 if !current {
                     break;

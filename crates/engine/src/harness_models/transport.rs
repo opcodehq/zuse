@@ -130,7 +130,15 @@ impl Transport {
     pub(super) fn managed_models(&self) -> Option<&crate::harness_managed::ManagedModels> {
         self.managed.get().or_else(|| self.unlimited.get())
     }
+    /// Both the computer's policy and the workspace's must allow `model`, so
+    /// the stricter one wins.
     pub(super) async fn require_model_policy(&self, model: &str) -> Result<(), Error> {
+        if let Some(policy) = self.policy.get() {
+            policy
+                .current()
+                .require_model(Some(model))
+                .map_err(Error::paused)?;
+        }
         if let Some(workspace) = self.workspace.get() {
             let policy = workspace.policy().await?;
             if !crate::workspace_models::WorkspaceModels::policy_allows(

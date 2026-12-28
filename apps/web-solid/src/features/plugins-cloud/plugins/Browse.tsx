@@ -1,8 +1,10 @@
 // The main-area plugin catalog: title, toolbar, Browse / Connected tabs, then Featured and All plugins.
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { managedOff } from "@/core/managed-policy";
 import { goBack } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Button } from "@/ui/primitives";
+import { ManagedLock } from "@/features/settings/ManagedLock";
 import { discord, loadDiscord } from "@/features/team/discord-state";
 import { loadSlack, slack } from "@/features/team/slack-state";
 import { cloud, loadRepositories } from "../cloud/state";
@@ -11,7 +13,7 @@ import { Logo, PageTitle, SearchField, Segmented } from "../ui";
 import { browse, connected, connectedCount, isNativeConnector, subtitle, type PluginDefinition } from "./catalog";
 import { Detail } from "./Detail";
 import { PluginStatus, Refresh, SignedOut } from "./parts";
-import { canManage, connect, definition, locked, openDetail, openServerSetup, plugins, refresh, tenant } from "./state";
+import { adding, connect, definition, locked, openDetail, openServerSetup, plugins, refresh, tenant } from "./state";
 
 const [query, setQuery] = createSignal("");
 const [connectedOnly, setConnectedOnly] = createSignal(false);
@@ -71,8 +73,9 @@ function Catalog() {
             }}
           />
           <div class="pc-grow" />
+          <ManagedLock when={managedOff("pluginsAndMcp")} />
           <Show when={signedIn()}>
-            <Button variant="outline" disabled={!canManage() || plugins.busy || !tenant()} onClick={openServerSetup}>
+            <Button variant="outline" disabled={!adding() || plugins.busy || !tenant()} onClick={openServerSetup}>
               Add MCP server
             </Button>
           </Show>
@@ -131,6 +134,7 @@ function Catalog() {
 function CatalogRow(props: { plugin: PluginDefinition }) {
   const isNative = () => isNativeConnector(props.plugin.id);
   const isConnected = () => nativeConnectedIds().has(props.plugin.id) || connected(plugins.snapshot, props.plugin.id);
+  const unavailable = () => !isNative() && !isConnected() && (locked() || !adding());
   return (
     <div class="pc-catalog-row">
       <button type="button" class="pc-catalog-open" aria-label={`Open ${props.plugin.name} details`} onClick={() => openDetail(props.plugin.id)}>
@@ -153,9 +157,9 @@ function CatalogRow(props: { plugin: PluginDefinition }) {
         class="icon-btn"
         aria-label={isConnected() ? `${props.plugin.name} connected` : `Connect ${props.plugin.name}`}
         title={isConnected() ? "Connected" : isNative() ? "Set up app connector" : "Connect plugin"}
-        aria-disabled={!isNative() && !isConnected() && locked() ? "true" : undefined}
-        data-dim={!isNative() && !isConnected() && locked() ? "true" : undefined}
-        onClick={() => (isNative() || isConnected() ? openDetail(props.plugin.id) : connect(props.plugin))}
+        aria-disabled={unavailable() ? "true" : undefined}
+        data-dim={unavailable() ? "true" : undefined}
+        onClick={() => (isNative() || isConnected() || !adding() ? openDetail(props.plugin.id) : connect(props.plugin))}
       >
         <Icon name={isConnected() ? "check" : "plus"} size={15} />
       </button>

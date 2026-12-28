@@ -20,6 +20,9 @@ struct Config {
     listener: CancellationToken,
 }
 fn snapshot(host: &Host) -> Option<Config> {
+    if host.0.shut() {
+        return None;
+    }
     let account_cancel = host.0.client.account.session_cancellation();
     if account_cancel.is_cancelled() {
         return None;

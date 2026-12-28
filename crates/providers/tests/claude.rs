@@ -94,6 +94,26 @@ async fn run_to_end(
     .expect("run finished in time")
 }
 
+/// A computer's policy can keep an agent from the servers in its own settings.
+#[tokio::test]
+async fn claude_leaves_its_own_mcp_servers_out_when_told() {
+    let mut run = request("scenario:own-mcp");
+    for (servers, allowed) in [("own", true), ("Zuse's only", false)] {
+        if !allowed {
+            let own = zuse_protocol::managed_policy::OWN_MCP_SERVERS_OPTION;
+            run.model_options.insert(own.into(), false.into());
+        }
+        let (controls, _steer, _token) = controls("Yes");
+        let events = run_to_end(&harness(), run.clone(), controls).await;
+        assert!(
+            events.iter().any(
+                |e| matches!(e, AgentEvent::Done { result: Some(text), .. } if text == servers)
+            ),
+            "{events:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn happy_path_normalizes_events_and_tags_subagents() {
     let (controls, _steer, _token) = controls("A");

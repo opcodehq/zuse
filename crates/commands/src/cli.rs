@@ -121,6 +121,7 @@ pub enum Command {
     },
     Logout,
     Sync,
+    Policy,
     Mcp,
     Daemon {
         #[command(subcommand)]
@@ -220,6 +221,7 @@ fn subcommand_about(path: &str, l10n: &Localizer) -> Option<String> {
         "zuse login" => m::session_login(l10n),
         "zuse logout" => m::session_logout(l10n),
         "zuse sync" => m::sync(l10n),
+        "zuse policy" => m::policy(l10n),
         "zuse mcp" => m::mcp(l10n),
         "zuse daemon" => m::daemon(l10n),
         "zuse update" => m::update(l10n),

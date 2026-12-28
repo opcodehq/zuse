@@ -7,6 +7,7 @@
 //! a switch made here because the status already names the target.
 use super::*;
 use crate::state::Controller;
+use zuse_protocol::managed_policy::Capability;
 
 /// A switch made here, until the foreground is attached again.
 pub(super) struct WorkspaceSwitch {
@@ -365,7 +366,13 @@ impl Shell {
                 (Some(account), Some(organization)) => {
                     if let Some(conversation) = self.chat(cx).front.cloud() {
                         let target = &conversation.read(cx).target;
-                        if target.subject == account
+                        // Someone who already shared this chat can still stop.
+                        let shared = state
+                            .cloud_sidebar_workspace(&target.workspace, cx)
+                            .is_some_and(|row| row["sharing"]["shared"] == true);
+                        if state.managed_off(Capability::Sharing) && !shared {
+                            Subject::Managed
+                        } else if target.subject == account
                             && target.organization.as_deref() == Some(organization)
                         {
                             Subject::Cloud(Target {

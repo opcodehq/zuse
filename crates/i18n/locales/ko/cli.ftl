@@ -179,3 +179,7 @@ cli-paired_link_file = 연결에 사용할 페어링 링크가 담긴 비공개 
 cli-desktop_missing = 이곳에는 Zuse 데스크톱 앱이 설치되어 있지 않아 창을 열 수 없습니다. 대신 다음 명령 중 하나를 사용하세요.
 
 cli-status_remote = 원격 액세스
+
+cli-policy = 조직에서 이 컴퓨터에 설정한 정책을 표시합니다
+
+cli-policy_closed_serve = 브라우저 액세스를 닫았습니다. 에이전트가 작업을 마칠 수 있도록 Zuse는 계속 실행됩니다. 중지하려면 Ctrl-C를 누르세요.

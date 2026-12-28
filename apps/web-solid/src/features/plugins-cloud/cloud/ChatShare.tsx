@@ -1,6 +1,8 @@
 // The Share button of a team's cloud chat and its popover (crates/viewport/src/chat_sharing/render.rs).
 import { rpc } from "@/core/connection";
+import { managedOff } from "@/core/managed-policy";
 import { M } from "@/core/methods";
+import { managedText } from "@/features/settings/ManagedLock";
 import { Avatar } from "@/features/team/parts";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
@@ -48,7 +50,9 @@ function PersonName(props: { person: Person }) {
   );
 }
 
-export function ChatShare(props: { workspaceId: string; chatId: string }) {
+export function ChatShare(props: { workspaceId: string; chatId: string; shared: boolean }) {
+  // Someone who already shared this chat can still stop.
+  const withheld = () => managedOff("sharing") && !props.shared;
   const [open, setOpen] = createSignal(false);
   const [data, setData] = createSignal<Sharing | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -101,7 +105,7 @@ export function ChatShare(props: { workspaceId: string; chatId: string }) {
   };
   return (
     <Popover open={open()} onOpenChange={onOpenChange} placement="bottom-end" gutter={6}>
-      <Popover.Trigger class="ct-share"><Icon name="tool-agent" size={14} />Share</Popover.Trigger>
+      <Popover.Trigger class="ct-share" disabled={withheld()} title={withheld() ? managedText() : undefined}><Icon name="tool-agent" size={14} />Share</Popover.Trigger>
       <Popover.Portal>
         <Popover.Content class="cmp-popover ct-share-panel" aria-label="Share">
           <div class="ct-share-head"><strong>Share</strong><Show when={busy() && data()}><span class="ct-share-muted" role="status">Saving</span></Show></div>

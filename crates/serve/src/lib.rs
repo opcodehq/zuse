@@ -191,25 +191,6 @@ impl BrowserServer {
         app_headers(router)
     }
 
-    pub async fn serve(self, listener: TcpListener, assets: PathBuf) -> anyhow::Result<()> {
-        self.serve_with_shutdown(listener, assets, None, async {
-            let _ = shutdown_signal().await;
-        })
-        .await
-    }
-
-    pub async fn serve_tls(
-        self,
-        listener: TcpListener,
-        assets: PathBuf,
-        tls: TlsConfig,
-    ) -> anyhow::Result<()> {
-        self.serve_with_shutdown(listener, assets, Some(tls), async {
-            let _ = shutdown_signal().await;
-        })
-        .await
-    }
-
     /// Embed the browser server with the host's shutdown authority. Cancelling
     /// the host also closes upgraded sockets and their RPC subscriptions.
     pub async fn serve_with_shutdown<F>(
@@ -960,7 +941,7 @@ async fn upload(
 mod upload_tests;
 
 /// Drain the engine on service-manager termination as well as interactive exit.
-async fn shutdown_signal() -> std::io::Result<()> {
+pub async fn shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
     {
         let mut terminate =

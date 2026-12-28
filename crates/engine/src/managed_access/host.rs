@@ -75,6 +75,7 @@ struct Shared {
     gate: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     closed: CancellationToken,
+    policy: zuse_policy::Policy,
     changed: tokio::sync::watch::Sender<()>,
     status_changed: tokio::sync::watch::Sender<()>,
     advertised_routes: Mutex<Option<tokio::sync::watch::Receiver<Vec<zuse_remote::Route>>>>,
@@ -215,10 +216,17 @@ impl Owner {
                 fixture_binary: None,
             }),
             closed: CancellationToken::new(),
+            policy: zuse_policy::Policy::default(),
             changed: tokio::sync::watch::channel(()).0,
             status_changed: tokio::sync::watch::channel(()).0,
             advertised_routes: Mutex::new(None),
         })))
+    }
+    pub fn with_policy(mut self, policy: zuse_policy::Policy) -> Self {
+        Arc::get_mut(&mut self.0.0)
+            .expect("configure before sharing managed access")
+            .policy = policy;
+        self
     }
     pub fn control(&self) -> Host {
         self.0.clone()
@@ -241,7 +249,24 @@ impl Owner {
         }
     }
 }
+impl Shared {
+    /// Nobody gets in: the engine is closing, or the computer's policy
+    /// doesn't allow remote access.
+    fn shut(&self) -> bool {
+        self.closed.is_cancelled()
+            || !self
+                .policy
+                .current()
+                .rules
+                .allows(zuse_protocol::managed_policy::Capability::RemoteAccess)
+    }
+}
 impl Host {
+    /// Close or reopen the saved connection as the policy now says.
+    pub(crate) fn policy_changed(&self) {
+        self.0.changed.send_replace(());
+        self.notify_status();
+    }
     pub fn set_advertised_routes(
         &self,
         routes: tokio::sync::watch::Receiver<Vec<zuse_remote::Route>>,
@@ -323,7 +348,7 @@ impl Host {
             .is_some_and(|u| u.id == saved.subject);
         Status {
             configured: true,
-            enabled: saved.enabled && !self.0.closed.is_cancelled(),
+            enabled: saved.enabled && !self.0.shut(),
             account_matches,
             environment_id: Some(saved.environment_id.clone()),
             label: Some(saved.label.clone()),
@@ -472,7 +497,7 @@ impl Authority for Host {
         self.0.changed.send_replace(());
     }
     fn valid_origin(&self, origin: &str) -> bool {
-        if self.0.closed.is_cancelled() {
+        if self.0.shut() {
             return false;
         }
         let Some(user) = self.0.client.account.status().user else {
@@ -487,7 +512,7 @@ impl Authority for Host {
         })
     }
     fn authorize(&self, token: &str) -> Option<Authorization> {
-        if token.is_empty() || token.len() > 16384 || self.0.closed.is_cancelled() {
+        if token.is_empty() || token.len() > 16384 || self.0.shut() {
             return None;
         }
         let account_closed = self.0.client.account.session_cancellation();

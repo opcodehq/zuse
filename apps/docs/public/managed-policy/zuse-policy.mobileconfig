@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+  <key>PayloadIdentifier</key>
+  <string>com.example.zuse-policy</string>
+  <!-- Give both payloads your own identifiers: run uuidgen for each. -->
+  <key>PayloadUUID</key>
+  <string>6F1D2C3B-8A47-4E0B-9C55-1B7E3D9A2F10</string>
+  <key>PayloadDisplayName</key>
+  <string>Zuse policy</string>
+  <!-- For the whole computer. A profile for one user doesn't count. -->
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>sh.zuse.app</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadIdentifier</key>
+      <string>com.example.zuse-policy.rules</string>
+      <key>PayloadUUID</key>
+      <string>2E9B7A64-53C1-4D8F-A0E6-7C4F18B5D322</string>
+
+      <key>organization</key>
+      <string>Example Corp</string>
+      <key>allowedAgents</key>
+      <array>
+        <string>claude-code</string>
+        <string>codex</string>
+      </array>
+      <key>allowedModels</key>
+      <array>
+        <string>claude-*</string>
+        <string>gpt-*</string>
+      </array>
+      <key>maxAccess</key>
+      <string>auto</string>
+      <key>remoteAccess</key>
+      <false/>
+      <key>cloudComputers</key>
+      <false/>
+      <key>sharing</key>
+      <false/>
+      <key>pluginsAndMcp</key>
+      <false/>
+      <key>automaticUpdates</key>
+      <false/>
+      <key>usageData</key>
+      <false/>
+    </dict>
+  </array>
+</dict>
+</plist>

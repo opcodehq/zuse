@@ -5,7 +5,13 @@
 //! renders it as the installed list; [`PluginsPage`] renders the same entity
 //! as the browse catalog in the main area.
 use crate::localization::message as tr;
-use crate::{composer::ComposerInput, popover, settings::widgets, state::AppState, theme::Theme};
+use crate::{
+    composer::ComposerInput,
+    popover,
+    settings::{managed, widgets},
+    state::AppState,
+    theme::Theme,
+};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Global, SharedString, Subscription, Task, Window,
     div, prelude::*, px,
@@ -13,6 +19,7 @@ use gpui::{
 use serde_json::{Value, json};
 use zuse_engine::account::AccountStatus;
 use zuse_i18n::messages as msg;
+use zuse_protocol::managed_policy::Capability;
 use zuse_rpc::methods;
 use zuse_viewport::plugin_setup::{PluginSetup, SetupColors, SetupEvent, SetupTarget};
 
@@ -2032,11 +2039,14 @@ impl PluginsCard {
                 .bg(theme.settings_frame_bg())
                 .when(
                     !connected
-                        && (self.busy || self.plugins.active_attempt() || !self.plugins.can_add()),
+                        && (self.busy
+                            || self.plugins.active_attempt()
+                            || !self.plugins.can_add()
+                            || self.locked(cx)),
                     |v| v.opacity(0.5).cursor_default(),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if connected || is_native {
+                    if connected || is_native || this.locked(cx) {
                         this.browse_selected = Some(definition.id.clone());
                         this.detail_menu = Default::default();
                         cx.notify();
@@ -2260,6 +2270,12 @@ impl PluginsCard {
 
     /// The main-area browse page: title, toolbar, Browse / Connected tabs,
     /// then Featured and All plugins as a two-column grid.
+    /// The administrator allows no plugins and MCP servers here. They stay
+    /// listed, so they can still be turned off and removed.
+    fn locked(&self, cx: &App) -> bool {
+        self.state.read(cx).managed_off(Capability::PluginsAndMcp)
+    }
+
     pub fn render_browse(
         &mut self,
         scroll: &gpui::ScrollHandle,
@@ -2390,6 +2406,9 @@ impl PluginsCard {
         );
         let connected = self.connected_count();
         let mut sections: Vec<AnyElement> = Vec::new();
+        if self.locked(cx) {
+            sections.push(managed::lock(&theme, cx).px(px(8.)).into_any_element());
+        }
         if !self.signed_in() {
             sections.push(self.render_sign_in_card(&theme, cx).into_any_element());
         } else if !self.plugins.snapshot["catalog"].is_array() {
@@ -2582,6 +2601,7 @@ impl PluginsCard {
     /// Settings → Plugins when signed in: tabs, search and Add on one row,
     /// then the Connected frame.
     fn render_installed(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let locked = self.locked(cx);
         let query = self.installed_search.read(cx).text().trim().to_lowercase();
         let connections = self.connections();
         let total = connections.len();
@@ -2656,6 +2676,7 @@ impl PluginsCard {
             .items_center()
             .gap(px(8.))
             .child(tabs)
+            .when(locked, |header| header.child(managed::lock(theme, cx)))
             .child(div().flex_1())
             .child(catalog_ui::search_field(
                 theme,
@@ -2936,9 +2957,9 @@ impl PluginsCard {
                             } else {
                                 gpui::Toggled::False
                             })
-                            .when(!manageable, |toggle| toggle.opacity(0.5))
+                            .when(!manageable || locked && !enabled, |toggle| toggle.opacity(0.5))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if manageable {
+                                if manageable && (enabled || !locked) {
                                     this.set_enabled(id.clone(), !enabled, cx)
                                 }
                             })),

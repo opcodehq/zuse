@@ -1,0 +1,157 @@
+---
+title: Managed policy
+icon: ShieldCheck
+navTitle: "Managed policy"
+description: Decide what Zuse may do on your company's computers, for everyone who uses them.
+section: reference
+order: 95
+platforms: [desktop, serve]
+providers: []
+prerequisites: []
+related: [/serve/security, /remote/security, /composer/modes-permissions, /reference/settings]
+next: /reference/settings
+lastVerified: "2026-12-28"
+---
+
+A managed policy is a short list of rules an administrator puts on a computer. Zuse follows it for everyone who uses that computer: in the app, in a browser, on a paired phone, on the command line, through MCP and for Interns. In settings, a locked control shows its value and "Managed by your organization".
+
+A policy only takes things away. A rule you leave out changes nothing.
+
+## Put a policy on a computer
+
+| System | Where Zuse reads it | Ready-made sample |
+| --- | --- | --- |
+| macOS | Managed preferences of `sh.zuse.app`, in `/Library/Managed Preferences/sh.zuse.app.plist` | <a href="/managed-policy/zuse-policy.mobileconfig" download>zuse-policy.mobileconfig</a> |
+| Windows | `HKEY_LOCAL_MACHINE\Software\Policies\Zuse` | <a href="/managed-policy/Zuse.admx" download>Zuse.admx</a> and <a href="/managed-policy/en-US/Zuse.adml" download>Zuse.adml</a>, or <a href="/managed-policy/zuse-policy.ps1" download>zuse-policy.ps1</a> |
+| Linux | `/etc/zuse/policy.json` | <a href="/managed-policy/policy.json" download>policy.json</a> |
+
+Each sample sets every rule. Take out the ones you don't need, then run `zuse policy` on a computer to see what Zuse made of it.
+
+### macOS
+
+Change the rules and the identifiers in the sample, and send the profile through your device management. It has to be a profile for the computer (`PayloadScope` is `System`). One for a single user doesn't count.
+
+### Windows
+
+With Group Policy, copy `Zuse.admx` to your `PolicyDefinitions` folder and `Zuse.adml` to its `en-US` folder. The rules are then under **Computer Configuration → Administrative Templates → Zuse**. Disable a rule such as **Allow sharing** to turn that off.
+
+With another tool, run `zuse-policy.ps1` as an administrator, or write the same values yourself.
+
+An engine that the Windows app runs in WSL follows the Windows policy too.
+
+### Linux
+
+```json
+{
+  "organization": "Example Corp",
+  "allowedAgents": ["claude-code", "codex"],
+  "allowedModels": ["claude-*", "gpt-*"],
+  "maxAccess": "auto",
+  "sharing": false
+}
+```
+
+Save it as root:
+
+```bash
+sudo install -d -o root -g root -m 755 /etc/zuse
+sudo install -o root -g root -m 644 policy.json /etc/zuse/policy.json
+```
+
+## Rules
+
+The names are the same on every system. On Windows, lists are `REG_MULTI_SZ`, texts are `REG_SZ`, and true and false are the `REG_DWORD` values 1 and 0.
+
+| Rule | Value | What it does |
+| --- | --- | --- |
+| `organization` | A name of up to 100 characters | The name people see where the policy limits something. |
+| `allowedAgents` | A list of agents | Only these can run. |
+| `allowedModels` | A list of models | Only these can be used. `*` at the end allows every model that starts like it. |
+| `maxAccess` | `ask`, `auto` or `full` | The highest access level: **Ask for approval**, **Approve for me** or **Full access**. A chat that asks for more runs with this one. |
+| `remoteAccess` | `false` | No phone, browser or other computer can reach this computer, and no cloud chat can run commands on it. |
+| `cloudComputers` | `false` | Nobody can start or use cloud computers from this computer. |
+| `sharing` | `false` | Nobody can share a chat, a preview or a published page from this computer. |
+| `pluginsAndMcp` | `false` | Nobody can add plugins or MCP servers, and agents get none. |
+| `automaticUpdates` | `false` | Zuse doesn't update itself or the agents by itself. It still says when there is a new version. |
+| `usageData` | `false` | Zuse sends no usage data. |
+
+### Agents
+
+Write these ids: `claude-code`, `codex`, `zuse`, `cursor`, `gemini`, `kiro`, `devin`, `grok`, `hermes`, `pi`, `omp`, `opencode`, `antigravity`, `muse`. `custom` stands for every agent people added themselves.
+
+### Models
+
+Write the id, such as `gpt-5`, or the start of it, such as `claude-*`. Zuse's own agent puts the connection in front of the model, as in `chatgpt/gpt-5`, so allow those ids as well when you allow that agent.
+
+With this rule, Zuse picks the first allowed model for a chat that hasn't chosen one. An agent that offers no allowed model can't run.
+
+In a team workspace, the workspace's own model limits still count. A model has to be allowed by both.
+
+## Who may write the policy
+
+Zuse only follows a policy that people who use the computer can't change:
+
+- On macOS and Linux, the file and every folder above it belong to root, and only root can write to them.
+- On Windows, the key belongs to administrators or Windows itself, and nobody else can write to it.
+
+If someone else can write to it, none of it applies. Settings and `zuse policy` say so and name what is writable.
+
+## When there is a mistake
+
+A mistake never allows more than you meant.
+
+- A rule with a value Zuse can't read applies at its strictest. For a list, that is nothing at all.
+- A list entry Zuse can't read is left out.
+- A name that is almost a rule, such as `alowedAgents`, applies that rule at its strictest.
+- A policy that can't be read at all applies every rule at its strictest.
+- A name Zuse doesn't know restricts nothing, because it may belong to a newer version. Zuse reports it.
+
+Check a computer with:
+
+```bash
+zuse policy
+```
+
+```text
+Example Corp sets what Zuse may do on this computer.
+Read from /etc/zuse/policy.json
+
+Agents: claude-code, codex
+Models: claude-*, gpt-*
+Highest access level: Approve for me
+Remote access: Allowed
+Cloud computers: Allowed
+Sharing: Not allowed
+Plugins and MCP servers: Allowed
+Automatic updates: Allowed
+Usage data: Allowed
+```
+
+It lists every problem and then exits with code 1, so a rollout can check for that.
+
+## When the policy changes
+
+Zuse notices a change within about a minute, without a restart.
+
+- New messages follow the new rules at once.
+- A running agent that is still allowed goes on.
+- One that isn't allowed any more is stopped, and its chat says why. That is the case when its agent, model or access level is no longer allowed.
+- Connections from other devices are closed. `zuse serve` closes its browser access and keeps running, so agents can finish.
+- A person's own choices are kept. They come back when the policy allows them again. Remote access comes back the next time Zuse starts.
+- An engine in WSL takes over a changed Windows policy the next time Zuse starts it.
+
+People can always turn things off or take them back. With sharing off, for example, someone can still make a shared chat private. With cloud computers off, they can still look at cloud chats, and archive or delete them.
+
+## What the policy doesn't cover
+
+- Anything outside Zuse, including an agent someone starts in a terminal. That includes the terminal inside Zuse.
+- What an agent decides by itself: the models of its subagents, and a model someone switches to with the agent's own commands.
+- MCP servers in the settings of an agent other than Claude Code and Codex. With `pluginsAndMcp` off, Zuse gives no agent any, and keeps Claude Code and Codex from loading their own. To be sure for the rest, leave them out of `allowedAgents`.
+- Updates someone installs by hand.
+- Other computers. One you connect to follows its own policy, and so does a colleague's.
+- The hosted web app, when someone opens it without this computer. Limit cloud chats and models for a whole team in the workspace's settings.
+- Cloud chats that already exist and are used from elsewhere, and what Interns post in Slack or Discord.
+- Ways into the computer that aren't Zuse's, such as SSH or a tunnel someone set up.
+- The models Zuse uses for dictation.
+- An engine someone starts by hand in WSL. Put a policy in that distribution too.
+- Administrators. Whoever can write the policy can change it.

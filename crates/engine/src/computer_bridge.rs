@@ -92,6 +92,7 @@ pub async fn enroll(
     label: &str,
     show_code: impl Fn(&crate::account::SignInCode),
 ) -> Result<String> {
+    require_remote_access(&zuse_policy::Policy::machine().current())?;
     std::fs::create_dir_all(profile)?;
     let _profile_lock = crate::InstanceLock::acquire(profile)?;
     let account = crate::account::Account::open(profile)?;
@@ -855,6 +856,13 @@ fn local_host(
     )
 }
 
+/// Cloud chats running commands here is remote access to this computer.
+fn require_remote_access(policy: &zuse_protocol::managed_policy::ManagedPolicy) -> Result<()> {
+    policy
+        .require(zuse_protocol::managed_policy::Capability::RemoteAccess)
+        .map_err(anyhow::Error::msg)
+}
+
 /// Only the foreground operator supplies argv and cwd. Network replies carry a request UUID.
 pub async fn serve_task(profile: &Path, argv: Vec<String>) -> Result<()> {
     serve_standalone(profile, argv, false).await
@@ -866,6 +874,8 @@ pub async fn serve_computer(profile: &Path) -> Result<()> {
 /// The standalone CLI connector: holds the profile lock, reconnects with
 /// backoff, and stops running commands on Ctrl-C.
 async fn serve_standalone(profile: &Path, argv: Vec<String>, dynamic: bool) -> Result<()> {
+    let mut policy = zuse_policy::Policy::machine().watch();
+    require_remote_access(&policy.borrow_and_update())?;
     std::fs::create_dir_all(profile)?;
     let _lock = crate::InstanceLock::acquire(profile)?;
     let account = crate::account::Account::open(profile)?;
@@ -881,7 +891,18 @@ async fn serve_standalone(profile: &Path, argv: Vec<String>, dynamic: bool) -> R
     let stop = CancellationToken::new();
     let interrupt = stop.clone();
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        let forbidden = async {
+            while policy.changed().await.is_ok() {
+                if let Err(reason) = require_remote_access(&policy.borrow_and_update()) {
+                    return eprintln!("{reason}");
+                }
+            }
+            std::future::pending().await
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            () = forbidden => {}
+        }
         interrupt.cancel();
     });
     tokio::spawn(async move {

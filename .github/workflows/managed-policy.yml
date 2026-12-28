@@ -1,0 +1,83 @@
+name: Managed policy
+
+# Reads the policy where macOS, Windows and Linux really keep it. That takes
+# an administrator, so it can only be tried on a throwaway computer.
+on:
+  pull_request:
+    paths:
+      - crates/policy/**
+      - crates/protocol/src/managed_policy.rs
+      - apps/docs/public/managed-policy/**
+      - .github/workflows/managed-policy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: managed-policy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  read:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Never the maintainer's own Mac: this writes to system folders.
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      SAMPLES: apps/docs/public/managed-policy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: managed-policy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked -p zuse-policy
+      - name: No policy
+        run: cargo test --locked -p zuse-policy --test this_computer -- --ignored --exact without_one_everything_is_allowed
+
+      - name: Install the sample (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo install -d -o root -g root -m 755 /etc/zuse
+          sudo install -o root -g root -m 644 "$SAMPLES/policy.json" /etc/zuse/policy.json
+          echo "POLICY=/etc/zuse/policy.json" >> "$GITHUB_ENV"
+      # Installing a profile takes a click or device management. This leaves
+      # what macOS itself would write for the one payload in it.
+      - name: Install the sample (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          plutil -extract PayloadContent.0 xml1 -o "$RUNNER_TEMP/policy.plist" "$SAMPLES/zuse-policy.mobileconfig"
+          plutil -convert binary1 "$RUNNER_TEMP/policy.plist"
+          sudo install -d -o root -g wheel -m 755 "/Library/Managed Preferences"
+          sudo install -o root -g wheel -m 644 "$RUNNER_TEMP/policy.plist" "/Library/Managed Preferences/sh.zuse.app.plist"
+          echo "POLICY=/Library/Managed Preferences/sh.zuse.app.plist" >> "$GITHUB_ENV"
+      - name: Install the sample (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          & "$env:SAMPLES\zuse-policy.ps1"
+          Get-Acl HKLM:\Software\Policies\Zuse | Format-List
+      - name: It applies
+        run: cargo test --locked -p zuse-policy --test this_computer -- --ignored --exact an_administrators_policy_applies
+
+      - name: Let everyone change it
+        if: runner.os != 'Windows'
+        run: sudo chmod 666 "$POLICY"
+      - name: Let everyone change it (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $key = 'HKLM:\Software\Policies\Zuse'
+          $acl = Get-Acl $key
+          $users = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-545'
+          $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule $users, 'SetValue', 'Allow'))
+          Set-Acl $key $acl
+      - name: It is refused
+        run: cargo test --locked -p zuse-policy --test this_computer -- --ignored --exact one_that_everyone_can_change_is_refused

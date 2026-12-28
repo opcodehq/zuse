@@ -3,8 +3,10 @@ import { setView, view } from "@/core/view";
 // remembered defaults, so a choice here is what the next new chat offers.
 import { Show } from "solid-js";
 import { automaticReviewSupported, defaults, pinnedDefault, rememberHarness, type Sandbox, updateDefaults } from "@/features/composer/catalog";
+import { accessAllowed, clampAccess } from "@/core/managed-policy";
 import { providerName } from "../harness";
 import { t } from "../i18n";
+import { managedText } from "../ManagedLock";
 import { ModelPicker, offeredAgents, offeredModels } from "../ModelPicker";
 import { PERMISSION_MODES } from "../prefs";
 import { Card, Group, Row, SectionTitle, Select, WarningStrip } from "../widgets";
@@ -12,7 +14,7 @@ import { Card, Group, Row, SectionTitle, Select, WarningStrip } from "../widgets
 export function Defaults() {
   const harness = () => view.preferences.defaultModel?.provider ?? null;
   const model = () => view.preferences.defaultModel?.model ?? null;
-  const sandbox = (): Sandbox => defaults().sandbox ?? "workspace-write";
+  const sandbox = (): Sandbox => clampAccess(defaults().sandbox ?? "workspace-write");
   const harnessName = () => (harness() ? (offeredAgents().find((h) => h.id === harness())?.name ?? providerName(harness()!)) : null);
 
   return (
@@ -67,7 +69,7 @@ export function Defaults() {
               <Select<Sandbox>
                 label="Default permission mode"
                 value={sandbox()}
-                options={PERMISSION_MODES.map((mode) => ({ value: mode.value, label: mode.label, detail: mode.description }))}
+                options={PERMISSION_MODES.map((mode) => ({ value: mode.value, label: mode.label, ...(accessAllowed(mode.value) ? { detail: mode.description } : { detail: managedText(), disabled: true }) }))}
                 onChange={(value) => updateDefaults((draft) => (draft.sandbox = value))}
                 width={256}
               />

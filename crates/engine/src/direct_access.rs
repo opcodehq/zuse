@@ -875,6 +875,12 @@ impl DirectAccess {
         self.refresh_routes().await;
         self.status().await
     }
+    /// Close the listeners without forgetting that they were on.
+    pub(crate) async fn suspend(&self) {
+        let _lifecycle = self.0.lifecycle.lock().await;
+        self.halt().await;
+        self.refresh_routes().await;
+    }
     /// Called once by runtime assembly, after the complete RPC service exists.
     pub async fn restore_on_startup(&self, service: Arc<dyn zuse_rpc::RpcService>) {
         zuse_sync::net_path::spawn_path_monitor();

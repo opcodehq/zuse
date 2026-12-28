@@ -614,6 +614,7 @@ impl Harness for ClaudeHarness {
             && live.sandbox == next.sandbox
             && live.plan == next.plan
             && live.auto_approve == next.auto_approve
+            && live.loads_own_mcp_servers() == next.loads_own_mcp_servers()
             && Self::launch_args(live) == Self::launch_args(next)
     }
     /// Model, context window, effort, fast mode, thinking and ultracode all
@@ -625,6 +626,7 @@ impl Harness for ClaudeHarness {
             && system_prompt(live) == system_prompt(next)
             && live.cwd == next.cwd
             && live.auto_approve == next.auto_approve
+            && live.loads_own_mcp_servers() == next.loads_own_mcp_servers()
             && live.sandbox == next.sandbox
             && live.plan == next.plan
     }
@@ -778,11 +780,16 @@ impl ClaudeHarness {
                 "--setting-sources",
                 "",
             ]);
-        } else if let Some(mcp) = &request.mcp {
-            // Zuse's own server rides beside the user's configured servers
-            // (no `--strict-mcp-config`): the CLI merges an inline JSON
-            // config with settings-sourced ones.
-            cmd.args(["--mcp-config", &mcp_config_arg(mcp)]);
+        } else {
+            // Zuse's own server rides beside the user's configured servers:
+            // the CLI merges an inline JSON config with settings-sourced ones,
+            // unless the computer's policy leaves those out.
+            if let Some(mcp) = &request.mcp {
+                cmd.args(["--mcp-config", &mcp_config_arg(mcp)]);
+            }
+            if !request.loads_own_mcp_servers() {
+                cmd.arg("--strict-mcp-config");
+            }
         }
         let mut normalizer = if let Some(session_id) = &request.resume {
             let config = crate::model_context::root(

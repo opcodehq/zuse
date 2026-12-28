@@ -149,6 +149,8 @@ enum Slot {
 }
 
 pub struct HarnessRegistry {
+    /// What the computer's administrator allows (see [`crate::managed_policy`]).
+    policy: zuse_policy::Policy,
     secret_filter: std::sync::OnceLock<Arc<zuse_providers::credentials::redaction::Secrets>>,
     custom_acp: Mutex<custom_acp::CustomAcpState>,
     custom_acp_mutation: tokio::sync::Mutex<()>,
@@ -207,6 +209,7 @@ impl HarnessRegistry {
         })
         .await
         .map_err(|error| HarnessError::Protocol(format!("model discovery task failed: {error}")))?
+        .map(|models| self.allowed_models(models))
     }
 
     /// A caller such as titling already holds a lease. Reacquiring after an
@@ -217,7 +220,7 @@ impl HarnessRegistry {
         lease: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
     ) -> Result<Vec<zuse_protocol::Model>, HarnessError> {
         if let Some(models) = self.pinned_models(id) {
-            return Ok(models);
+            return Ok(self.allowed_models(models));
         }
         let harness = self.resolve(id)?;
         tokio::spawn(async move {
@@ -228,6 +231,7 @@ impl HarnessRegistry {
         })
         .await
         .map_err(|error| HarnessError::Protocol(format!("model discovery task failed: {error}")))?
+        .map(|models| self.allowed_models(models))
     }
 
     pub async fn discover_commands(
@@ -269,6 +273,7 @@ impl HarnessRegistry {
     pub fn new() -> Self {
         let (update_generation, _) = tokio::sync::watch::channel(0);
         Self {
+            policy: zuse_policy::Policy::default(),
             secret_filter: std::sync::OnceLock::new(),
             installs: Default::default(),
             slots: Mutex::new(HashMap::new()),
@@ -283,6 +288,15 @@ impl HarnessRegistry {
             pinned_models: Mutex::new(HashMap::new()),
             model_prefs: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn with_policy(mut self, policy: zuse_policy::Policy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    pub fn policy(&self) -> &zuse_policy::Policy {
+        &self.policy
     }
 
     fn gate(&self, id: HarnessId) -> Arc<tokio::sync::RwLock<()>> {
@@ -435,9 +449,15 @@ impl HarnessRegistry {
         // takes `slots`) would invert the lock order.
         let registered: Vec<HarnessId> = self.order().iter().copied().collect();
         let disabled = self.prefs().disabled.clone();
+        let policy = self.policy.current();
         registered
             .into_iter()
-            .filter(|id| auto_enabled(*id) && !disabled.contains(id) && self.installed_for(*id))
+            .filter(|id| {
+                auto_enabled(*id)
+                    && policy.rules.allows_agent(*id)
+                    && !disabled.contains(id)
+                    && self.installed_for(*id)
+            })
             .collect()
     }
 
@@ -468,6 +488,9 @@ impl HarnessRegistry {
         }
         if on && !self.installed_for(id) {
             return Err(format!("{id:?} CLI is not installed on this device"));
+        }
+        if on {
+            self.policy.current().require_agent(id)?;
         }
         let enabled = self.enabled_set();
         match (on, enabled.contains(&id)) {
@@ -598,6 +621,7 @@ impl HarnessRegistry {
         id: HarnessId,
         models: Vec<zuse_protocol::Model>,
     ) -> (Vec<zuse_protocol::Model>, Vec<zuse_protocol::Model>) {
+        let models = self.allowed_models(models);
         let Some(prefs) = self.model_prefs() else {
             return (models, Vec::new());
         };
@@ -637,6 +661,10 @@ impl HarnessRegistry {
     }
 
     pub fn resolve(&self, id: HarnessId) -> Result<Arc<dyn Harness>, HarnessError> {
+        self.policy
+            .current()
+            .require_agent(id)
+            .map_err(HarnessError::NotStarted)?;
         let mut slots = self.slots();
         match slots.get(&id) {
             Some(Slot::Ready(harness)) => Ok(harness.clone()),
@@ -689,7 +717,7 @@ pub fn default_registry() -> HarnessRegistry {
     // Warm the login-shell PATH snapshot in the background so the first
     // claude/codex resolve doesn't pay the shell-startup latency inline.
     zuse_providers::shell_env::prewarm();
-    let registry = HarnessRegistry::new();
+    let registry = HarnessRegistry::new().with_policy(zuse_policy::Policy::machine());
     registry.register(Arc::new(MockHarness {
         script: vec![
             AgentEvent::TextDelta {

@@ -3,9 +3,11 @@
 // settings/devices.rs, pairing.rs and managed_access.rs; browser-only rows come from the web client.
 import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
+import { managedOff } from "@/core/managed-policy";
 import { M } from "@/core/methods";
 import type { Device } from "@/core/protocol";
 import { state } from "@/core/store";
+import { ManagedLock } from "@/features/settings/ManagedLock";
 import { Icon } from "@/ui/Icon";
 import { toast, Toggle } from "@/ui/primitives";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
@@ -112,7 +114,8 @@ function ServeMethod(props: { open: (kind: DialogKind) => void }) {
   };
   return (
     <MethodRow glyph="remote-server" title="Zuse Serve" text={text()}>
-      <Btn size="method" aria-disabled={(remote.busy !== null) ? "true" : "false"} onClick={() => props.open(configured() ? "unlink" : "setup")}>
+      <ManagedLock when={managedOff("remoteAccess")} />
+      <Btn size="method" disabled={managedOff("remoteAccess") && !configured()} aria-disabled={(remote.busy !== null) ? "true" : "false"} onClick={() => props.open(configured() ? "unlink" : "setup")}>
         {remote.busy === M.LINK_MANAGED_HOST || remote.busy === M.UNLINK_MANAGED_HOST ? "Updating…" : configured() ? "Turn off" : "Set up"}
       </Btn>
     </MethodRow>
@@ -131,9 +134,10 @@ function NetworkMethod(props: { open: (kind: DialogKind) => void }) {
         ? "Local network access is unavailable. Refresh to check again."
         : "Connect from another device on the same Wi-Fi.";
   // A listener started from the command line is not this page's to stop.
-  const disabled = () => !available() || remote.busy !== null || (running() && !managed());
+  const disabled = () => !available() || remote.busy !== null || (running() ? !managed() : managedOff("remoteAccess"));
   return (
     <MethodRow glyph="wifi" title="Local network" text={text()}>
+      <ManagedLock when={managedOff("remoteAccess")} />
       <Btn size="method" disabled={disabled()} onClick={() => props.open("network")}>
         {busy() ? "Updating…" : running() ? "Turn off" : "Turn on"}
       </Btn>
@@ -148,7 +152,7 @@ function ConnectCard(props: { open: (kind: DialogKind) => void }) {
       <div class="cx-row" data-size="method">
         <span class="cx-tile"><Glyph name="link" /></span>
         <Details title="Create a connect link" text={ready() ? "Authorize another device with a link that lasts ten minutes." : "Set up one of the connections above first."} />
-        <Btn size="sm" disabled={!ready() || remote.busy !== null} onClick={() => props.open("invitation")}>Create link</Btn>
+        <Btn size="sm" disabled={!ready() || remote.busy !== null || managedOff("remoteAccess")} onClick={() => props.open("invitation")}>Create link</Btn>
       </div>
     </Frame>
   );
@@ -322,8 +326,10 @@ function DirectRows() {
       <Show when={remote.direct} fallback={<div class="cx-empty">This computer does not offer direct connections.</div>}>
         <div class="cx-row">
           <Details title="Local network and Tailscale" text={running() ? routeSummary(remote.direct) : "Off"} />
+          <ManagedLock when={managedOff("remoteAccess")} />
           <Toggle
             checked={running()}
+            disabled={managedOff("remoteAccess") && !running()}
             label="Allow local network and Tailscale connections"
             onChange={() => void (running() ? act(M.STOP_DIRECT_ACCESS) : act(M.START_DIRECT_ACCESS, { tailscaleServe: serve() }))}
           />
@@ -359,13 +365,14 @@ function RelayCard() {
       <Show when={remote.relay} fallback={<div class="cx-empty">This computer does not offer relay access.</div>}>
         <div class="cx-row">
           <Details title="Relay" text={running() ? (str(remote.relay?.origin) ?? "Running") : "Stopped"} />
-          <Btn disabled={remote.busy !== null} onClick={() => void change()}>
+          <ManagedLock when={managedOff("remoteAccess")} />
+          <Btn disabled={remote.busy !== null || (managedOff("remoteAccess") && !running())} onClick={() => void change()}>
             {remote.busy && [M.START_RELAY_ACCESS, M.STOP_RELAY_ACCESS, M.RESUME_RELAY_ACCESS].includes(remote.busy as never) ? "Working…" : running() ? "Stop relay" : "Start relay"}
           </Btn>
         </div>
         <div class="cx-row">
           <Details title="Start when Zuse opens" text="Start relay once to save its configuration." />
-          <Toggle checked={auto()} label="Start relay when Zuse opens" onChange={() => void act(M.SET_RELAY_AUTO_START, { enabled: !auto() })} />
+          <Toggle checked={auto()} disabled={managedOff("remoteAccess") && !auto()} label="Start relay when Zuse opens" onChange={() => void act(M.SET_RELAY_AUTO_START, { enabled: !auto() })} />
         </div>
         <Show when={!running()}>
           <div class="cx-row" data-wrap="true">

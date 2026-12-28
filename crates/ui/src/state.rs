@@ -30,6 +30,7 @@ use serde::de::DeserializeOwned;
 use crate::comments::ReviewComment;
 use zuse_doc::{SessionMessageEntry, TranscriptDesync, TranscriptFrame};
 use zuse_engine::{Engine, EngineConfig, EngineRuntime, InstanceLock, rpc::AuthRpc};
+use zuse_protocol::managed_policy::Capability;
 use zuse_protocol::{
     AuthState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus, Device,
     EngineInfo, HarnessId, Session, SidebarPreferencesState, Space, WorkspaceScope,
@@ -584,6 +585,11 @@ impl RpcService for DeferredEngineRpc {
                 && let Some(service) = self.service.get()
             {
                 return service.handle(method, params).await;
+            }
+            // The engine judges its own calls; it isn't there yet for this one.
+            let policy = zuse_policy::Policy::machine().current();
+            if let Some(reason) = zuse_engine::managed_policy::refusal(&policy, method, &params) {
+                return Err(RpcError::Failed(reason));
             }
             return self.auth.handle(method, params).await;
         }
@@ -1641,6 +1647,8 @@ pub struct AppState {
     /// Device-local agent CLI update lifecycle. Unlike `ListHarnesses`, this
     /// standing stream may be backed by subprocess and network probes.
     pub harness_updates: Vec<zuse_protocol::HarnessUpdateStatus>,
+    /// What the administrator of this engine's computer allows.
+    managed_policy: zuse_protocol::managed_policy::ManagedPolicy,
     /// Data directory (`ui-settings.json`, `composer-defaults.json`); set at
     /// bootstrap so child views can persist small preference files.
     pub data_dir: Option<PathBuf>,
@@ -1858,6 +1866,7 @@ impl AppState {
             context_items: HashMap::new(),
             local_device_id: None,
             harness_updates: Vec::new(),
+            managed_policy: Default::default(),
             data_dir: None,
             clock: ClockTransitions::default(),
             engine: None,
@@ -3660,6 +3669,24 @@ impl AppState {
         }
         self.harness_updates = statuses;
         true
+    }
+
+    pub fn managed_policy(&self) -> &zuse_protocol::managed_policy::ManagedPolicy {
+        &self.managed_policy
+    }
+
+    /// Whether the administrator turned `capability` off for this engine.
+    pub fn managed_off(&self, capability: Capability) -> bool {
+        !self.managed_policy.rules.allows(capability)
+    }
+
+    pub fn apply_managed_policy(
+        &mut self,
+        policy: zuse_protocol::managed_policy::ManagedPolicy,
+    ) -> bool {
+        let changed = self.managed_policy != policy;
+        self.managed_policy = policy;
+        changed
     }
 
     pub fn apply_auth(&mut self, auth: AuthState) -> bool {
@@ -6627,6 +6654,9 @@ impl AppState {
         if !supports_harness_updates {
             self.harness_updates.clear();
         }
+        if !engine_info.supports(zuse_protocol::capabilities::MANAGED_POLICY_V1) {
+            self.managed_policy = Default::default();
+        }
         self.initial_cloud_chat = handle.inner.initial_chat();
         Self::offer_this_computer_engine(&handle, cx);
         // Its paths are Linux ones, so none of them is on this disk.
@@ -6809,6 +6839,17 @@ impl AppState {
                 handle.clone(),
                 methods::WATCH_HARNESS_UPDATES,
                 AppState::apply_harness_updates,
+            ));
+        }
+        if handle
+            .engine_info()
+            .supports(zuse_protocol::capabilities::MANAGED_POLICY_V1)
+        {
+            self.detail_tasks.push(spawn_watch(
+                cx,
+                handle.clone(),
+                zuse_protocol::managed_policy::WATCH,
+                AppState::apply_managed_policy,
             ));
         }
         let previous = std::mem::take(&mut self.project_creation_watches);

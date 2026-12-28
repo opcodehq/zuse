@@ -1329,17 +1329,27 @@ impl UpdateStatus {
 
 /// `ZUSE_AUTO_UPDATE=1|true|yes` — headless daemons apply updates themselves.
 fn auto_update_enabled() -> bool {
-    std::env::var("ZUSE_AUTO_UPDATE")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+    policy_allows_automatic()
+        && std::env::var("ZUSE_AUTO_UPDATE")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false)
 }
 
 /// `ZUSE_AUTO_UPDATE=0|false|no` — the desktop app then only reports: no
 /// background download and no install on quit. Unset means on.
 pub fn desktop_auto_update_enabled() -> bool {
-    std::env::var("ZUSE_AUTO_UPDATE")
-        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
-        .unwrap_or(true)
+    policy_allows_automatic()
+        && std::env::var("ZUSE_AUTO_UPDATE")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+            .unwrap_or(true)
+}
+
+/// Whether the computer's administrator lets Zuse update itself.
+pub fn policy_allows_automatic() -> bool {
+    zuse_policy::Policy::machine()
+        .current()
+        .rules
+        .allows(zuse_protocol::managed_policy::Capability::AutomaticUpdates)
 }
 
 /// "Nothing would be interrupted by a restart right now" — wired by the engine

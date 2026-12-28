@@ -2,6 +2,8 @@
 // composer and lists them in the sidebar. The hosted app has separate pages for billing, the base computer and
 // environments, so there this page keeps repositories, chats and published outputs.
 import { hostedBrowser } from "@/core/auth";
+import { managedOff } from "@/core/managed-policy";
+import { ManagedLock } from "@/features/settings/ManagedLock";
 import { LivePreviews, Publications } from "@/features/workspace/CloudOutputs";
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import { accountError, accountSession, login, owner, ownerKey, signedIn, signIn } from "../account";
@@ -47,6 +49,7 @@ export function CloudSettings() {
     <Show when={!cloud.history.workspaceId} fallback={<History />}>
       <div class="pc-page">
         <PageTitle title={hostedBrowser() ? "Cloud chats" : "Cloud workspaces (Beta)"} subtitle={hostedBrowser() ? "Set up a repository and its cloud chats start with its tools and dependencies installed." : "Connect GitHub and your coding agents, then keep work running when this app is closed."} />
+        <ManagedLock when={managedOff("cloudComputers")} />
         <Show when={signedIn()} fallback={<AccountGate />}>
           <CloudSetupOverview />
           <Show when={!hostedBrowser()}>

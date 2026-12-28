@@ -179,3 +179,7 @@ cli-paired_link_file = Private Datei mit einem Kopplungslink für die Verbindung
 cli-desktop_missing = Die Zuse-Desktop-App ist hier nicht installiert, daher kann kein Fenster geöffnet werden. Verwende stattdessen einen dieser Befehle.
 
 cli-status_remote = Fernzugriff
+
+cli-policy = Die Richtlinie anzeigen, die deine Organisation für diesen Computer festgelegt hat
+
+cli-policy_closed_serve = Der Browserzugriff ist geschlossen. Zuse läuft weiter, damit Agenten fertig werden; mit Strg-C beendest du es.

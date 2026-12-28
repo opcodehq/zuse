@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+zuse-policy.workspace = true
+zuse-protocol.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 reqwest.workspace = true

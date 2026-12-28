@@ -15290,6 +15290,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "zuse-policy"
+version = "0.30.2"
+dependencies = [
+ "libc",
+ "plist",
+ "serde",
+ "serde_json",
+ "strsim",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "windows-registry",
+ "windows-sys 0.61.2",
+ "zuse-protocol",
+]
+
+[[package]]
 name = "zuse-preview"
 version = "0.30.2"
 dependencies = [

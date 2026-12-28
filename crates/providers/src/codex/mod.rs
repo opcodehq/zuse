@@ -847,6 +847,7 @@ impl Harness for CodexHarness {
             && to_effort(live.reasoning) == to_effort(next.reasoning)
             && service_tier(live) == service_tier(next)
             && live.auto_approve == next.auto_approve
+            && live.loads_own_mcp_servers() == next.loads_own_mcp_servers()
     }
     /// `turn/start` carries model, effort and service tier, and each sticks
     /// for later turns — so a change applies from the next turn without a
@@ -861,6 +862,7 @@ impl Harness for CodexHarness {
             && live.sandbox == next.sandbox
             && live.plan == next.plan
             && live.auto_approve == next.auto_approve
+            && live.loads_own_mcp_servers() == next.loads_own_mcp_servers()
             && (next.model.is_some() || live.model.is_none())
             && (to_effort(next.reasoning).is_some() || to_effort(live.reasoning).is_none())
             && (service_tier(next).is_some() || service_tier(live).is_none())
@@ -1533,20 +1535,24 @@ async fn run_session(session: Session) {
         }
 
         let mut start_params = start_params.clone();
-        if isolated.is_some() {
+        if isolated.is_some() || !request.loads_own_mcp_servers() {
             // Disable each configured MCP server explicitly: an empty table
             // would merge with user configuration and leave servers enabled.
             let config = client
                 .request("config/read", json!({"includeLayers": false}))
                 .await?;
-            if let Some(servers) = config["config"]["mcp_servers"].as_object() {
-                let overrides = start_params
-                    .get_mut("config")
-                    .and_then(Value::as_object_mut)
-                    .unwrap();
-                for name in servers.keys() {
-                    overrides.insert(format!("mcp_servers.{name}.enabled"), false.into());
-                }
+            let overrides = start_params
+                .get_mut("config")
+                .and_then(Value::as_object_mut)
+                .unwrap();
+            // ChatGPT's connectors are not in that table.
+            overrides.insert("features.apps".into(), false.into());
+            for (name, _) in config["config"]["mcp_servers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                overrides.insert(format!("mcp_servers.{name}.enabled"), false.into());
             }
         }
         let mut resumed = false;

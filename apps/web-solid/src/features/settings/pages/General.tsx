@@ -6,6 +6,7 @@ import { rpc } from "@/core/connection";
 import { startTour } from "@/features/tour/Tour";
 import { openOnboarding } from "@/features/plugins-cloud/cloud/onboarding";
 import { signedIn } from "@/features/plugins-cloud/account";
+import { managedOff } from "@/core/managed-policy";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/core/analytics";
@@ -18,6 +19,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { data, message } from "../data";
 import { browseFolders, closeFolders, general, joinPath, loadNaming, loadWorktrees, parentPath, saveNaming, saveWorktrees, setGeneral } from "../general";
 import { activeLocale, languageLoadError, LOCALES, t } from "../i18n";
+import { ManagedLock, ManagedSummary } from "../ManagedLock";
 import { ModelPicker } from "../ModelPicker";
 import { pref, PRESET_LABELS, PRESETS, setPref, type CompletionPreset } from "../prefs";
 import { playCompletion } from "../sound";
@@ -31,6 +33,7 @@ export function General() {
         description={t("native-workspace_defaults_and_your_personal_app_preferences", "Workspace defaults and your personal app preferences.")}
       />
       <div class="st-stack">
+        <ManagedSummary />
         <Account />
         <Language />
         <Theme />
@@ -92,7 +95,8 @@ function Analytics() {
         <Switch checked={browser()} label="Share browser usage analytics" onChange={(value) => void saveBrowser(value)} />
       </Row>
       <Row title="Share engine usage analytics" description="Feature usage and turn outcomes on the connected engine.">
-        <Switch checked={engine()?.enabled ?? false} label="Share engine usage analytics" disabled={!engine() || busy()} onChange={(value) => void saveEngine(value)} />
+        <ManagedLock when={managedOff("usageData")} />
+        <Switch checked={engine()?.enabled ?? false} label="Share engine usage analytics" disabled={!engine() || busy() || managedOff("usageData")} onChange={(value) => void saveEngine(value)} />
       </Row>
     </Card>
     <Show when={error()}>{(value) => <ErrorStrip>{value()}</ErrorStrip>}</Show>

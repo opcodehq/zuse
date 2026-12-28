@@ -1,0 +1,12 @@
+{
+  "organization": "Example Corp",
+  "allowedAgents": ["claude-code", "codex"],
+  "allowedModels": ["claude-*", "gpt-*"],
+  "maxAccess": "auto",
+  "remoteAccess": false,
+  "cloudComputers": false,
+  "sharing": false,
+  "pluginsAndMcp": false,
+  "automaticUpdates": false,
+  "usageData": false
+}

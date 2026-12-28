@@ -1,7 +1,8 @@
 //! Installation analytics preference, owned and persisted by the connected engine.
-use super::widgets;
+use super::{managed, widgets};
 use crate::{state::AppState, theme::Theme};
 use gpui::{prelude::*, *};
+use zuse_protocol::managed_policy::Capability;
 
 pub(super) struct AnalyticsCard {
     state: Entity<AppState>,
@@ -82,12 +83,14 @@ impl Render for AnalyticsCard {
         }
         let theme = Theme::of(cx).for_settings_surface();
         let enabled = self.status.as_ref().is_some_and(|s| s.enabled);
-        let interactive = self.status.is_some() && !self.busy;
+        let locked = self.state.read(cx).managed_off(Capability::UsageData);
+        let interactive = self.status.is_some() && !self.busy && !locked;
         widgets::group(&theme, "Privacy", "")
             .child(widgets::section_card(&theme).mt_0()
                 .child(widgets::card_row(&theme, true)
                     .child(widgets::row_copy(&theme, "Share usage analytics",
                         "Share pseudonymous product usage. Prompts, code, paths, and credentials are excluded."))
+                    .when(locked, |row| row.child(managed::lock(&theme, cx)))
                     .child(widgets::toggle_switch(&theme, enabled, "analytics-enabled")
                         .id("analytics-enabled").role(Role::Switch).aria_label("Share usage analytics")
                         .aria_toggled(if enabled { Toggled::True } else { Toggled::False })

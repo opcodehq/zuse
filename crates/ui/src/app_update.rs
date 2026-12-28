@@ -144,8 +144,6 @@ pub struct AppUpdate {
     control_retry: Option<Task<()>>,
     install: InstallKind,
     blocker: Option<UpdateBlocker>,
-    /// Background download + install on quit (`ZUSE_AUTO_UPDATE` unset or on).
-    automatic: bool,
     edge_url: String,
     data_dir: PathBuf,
     checker: Updater,
@@ -265,7 +263,6 @@ impl AppUpdate {
             control_retry: None,
             install,
             blocker,
-            automatic: zuse_update::desktop_auto_update_enabled(),
             edge_url,
             data_dir,
             checker,
@@ -499,7 +496,7 @@ impl AppUpdate {
         let succeeded = status.error.is_none();
         self.status = Some(status);
         self.load_release_notes(cx);
-        if succeeded && self.automatic {
+        if succeeded && zuse_update::desktop_auto_update_enabled() {
             self.download_if_needed(cx);
         }
         cx.notify();
@@ -638,7 +635,7 @@ impl AppUpdate {
                     Ok(status) => {
                         this.status = Some(status);
                         this.load_release_notes(cx);
-                        if this.automatic {
+                        if zuse_update::desktop_auto_update_enabled() {
                             this.download_if_needed(cx);
                         }
                         Prompt::Result
@@ -719,7 +716,9 @@ impl AppUpdate {
     /// Quit hook: a staged update the user never restarted for installs now,
     /// so the next launch is current. Runs synchronously inside the quit.
     fn install_on_quit(&mut self) {
-        if !self.automatic || zuse_update::load_channel(&self.data_dir).ok() != Some(self.channel) {
+        if !zuse_update::desktop_auto_update_enabled()
+            || zuse_update::load_channel(&self.data_dir).ok() != Some(self.channel)
+        {
             return;
         }
         let Flow::Ready { version, staged } = &self.flow else {
@@ -829,7 +828,8 @@ pub(crate) fn reopen_after_quit(cx: &mut App) -> std::io::Result<()> {
                 return false;
             };
             let staged = staged.clone();
-            update.automatic && update.install_for_restart(&staged, cx).is_ok()
+            zuse_update::desktop_auto_update_enabled()
+                && update.install_for_restart(&staged, cx).is_ok()
         })
     });
     // A test process must not start itself again.

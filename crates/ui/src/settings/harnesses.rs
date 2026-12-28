@@ -29,6 +29,7 @@ use zuse_i18n::messages as msg;
 
 use zuse_engine::registry::{HarnessDescriptor, descriptor_enabled};
 
+use zuse_protocol::managed_policy::{CUSTOM_AGENTS, Capability, Rules};
 use zuse_protocol::{HarnessId, HarnessUpdatePhase, HarnessUpdatePolicy, HarnessUpdateStatus};
 
 use zuse_rpc::methods;
@@ -37,7 +38,7 @@ use crate::motion;
 use crate::pickers::visible_harnesses;
 use crate::popover::{self, Loadable};
 use crate::settings::accounts;
-use crate::settings::widgets;
+use crate::settings::{managed, widgets};
 use crate::state::AppState;
 use crate::theme::Theme;
 
@@ -397,10 +398,17 @@ impl HarnessesPage {
             return None;
         };
         let status = statuses.iter().find(|status| status.harness == harness)?;
-        let selected = UPDATE_POLICIES
+        // Without automatic updates, the choice left is whether to be told.
+        let locked = self.updates_locked(cx);
+        let choices: Vec<_> = UPDATE_POLICIES
+            .iter()
+            .filter(|(policy, ..)| !locked || *policy != HarnessUpdatePolicy::AutoWhenIdle)
+            .collect();
+        let selected = choices
             .iter()
             .position(|(policy, ..)| *policy == status.policy)
             .unwrap_or(0);
+        let offered: Vec<_> = choices.iter().map(|(policy, ..)| *policy).collect();
         let closed = widgets::SelectState::default();
         let policy_select = widgets::select(
             format!("harness-update-policy-{harness:?}"),
@@ -409,7 +417,7 @@ impl HarnessesPage {
             move |page: &mut Self| page.policy_selects.entry(harness).or_default(),
         )
         .options(
-            UPDATE_POLICIES
+            choices
                 .iter()
                 .map(|(_, label, _)| widgets::SelectOption::new(*label)),
             selected,
@@ -417,7 +425,7 @@ impl HarnessesPage {
         // Fits the longest label, so switching never resizes the trigger.
         .width(128.0)
         .on_select(move |page, selected, _, cx| {
-            if let Some((policy, ..)) = UPDATE_POLICIES.get(selected) {
+            if let Some(policy) = offered.get(selected) {
                 page.set_update_policy(harness, *policy, cx);
             }
         })
@@ -426,8 +434,9 @@ impl HarnessesPage {
             .child(widgets::details_text(
                 theme,
                 "Update policy",
-                UPDATE_POLICIES[selected].2,
+                choices[selected].2,
             ))
+            .when(locked, |row| row.child(managed::lock(theme, cx)))
             .child(policy_select);
         Some(
             div()
@@ -696,6 +705,39 @@ impl HarnessesPage {
             })
             .ok();
         }));
+    }
+
+    /// The rules of the computer these settings are for; another computer's
+    /// aren't known here, and it refuses what they forbid itself.
+    fn rules<'a>(&self, cx: &'a gpui::App) -> Option<&'a Rules> {
+        let state = self.state.read(cx);
+        let own = self
+            .target_device
+            .as_deref()
+            .is_none_or(|device| state.local_device_id.as_deref() == Some(device));
+        own.then(|| &state.managed_policy().rules)
+    }
+
+    pub(super) fn agent_allowed(&self, harness: HarnessId, cx: &gpui::App) -> bool {
+        self.rules(cx)
+            .is_none_or(|rules| rules.allows_agent(harness))
+    }
+
+    pub(super) fn custom_agents_allowed(&self, cx: &gpui::App) -> bool {
+        self.rules(cx)
+            .and_then(|rules| rules.allowed_agents.as_ref())
+            .is_none_or(|allowed| allowed.iter().any(|agent| agent == CUSTOM_AGENTS))
+    }
+
+    /// Whether the administrator chose the models, so the list is short.
+    pub(super) fn models_limited(&self, cx: &gpui::App) -> bool {
+        self.rules(cx)
+            .is_some_and(|rules| rules.allowed_models.is_some())
+    }
+
+    fn updates_locked(&self, cx: &gpui::App) -> bool {
+        self.rules(cx)
+            .is_some_and(|rules| !rules.allows(Capability::AutomaticUpdates))
     }
 
     /// Flip one harness on the target device. The reply carries the device's

@@ -1013,6 +1013,28 @@ impl SessionsEngine {
             }
         });
     }
+    /// Run `act` with each change of `watched`, for as long as the engine
+    /// lives. Without a runtime (bare assemblies) nothing is followed.
+    pub(crate) fn on_change<T, F>(
+        &self,
+        mut watched: watch::Receiver<T>,
+        act: impl Fn(Self, T) -> F + Send + 'static,
+    ) where
+        T: Clone + Send + Sync + 'static,
+        F: Future<Output = ()> + Send,
+    {
+        let weak = Arc::downgrade(&self.inner);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            while watched.changed().await.is_ok() {
+                let next = watched.borrow_and_update().clone();
+                let Some(inner) = weak.upgrade() else { return };
+                act(Self { inner }, next).await;
+            }
+        });
+    }
     pub fn stop_on_account_change(
         &self,
         mut account: watch::Receiver<crate::account::AccountStatus>,
@@ -1825,6 +1847,21 @@ impl SessionsEngine {
             .is_some_and(|h| h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire))
     }
 
+    pub(crate) fn policy(&self) -> &zuse_policy::Policy {
+        self.inner.registry.policy()
+    }
+
+    /// Every chat with a live agent, and what it runs with.
+    pub(crate) fn live_runs(&self) -> Vec<(String, HarnessId, RunRequest)> {
+        lock(&self.inner.runs)
+            .iter()
+            .map(|(chat, run)| {
+                let config = &run.runtime_config;
+                (chat.clone(), config.harness_id, config.request.clone())
+            })
+            .collect()
+    }
+
     /// The last request dispatched for a chat (steer→new-turn fallback).
     pub fn last_request(&self, chat_id: &str) -> Option<RunRequest> {
         lock(&self.inner.last_requests).get(chat_id).cloned()
@@ -2065,7 +2102,7 @@ impl SessionsEngine {
     /// agent. Without a record the user's message would sit in the transcript
     /// unanswered, so the turn ends the way a run that failed to start does:
     /// an error entry with the reason and an errored session.
-    fn refuse_turn(
+    pub(crate) fn refuse_turn(
         &self,
         chat_id: &str,
         harness_id: HarnessId,
@@ -2261,6 +2298,9 @@ impl SessionsEngine {
         }
         if let Some(stamp) = self.inner.request_stamp.get() {
             stamp(chat_id, harness_id, &mut request);
+        }
+        if let Err(error) = self.inner.registry.govern(harness_id, &mut request).await {
+            return Err(self.refuse_turn(chat_id, harness_id, idle, error));
         }
         // Native-only catalog entries have no portable file fallback. Reject
         // cross-harness delivery before recording or routing the user turn.

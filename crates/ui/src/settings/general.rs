@@ -373,6 +373,9 @@ impl ShortcutsPage {
                             &tr(cx, msg::native::app_updates),
                             &tr(cx, msg::native::check_for_a_newer_version_of_zuse),
                         ))
+                        .when(!zuse_update::policy_allows_automatic(), |row| {
+                            row.child(managed::lock(theme, cx))
+                        })
                         .child(
                             widgets::text_action(
                                 theme,

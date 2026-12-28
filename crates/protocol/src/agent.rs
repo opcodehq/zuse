@@ -777,6 +777,14 @@ impl RunRequest {
         self.auto_approve && !self.plan && self.sandbox == SandboxLevel::DangerFullAccess
     }
 
+    /// Whether the agent may load the MCP servers and connectors from its own
+    /// settings. The computer's policy can forbid it; Zuse's own stays.
+    pub fn loads_own_mcp_servers(&self) -> bool {
+        self.model_options
+            .get(crate::managed_policy::OWN_MCP_SERVERS_OPTION)
+            != Some(&serde_json::Value::Bool(false))
+    }
+
     /// Whether the caller asked this turn's provider to predict a follow-up prompt
     /// once the turn completes.
     pub fn prompt_suggestions_enabled(&self) -> bool {

@@ -286,6 +286,7 @@ struct Transport {
     stop: CancellationToken,
     local: OnceLock<crate::harness_local::LocalModels>,
     workspace: OnceLock<crate::workspace_models::WorkspaceModels>,
+    policy: OnceLock<zuse_policy::Policy>,
     /// A cloud computer's credit models ([`HarnessModels::set_hosted_managed_inference`]).
     managed: OnceLock<crate::harness_managed::ManagedModels>,
     /// The user's own computer's Unlimited models, on the account's add-on.
@@ -374,6 +375,7 @@ impl HarnessModels {
             stop: CancellationToken::new(),
             local: OnceLock::new(),
             workspace: OnceLock::new(),
+            policy: OnceLock::new(),
             managed: OnceLock::new(),
             unlimited: OnceLock::new(),
             hosted: OnceLock::new(),
@@ -381,6 +383,10 @@ impl HarnessModels {
         let broker = Arc::new(AccountBroker::new(transport.clone()));
         let _ = transport.broker.set(Arc::downgrade(&broker));
         Ok(Self { transport, broker })
+    }
+    pub fn with_policy(self, policy: zuse_policy::Policy) -> Self {
+        let _ = self.transport.policy.set(policy);
+        self
     }
     pub fn with_local(
         self,

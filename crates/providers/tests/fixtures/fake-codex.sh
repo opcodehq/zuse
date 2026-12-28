@@ -215,6 +215,17 @@ case "$turnline" in
   emit '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"t-1","status":"completed"}}}'
   ;;
 
+*scenario:own-mcp*)
+  # Says which MCP servers this thread may load.
+  servers=own
+  if has "$thread_line" '"mcp_servers.test.enabled":false' && has "$thread_line" '"features.apps":false'; then
+    servers="Zuse's only"
+  fi
+  emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-1\"}}}"
+  emit "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"th-1\",\"delta\":\"$servers\"}}"
+  emit '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"t-1"}}}'
+  ;;
+
 *scenario:title*)
   for want in '"sandbox":"read-only"' '"ephemeral":true' '"baseInstructions":"You generate session titles.' '"features.shell_tool":false' '"mcp_servers.test.enabled":false'; do
     has "$thread_line" "$want" || { fail_turn "$tid" "title restriction missing"; exit 0; }

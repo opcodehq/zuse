@@ -888,6 +888,7 @@ impl HarnessesPage {
             }
         }
         let adding = self.acp.open;
+        let custom_allowed = self.custom_agents_allowed(cx);
         let active_bg = if theme.variant_id.as_ref() == "zuse-dark" {
             zuse_viewport::settings_style::SIDEBAR_ACTIVE
         } else {
@@ -910,7 +911,9 @@ impl HarnessesPage {
                 .border_color(theme.border)
                 .when(adding, |el| el.bg(active_bg))
                 .when(!adding, |el| el.hover(|s| s.bg(active_bg.opacity(0.5))))
-                .on_click(cx.listener(|page, _, _, cx| page.open_acp(cx)))
+                .when(custom_allowed, |el| {
+                    el.on_click(cx.listener(|page, _, _, cx| page.open_acp(cx)))
+                })
                 .child(
                     div()
                         .flex_none()
@@ -929,8 +932,12 @@ impl HarnessesPage {
                         .text_size(px(12.5))
                         .text_color(theme.text)
                         .child("Add ACP agent"),
-                ),
+                )
+                .when(!custom_allowed, |el| el.opacity(0.5).cursor_default()),
         );
+        if !custom_allowed {
+            column = column.child(managed::lock(theme, cx).px(px(16.)).pt(px(4.)));
+        }
         let selected = self
             .expanded_harness
             .and_then(|id| descriptors.iter().find(|d| d.id == id).cloned());
@@ -1144,8 +1151,9 @@ impl HarnessesPage {
                 .count(),
             _ => 0,
         };
+        let locked = !self.agent_allowed(harness, cx);
         let interactive =
-            !(enabled && enabled_count == 1 && d.installed) && (enabled || d.installed);
+            !(enabled && enabled_count == 1 && d.installed) && (enabled || d.installed) && !locked;
 
         let header = div()
             .px(px(24.))
@@ -1239,8 +1247,9 @@ impl HarnessesPage {
                         })),
                 )
             })
+            .when(locked, |el| el.child(managed::lock(theme, cx)))
             .when(
-                offers_install(harness, d.installed, d.can_install) || installing,
+                offers_install(harness, d.installed, d.can_install) && !locked || installing,
                 |el| {
                     el.child(
                         widgets::text_action(
@@ -2541,6 +2550,7 @@ impl HarnessesPage {
             .when_some(self.browser.model_error.clone(), |el, error| {
                 el.child(div().text_size(px(11.5)).text_color(theme.danger_muted).child(SharedString::from(error)))
             })
+            .when(self.models_limited(cx), |el| el.child(managed::lock(theme, cx)))
             .when(!summary.is_empty(), |el| {
                 el.child(div().text_size(px(11.)).text_color(theme.text_muted).child(SharedString::from(summary)))
             })

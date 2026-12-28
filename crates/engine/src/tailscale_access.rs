@@ -395,12 +395,21 @@ impl TailscaleAccess {
         Ok(state.status())
     }
 
-    pub async fn stop(&self) -> Status {
-        let mut state = self.0.state.lock().await;
+    /// Leave the tailnet without forgetting that it was on.
+    pub(crate) async fn suspend(&self) {
+        self.leave(&mut *self.0.state.lock().await);
+    }
+
+    fn leave(&self, state: &mut State) {
         if let Some(node) = state.node.take() {
             node.stop();
         }
         zuse_sync::dial::set_profile_tailnet_proxy(&self.0.device, None);
+    }
+
+    pub async fn stop(&self) -> Status {
+        let mut state = self.0.state.lock().await;
+        self.leave(&mut state);
         state.error = None;
         if let Some(mut saved) = state.saved.clone() {
             saved.enabled = false;

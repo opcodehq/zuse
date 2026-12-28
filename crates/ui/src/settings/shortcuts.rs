@@ -17,11 +17,11 @@ use crate::popover::{self, ScrollRailHost};
 mod appshots_page;
 #[path = "general.rs"]
 mod general_page;
-use crate::settings::widgets;
 use crate::settings::{
     ComposerSendBehavior, KeymapConfig, PullRequestDestination, SavePolicy, ShortcutId,
     combo_from_keystroke, display_combo,
 };
+use crate::settings::{managed, widgets};
 use crate::state::AppState;
 use crate::theme::Theme;
 
@@ -99,7 +99,7 @@ pub struct ShortcutsPage {
     /// Settings → General's thread naming card (its own title-bound picker).
     thread_naming: Entity<crate::settings::thread_naming::ThreadNamingCard>,
     worktrees: Entity<super::worktrees::WorktreeSettingsCard>,
-    _state: Entity<AppState>,
+    state: Entity<AppState>,
 }
 
 impl EventEmitter<ShortcutsEvent> for ShortcutsPage {}
@@ -152,7 +152,7 @@ impl ShortcutsPage {
             worktrees: cx.new(|cx| super::worktrees::WorktreeSettingsCard::new(state.clone(), cx)),
             general_account: cx
                 .new(|cx| crate::settings::plugins::PluginsCard::account(state.clone(), cx)),
-            _state: state,
+            state,
         }
     }
 
@@ -1073,6 +1073,11 @@ impl Render for ShortcutsPage {
                                     .child(self.general_header(&theme, cx))
                                     .child(
                                         widgets::section_stack()
+                                            .children(managed::card(
+                                                self.state.read(cx).managed_policy(),
+                                                &theme,
+                                                cx,
+                                            ))
                                             // The Zuse account card is cloud-only;
                                             // leave no empty slot in local-only builds.
                                             .when(zuse_viewport::cloud_gate::enabled(), |stack| {

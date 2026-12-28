@@ -8,7 +8,8 @@
 use super::*;
 use crate::{
     automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
-    external_chat, handoff, interns, machine_setup, permission, project_creation, t3_import, usage,
+    external_chat, handoff, interns, machine_setup, managed_policy, permission, project_creation,
+    t3_import, usage,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -728,6 +729,7 @@ pub const METHODS: &[Method] = &[
     m(PUBLISH_UI_BLOCK),
     m(FETCH_TOOL_BLOB).device().read(),
     m(READ_MESSAGE_PART).device().read(),
+    m(managed_policy::WATCH).device().versioned_stream().read(),
     // Updates report and apply on the device whose binary they concern.
     m(UPDATE_STATUS).device().stream(),
     m(APPLY_UPDATE)

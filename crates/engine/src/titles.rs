@@ -306,6 +306,10 @@ pub(crate) async fn run_isolated(
             .unwrap_or_default(),
         ),
     };
+    if let Err(reason) = registry.policy().current().require_model(model.as_deref()) {
+        tracing::debug!(%reason, "no model for an isolated run");
+        return None;
+    }
     for attempt in 0..=RETRY_DELAYS_MS.len() {
         let request = RunRequest {
             plan: true,

@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 
 // Connection lifecycle: authenticate, open a transport, start the standing watches, reconnect.
 import { checkSession, hostedBrowser, unlockFromLink } from "./auth";
+import { type ManagedPolicy, setManagedPolicy } from "./managed-policy";
 import { M } from "./methods";
 import { savedAccount } from "./saved-start";
 import { RpcClient, type Subscription } from "./rpc";
@@ -253,6 +254,9 @@ onConnected((epoch) => rpc.subscribe(
       setState(draft => { draft["account"] = null; draft.accountEpoch = epoch; });
   },
 ));
+onConnected(() => rpc.subscribe<ManagedPolicy>(M.MANAGED_POLICY_WATCH, {}, setManagedPolicy, (error) => {
+  if (error && /unknown method|capability|not supported/i.test(error.message)) setManagedPolicy(null);
+}));
 onConnected(() => {
   void rpc.call<{ deviceId: string }>(M.LOCAL_DEVICE).then((value) => setState(draft => { draft["localDeviceId"] = value.deviceId; }), () => {});
   void rpc.call(M.AUTH_STATUS).then((value) => setState(draft => { draft["auth"] = value; }), () => {});

@@ -1,9 +1,14 @@
 //! Reference Cloud → Usage and billing, backed by the host account authority.
-use crate::{settings::widgets, state::AppState, theme::Theme};
+use crate::{
+    settings::{managed, widgets},
+    state::AppState,
+    theme::Theme,
+};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use zuse_model::cloud_billing::{cap_dollars, cap_micros};
 use zuse_protocol::cloud_billing::{BillingSummary, BillingUsageItem, BillingUsagePage};
+use zuse_protocol::managed_policy::Capability;
 use zuse_rpc::methods;
 type Owner = (String, Option<String>);
 mod member_limits_ui;
@@ -1029,7 +1034,11 @@ impl Render for CloudBillingPage {
                     description
                 };
                 body.child(widgets::section_title(&theme, title, description))
-            });
+            })
+            .when(
+                self.state.read(cx).managed_off(Capability::CloudComputers),
+                |body| body.child(managed::lock(&theme, cx).mt(px(8.))),
+            );
         if self.owner.is_none() {
             if self.state.read(cx).cloud_account().is_some() {
                 let pending = self.account_task.is_some();

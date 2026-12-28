@@ -1,6 +1,7 @@
 // Providers: which agents the composer offers, their setup, accounts, updates and custom ACP agents
 // (crates/ui/src/settings/harnesses.rs, accounts.rs, custom_acp.rs).
 import { rpc } from "@/core/connection";
+import { agentAllowed, managedOff } from "@/core/managed-policy";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
@@ -14,6 +15,7 @@ import { addOptionLabel, canStartUpdate, checkedLabel, cliName, type HarnessDesc
 import { t } from "../i18n";
 import { accountAction, cancelLogin, login, loginActive, loginStatus, reopenLoginPage, retryLogin, startLogin, submitCode } from "../login";
 import { applyUpdate, cancelInstall, cancelUpdate, checkUpdates, effectiveEnabled, install, loadHarnesses, newestCheck, providers, setEnabled, setPolicy, updateFor, visibleHarnesses, } from "../providers";
+import { ManagedLock } from "../ManagedLock";
 import { ActionButton, Badge, Card, CopyField, ErrorStrip, Group, InlineSpinner, Mark, Meta, Row, SectionTitle, Select, SettingsDialog, Switch, WarningStrip } from "../widgets";
 import { InferenceEndpoints } from "../InferenceEndpoints";
 import { CustomAgents } from "./CustomAgents";
@@ -212,7 +214,7 @@ function ProviderRow(props: { descriptor: HarnessDescriptor; enabledCount: numbe
             </span>
           </span>
         </div>
-        <Show when={offersInstall() && !installing()}>
+        <Show when={offersInstall() && !installing() && agentAllowed(d().id)}>
           <ActionButton tone="quiet" disabled={!!providers.installing} onClick={() => void install(d().id)}>
             {t("providers-provider_card_install", "Install")}
           </ActionButton>
@@ -222,10 +224,11 @@ function ProviderRow(props: { descriptor: HarnessDescriptor; enabledCount: numbe
             Cancel
           </ActionButton>
         </Show>
+        <ManagedLock when={!agentAllowed(d().id)} />
         <Switch
           label={name()}
           checked={enabled()}
-          disabled={!interactive()}
+          disabled={!interactive() || !agentAllowed(d().id)}
           description={lastEnabled() ? "The last enabled agent stays on." : undefined}
           onChange={(value) => {
             void setEnabled(d().id, value);
@@ -485,10 +488,11 @@ function AgentOptions(props: { harness: string }) {
                   <div class="st-row-title">Update policy</div>
                   <div class="st-desc">{UPDATE_POLICIES.find((p) => p.value === (u().policy ?? "notify"))?.description}</div>
                 </div>
+                <ManagedLock when={managedOff("automaticUpdates")} />
                 <Select<UpdatePolicy>
                   label="Update policy"
                   value={u().policy ?? "notify"}
-                  options={UPDATE_POLICIES.map((p) => ({ value: p.value, label: p.label }))}
+                  options={UPDATE_POLICIES.map((p) => ({ value: p.value, label: p.label, disabled: p.value === "auto-when-idle" && managedOff("automaticUpdates") }))}
                   onChange={(policy) => void setPolicy(props.harness, policy)}
                   width={128}
                   disabled={!!providers.updateAction}

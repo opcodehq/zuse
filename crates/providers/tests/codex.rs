@@ -708,6 +708,26 @@ async fn title_run_preserves_read_only_and_replaces_coding_instructions() {
     );
 }
 
+/// A computer's policy can keep an agent from the servers in its own settings.
+#[tokio::test]
+async fn codex_leaves_its_own_mcp_servers_out_when_told() {
+    let mut run = request("scenario:own-mcp");
+    for (servers, allowed) in [("own", true), ("Zuse's only", false)] {
+        if !allowed {
+            let own = zuse_protocol::managed_policy::OWN_MCP_SERVERS_OPTION;
+            run.model_options.insert(own.into(), false.into());
+        }
+        let (controls, _steer, _token) = controls("Yes");
+        let events = run_to_end(&harness(), run.clone(), controls).await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TextDelta { text } if text == servers)),
+            "{events:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn access_policy_preserves_sandbox_and_routes_only_explicit_approvals() {
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1,8 +1,10 @@
 // Settings → Plugins: connected plugins with on/off and disconnect (desktop PluginsCard::render_installed).
+import { managedOff } from "@/core/managed-policy";
 import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Button, Menu, Toggle } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { ManagedLock } from "@/features/settings/ManagedLock";
 import { discord, loadDiscord } from "@/features/team/discord-state";
 import { loadSlack, slack } from "@/features/team/slack-state";
 import { cloud, loadRepositories } from "../cloud/state";
@@ -104,6 +106,7 @@ export function Installed(props: { onBrowse: () => void }) {
     <div class="pc-installed">
       <div class="pc-installed-head">
         <Segmented label="Plugin settings" value="plugins" onChange={() => {}} items={[{ value: "plugins", label: "Plugins", count: rows().length }]} />
+        <ManagedLock when={managedOff("pluginsAndMcp")} />
         <span class="pc-grow" />
         <SearchField value={query()} onInput={setQuery} placeholder="Search" label="Search connected plugins" width={192} />
         <Menu
@@ -116,7 +119,7 @@ export function Installed(props: { onBrowse: () => void }) {
           )}
           items={[
             { label: "Browse plugins", icon: "widget", onSelect: props.onBrowse },
-            { label: "Add MCP server", icon: "plus", disabled: signedIn() && (!canManage() || plugins.busy), onSelect: openServerSetup },
+            { label: "Add MCP server", icon: "plus", disabled: managedOff("pluginsAndMcp") || (signedIn() && (!canManage() || plugins.busy)), onSelect: openServerSetup },
           ]}
         />
       </div>
@@ -186,7 +189,7 @@ export function Installed(props: { onBrowse: () => void }) {
                     <button type="button" class="btn pc-reveal" data-variant="ghost" data-size="sm" disabled={locked()} onClick={() => disconnect(row.id)}>
                       Disconnect
                     </button>
-                    <Toggle checked={row.enabled} label={row.label} disabled={locked()} onChange={(value) => setEnabled(row.id, value)} />
+                    <Toggle checked={row.enabled} label={row.label} disabled={locked() || (managedOff("pluginsAndMcp") && !row.enabled)} onChange={(value) => setEnabled(row.id, value)} />
                   </Show>
                 </div>
               </div>

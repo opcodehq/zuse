@@ -1090,6 +1090,19 @@ impl EngineRpc {
         }
         Ok(())
     }
+    /// The computer's policy decides first, for whoever calls. A call for
+    /// another computer is up to that one's.
+    fn check_policy(&self, method: &str, params: &serde_json::Value) -> Result<(), RpcError> {
+        let elsewhere = methods::spec(method).route.forwardable()
+            && params["targetDeviceId"]
+                .as_str()
+                .is_some_and(|target| target != self.doc_host.device_id());
+        let policy = self.registry.policy().current();
+        match crate::managed_policy::refusal(&policy, method, params) {
+            Some(reason) if !elsewhere => Err(RpcError::Failed(reason)),
+            _ => Ok(()),
+        }
+    }
     fn check_workspace_account_profile(&self) -> Result<(), RpcError> {
         if let Some((user, organization)) = &self.workspace_account_profile {
             if self
@@ -2691,6 +2704,9 @@ impl RpcService for EngineRpc {
             self.check_workspace_account_profile()?;
             self.check_workspace_membership().await?;
         }
+        if external_mcp {
+            self.check_policy(method, &params)?;
+        }
         if method == methods::DELEGATED_MCP_REQUEST {
             if params["targetDeviceId"]
                 .as_str()
@@ -2727,6 +2743,7 @@ impl RpcService for EngineRpc {
                 reply => Ok(reply),
             };
         }
+        self.check_policy(method, &params)?;
         let mut params = params;
         if !methods::spec(method).keeps_claude_proxy
             && let Some(harness) = params.get_mut("harness")
@@ -5865,6 +5882,9 @@ impl EngineRpc {
                     Ok(RpcReply::Stream(watch_stream(merged)))
                 }
             }
+            zuse_protocol::managed_policy::WATCH => Ok(RpcReply::Stream(watch_stream(
+                self.registry.policy().watch(),
+            ))),
             methods::LOCAL_DEVICE => {
                 let profile_id = &self.engine_info.profile_id;
                 RpcReply::value(

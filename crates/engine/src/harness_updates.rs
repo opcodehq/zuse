@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use zuse_providers::process::{Command, Stdio};
 
+use zuse_protocol::managed_policy::Capability;
 use zuse_protocol::{
     HarnessId, HarnessInstallSource, HarnessUpdateFailure, HarnessUpdateFailureCode,
     HarnessUpdatePhase, HarnessUpdatePolicy, HarnessUpdateProgress, HarnessUpdateStatus,
@@ -766,9 +767,15 @@ impl HarnessUpdateCoordinator {
         Ok(())
     }
 
+    fn automatic_updates_allowed(&self) -> bool {
+        let policy = self.inner.registry.policy().current();
+        policy.rules.allows(Capability::AutomaticUpdates)
+    }
+
     fn automatic_update_ready(&self, harness: HarnessId) -> bool {
         let status = self.status(harness);
         !self.inner.shutdown.is_cancelled()
+            && self.automatic_updates_allowed()
             && self.inner.registry.enabled_set().contains(&harness)
             && status.policy == HarnessUpdatePolicy::AutoWhenIdle
             && status.phase == HarnessUpdatePhase::Available
@@ -1237,7 +1244,10 @@ impl HarnessUpdateCoordinator {
             if cancellations.contains_key(&harness) {
                 return Err("an update is already in progress".into());
             }
-            if automatic && self.policy(harness) != HarnessUpdatePolicy::AutoWhenIdle {
+            if automatic
+                && (self.policy(harness) != HarnessUpdatePolicy::AutoWhenIdle
+                    || !self.automatic_updates_allowed())
+            {
                 return Err("update cancelled".into());
             }
             cancellations.insert(

@@ -2,12 +2,13 @@
 use super::access_widgets::{details, field};
 use crate::{
     composer::ComposerInput,
-    settings::widgets,
+    settings::{managed, widgets},
     state::{AppState, EngineHandle},
     theme::Theme,
 };
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
+use zuse_protocol::managed_policy::Capability;
 use zuse_rpc::methods;
 
 pub struct PairingCard {
@@ -932,6 +933,9 @@ impl PairingCard {
         use zuse_viewport::remote_access_style as r;
         let theme = Theme::of(cx).for_settings_surface();
         let busy = self.busy;
+        let policy = self.state.read(cx);
+        let locked = policy.managed_off(Capability::RemoteAccess);
+        let mcp_locked = policy.managed_off(Capability::PluginsAndMcp);
         let browser_running = self.status["running"] == true;
         let managed = self.status["managed"] == true;
         let relay_running = self.relay_status["running"] == true;
@@ -979,6 +983,10 @@ impl PairingCard {
             (_, true, _) => ("Reachable at home and away", routes.join("  ·  ")),
             (true, false, _) => ("Reachable on your Wi-Fi", routes.join("  ·  ")),
             (false, false, true) => ("Reachable", "Through browser access.".to_owned()),
+            _ if locked => (
+                "Only this computer can use Zuse",
+                crate::localization::message(cx, zuse_i18n::messages::policy::managed),
+            ),
             _ => (
                 "Only this computer can use Zuse",
                 "Turn on a way to connect below. Zuse picks the fastest one on its own, and everything stays end-to-end encrypted.".to_owned(),
@@ -1031,14 +1039,18 @@ impl PairingCard {
                 "Phones and computers on the same network.".into()
             },
         )
+        .when(locked, |row| row.child(managed::lock(&theme, cx)))
         .child(
             switch(
                 "native-route-lan",
                 lan_on,
                 "Allow connections over Wi-Fi",
-                !busy,
+                !busy && (lan_on || !locked),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
+                if locked && !lan_on {
+                    return;
+                }
                 let (method, params) = choose(!lan_on, tailnet_on);
                 this.request(method, params, cx)
             })),
@@ -1137,15 +1149,16 @@ impl PairingCard {
                             })),
                         )
                     })
+                    .when(locked, |row| row.child(managed::lock(&theme, cx)))
                     .child(
                         switch(
                             "native-route-tailnet",
                             ts_enabled,
                             "Allow connections over Tailscale",
-                            !busy && ts_supported,
+                            !busy && ts_supported && (ts_enabled || !locked),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if !ts_supported {
+                            if !ts_supported || locked && !ts_enabled {
                                 return;
                             }
                             if ts_enabled {
@@ -1247,9 +1260,11 @@ impl PairingCard {
                             )),
                     )
                     .child("Connect device")
-                    .when(!reachable || busy, |v| v.opacity(0.5).cursor_default())
+                    .when(!reachable || busy || locked, |v| {
+                        v.opacity(0.5).cursor_default()
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if reachable && !this.busy {
+                        if reachable && !this.busy && !locked {
                             this.open_pair(window, cx)
                         }
                     })),
@@ -1294,25 +1309,31 @@ impl PairingCard {
                 );
         }
         if !browser_running || managed {
-            mcp_row = mcp_row.child(
-                switch(
-                    "native-toggle-mcp",
-                    browser_running,
-                    "Allow external apps over MCP",
-                    !busy,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.busy {
-                        return;
-                    }
-                    if browser_running {
-                        this.request(methods::STOP_BROWSER_ACCESS, json!({}), cx);
-                    } else {
-                        this.mcp_open_browser = false;
-                        this.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
-                    }
-                })),
-            );
+            mcp_row = mcp_row
+                .when(mcp_locked, |row| row.child(managed::lock(&theme, cx)))
+                .child(
+                    switch(
+                        "native-toggle-mcp",
+                        browser_running,
+                        "Allow external apps over MCP",
+                        !busy && (browser_running || !mcp_locked),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.busy || mcp_locked && !browser_running {
+                            return;
+                        }
+                        if browser_running {
+                            this.request(methods::STOP_BROWSER_ACCESS, json!({}), cx);
+                        } else {
+                            this.mcp_open_browser = false;
+                            this.request(
+                                methods::START_BROWSER_ACCESS,
+                                json!({"openMcp": true}),
+                                cx,
+                            );
+                        }
+                    })),
+                );
         }
         let hero = widgets::section_card(&theme)
             .mt_0()

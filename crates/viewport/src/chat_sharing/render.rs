@@ -81,7 +81,14 @@ struct SelectSpec {
 
 impl ChatSharing {
     fn button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let enabled = matches!(self.subject, Subject::Cloud(_));
+        let withheld = match self.subject {
+            Subject::Cloud(_) => None,
+            Subject::Managed => Some(crate::localization::message(
+                cx,
+                zuse_i18n::messages::policy::managed,
+            )),
+            Subject::Local | Subject::Hidden => Some("Only cloud chats can be shared".to_owned()),
+        };
         let base = div()
             .id("chat-share-button")
             .role(Role::Button)
@@ -103,8 +110,8 @@ impl ChatSharing {
                     .text_color(rgb(MUTED)),
             )
             .child("Share");
-        if !enabled {
-            return base.opacity(0.45).tip("Only cloud chats can be shared");
+        if let Some(reason) = withheld {
+            return base.opacity(0.45).tip(reason);
         }
         base.tab_index(0)
             .cursor_pointer()

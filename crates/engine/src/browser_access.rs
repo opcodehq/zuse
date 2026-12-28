@@ -32,6 +32,16 @@ pub struct Status {
     pub local_http: bool,
     pub error: Option<String>,
 }
+impl Status {
+    /// Whether more than this computer itself can open it.
+    pub(crate) fn reaches_other_devices(&self) -> bool {
+        self.running
+            && (self.listen.is_some_and(|listen| !listen.ip().is_loopback())
+                || self.origin.as_deref().is_some_and(|origin| {
+                    zuse_remote::routes::classify_origin(origin) != zuse_remote::RouteKind::Loopback
+                }))
+    }
+}
 struct Running {
     status: Status,
     shutdown: CancellationToken,

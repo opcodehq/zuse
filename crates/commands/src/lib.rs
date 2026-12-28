@@ -9,6 +9,7 @@ mod daemon;
 pub mod legacy;
 mod logging;
 pub mod paths;
+mod policy;
 mod remote;
 mod serve;
 mod ssh_proxy;
@@ -101,6 +102,7 @@ pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result
         }
         Command::Logout => block_on(auth::logout(config::engine_config(port))),
         Command::Sync => block_on(sync::run(port)),
+        Command::Policy => policy::run(l10n),
         Command::Mcp => mcp(),
         Command::Automations(args) => block_on(async {
             let mut config = zuse_mcp::McpConfig::from_env();

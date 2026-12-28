@@ -25,6 +25,7 @@ zuse pair [--label <name>] [--app | --json]
 zuse link [--name <name>]
 zuse unlink
 zuse status
+zuse policy
 zuse login [--no-browser]
 zuse logout
 zuse sync
@@ -86,6 +87,10 @@ If only this computer can reach the engine, `pair` says the link only works here
 ## zuse status
 
 Show the data directory, sign-in mode, whether an engine is running, and, when one answers, its account, linked computer, routes, and browser address.
+
+## zuse policy
+
+Show the [managed policy](/reference/managed-policy/) your organization put on this computer: its rules, where it was read from, and every problem with it. It works without a running engine and exits with code 1 when there is a problem.
 
 ## zuse login, logout, and sync
 

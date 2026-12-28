@@ -1,6 +1,8 @@
 // Toolbar controls: add menu, agent access, plan chip, plugins, context usage, and the send/stop key.
+import { accessAllowed } from "@/core/managed-policy";
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
+import { managedText } from "@/features/settings/ManagedLock";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
@@ -101,7 +103,10 @@ export function AccessPicker() {
   const saving = () => !!selectedChat() && !!catalog.saving[selectedChat()!.id];
   const details = () => ACCESS[r().sandbox];
   const fixed = () => fixedSettings().includes("access");
-  const unavailable = (level: Sandbox) => (level === "auto" && !automaticReviewSupported(r().harness) ? "Not available for this agent" : null);
+  const unavailable = (level: Sandbox) => {
+    if (!accessAllowed(level)) return managedText();
+    return level === "auto" && !automaticReviewSupported(r().harness) ? "Not available for this agent" : null;
+  };
   return (
     <DropdownMenu placement="top-start" gutter={8} modal={false}>
       <DropdownMenu.Trigger

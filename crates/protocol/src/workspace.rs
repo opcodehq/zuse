@@ -34,6 +34,9 @@ pub mod capabilities {
     /// The host enforces an external MCP connection's projects for calls
     /// another computer of the account delegates to it.
     pub const MCP_DELEGATION_V1: &str = "mcp-delegation-v1";
+    /// The host streams the policy its computer's administrator set
+    /// (`crate::managed_policy::WATCH`).
+    pub const MANAGED_POLICY_V1: &str = "managed-policy-v1";
 
     pub const CURRENT: &[&str] = &[
         crate::interns::CAPABILITY,
@@ -55,6 +58,7 @@ pub mod capabilities {
         CHAT_COMMANDS_V1,
         CLOUD_HANDOFF_DESTINATION_V1,
         MCP_DELEGATION_V1,
+        MANAGED_POLICY_V1,
         crate::voice::remote::CAPABILITY,
         crate::visual_session::CAPABILITY,
     ];

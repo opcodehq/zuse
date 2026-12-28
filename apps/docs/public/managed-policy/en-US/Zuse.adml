@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Zuse</displayName>
+  <description>What Zuse may do on a computer</description>
+  <resources>
+    <stringTable>
+      <string id="Zuse">Zuse</string>
+      <string id="SupportedOn">Zuse 0.31 or later</string>
+      <string id="organization">Organization name</string>
+      <string id="organization_Explain">The name people see in Zuse where this policy limits something.</string>
+      <string id="allowedAgents">Allowed agents</string>
+      <string id="allowedAgents_Explain">Only these agents can run. Write one id per line, such as claude-code or codex. Write custom to allow the agents people add themselves. When this isn't configured, every agent can run.</string>
+      <string id="allowedModels">Allowed models</string>
+      <string id="allowedModels_Explain">Only these models can be used. Write one id per line. An id that ends in * allows every model that starts like it, such as claude-*. When this isn't configured, every model can be used.</string>
+      <string id="maxAccess">Highest access level</string>
+      <string id="maxAccess_Explain">The most an agent may do without asking. When this isn't configured, people choose.</string>
+      <string id="maxAccess_ask">Ask for approval</string>
+      <string id="maxAccess_auto">Approve for me</string>
+      <string id="maxAccess_full">Full access</string>
+      <string id="remoteAccess">Allow remote access</string>
+      <string id="remoteAccess_Explain">Other devices may use Zuse on this computer: phones, browsers, other computers, and cloud chats that run commands here. Disable this to turn it off. When it isn't configured, it is allowed.</string>
+      <string id="cloudComputers">Allow cloud computers</string>
+      <string id="cloudComputers_Explain">People may start and use cloud computers from this computer. Disable this to turn it off. When it isn't configured, it is allowed.</string>
+      <string id="sharing">Allow sharing</string>
+      <string id="sharing_Explain">People may share chats, previews and published pages with others. Disable this to turn it off. When it isn't configured, it is allowed.</string>
+      <string id="pluginsAndMcp">Allow plugins and MCP servers</string>
+      <string id="pluginsAndMcp_Explain">Agents may use plugins and MCP servers, and people may add them. Disable this to turn it off. When it isn't configured, it is allowed.</string>
+      <string id="automaticUpdates">Allow automatic updates</string>
+      <string id="automaticUpdates_Explain">Zuse may update itself and the agents by itself. People can always update by hand. Disable this to turn it off. When it isn't configured, it is allowed.</string>
+      <string id="usageData">Allow usage data</string>
+      <string id="usageData_Explain">Zuse may send usage data, if the person allows it too. Disable this to turn it off. When it isn't configured, it is allowed.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="organization">
+        <textBox refId="organization">
+          <label>Name</label>
+        </textBox>
+      </presentation>
+      <presentation id="allowedAgents">
+        <multiTextBox refId="allowedAgents">Agent ids, one per line</multiTextBox>
+      </presentation>
+      <presentation id="allowedModels">
+        <multiTextBox refId="allowedModels">Model ids, one per line</multiTextBox>
+      </presentation>
+      <presentation id="maxAccess">
+        <dropdownList refId="maxAccess" noSort="true" defaultItem="0">Access level</dropdownList>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

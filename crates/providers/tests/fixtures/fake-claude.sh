@@ -27,6 +27,13 @@ emit() { printf '%s\n' "$1"; }
 uuid_of() { printf '%s\n' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
 
 case "$first" in
+*scenario:own-mcp*)
+  # Says which MCP servers this run may load.
+  servers=own
+  case " $* " in *" --strict-mcp-config "*) servers="Zuse's only" ;; esac
+  emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$servers\",\"session_id\":\"mcp-session\"}"
+  exit 0
+  ;;
 *scenario:access-policy*)
   case "$first" in
     *readonly*) expected_mode=plan ;;

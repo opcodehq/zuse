@@ -13,6 +13,7 @@ def consts(path, prefix=''):
 names = consts(PROTOCOL / 'methods.rs')
 names |= consts(PROTOCOL / 'project_creation.rs', 'PROJECT_')
 names |= consts(PROTOCOL / 'control.rs', 'CONTROL_')
+names['MANAGED_POLICY_WATCH'] = consts(PROTOCOL / 'managed_policy.rs')['WATCH']
 catalog = PROTOCOL / 'custom_acp' / 'catalog.rs'
 if catalog.exists():
     names |= consts(catalog, 'ACP_CATALOG_')
@@ -21,7 +22,7 @@ intern_legacy = consts(PROTOCOL / 'interns.rs')
 source = (PROTOCOL / 'methods' / 'spec.rs').read_text()
 table = source[source.index('pub const METHODS'):]
 table = table[:table.index('\n];')]
-PREFIX = {'project_creation': 'PROJECT_', 'custom_acp': 'ACP_CATALOG_', 'control': 'CONTROL_'}
+PREFIX = {'project_creation': 'PROJECT_', 'custom_acp': 'ACP_CATALOG_', 'control': 'CONTROL_', 'managed_policy': 'MANAGED_POLICY_'}
 retryable = []
 legacy = {}
 for row in re.split(r'\n    m\(', table)[1:]:

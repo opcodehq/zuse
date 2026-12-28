@@ -179,3 +179,7 @@ cli-paired_link_file = Fichier privé contenant un lien d’association pour se 
 cli-desktop_missing = L’application de bureau Zuse n’est pas installée ici, aucune fenêtre ne peut donc s’ouvrir. Utilisez plutôt l’une de ces commandes.
 
 cli-status_remote = Accès à distance
+
+cli-policy = Afficher la politique que votre organisation a placée sur cet ordinateur
+
+cli-policy_closed_serve = L’accès par navigateur est fermé. Zuse continue de fonctionner pour que les agents terminent ; appuyez sur Ctrl-C pour l’arrêter.

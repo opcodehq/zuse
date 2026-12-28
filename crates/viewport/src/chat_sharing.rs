@@ -65,6 +65,9 @@ pub enum Subject {
     Hidden,
     /// A chat that lives on one device: the button shows, disabled.
     Local,
+    /// A cloud chat only its creator can open, where the administrator allows
+    /// no sharing: the button shows, disabled.
+    Managed,
     Cloud(Target),
 }
 

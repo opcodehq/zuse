@@ -5,8 +5,9 @@ use serde_json::json;
 use std::path::PathBuf;
 use zuse_engine::{Engine, EngineConfig, InstanceLock};
 use zuse_i18n::{Localizer, messages::cli as m};
-use zuse_protocol::HarnessId;
-use zuse_serve::{BrowserServer, TlsConfig};
+use zuse_policy::Policy;
+use zuse_protocol::{HarnessId, managed_policy::Capability};
+use zuse_serve::{BrowserServer, TlsConfig, shutdown_signal};
 
 pub fn main(args: ServeArgs, ipc_port: Option<u16>, l10n: &Localizer) -> anyhow::Result<()> {
     let ipc_port = ipc_port.or_else(|| std::env::var("ZUSE_IPC_PORT").ok()?.parse().ok());
@@ -29,6 +30,14 @@ async fn serve(
         (None, None) => None,
         _ => anyhow::bail!(m::relay_requires_credentials(l10n)),
     };
+    let policy = Policy::machine();
+    let opens_to_others = opens_to_others(&args);
+    if opens_to_others {
+        policy
+            .current()
+            .require(Capability::RemoteAccess)
+            .map_err(anyhow::Error::msg)?;
+    }
     let shutdown = tokio_util::sync::CancellationToken::new();
     let tls = match (&args.tls_cert, &args.tls_key) {
         (Some(certificate), Some(key)) => Some(TlsConfig::from_pem_files(certificate, key)?),
@@ -325,15 +334,51 @@ async fn serve(
             }
         }))
     });
-    let result = match tls {
-        Some(tls) => browser.serve_tls(listener, assets, tls).await,
-        None => browser.serve(listener, assets).await,
-    };
+    let (closing, closed) = tokio::sync::oneshot::channel();
+    let result = browser
+        .serve_with_shutdown(listener, assets, tls, async move {
+            let reason = tokio::select! {
+                _ = shutdown_signal() => None,
+                reason = remote_access_forbidden(&policy), if opens_to_others => Some(reason),
+            };
+            let _ = closing.send(reason);
+        })
+        .await;
+    if let Ok(Some(reason)) = closed.await {
+        eprintln!("{reason}\n{}", m::policy_closed_serve(l10n));
+        let _ = shutdown_signal().await;
+    }
     drop(remote_setup);
     shutdown.cancel();
     ipc_task.abort();
     host.shutdown().await;
     result
+}
+
+/// Whether these arguments let other devices in.
+fn opens_to_others(args: &ServeArgs) -> bool {
+    !args.listen.ip().is_loopback()
+        || args.public_origin.is_some()
+        || args.relay_origin.is_some()
+        || args.lan
+        || args.tailscale
+        || args.account
+}
+
+/// Resolves with the reason once the policy no longer allows remote access.
+async fn remote_access_forbidden(policy: &Policy) -> String {
+    let mut changes = policy.watch();
+    loop {
+        if let Err(reason) = changes
+            .borrow_and_update()
+            .require(Capability::RemoteAccess)
+        {
+            return reason;
+        }
+        if changes.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
 }
 
 const IPC_RECORD: &str = "serve-ipc.json";
@@ -471,7 +516,47 @@ async fn reuse_engine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser as _;
     use zuse_rpc::{RpcReply, RpcService as _, methods};
+
+    /// What a policy without remote access refuses before anything listens.
+    #[test]
+    fn only_a_server_for_this_computer_opens_to_nobody_else() {
+        #[derive(clap::Parser)]
+        struct Line {
+            #[command(flatten)]
+            serve: ServeArgs,
+        }
+        let opens = |options: &[&str]| {
+            let line = Line::try_parse_from(["serve"].iter().chain(options)).unwrap();
+            opens_to_others(&line.serve)
+        };
+        assert!(!opens(&[]));
+        assert!(!opens(&["--listen", "127.0.0.1:9000"]));
+        for options in [
+            &["--listen", "0.0.0.0:9000"][..],
+            &["--public-origin", "https://zuse.example.com"],
+            &["--lan"],
+            &["--account"],
+        ] {
+            assert!(opens(options), "{options:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_policy_ends_the_wait_with_its_reason() {
+        use zuse_protocol::managed_policy::{ManagedPolicy, Rules};
+        let policy = Policy::default();
+        let forbidden = remote_access_forbidden(&policy);
+        tokio::pin!(forbidden);
+        assert!(futures::poll!(&mut forbidden).is_pending());
+        policy.replace(ManagedPolicy {
+            rules: Rules::strictest(),
+            organization: Some("Example Corp".into()),
+            ..Default::default()
+        });
+        assert!(forbidden.await.starts_with("Example Corp doesn’t allow"));
+    }
 
     /// `zuse serve` and the WSL host both serve local RPC on what this binds.
     #[tokio::test]

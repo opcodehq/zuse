@@ -33,6 +33,7 @@ pub mod devices;
 pub mod files;
 pub mod harnesses;
 pub mod keybindings;
+pub(crate) mod managed;
 mod managed_access;
 pub mod notifications;
 pub mod pairing;

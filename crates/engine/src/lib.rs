@@ -14,6 +14,7 @@ use async_trait::async_trait;
 /// chain, and unoptimized builds overflow Tokio's 2 MiB default.
 pub const RUNTIME_STACK_SIZE: usize = 16 * 1024 * 1024;
 
+use zuse_protocol::managed_policy::Capability;
 pub use zuse_protocol::{EngineInfo, HarnessId, WorkspaceScope};
 
 /// Stack for every engine worker thread. Tokio's 2 MiB default is too small
@@ -99,6 +100,7 @@ pub(crate) mod home_index;
 mod http_error;
 pub mod instance_lock;
 pub mod managed_access;
+pub mod managed_policy;
 pub mod relay_access;
 pub use zuse_harness::processes::supervisor as command_host;
 mod acp_catalog;
@@ -670,6 +672,7 @@ impl EngineCore {
         }
         let account_for_watch = account.clone();
         sessions.stop_on_account_change(account_for_watch.watch());
+        sessions.follow_policy(registry.policy());
         sessions.set_execution_admission(Arc::new(move |_harness| {
             let account = execution_account.clone();
             let workspace = execution_workspace.clone();
@@ -742,12 +745,17 @@ impl EngineCore {
             profile.store_root(),
             &device_id,
             managed_access.clone(),
-        );
+        )
+        .with_policy(registry.policy().clone());
         let model_connections =
             model_connections::ModelConnections::new(data_dir.to_path_buf(), account.clone());
         let harness_models =
             harness_models::HarnessModels::new(model_connections.clone(), data_dir.join("harness"))
-                .map(|models| models.with_local(agent_accounts.clone(), Arc::downgrade(&registry)))
+                .map(|models| {
+                    models
+                        .with_policy(registry.policy().clone())
+                        .with_local(agent_accounts.clone(), Arc::downgrade(&registry))
+                })
                 .map_err(|error| EngineError::Other(error.to_string()))?;
         boot.mark("managed_harness_models");
         #[cfg(unix)]
@@ -776,7 +784,10 @@ impl EngineCore {
             // A connector this computer enabled earlier comes back with the
             // engine, still bound to the account that enabled it.
             let plugins = plugins.clone();
-            tokio::spawn(async move { plugins.resume_computer_bridge().await });
+            let policy = registry.policy().current();
+            if policy.rules.allows(Capability::RemoteAccess) {
+                tokio::spawn(async move { plugins.resume_computer_bridge().await });
+            }
         }
         #[cfg(unix)]
         {
@@ -852,6 +863,7 @@ impl EngineCore {
         pull_request_work.start();
         boot.mark("access_pr_watches");
         let analytics = zuse_analytics::Analytics::open(data_dir);
+        managed_policy::follow_usage_data(registry.policy(), &analytics);
         for (provider, models) in zuse_providers::analytics_model_catalogs() {
             analytics.register_vendor_models(provider, models);
         }

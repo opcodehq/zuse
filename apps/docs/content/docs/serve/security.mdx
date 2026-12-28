@@ -8,7 +8,7 @@ order: 4
 platforms: [serve]
 providers: []
 prerequisites: [/serve]
-related: [/remote/security, /serve/operations, /serve/troubleshooting]
+related: [/reference/managed-policy, /remote/security, /serve/operations, /serve/troubleshooting]
 next: /serve/troubleshooting
 lastVerified: "2026-11-27"
 ---
@@ -33,6 +33,10 @@ The `Open …/#token=…` link and every pairing link are credentials. Do not pa
 ## Review devices
 
 Up to 32 devices can be paired with one profile. Review them in the desktop app's **Settings → Remote access → Devices**, or in the web client's **Settings → Remote access**, and choose **Revoke** for any you no longer use. Revoking ends that device's active connections at once. Run `zuse unlink` before you retire or hand over an account-linked computer.
+
+## Set rules for everyone
+
+An administrator can put a [managed policy](/reference/managed-policy/) on the host. It decides which agents and models can run, the highest access level, and whether other devices can connect at all. With `remoteAccess` off, `zuse serve` only starts for browsers on the same computer.
 
 ## Treat agents separately
 

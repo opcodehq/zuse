@@ -295,6 +295,7 @@ impl Automations {
         {
             return Err("Reconnect the account that admitted this cloud run".into());
         }
+        crate::managed_policy::require_automation(self.inner.sessions.policy(), &r.config.agent)?;
         self.inner.store.update(|state| {
             let run = state
                 .runs

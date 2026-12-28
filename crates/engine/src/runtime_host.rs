@@ -5,6 +5,7 @@ use futures::StreamExt;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use zuse_protocol::managed_policy::Capability;
 use zuse_protocol::methods;
 use zuse_protocol::workspace_account::WorkspaceId;
 use zuse_rpc::{RpcError, RpcReply, RpcService};
@@ -338,7 +339,13 @@ impl NativeRuntimeHost {
             let direct = runtime.core.direct_access.control();
             let tailscale = runtime.core.tailscale_access.control();
             let relay = runtime.core.relay_access.control();
+            let policy = runtime.core.registry.policy();
+            let allowed = policy.current().rules.allows(Capability::RemoteAccess);
+            crate::managed_policy::follow_remote_access(policy, Arc::downgrade(&runtime));
             tokio::spawn(async move {
+                if !allowed {
+                    return;
+                }
                 managed.restore_listener(&browser, public.clone()).await;
                 tailscale.restore_on_startup().await;
                 direct.restore_on_startup(public.clone()).await;

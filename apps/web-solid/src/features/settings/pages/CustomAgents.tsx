@@ -1,5 +1,6 @@
 // ACP agents: custom agents launched over the Agent Client Protocol, added from the public catalog or by hand
 // (crates/viewport/src/acp_rows.rs, acp_catalog.rs, acp_command.rs).
+import { agentAllowed } from "@/core/managed-policy";
 import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { Menu } from "@/ui/primitives";
@@ -8,6 +9,7 @@ import { type AgentFields, custom, definition, duplicateAgent, fieldsFor, loadCa
 import { type CustomAcpAgent, data, type RegistryAgent } from "../data";
 import { descriptorEnabled, type HarnessDescriptor, harnessMark, harnessTint, providerName } from "../harness";
 import { t } from "../i18n";
+import { ManagedLock } from "../ManagedLock";
 import { effectiveEnabled, setEnabled } from "../providers";
 import { ActionButton, Badge, Card, ErrorStrip, Group, InlineSpinner, Mark, SettingsDialog, Switch } from "../widgets";
 
@@ -20,6 +22,8 @@ export function CustomAgents() {
   const loaded = () => !!data.custom;
   const blocked = () => !!custom.busy || state.connection.kind !== "connected";
 
+  const allowed = () => agentAllowed("acp-");
+
   const openCatalog = () => {
     setCatalogOpen(true);
     void loadCatalog();
@@ -29,9 +33,12 @@ export function CustomAgents() {
     <Group
       title={t("settings-acp_agents_title", "ACP agents")}
       action={
-        <ActionButton icon="plus" disabled={blocked() || !loaded()} onClick={openCatalog}>
-          {t("common-add", "Add")}
-        </ActionButton>
+        <>
+          <ManagedLock when={!allowed()} />
+          <ActionButton icon="plus" disabled={blocked() || !loaded() || !allowed()} onClick={openCatalog}>
+            {t("common-add", "Add")}
+          </ActionButton>
+        </>
       }
     >
       <Card>
@@ -130,7 +137,7 @@ function AgentRow(props: { agent: CustomAcpAgent; blocked: boolean; onEdit: () =
           <span title={status()[1]}>{status()[1]}</span>
         </span>
       </div>
-      <Switch label={`Enable ${props.agent.name}`} checked={enabled()} disabled={!interactive()} onChange={(value) => void setEnabled(props.agent.id, value)} />
+      <Switch label={`Enable ${props.agent.name}`} checked={enabled()} disabled={!interactive() || !agentAllowed(props.agent.id)} onChange={(value) => void setEnabled(props.agent.id, value)} />
       <Menu
         placement="bottom-end"
         items={[

@@ -1038,3 +1038,27 @@ async fn a_refused_sign_in_is_renewed_once_then_named_for_reconnect() {
     }
     server.abort();
 }
+
+/// The agent's own subagents and compaction ask here too, so a model the
+/// computer's policy leaves out never gets a request.
+#[tokio::test]
+async fn a_model_the_computers_policy_leaves_out_is_never_asked() {
+    use zuse_protocol::managed_policy::{ManagedPolicy, Rules};
+    let mut fixture = Fixture::new().await;
+    let policy = zuse_policy::Policy::default();
+    fixture.models = fixture.models.clone().with_policy(policy.clone());
+    let ask = async |budget| {
+        let input = input("root", "root", "chatgpt/alpha", budget);
+        fixture.models.transport.request("a", input).await
+    };
+    ask(Arc::new(Budget::default())).await.unwrap();
+    policy.replace(ManagedPolicy {
+        rules: Rules {
+            allowed_models: Some(vec!["supergrok/*".into()]),
+            ..Rules::default()
+        },
+        ..Default::default()
+    });
+    assert!(ask(Arc::new(Budget::default())).await.is_err());
+    assert_eq!(lock(&fixture.wire.calls).len(), 1);
+}

@@ -1,4 +1,6 @@
 // One plugin: identity, connected accounts and information (crates/viewport/src/plugin_detail.rs).
+import { managedOff } from "@/core/managed-policy";
+import { ManagedLock } from "@/features/settings/ManagedLock";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
@@ -11,7 +13,7 @@ import { DiscordSettings } from "@/features/team/Discord";
 import { SlackSettings } from "@/features/team/Slack";
 import { isNativeConnector, type PluginConnection, type PluginDefinition } from "./catalog";
 import { InlineKey } from "./parts";
-import { activeAttempt, askRemoval, canManage, connect, disconnect, openDetail, plugins, reconnect, setEnabled } from "./state";
+import { activeAttempt, adding, askRemoval, canManage, connect, disconnect, openDetail, plugins, reconnect, setEnabled } from "./state";
 
 // Label-derived avatar hue, matching desktop's string hash.
 function hue(label: string) {
@@ -146,8 +148,9 @@ export function Detail(props: { plugin: PluginDefinition }) {
                   Copy URL
                 </button>
               </Show>
+              <ManagedLock when={managedOff("pluginsAndMcp")} />
               <Show when={connections().length === 0 && canManage() && !asking()}>
-                <button type="button" class="pc-action" data-primary="true" disabled={!available()} onClick={() => connect(props.plugin)}>
+                <button type="button" class="pc-action" data-primary="true" disabled={!available() || !adding()} onClick={() => connect(props.plugin)}>
                   <span class="pc-action-label">Connect</span>
                 </button>
               </Show>
@@ -191,11 +194,11 @@ export function Detail(props: { plugin: PluginDefinition }) {
                       <span class="pc-account-status pc-truncate">{connectionStatus(connection)}</span>
                     </div>
                     <Show when={canManage() && !connection.id.startsWith("local-") && (connection.state === "needs-auth" || connection.state === "error")}>
-                      <button type="button" class="btn" data-variant="outline" data-size="sm" disabled={!available()} onClick={() => reconnect(connection.id)}>
+                      <button type="button" class="btn" data-variant="outline" data-size="sm" disabled={!available() || !adding()} onClick={() => reconnect(connection.id)}>
                         Reconnect
                       </button>
                     </Show>
-                    <Toggle checked={enabled()} label={`Enable ${connection.label || props.plugin.name}`} disabled={!available()} onChange={(value) => setEnabled(connection.id, value)} />
+                    <Toggle checked={enabled()} label={`Enable ${connection.label || props.plugin.name}`} disabled={!available() || (!adding() && !enabled())} onChange={(value) => setEnabled(connection.id, value)} />
                     <Show when={canManage()}>
                       <Menu
                         placement="bottom-end"
@@ -221,7 +224,7 @@ export function Detail(props: { plugin: PluginDefinition }) {
               when={asking()}
               fallback={
                 <Show when={canManage() && !props.plugin.id.startsWith("local-")}>
-                  <button type="button" class="pc-account pc-connect-another" disabled={!available()} onClick={() => connect(props.plugin)}>
+                  <button type="button" class="pc-account pc-connect-another" disabled={!available() || !adding()} onClick={() => connect(props.plugin)}>
                     <span class="pc-add-glyph" aria-hidden="true">
                       <Icon name="plus" size={12} />
                     </span>

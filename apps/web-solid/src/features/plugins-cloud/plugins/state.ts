@@ -1,6 +1,7 @@
 // Plugin management, ported from crates/protocol/src/plugin_state.rs: writes are reconciled by reads, never replayed.
 import { onConnected, rpc } from "@/core/connection";
 import type { PluginReturn } from "@/core/auth";
+import { managedOff } from "@/core/managed-policy";
 import { M } from "@/core/methods";
 import { createEffect, createRoot, createStore, reconcile } from "solid-js";
 import { errorText, signIn, signedIn, user } from "../account";
@@ -58,6 +59,8 @@ export const activeAttempt = () =>
   plugins.attempt?.state === "pending" && typeof plugins.attempt.id === "string" && plugins.attemptTenant === tenant();
 /** Writes are unavailable while one is in flight or a hosted sign-in is open. */
 export const locked = () => plugins.busy || activeAttempt() || !canManage();
+/** The administrator allows no plugins here. What is connected can still be turned off and removed. */
+export const adding = () => canManage() && !managedOff("pluginsAndMcp");
 
 const listRequest = (id: string | null): PluginRequest => (id ? { action: "list", tenantId: id } : { action: "list" });
 const refreshRequest = () => listRequest(selectionUncertain ? null : tenant());

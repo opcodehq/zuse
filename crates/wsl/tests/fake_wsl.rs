@@ -265,3 +265,34 @@ async fn a_removed_distribution_waits_for_another_choice() {
         "Ubuntu"
     );
 }
+
+/// What an administrator forbids on the computer is forbidden inside it too.
+#[tokio::test]
+async fn the_engine_gets_the_computers_policy() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("etc/zuse")).unwrap();
+    std::fs::write(root.join("etc/zuse/policy.json"), r#"{"sharing":false}"#).unwrap();
+    for part in ["", "etc", "etc/zuse"] {
+        std::fs::set_permissions(root.join(part), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::set_permissions(
+        root.join("etc/zuse/policy.json"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    // SAFETY: nextest gives every test a process of its own.
+    unsafe { std::env::set_var("ZUSE_POLICY_ROOT", &root) };
+    let bundle = fixture.bundle(
+        "policy",
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho '{HOST_READY}'\necho \"$ZUSE_POLICY_FROM_HOST\"\nread -r _\n"
+        ),
+    );
+    let mut channel = zuse_wsl::connect(&fixture.launcher(), "Ubuntu", &bundle, "s")
+        .await
+        .unwrap();
+    let handed = hex::decode(channel.incoming.recv().await.unwrap()).unwrap();
+    let policy: serde_json::Value = serde_json::from_slice(&handed).unwrap();
+    assert_eq!(policy["rules"]["blocked"], serde_json::json!(["sharing"]));
+}

@@ -181,3 +181,7 @@ cli-paired_link_file = Private file holding a pairing link to connect with
 cli-desktop_missing = The Zuse desktop app is not installed here, so there is no window to open. Use one of these commands instead.
 
 cli-status_remote = Remote access
+
+cli-policy = Show the policy your organization put on this computer
+
+cli-policy_closed_serve = Browser access is closed. Zuse keeps running so that agents can finish; press Ctrl-C to stop it.

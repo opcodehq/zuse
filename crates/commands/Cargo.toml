@@ -11,6 +11,7 @@ publish.workspace = true
 zuse-engine.workspace = true
 zuse-i18n.workspace = true
 zuse-mcp.workspace = true
+zuse-policy.workspace = true
 zuse-protocol.workspace = true
 zuse-remote.workspace = true
 zuse-rpc.workspace = true

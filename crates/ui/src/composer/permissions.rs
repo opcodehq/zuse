@@ -1,6 +1,7 @@
 //! Access picks configure the current chat and become the global new-chat default.
 use super::*;
 use crate::{icons, popover};
+use zuse_protocol::managed_policy::Rules;
 use zuse_protocol::presentation::{ACCESS_LEVELS as LEVELS, access_details};
 fn label(level: SandboxLevel) -> &'static str {
     access_details(level).label
@@ -8,9 +9,9 @@ fn label(level: SandboxLevel) -> &'static str {
 fn description(level: SandboxLevel) -> &'static str {
     access_details(level).description
 }
-/// Why `level` cannot be picked for `harness`, if it cannot. Only "Approve
-/// for me" depends on the agent: it needs a native automatic approver.
-fn unavailable(level: SandboxLevel, harness: Option<&HarnessId>) -> Option<&'static str> {
+/// Why `harness` has no such `level`, if it doesn't. Only "Approve for me"
+/// depends on the agent: it needs a native automatic approver.
+fn unsupported(level: SandboxLevel, harness: Option<&HarnessId>) -> Option<&'static str> {
     match harness {
         Some(harness) if level.automatic_review() => {
             SandboxLevel::automatic_review_support(harness).err()
@@ -20,15 +21,32 @@ fn unavailable(level: SandboxLevel, harness: Option<&HarnessId>) -> Option<&'sta
 }
 /// The level the agent actually runs with: "Approve for me" on an agent
 /// without an automatic approver falls back to asking (the provider adapters
-/// map it the same way), so the chip and menu show that instead.
-fn effective(level: SandboxLevel, harness: Option<&HarnessId>) -> SandboxLevel {
-    if unavailable(level, harness).is_some() {
+/// map it the same way), and one above what the administrator allows becomes
+/// the highest allowed, so the chip and menu show that instead.
+fn effective(level: SandboxLevel, harness: Option<&HarnessId>, rules: &Rules) -> SandboxLevel {
+    let level = rules.clamp_access(level);
+    if unsupported(level, harness).is_some() {
         SandboxLevel::WorkspaceWrite
     } else {
         level
     }
 }
 impl Composer {
+    /// Why `level` cannot be picked for `harness`, if it cannot.
+    fn unavailable(
+        &self,
+        level: SandboxLevel,
+        harness: Option<&HarnessId>,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let policy = self.state.read(cx).managed_policy();
+        if !policy.rules.allows_access(level) {
+            return Some(
+                crate::localization::message(cx, zuse_i18n::messages::policy::managed).into(),
+            );
+        }
+        unsupported(level, harness).map(Into::into)
+    }
     /// Apply an access choice to the draft or selected chat and remember it globally.
     fn choose_permission(
         &mut self,
@@ -36,7 +54,8 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if unavailable(level, self.pickers.read(cx).resolved(cx).harness.as_ref()).is_some() {
+        let harness = self.pickers.read(cx).resolved(cx).harness;
+        if self.unavailable(level, harness.as_ref(), cx).is_some() {
             return;
         }
         self.permission_open = false;
@@ -132,7 +151,11 @@ impl Composer {
                 } else {
                     self.permission_open = true;
                     let resolved = self.pickers.read(cx).resolved(cx);
-                    let current = effective(resolved.sandbox, resolved.harness.as_ref());
+                    let current = effective(
+                        resolved.sandbox,
+                        resolved.harness.as_ref(),
+                        &self.state.read(cx).managed_policy().rules,
+                    );
                     self.permission_active = LEVELS
                         .iter()
                         .position(|level| *level == current)
@@ -164,7 +187,11 @@ impl Composer {
     ) -> gpui::Stateful<gpui::Div> {
         let resolved = self.pickers.read(cx).resolved(cx);
         let harness = resolved.harness;
-        let selected = effective(resolved.sandbox, harness.as_ref());
+        let selected = effective(
+            resolved.sandbox,
+            harness.as_ref(),
+            &self.state.read(cx).managed_policy().rules,
+        );
         let pending = self.state.read(cx).configuration_saving();
         let hover_key: SharedString = format!("composer-permission-{}", cx.entity_id()).into();
         let tint = level_tint(selected, theme)
@@ -234,7 +261,8 @@ impl Composer {
             .when(self.permission_open, |view| {
                 let popup_theme = theme.for_popup();
                 let row = |index: usize, level: SandboxLevel| {
-                    let blocked = unavailable(level, harness.as_ref());
+                    let blocked = self.unavailable(level, harness.as_ref(), cx);
+                    let detail = blocked.clone().unwrap_or(description(level).into());
                     let checked = level == selected;
                     popover::menu_row_nav(
                         &popup_theme,
@@ -247,7 +275,7 @@ impl Composer {
                     .role(Role::ListBoxOption)
                     .aria_label(label(level))
                     .aria_selected(checked)
-                    .aria_description(blocked.unwrap_or(description(level)))
+                    .aria_description(detail.clone())
                     .h(px(40.))
                     .py(px(0.))
                     .gap(px(10.))
@@ -281,7 +309,7 @@ impl Composer {
                                     .line_height(px(15.))
                                     .text_size(crate::typography::text_xs())
                                     .text_color(popup_theme.text_muted)
-                                    .child(blocked.unwrap_or(description(level))),
+                                    .child(detail),
                             ),
                     )
                     .child(div().flex_none().size(px(14.)).when(checked, |slot| {
@@ -340,7 +368,11 @@ impl Composer {
     /// Review fixture: open the agent access menu.
     pub fn fixture_open_permissions(&mut self, cx: &mut Context<Self>) {
         let resolved = self.pickers.read(cx).resolved(cx);
-        let current = effective(resolved.sandbox, resolved.harness.as_ref());
+        let current = effective(
+            resolved.sandbox,
+            resolved.harness.as_ref(),
+            &self.state.read(cx).managed_policy().rules,
+        );
         self.permission_active = LEVELS
             .iter()
             .position(|level| *level == current)
@@ -379,24 +411,46 @@ mod tests {
 
     #[test]
     fn approve_for_me_needs_an_automatic_approver() {
+        let open = Rules::default();
         for harness in [HarnessId::Codex, HarnessId::ClaudeCode] {
-            assert_eq!(unavailable(SandboxLevel::Auto, Some(&harness)), None);
+            assert_eq!(unsupported(SandboxLevel::Auto, Some(&harness)), None);
             assert_eq!(
-                effective(SandboxLevel::Auto, Some(&harness)),
+                effective(SandboxLevel::Auto, Some(&harness), &open),
                 SandboxLevel::Auto
             );
         }
-        assert!(unavailable(SandboxLevel::Auto, Some(&HarnessId::Cursor)).is_some());
+        assert!(unsupported(SandboxLevel::Auto, Some(&HarnessId::Cursor)).is_some());
         assert_eq!(
-            effective(SandboxLevel::Auto, Some(&HarnessId::Cursor)),
+            effective(SandboxLevel::Auto, Some(&HarnessId::Cursor), &open),
             SandboxLevel::WorkspaceWrite
         );
-        assert_eq!(effective(SandboxLevel::Auto, None), SandboxLevel::Auto);
+        assert_eq!(
+            effective(SandboxLevel::Auto, None, &open),
+            SandboxLevel::Auto
+        );
         for level in LEVELS {
             if level != SandboxLevel::Auto {
-                assert_eq!(unavailable(level, Some(&HarnessId::Cursor)), None);
+                assert_eq!(unsupported(level, Some(&HarnessId::Cursor)), None);
             }
         }
+    }
+
+    #[test]
+    fn an_agent_shows_no_more_access_than_the_administrator_allows() {
+        let rules = Rules {
+            max_access: Some(SandboxLevel::Auto),
+            ..Rules::default()
+        };
+        let full = SandboxLevel::DangerFullAccess;
+        assert_eq!(
+            effective(full, Some(&HarnessId::Codex), &rules),
+            SandboxLevel::Auto
+        );
+        // Without an automatic approver, the next one down is asking.
+        assert_eq!(
+            effective(full, Some(&HarnessId::Cursor), &rules),
+            SandboxLevel::WorkspaceWrite
+        );
     }
 
     #[gpui::test]

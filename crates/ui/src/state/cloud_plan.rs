@@ -81,8 +81,11 @@ impl AppState {
         }
         match self.cloud_plan.subscribed {
             None => CloudAccess::Checking,
-            // `ZUSE_CLOUD_BETA=0` turns cloud computers off for everyone.
-            Some(true) if crate::cloud_beta() => CloudAccess::Subscribed,
+            // `ZUSE_CLOUD_BETA=0` turns cloud computers off for everyone, and
+            // an administrator for the people on their computers.
+            Some(true) if crate::cloud_beta() && !self.managed_off(Capability::CloudComputers) => {
+                CloudAccess::Subscribed
+            }
             Some(_) => CloudAccess::SignedIn,
         }
     }

@@ -141,7 +141,7 @@ export function CloudTask() {
             <Show when={viewOnlyNote(row()?.sharing)}>{note => <TrayPill icon="eye" title={note()} />}</Show>
             <Starting workspaceId={workspaceId()} />
           </div>
-          <Show when={owner()?.organizationId && row()?.chatId}><ChatShare workspaceId={workspaceId()} chatId={row()!.chatId} /></Show>
+          <Show when={owner()?.organizationId && row()?.chatId}><ChatShare workspaceId={workspaceId()} chatId={row()!.chatId} shared={(row()!.sharing as Record<string, unknown> | undefined)?.shared === true} /></Show>
         </div>
       </Show>
       <Show when={history()}><History /></Show>

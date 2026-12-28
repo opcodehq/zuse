@@ -179,3 +179,7 @@ cli-paired_link_file = 包含配對連結的私密檔案，用於連線
 cli-desktop_missing = 這裡沒有安裝 Zuse 桌面應用程式，因此無法開啟視窗。請改用下列指令。
 
 cli-status_remote = 遠端存取
+
+cli-policy = 顯示你的組織在這部電腦上設定的原則
+
+cli-policy_closed_serve = 瀏覽器存取已關閉。Zuse 會繼續執行，讓代理程式完成工作；按 Ctrl-C 停止。

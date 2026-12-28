@@ -180,6 +180,7 @@ zuse-voice = { path = "../voice" }
 url = "2"
 percent-encoding = "2"
 zip.workspace = true
+zuse-policy.workspace = true
 zuse-protocol.workspace = true
 zuse-message-trace = { path = "../message-trace" }
 zuse-automations.workspace = true

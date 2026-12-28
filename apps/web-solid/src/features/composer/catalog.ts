@@ -1,5 +1,6 @@
 // Agent and model catalogs per execution device, and the run config a send would carry.
 import { refreshHarnesses, rpc } from "@/core/connection";
+import { clampAccess } from "@/core/managed-policy";
 import { M } from "@/core/methods";
 import type { Chat, Harness, Space } from "@/core/protocol";
 import { state } from "@/core/store";
@@ -276,7 +277,8 @@ export function automaticReviewSupported(harness: string | undefined) {
   return !harness || ["claude-code", "codex", "antigravity", "mock"].includes(wireHarness(harness));
 }
 export function effectiveSandbox(level: Sandbox, harness: string | undefined): Sandbox {
-  return level === "auto" && !automaticReviewSupported(harness) ? "workspace-write" : level;
+  const allowed = clampAccess(level);
+  return allowed === "auto" && !automaticReviewSupported(harness) ? "workspace-write" : allowed;
 }
 export function planAvailable(harness: string | undefined) {
   // A new cloud chat doesn't take plan mode, nor an open one on a server that would drop it.
