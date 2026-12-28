@@ -354,7 +354,10 @@ writes the release's notes:
 1. Bump `[workspace.package] version` in `Cargo.toml` (and `Cargo.lock`), the
    SDK in `packages/sdk`, the README download links and the versions in this
    document.
-2. Add the `## X.Y.Z - YYYY-MM-DD` section to `CHANGELOG.md`.
+2. Run `python3 scripts/changelog.py release X.Y.Z`. It moves the entries in
+   `changelog.d/` into a new section of `CHANGELOG.md` and deletes their files.
+   Leave out one that isn't ready to announce with `--hold NAME`. Then put the
+   section's entries in the order people should read them.
 3. Add an `"X.Y.Z"` entry to `crates/ui/assets/whats-new.json`, the in-app
    What's new dialog and sidebar card: a one-line `summary`, a `scene` (the
    headline feature drawn with the app's own surfaces), a `tint` and 2 to 4
