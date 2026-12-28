@@ -471,7 +471,7 @@ fn app_headers(router: Router) -> Router {
             header::HeaderName::from_static("cross-origin-opener-policy"),
             HeaderValue::from_static("same-origin"),
         ))
-        .layer(SetResponseHeaderLayer::overriding(
+        .layer(SetResponseHeaderLayer::if_not_present(
             header::HeaderName::from_static("cross-origin-embedder-policy"),
             HeaderValue::from_static("require-corp"),
         ))
@@ -848,6 +848,35 @@ mod tests {
             response.headers()["cross-origin-embedder-policy"],
             "require-corp"
         );
+    }
+
+    #[tokio::test]
+    async fn the_page_around_a_view_names_what_the_view_may_reach() {
+        let assets = tempfile::tempdir().unwrap();
+        std::fs::write(assets.path().join("mcp-view.html"), zuse_mcp_apps::SHELL).unwrap();
+        std::fs::write(assets.path().join("index.html"), "app").unwrap();
+        let app = server().router(assets.path().into());
+        let get = async |uri: &str| {
+            let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            app.clone()
+                .oneshot(request)
+                .await
+                .unwrap()
+                .headers()
+                .clone()
+        };
+        let view =
+            get("/mcp-view.html?allow=https://cdn.example.com&embedder=credentialless").await;
+        assert_eq!(
+            view["connection-allowlist"],
+            "(response-origin \"https://cdn.example.com\");webrtc=allow"
+        );
+        assert_eq!(view["cross-origin-embedder-policy"], "credentialless");
+        assert_eq!(view["cross-origin-opener-policy"], "same-origin");
+        // The app itself keeps its own.
+        let app = get("/?allow=https://cdn.example.com&embedder=credentialless").await;
+        assert!(!app.contains_key("connection-allowlist"));
+        assert_eq!(app["cross-origin-embedder-policy"], "require-corp");
     }
 
     #[test]

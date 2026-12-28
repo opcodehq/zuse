@@ -45,6 +45,7 @@
 
 pub mod auth;
 pub(crate) mod catalog;
+mod mcp;
 pub mod memory;
 mod normalize;
 mod questions;
@@ -1510,7 +1511,7 @@ async fn run_session(session: Session) {
                         "title": "Zuse",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "capabilities": { "experimentalApi": true },
+                    "capabilities": mcp::client_capabilities(),
                 }),
             )
             .await?;
@@ -1650,6 +1651,8 @@ async fn run_session(session: Session) {
             .id()
             .map(|pid| sessions.register(pid, client.clone(), thread_id.clone(), turn.clone()))
     });
+
+    let _mcp = mcp::serve(&turn, &client, &thread_id);
 
     // Model, effort and service tier ride every `turn/start` (each sticks
     // for later turns): a steer's in-place `config` takes effect from the

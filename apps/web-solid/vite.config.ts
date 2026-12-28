@@ -7,10 +7,19 @@ import solid from "@solidjs/vite-plugin";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 
+/** The page around an MCP server's view. A file of its own, because the app's script policy would block the view's scripts. */
+const mcpView = {
+  name: "mcp-view",
+  apply: "build" as const,
+  generateBundle(this: { emitFile(file: { type: "asset"; fileName: string; source: string }): void }) {
+    this.emitFile({ type: "asset", fileName: "mcp-view.html", source: readFileSync(`${repo}/crates/mcp-apps/src/shell.html`, "utf8") });
+  },
+};
+
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8").match(/^version = "([^"]+)"/m)?.[1] ?? "unknown") },
   base: process.env.ZUSE_WEB_BASE ?? "/",
-  plugins: [nativeIconsPlugin(), solid({ dev: process.env.ZUSE_SOLID_DEV === "1" ? true : undefined })],
+  plugins: [mcpView, nativeIconsPlugin(), solid({ dev: process.env.ZUSE_SOLID_DEV === "1" ? true : undefined })],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)), "@repo": repo } },
   // Desktop fonts and icons are read straight from crates/ui/assets.
   server: { fs: { allow: [repo] } },

@@ -7,6 +7,7 @@
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
+- When a tool from an MCP server brings its own interactive view, you see and use it in the chat, under the tool call. It works with Claude Code and Codex, on desktop and web. The view runs in a sandbox and asks before it changes something, writes a message, opens a link or saves a file.
 
 ### Changed
 

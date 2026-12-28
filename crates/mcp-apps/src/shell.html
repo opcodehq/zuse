@@ -1,0 +1,365 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>View</title>
+<style>
+html, body { margin: 0; height: 100%; background: transparent; }
+body {
+  display: flex; flex-direction: column; overflow: hidden;
+  color: var(--color-text-primary);
+  font: var(--font-weight-normal, 400) var(--font-text-sm-size, 13px)/1.45 var(--font-sans, system-ui, sans-serif);
+}
+iframe { display: block; width: 100%; border: 0; flex: none; }
+body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
+#ask { flex: none; border-top: 1px solid var(--color-border-primary); padding: 12px 14px; background: var(--color-background-secondary); }
+#ask p { margin: 0; font-weight: var(--font-weight-medium, 500); overflow-wrap: anywhere; }
+#ask pre {
+  margin: 8px 0 0; padding: 8px 10px; max-height: 132px; overflow: auto; border-radius: var(--border-radius-md, 8px);
+  background: var(--color-background-primary); color: var(--color-text-secondary);
+  font: var(--font-text-xs-size, 12px)/1.5 var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+#ask div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+#ask button {
+  appearance: none; border: 1px solid var(--color-border-primary); border-radius: var(--border-radius-md, 8px); padding: 5px 12px;
+  background: transparent; color: inherit; font: inherit; font-weight: var(--font-weight-medium, 500); cursor: pointer;
+}
+#ask button:hover { background: var(--color-background-tertiary); }
+#ask button.allow { border-color: transparent; background: var(--color-background-inverse); color: var(--color-text-inverse); }
+#ask button.allow:hover { opacity: .9; }
+#ask button:focus-visible { outline: 2px solid var(--color-ring-primary); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<script>
+// The trusted page around an MCP App's untrusted one. `internal-docs/mcp-apps.md`
+// describes the rules it keeps. Only the client around it (`parent`) and the
+// page inside it (`view`) are heard, and each is known by its window.
+(() => {
+  "use strict";
+  const VERSIONS = ["2026-01-26"];
+  const MAX_HEIGHT = 2000;
+  const MAX_MESSAGE = 256 * 1024;
+  const MAX_FILE_MESSAGE = 14 * 1024 * 1024;
+  const MAX_PENDING = 16;
+  const START_TIMEOUT = 30_000;
+  const CLOSE_TIMEOUT = 1_000;
+  // A click already on its way when a question appears must not answer it.
+  const ASK_DELAY = 400;
+  // For as long as the click that said no counts as one, nothing is asked. After that it takes a new click.
+  const QUIET_AFTER_NO = 6_000;
+
+  // Where the chat around the page isn't a web page, it can't see a wheel the page has no use for.
+  const RELAY_WHEEL = `addEventListener("wheel", (event) => {
+  if (event.defaultPrevented || event.ctrlKey) return;
+  const down = event.deltaY > 0;
+  const scrolls = (node) => node instanceof Element && node.scrollHeight > node.clientHeight + 1
+    && (down ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0)
+    && (node === document.scrollingElement || /auto|scroll/.test(getComputedStyle(node).overflowY));
+  if (!event.composedPath().some(scrolls)) parent.postMessage({ wheel: event.deltaY * (event.deltaMode === 1 ? 16 : 1) }, "*");
+}, { passive: true });`;
+
+  let app;             // What the client opened: page, policy, arguments, result, labels.
+  let context = {};    // Host context as last sent to the page.
+  let view;            // The untrusted frame.
+  let initialized = false;
+  let loads = 0;
+  let nextId = 1;
+  let startTimer;
+  let closing;         // Id of the teardown request sent to the page.
+  let declinedAt = -Infinity;
+  let asking = Promise.resolve();
+  let pending = 0;
+  const waiting = new Map(); // Client replies by id.
+  const allowed = new Set(); // Tools the person allows while this page is open.
+
+  const tell = (message) => parent.postMessage(message, "*");
+  const toView = (message) => view?.contentWindow?.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  const notify = (method, params) => toView({ method: `ui/notifications/${method}`, params });
+  const clicked = () => navigator.userActivation?.isActive === true;
+  const refused = (message) => Object.assign(new Error(message), { code: -32000 });
+  const fill = (text, values) => text.replace(/\{(\w+)\}/g, (whole, key) => values[key] ?? whole);
+
+  const fail = () => {
+    if (!view) return;
+    clearTimeout(startTimer);
+    view.remove();
+    view = undefined;
+    tell({ type: "failed" });
+  };
+
+  const resize = () => {
+    if (document.body.dataset.mode === "fullscreen") return;
+    const ask = document.getElementById("ask");
+    tell({ type: "size", height: Math.ceil(view.offsetHeight + (ask?.offsetHeight ?? 0)) });
+  };
+
+  const applyContext = (next) => {
+    const changed = {};
+    for (const [key, value] of Object.entries(next)) {
+      if (JSON.stringify(context[key]) !== JSON.stringify(value)) changed[key] = value;
+    }
+    context = { ...context, ...next };
+    const root = document.documentElement;
+    if (changed.theme) root.style.colorScheme = changed.theme;
+    for (const [name, value] of Object.entries(changed.styles?.variables ?? {})) root.style.setProperty(name, value);
+    if (view && changed.theme) view.style.colorScheme = changed.theme;
+    if (changed.displayMode) {
+      const height = view?.style.height;
+      document.body.dataset.mode = changed.displayMode;
+      if (view && changed.displayMode === "inline") { view.style.height = height; resize(); }
+    }
+    return changed;
+  };
+
+  /** Ask the client for something. Resolves to its reply, rejects with its error. */
+  const request = (message) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    waiting.set(id, { resolve, reject });
+    tell({ ...message, id });
+  });
+
+  /**
+   * Ask the person, one question at a time. Resolves to whether they agreed. `always` is a tool they may allow
+   * for as long as this page is open.
+   */
+  const ask = (question, detail, always) => {
+    const turn = asking.then(() => new Promise((resolve) => {
+      if (allowed.has(always)) return resolve(true);
+      const quiet = declinedAt !== -Infinity && (performance.now() - declinedAt < QUIET_AFTER_NO || !clicked());
+      if (!view || quiet) return resolve(false);
+      const box = document.createElement("section");
+      box.id = "ask";
+      box.setAttribute("role", "alertdialog");
+      const title = document.createElement("p");
+      title.id = "question";
+      title.textContent = question;
+      box.setAttribute("aria-labelledby", title.id);
+      box.append(title);
+      if (detail) {
+        const pre = document.createElement("pre");
+        pre.tabIndex = 0;
+        pre.textContent = detail;
+        box.append(pre);
+      }
+      const shown = performance.now();
+      const answer = (agreed, remember) => {
+        if (performance.now() - shown < ASK_DELAY) return;
+        declinedAt = agreed ? -Infinity : performance.now();
+        if (remember) allowed.add(always);
+        box.remove();
+        if (view) resize();
+        resolve(agreed);
+      };
+      const buttons = document.createElement("div");
+      const choices = [["deny", app.labels.deny, false], ["always", app.labels.always, true], ["allow", app.labels.allow, true]];
+      for (const [name, label, agreed] of choices) {
+        if (name === "always" && !always) continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = name;
+        button.textContent = label;
+        // A page can't click here, and a script can't either.
+        button.addEventListener("click", (event) => { if (event.isTrusted) answer(agreed, name === "always"); });
+        buttons.append(button);
+      }
+      box.append(buttons);
+      document.body.append(box);
+      resize();
+    }));
+    asking = turn.catch(() => {});
+    return turn;
+  };
+
+  const call = async (message) => {
+    let reply = await request(message);
+    if (reply.approval) {
+      const { title, arguments: given, repeat } = reply.approval;
+      const detail = Object.keys(given ?? {}).length ? JSON.stringify(given, null, 2) : "";
+      if (!await ask(fill(app.labels.runTool, { server: app.server, tool: title }), detail, repeat ? message.tool : undefined)) throw refused("The person declined this tool call.");
+      reply = await request({ ...message, approved: true });
+    }
+    if (!reply.result) throw refused("The tool did not run.");
+    return reply.result;
+  };
+
+  const webAddress = (value) => {
+    try {
+      const url = new URL(value);
+      return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : undefined;
+    } catch { return undefined; }
+  };
+
+  const messageText = (content) => (Array.isArray(content) ? content : [content])
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text).join("\n\n").trim();
+
+  const files = (contents) => (Array.isArray(contents) ? contents : []).flatMap((item) => {
+    const file = item?.type === "resource" && item.resource;
+    if (!file || typeof file.uri !== "string") return [];
+    const encoded = typeof file.blob === "string";
+    if (!encoded && typeof file.text !== "string") return [];
+    let last = file.uri.split(/[?#]/)[0].split("/").pop();
+    try { last = decodeURIComponent(last); } catch {}
+    // Only a plain name: no folders, no leading dots, nothing invisible.
+    const name = last.replace(/[\\/:*?"<>|\p{C}]/gu, "").replace(/^\.+/, "").trim().slice(0, 120) || "file";
+    return [{ name, mimeType: typeof file.mimeType === "string" ? file.mimeType : "application/octet-stream", encoded, data: encoded ? file.blob : file.text }];
+  });
+
+  const requests = {
+    ping: async () => ({}),
+    "ui/initialize": async (params) => {
+      const modes = params?.appCapabilities?.availableDisplayModes;
+      const fullscreen = !Array.isArray(modes) || modes.includes("fullscreen");
+      context.availableDisplayModes = fullscreen ? ["inline", "fullscreen"] : ["inline"];
+      tell({ type: "modes", fullscreen });
+      return {
+        protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
+        hostInfo: { name: "Zuse", version: app.version },
+        hostCapabilities: {
+          openLinks: {}, downloadFile: {}, serverTools: {}, serverResources: {}, logging: {}, message: { text: {} },
+          sandbox: { csp: {
+            connectDomains: app.domains.connect, resourceDomains: app.domains.resource,
+            frameDomains: app.domains.frame, baseUriDomains: app.domains.baseUri,
+          } },
+        },
+        hostContext: { ...context, toolInfo: { tool: app.definition } },
+      };
+    },
+    "tools/call": async (params) => {
+      if (typeof params?.name !== "string") throw Object.assign(new Error("name is missing"), { code: -32602 });
+      return call({ type: "call", tool: params.name, arguments: params.arguments ?? {} });
+    },
+    "resources/read": async (params) => {
+      if (typeof params?.uri !== "string") throw Object.assign(new Error("uri is missing"), { code: -32602 });
+      return call({ type: "read", uri: params.uri });
+    },
+    "ui/open-link": async (params) => {
+      const url = webAddress(params?.url);
+      if (!url || !clicked() || !await ask(app.labels.openLink, url)) return { isError: true };
+      tell({ type: "link", url });
+      return {};
+    },
+    "ui/message": async (params) => {
+      const text = messageText(params?.content);
+      if (!text || params?.role !== "user" || !clicked() || !await ask(fill(app.labels.sendMessage, { server: app.server }), text)) return { isError: true };
+      await request({ type: "message", text });
+      return {};
+    },
+    "ui/download-file": async (params) => {
+      const found = files(params?.contents);
+      if (!found.length || found.length !== params.contents.length || !clicked()) return { isError: true };
+      if (!await ask(app.labels.saveFile, found.map((file) => file.name).join("\n"))) return { isError: true };
+      for (const file of found) await request({ type: "file", ...file });
+      return {};
+    },
+    "ui/request-display-mode": async (params) => {
+      const mode = params?.mode;
+      if (context.availableDisplayModes?.includes(mode) && (mode === "inline" || clicked())) {
+        tell({ type: "display", mode });
+        return { mode };
+      }
+      return { mode: context.displayMode };
+    },
+  };
+
+  const notifications = {
+    "ui/notifications/initialized": () => {
+      if (initialized) return;
+      initialized = true;
+      clearTimeout(startTimer);
+      notify("tool-input", { arguments: app.arguments });
+      notify("tool-result", app.result);
+      tell({ type: "started" });
+    },
+    "ui/notifications/size-changed": (params) => {
+      const height = params?.height;
+      if (typeof height !== "number" || !Number.isFinite(height)) return;
+      view.style.height = `${Math.min(MAX_HEIGHT, Math.max(1, Math.ceil(height)))}px`;
+      resize();
+    },
+  };
+
+  const heard = async (message) => {
+    if (app.relayWheel && typeof message?.wheel === "number") { if (context.displayMode === "inline") tell({ type: "wheel", delta: message.wheel }); return; }
+    if (message === "escape") { if (context.displayMode === "fullscreen") tell({ type: "display", mode: "inline" }); return; }
+    if (message?.jsonrpc !== "2.0") return;
+    if (message.id !== undefined && message.id === closing) { finishClosing(); return; }
+    if (typeof message.method !== "string") return;
+    if (message.id === undefined) { if (Object.hasOwn(notifications, message.method)) notifications[message.method](message.params); return; }
+    const reply = (body) => toView({ id: message.id, ...body });
+    const problem = (code, text) => reply({ error: { code, message: text } });
+    if (!Object.hasOwn(requests, message.method)) return problem(-32601, "Not supported");
+    let size;
+    try { size = JSON.stringify(message).length; } catch { size = Infinity; }
+    if (size > (message.method === "ui/download-file" ? MAX_FILE_MESSAGE : MAX_MESSAGE)) return problem(-32600, "Too large");
+    if (pending >= MAX_PENDING) return problem(-32000, "Too many requests at once");
+    pending += 1;
+    try {
+      reply({ result: await requests[message.method](message.params) });
+    } catch (error) {
+      problem(error?.code ?? -32603, error?.message ?? "Failed");
+    } finally { pending -= 1; }
+  };
+
+  const open = (opened) => {
+    app = opened;
+    applyContext({ ...app.context, containerDimensions: { maxHeight: MAX_HEIGHT } });
+    // From here on this document, and every frame below it, runs under the
+    // page's policy. Policies only ever add up, so nothing inside can lift it.
+    const policy = document.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = app.policy;
+    document.head.append(policy);
+    view = document.createElement("iframe");
+    view.title = app.title;
+    // No allow-same-origin: the page gets an origin of its own that matches nothing.
+    view.setAttribute("sandbox", "allow-scripts allow-forms");
+    view.referrerPolicy = "no-referrer";
+    view.style.height = `${app.height}px`;
+    view.style.colorScheme = context.theme;
+    // A policy can't stop WebRTC, so it isn't there. Keys pressed in the page stay in it, so it passes Escape on.
+    // The doctype stays first.
+    const guard = `<script>for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCIceGatherer"]) delete window[name];
+addEventListener("keydown", (event) => { if (event.key === "Escape" && !event.defaultPrevented) parent.postMessage("escape", "*"); });
+${app.relayWheel ? RELAY_WHEEL : ""}<\/script>`;
+    const doctype = /^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype[^>]*>/i.exec(app.html)?.[0] ?? "";
+    view.srcdoc = (doctype || "<!doctype html>") + guard + app.html.slice(doctype.length);
+    // The page loads once. A second load means it went somewhere else.
+    view.addEventListener("load", () => { if (++loads > 1) fail(); });
+    startTimer = setTimeout(fail, START_TIMEOUT);
+    document.body.prepend(view);
+  };
+
+  const finishClosing = () => { closing = undefined; tell({ type: "closed" }); };
+  const close = () => {
+    if (!initialized || !view) return finishClosing();
+    closing = `close-${nextId++}`;
+    toView({ id: closing, method: "ui/resource-teardown", params: {} });
+    setTimeout(() => { if (closing) finishClosing(); }, CLOSE_TIMEOUT);
+  };
+
+  const fromClient = (message) => {
+    if (message?.type === "open" && !app) return open(message);
+    if (!app) return;
+    if (message?.type === "context") {
+      const changed = applyContext(message.context);
+      if (initialized && Object.keys(changed).length) notify("host-context-changed", changed);
+    } else if (message?.type === "reply") {
+      const waiter = waiting.get(message.id);
+      waiting.delete(message.id);
+      if (message.error !== undefined) waiter?.reject(refused(String(message.error)));
+      else waiter?.resolve(message.reply ?? {});
+    } else if (message?.type === "close") close();
+  };
+
+  addEventListener("message", (event) => {
+    if (event.source === parent) fromClient(event.data);
+    else if (view && event.source === view.contentWindow) heard(event.data);
+  });
+  tell({ type: "ready" });
+})();
+</script>
+</body>
+</html>

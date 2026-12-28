@@ -67,6 +67,7 @@ pub mod handoff;
 mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
+mod mcp_apps;
 mod message_search;
 pub(crate) mod port_tunnels;
 mod simulators;
@@ -7731,6 +7732,7 @@ impl EngineRpc {
             methods::OPEN_VISUAL | methods::CONTROL_VISUAL | methods::DRAW_VISUAL => {
                 self.visual_rpc(method, params).await
             }
+            methods::OPEN_MCP_APP | methods::CALL_MCP_APP => self.mcp_app_rpc(method, params).await,
             methods::PUBLISH_VISUAL => {
                 let p: PublishVisualParams = parse_params(params)?;
                 let title: String = p

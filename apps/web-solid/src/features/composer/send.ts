@@ -181,9 +181,27 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
     return;
   }
   if (attachmentsFor(key).some((a) => a.error && !a.expired)) return fail(key, "Remove the attachments that failed to upload before sending.");
+  return send(key, draft, !!options.steer);
+}
+
+function send(key: string, draft: Draft, steer: boolean) {
   if (openCloud) return sendToCloud(key, draft);
-  if (runLive()) return queueMessage(key, draft, !!options.steer);
+  if (runLive()) return queueMessage(key, draft, steer);
   return run(key, draft);
+}
+
+/** Send a message someone agreed to outside the composer. What is being typed there stays. Throws when it isn't sent. */
+export async function sendText(chatId: string, text: string) {
+  const blocked = view.selectedChatId === chatId ? sendBlocked() : "This chat is no longer open.";
+  if (blocked) throw new Error(blocked);
+  const key = `aside:${uuid()}`;
+  await send(key, { text, mentions: [], skills: [] }, false);
+  // A message that couldn't be sent is back in its draft.
+  if (!draftFor(key).text) return;
+  const problem = composer.failure?.key === key ? composer.failure.message : "Send failed";
+  clearDraft(key);
+  clearFailure();
+  throw new Error(problem);
 }
 
 /** What the open cloud chat runs with. */

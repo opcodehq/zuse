@@ -463,15 +463,26 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                     },
                 }]
             }
-            Phase::Completed => vec![AgentEvent::ToolResult {
-                id,
-                is_error: status == "failed",
-                output: item
-                    .get("result")
-                    .and_then(crate::tool_output::text)
-                    .or_else(|| item.get("error").and_then(crate::tool_output::text)),
-                diff: None,
-            }],
+            Phase::Completed => {
+                let mut events = vec![AgentEvent::ToolResult {
+                    id: id.clone(),
+                    is_error: status == "failed",
+                    output: item
+                        .get("result")
+                        .and_then(crate::tool_output::text)
+                        .or_else(|| item.get("error").and_then(crate::tool_output::text)),
+                    diff: None,
+                }];
+                if status != "failed"
+                    && let Some(reply) = item.get("result").filter(|reply| reply.is_object())
+                {
+                    events.push(AgentEvent::McpToolReply {
+                        id,
+                        reply: reply.clone(),
+                    });
+                }
+                events
+            }
         },
         "webSearch" | "web_search" => tool_lifecycle(
             phase,
@@ -1176,6 +1187,36 @@ pub(crate) fn exhausted_window_reset(value: &Value) -> Option<i64> {
 mod usage_reset_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_finished_mcp_call_hands_on_its_whole_reply() {
+        let result = json!({
+            "content": [{ "type": "text", "text": "3 cards" }],
+            "structuredContent": { "cards": 3 },
+            "_meta": { "board": "today" },
+        });
+        let mut item = json!({
+            "type": "mcpToolCall", "id": "t1", "server": "board", "tool": "show",
+            "status": "completed", "arguments": {}, "result": result,
+        });
+        let events = map_item(Phase::Completed, &item);
+        assert!(matches!(
+            &events[0],
+            AgentEvent::ToolResult {
+                is_error: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            events[1..],
+            [AgentEvent::McpToolReply {
+                id: "t1".into(),
+                reply: result
+            }]
+        );
+        item["status"] = "failed".into();
+        assert_eq!(map_item(Phase::Completed, &item).len(), 1);
+    }
+
     #[test]
     fn waits_for_all_exhausted_windows() {
         assert_eq!(

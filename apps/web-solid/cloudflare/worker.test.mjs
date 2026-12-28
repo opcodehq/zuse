@@ -26,3 +26,15 @@ test("session bootstrap and WebSocket responses preserve browser authority", asy
   globalThis.fetch = async (req) => { assert.equal(req.headers.get("upgrade"), "websocket"); return socketResponse; };
   assert.equal(await worker.fetch(new Request(`${origin}/api/rpc`, { headers: { upgrade: "websocket", origin } }), { ZUSE_CLOUD_BROWSER_UPSTREAM: "https://api.example" }), socketResponse);
 });
+test("the page around a view names what the view may reach", async () => {
+  const ASSETS = { fetch: async url => new Response(new URL(url).pathname, { headers: { "content-type": "text/html" } }) };
+  const get = async query => worker.fetch(new Request(`${origin}/mcp-view.html${query}`), { ASSETS });
+  const open = await get("?allow=https://cdn.example.com,wss://cdn.example.com,https://*.tiles.example&embedder=credentialless");
+  assert.equal(await open.text(), "/mcp-view");
+  assert.equal(open.headers.get("content-type"), "text/html");
+  assert.equal(open.headers.get("connection-allowlist"), '(response-origin "https://cdn.example.com" "https://*.tiles.example");webrtc=allow');
+  assert.equal(open.headers.get("cross-origin-embedder-policy"), "credentialless");
+  const closed = await get("?allow=http://10.0.0.1,x%22&embedder=unsafe-none");
+  assert.equal(closed.headers.get("connection-allowlist"), "(response-origin);webrtc=allow");
+  assert.equal(closed.headers.get("cross-origin-embedder-policy"), "require-corp");
+});

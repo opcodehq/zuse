@@ -5,7 +5,17 @@ use crate::{
     theme::Theme,
 };
 use gpui::{Context, Render, Task, Window, div, prelude::*, px};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Where a saved file goes unless the person picks another place.
+pub(crate) fn downloads_directory() -> PathBuf {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let Some(home) = home.map(PathBuf::from) else {
+        return PathBuf::new();
+    };
+    let downloads = home.join("Downloads");
+    if downloads.is_dir() { downloads } else { home }
+}
 
 pub(super) struct FileDownload {
     path: String,
@@ -38,15 +48,7 @@ impl FileDownload {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("download");
-        let directory = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(std::path::PathBuf::from)
-            .map(|home| {
-                let downloads = home.join("Downloads");
-                if downloads.is_dir() { downloads } else { home }
-            })
-            .unwrap_or_default();
-        let destination = cx.prompt_for_new_path(&directory, Some(filename));
+        let destination = cx.prompt_for_new_path(&downloads_directory(), Some(filename));
         let path = self.path.clone();
         let client = self.client.clone();
         let checkout = self.checkout.clone();

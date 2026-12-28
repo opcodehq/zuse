@@ -3488,6 +3488,25 @@ impl SessionsEngine {
         stoppable
     }
 
+    /// The MCP servers `chat_id`'s runtime reaches, when `agent` runs it.
+    pub(crate) fn live_mcp(
+        &self,
+        chat_id: &str,
+        agent: HarnessId,
+    ) -> Option<crate::mcp_apps::Live> {
+        let runs = lock(&self.inner.runs);
+        let handle = runs.get(chat_id)?;
+        if handle.runtime_config.harness_id != agent
+            || handle.retiring.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return None;
+        }
+        Some(crate::mcp_apps::Live {
+            session: handle.turn.mcp_session()?,
+            plan: handle.runtime_config.request.plan,
+        })
+    }
+
     pub(crate) fn secret_namespace(&self) -> &str {
         &self.inner.secret_namespace
     }
@@ -6055,6 +6074,22 @@ async fn drive_run(
     let device_id = inner.device_id.clone();
     // Captured for post-run auto-titling (the request moves into the harness).
     let harness_id = harness.id();
+    let mut views = crate::mcp_apps::Captures::new(
+        inner
+            .generated_images
+            .get()
+            .map(|(uploads, _)| crate::mcp_apps::Store::new(uploads.dir())),
+        harness_id,
+        turn.clone(),
+        {
+            let (inner, chat_id, run_id) = (inner.clone(), chat_id.clone(), run_id.clone());
+            Arc::new(move |event| {
+                lock(&inner.runs)
+                    .get(&chat_id)
+                    .is_some_and(|h| h.run_id == run_id && h.engine_tx.send(event).is_ok())
+            })
+        },
+    );
     let analytics_subagent = inner
         .doc_host()
         .and_then(|host| host.workspace_host())
@@ -6656,6 +6691,14 @@ async fn drive_run(
                         held_for_background = true;
                         continue;
                     }
+                    // Someone is using a tool's view that calls its server.
+                    if turn
+                        .mcp_session()
+                        .is_some_and(|session| session.used_within(session_idle))
+                    {
+                        reap_deferred_until = Some(tokio::time::Instant::now() + session_idle);
+                        continue;
+                    }
                     if std::mem::take(&mut held_for_background) {
                         // The work just ended: a full idle window from here.
                         reap_deferred_until = Some(tokio::time::Instant::now() + session_idle);
@@ -6886,6 +6929,9 @@ async fn drive_run(
                 }
             };
 
+            let Some(raw_event) = views.follow(raw_event) else {
+                continue;
+            };
             prepared_events.extend(
                 inner
                     .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
@@ -7232,6 +7278,28 @@ async fn drive_run(
                     tokio::time::Instant::now()
                         + std::time::Duration::from_millis(WORKFLOW_COMMIT_MS)
                 });
+            }
+            continue;
+        }
+
+        // A tool's view goes under its call, wherever that is by now. Like the
+        // progress above it neither starts nor reopens a turn.
+        if let AgentEvent::McpApp { tool_id, .. } = &event {
+            inner.publish(&chat_id, &event);
+            if folded
+                .iter()
+                .any(|p| matches!(p, MessagePart::Tool { id, .. } if id == tool_id))
+            {
+                zuse_doc::fold_event_into_parts(&mut folded, &event);
+                if !dirty {
+                    dirty = true;
+                    flush_at = tokio::time::Instant::now()
+                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+                }
+            } else if let Some(view) = MessagePart::mcp_app(&event)
+                && let Err(err) = doc_ref.insert_after_tool(tool_id, &view)
+            {
+                tracing::warn!(%chat_id, error = %err, "tool view write failed");
             }
             continue;
         }
@@ -7865,6 +7933,8 @@ async fn drive_run(
                 // session) scopes the stored id, not the request's.
                 inner.remember_owned_harness_session(&chat_id, session_id, cwd, harness_id);
                 note_fork_history_session(&doc, carried_history, session_id);
+                // Open views of this chat can reach their servers again.
+                inner.sessions_tx.send_modify(|_| ());
             }
             AgentEvent::Done {
                 session_id: Some(session_id),

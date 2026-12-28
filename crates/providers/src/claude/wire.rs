@@ -43,6 +43,11 @@ pub(crate) struct ControlResponseFrame {
 pub(crate) struct ControlResponseBody {
     #[serde(default)]
     pub request_id: String,
+    #[serde(default)]
+    pub response: Value,
+    /// Set when the request failed.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// `{"type":"command_lifecycle","command_uuid":…,"state":…}` — emitted for
@@ -81,6 +86,9 @@ pub(crate) struct SystemFrame {
     /// Absent (older CLIs) is unknown; an empty list means none.
     #[serde(default)]
     pub mcp_servers: Option<Vec<McpServerFrame>>,
+    /// `init`: optional behaviour this CLI has.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
     #[serde(default)]
     pub cwd: String,
     #[serde(default)]
@@ -173,6 +181,10 @@ pub(crate) struct MessageFrame {
     pub is_synthetic: bool,
     #[serde(default)]
     pub message: MessageBody,
+    /// The tool's own result behind a `tool_result` block. For an MCP tool it
+    /// keeps what the block leaves out for the model.
+    #[serde(default)]
+    pub tool_use_result: Value,
     /// Terse assistant-level error code (`rate_limit`, `billing_error`, …).
     #[serde(default)]
     pub error: Option<String>,
@@ -302,6 +314,11 @@ pub(crate) struct ControlRequestBody {
     pub tool_name: String,
     #[serde(default)]
     pub input: Value,
+    #[serde(default)]
+    pub tool_use_id: String,
+    /// Only the permission mode asks, no rule the person wrote.
+    #[serde(default)]
+    pub checked_call_ask_only: bool,
 }
 
 /// Parse one stdout JSONL line. `Err` = not JSON; unknown types = `Other`.

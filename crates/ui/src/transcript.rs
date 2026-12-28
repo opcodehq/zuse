@@ -66,6 +66,7 @@ mod find;
 pub(crate) use find::MessageTarget;
 mod image_generation;
 mod inline_images;
+mod mcp_apps;
 mod row_model;
 #[cfg(test)]
 pub(crate) mod shown_form;
@@ -1272,6 +1273,8 @@ pub enum RowKind {
     UiBlock {
         spec: Arc<str>,
     },
+    /// The interactive view an MCP server's tool brought.
+    McpApp(crate::mcp_app::Part),
     User {
         agent_reaction: Option<&'static str>,
         sender: Option<zuse_protocol::presentation::intern_message::InternSender>,
@@ -2403,6 +2406,7 @@ pub fn rows_for_entry(
                             },
                         });
                     }
+                    MessagePart::McpApp { .. } => rows.extend(mcp_apps::row(entry, part)),
                     MessagePart::Input {
                         id: part_id,
                         request_id,
@@ -2908,7 +2912,10 @@ pub fn top_gap_for(prev: Option<&Row>, row: &Row) -> f32 {
     } else if prev.is_some_and(|p| fold_header(&p.kind)) && row.compact_fold.is_none() {
         // The fold header reads as the reply's caption.
         Theme::SPACE_XS
-    } else if matches!(row.kind, RowKind::UiBlock { .. } | RowKind::Visual { .. }) {
+    } else if matches!(
+        row.kind,
+        RowKind::UiBlock { .. } | RowKind::Visual { .. } | RowKind::McpApp(_)
+    ) {
         Theme::SPACE_MD
     } else if matches!(row.kind, RowKind::ToolGroup { .. })
         || prev.is_some_and(|row| matches!(row.kind, RowKind::ToolGroup { .. }))
@@ -4727,6 +4734,7 @@ pub struct Transcript {
     /// Inline `show_visual` visuals, keyed by row id.
     visuals: HashMap<SharedString, Entity<crate::visuals::VisualFrame>>,
     html_visuals: HashMap<SharedString, Entity<crate::html_visual::HtmlVisual>>,
+    mcp_apps: mcp_apps::McpApps,
     /// Inline `show_ui` blocks, keyed by row id.
     ui_blocks: HashMap<SharedString, Entity<zuse_viewport::ui_block::UiBlockView>>,
     /// Follows the app's plugins once a block shows live plugin cards.
@@ -5128,8 +5136,10 @@ impl Transcript {
         transcript
     }
 
-    pub(crate) fn release_html_visuals(&mut self) {
+    /// Let go of the embedded pages: the chat is off screen.
+    pub(crate) fn release_embedded_pages(&mut self) {
         self.html_visuals.clear();
+        self.mcp_apps.clear();
     }
 
     /// A read-only transcript over one SUBAGENT doc (right-pane tab). The
@@ -5173,11 +5183,9 @@ impl Transcript {
         };
         let list = ListState::new(0, alignment, px(OVERDRAW_PX));
         let weak = cx.weak_entity();
-        list.set_scroll_handler(move |event: &ListScrollEvent, _window, cx| {
-            weak.update(cx, |this: &mut Transcript, cx| {
-                this.handle_scroll(event, cx)
-            })
-            .ok();
+        list.set_scroll_handler(move |_: &ListScrollEvent, _window, cx| {
+            weak.update(cx, |this: &mut Transcript, cx| this.handle_scroll(cx))
+                .ok();
         });
         let observe = cx.observe(&state, |this: &mut Self, state, cx| {
             // Files waiting for the computer load once it attaches.
@@ -5340,6 +5348,7 @@ impl Transcript {
             engine_attached: false,
             visuals: HashMap::new(),
             html_visuals: HashMap::new(),
+            mcp_apps: Default::default(),
             ui_blocks: HashMap::new(),
             plugin_watch: None,
             machine_setup_watch: None,
@@ -5831,7 +5840,7 @@ impl Transcript {
         distance <= STICK_THRESHOLD_PX && distance < previous_distance
     }
 
-    fn handle_scroll(&mut self, _event: &ListScrollEvent, cx: &mut Context<Self>) {
+    fn handle_scroll(&mut self, cx: &mut Context<Self>) {
         // Cancel synchronously, before a queued animation frame can undo the
         // wheel/touch input. Neither operation reads the borrowed ListState.
         self.user_collapse_scroll = None;
@@ -6834,7 +6843,7 @@ impl Transcript {
             }
             self.dismiss_selection_annotation(cx);
             crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
-            self.html_visuals.clear();
+            self.release_embedded_pages();
             self.clear_strip_images(cx);
             self.chat_id = selected;
             self.leave_search_result(cx);
@@ -9905,6 +9914,9 @@ impl Transcript {
         sent: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.mcp_apps.message_sent(row_id, sent, cx) {
+            return;
+        }
         let Some(view) = self.ui_blocks.get(row_id).cloned() else {
             return;
         };
@@ -11670,6 +11682,7 @@ impl Transcript {
                 self.render_visual(&row.id, owner, path, title, cx)
             }
             RowKind::UiBlock { spec } => self.render_ui_block(&row.id, &row.entry_id, spec, cx),
+            RowKind::McpApp(part) => self.render_mcp_app(&row.id, part, cx),
             RowKind::AgentSwitch { from, to } => {
                 zuse_viewport::activity::agent_switch_notice(from, to, theme.text_muted)
                     .into_any_element()
@@ -15683,6 +15696,12 @@ fn entry_fingerprint(entry: &SessionMessageEntry, pending: bool) -> u64 {
             acc.extend_from_slice(spec.as_bytes());
             acc.push(0);
         }
+        if let MessagePart::McpApp { title, server, .. } = part {
+            for field in [title, server] {
+                acc.extend_from_slice(field.as_bytes());
+                acc.push(0);
+            }
+        }
         if let MessagePart::Input {
             resolved, answers, ..
         } = part
@@ -15742,6 +15761,7 @@ impl Render for Transcript {
         // Release embedded browser pages once their rows leave the viewport.
         self.html_visuals
             .retain(|id, _| self.rendered_rows.contains(id));
+        self.mcp_apps.retain(&self.rendered_rows, cx);
         self.rendered_rows.clear();
         // The working line rides in the last row, whose height the list
         // caches: a different line remeasures it.
@@ -16035,6 +16055,7 @@ impl Render for Transcript {
         let root = root.children(self.render_selection_annotation(cx));
         let root = root.children(self.render_find_bar(cx));
         let root = root.children(self.render_image_menu(cx));
+        let root = root.children(self.mcp_apps.render_full_screen(window, cx));
         // Full-size viewer for a clicked user-bubble thumbnail
         // (AttachmentPreviewDialog: bare lightbox, click closes).
         if !self.attachment_gallery.is_empty() {
@@ -17184,6 +17205,13 @@ mod tests {
                 path: "/tmp/chart.luau".into(),
                 title: "Chart".into(),
             },
+            tool_part("t2", "map"),
+            MessagePart::McpApp {
+                id: "t2:view".into(),
+                tool_id: "t2".into(),
+                title: "Map".into(),
+                server: "places".into(),
+            },
             text_part("reply", "Here is the summary."),
         ];
         let mut parse = |_: &str, text: &str| Arc::new(parse_full(text));
@@ -17197,6 +17225,7 @@ mod tests {
                     RowKind::ToolGroup { .. } => "tools",
                     RowKind::UiBlock { .. } => "uiBlock",
                     RowKind::Visual { .. } => "visual",
+                    RowKind::McpApp(_) => "mcpApp",
                     RowKind::LiveMarkdown { .. } | RowKind::Markdown { .. } => "text",
                     _ => "other",
                 })

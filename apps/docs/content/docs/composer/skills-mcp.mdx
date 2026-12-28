@@ -57,3 +57,21 @@ Agents launched by Zuse get Zuse's own MCP server, which carries the plugins con
 To add another MCP server for every agent, add it in **Settings → Plugins & MCP**: connect one from the catalog, or choose **Add MCP server** and paste a local stdio server's configuration. See [Add an MCP server](/how-to/local-configure-mcp/). Agents can also show a connect card in chat when they need a plugin you haven't connected.
 
 Start a new chat after connecting a plugin. An existing agent process may still have its older tool set.
+
+### Interactive views
+
+Some MCP servers send an interactive view with a tool's result, such as a map, a chart or a form. With Claude Code and Codex, Zuse shows it under the tool call on desktop and web. Update the agent if you only see the normal result. Other agents and the phone apps always show the normal result.
+
+- The button in the view's corner opens it in full screen. Press `Esc` to go back.
+- The view follows Zuse's light or dark theme if its server supports that.
+- **Not live** means the agent's session has ended. You still see the last result, but the view can't reach its server until you send a message and the agent uses the tool again.
+- If a view can't load, you see the tool's normal result.
+
+A view is code from the server, so it runs in a sandbox. It can't read your files, your other chats or your sign-in, and it only reaches the web addresses its server lists. It can use tools from its own server. Zuse asks you before it:
+
+- runs a tool that isn't marked as read-only, even with full access
+- sends a message to the chat
+- opens a link
+- saves a file
+
+**Always allow here** stops the question for that tool until the view is closed or you scroll far away from it. In plan mode, a view can only use read-only tools.
