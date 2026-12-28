@@ -23,8 +23,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Never the maintainer's own Mac: this writes to system folders.
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        # Never the maintainer's own Mac: this writes to system folders. An
+        # Intel one keeps its policy in the same place and is free sooner.
+        os: [ubuntu-24.04, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
