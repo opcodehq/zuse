@@ -732,6 +732,7 @@ mod tests {
     /// still holds; one on the same account keeps it.
     #[tokio::test]
     async fn a_run_on_another_account_lets_go_of_the_old_login() {
+        use serde_json::json;
         let boot: CloudRuntimeBootstrap = serde_json::from_value(json!({"workspaceId":"workspace","zuseAccountId":"user","chatId":"chat","initialSessionId":"session","runtimeCredential":"synthetic-runtime","runtimeGeneration":2,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9999999999999i64,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap();
         let (_updates, receiver) = watch::channel(boot);
         let broker = ProviderBroker::new(
