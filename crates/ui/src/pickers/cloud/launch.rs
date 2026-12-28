@@ -160,8 +160,9 @@ impl Pickers {
         })
     }
 
-    /// What the member picked in this composer, as a preference: the picked
-    /// account (if any) pays, a credit model is paid with credits.
+    /// What the member picked, as a preference: the account picked with the
+    /// model (New Intern's Model field) pays, else the one new chats run on;
+    /// a credit model is paid with credits.
     pub(crate) fn cloud_preference(
         &self,
         harness: HarnessId,
@@ -174,14 +175,15 @@ impl Pickers {
         // whatever the draft last picked.
         let harness = zuse_protocol::cloud_launch::cloud_agent(harness);
         let billing = model.and_then(|model| Billing::of(harness, model));
+        let account = |agent: HarnessId| {
+            self.saved_cloud_account(model_options.as_ref(), agent)
+                .or_else(|| self.cloud_connection_of(agent))
+                .map(|connection_id| Payer::Connection { connection_id })
+        };
         let payer = match billing {
             Some(Billing::Credits) => Some(Payer::Credits),
-            Some(Billing::Agent { agent, .. }) => self
-                .cloud_connection_of(agent)
-                .map(|connection_id| Payer::Connection { connection_id }),
-            None => self
-                .cloud_connection_for(harness)
-                .map(|connection_id| Payer::Connection { connection_id }),
+            Some(Billing::Agent { agent, .. }) => account(agent),
+            None => account(self.cloud_credential_harness(harness)),
         };
         preference(harness, model, reasoning, model_options, payer)
     }
@@ -216,7 +218,9 @@ pub(super) fn picker_catalog(offers: &Offers) -> Option<CloudAgentCatalog> {
     offers.picker_catalog()
 }
 
-/// A preference from a picked harness and model.
+/// A preference from a picked harness and model. The account a pick carries is
+/// who pays, never a setting of the model: the offers refuse those they don't
+/// know.
 pub(crate) fn preference(
     harness: HarnessId,
     model: Option<&str>,
@@ -224,13 +228,9 @@ pub(crate) fn preference(
     model_options: Option<serde_json::Map<String, Value>>,
     payer: Option<Payer>,
 ) -> Preference {
-    Preference::from_pick(
-        harness,
-        model,
-        reasoning,
-        model_options.unwrap_or_default(),
-        payer,
-    )
+    let mut model_options = model_options.unwrap_or_default();
+    model_options.remove(zuse_protocol::AGENT_ACCOUNT_OPTION);
+    Preference::from_pick(harness, model, reasoning, model_options, payer)
 }
 
 /// The create-request fields a choice decides.
