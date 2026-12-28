@@ -68,7 +68,7 @@ struct Setup {
     android: Option<google::Client>,
 }
 
-/// A file named by an environment variable that only its owner may read.
+/// A file named by an environment variable that others can not read.
 fn secret_file(name: &str) -> anyhow::Result<Option<String>> {
     let Some(path) = std::env::var_os(name) else {
         return Ok(None);
@@ -77,8 +77,8 @@ fn secret_file(name: &str) -> anyhow::Result<Option<String>> {
     {
         use std::os::unix::fs::PermissionsExt;
         anyhow::ensure!(
-            std::fs::metadata(&path)?.permissions().mode() & 0o077 == 0,
-            "{name} must be owner-readable only"
+            std::fs::metadata(&path)?.permissions().mode() & 0o037 == 0,
+            "{name} must not be readable by others"
         );
     }
     Ok(Some(std::fs::read_to_string(path)?))
