@@ -260,6 +260,20 @@ export default function SubprocessorsPage() {
 				</section>
 
 				<section>
+					<h2 className="text-xl font-medium text-foreground">Contact</h2>
+					<p className="mt-2">
+						For questions about this page or a provider listed here, email{" "}
+						<a
+							href="mailto:support@zuse.sh"
+							className="text-primary underline underline-offset-4"
+						>
+							support@zuse.sh
+						</a>
+						.
+					</p>
+				</section>
+
+				<section>
 					<h2 className="text-xl font-medium text-foreground">Scope notes</h2>
 					<ul className="mt-3 list-disc space-y-2 pl-5">
 						<li>
