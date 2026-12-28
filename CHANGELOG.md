@@ -17,7 +17,7 @@
 - Auto-fix acts only on reviews from your repository's team and the bots on your list. Anyone who reviewed a public pull request could send the chat back to work.
 - An archived cloud chat with an Antigravity agent is backed up with what the agent remembers, so it goes on where it was when you open it again.
 - Connecting a coding agent says when a token or key was refused or the check took too long. A plan that has used up its limit can be connected.
-- The Terms, Acceptable Use, Cookies and Security pages give support@zuse.sh as the contact address, and so does the Linux package.
+- Every legal page gives support@zuse.sh as the contact address, and so does the Linux package.
 
 ### Fixed
 
