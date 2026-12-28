@@ -260,22 +260,24 @@ pub fn offered_options(
 }
 
 /// Keep only the picks a cloud computer accepts: option ids and choices the
-/// cloud catalog offers for `model`. This computer's saved account and Claude
-/// connection never apply there (cloud agents run on the account's cloud
-/// connections), and the server refuses anything outside the catalog. With
-/// no catalog model to check against, only the local-only picks are dropped.
+/// cloud catalog offers for `model`, and the connected Cloud account the chat
+/// runs on. This computer's saved account and Claude connection never apply
+/// there, and the server refuses anything outside the catalog. With no
+/// catalog model to check against, only the local-only picks are dropped.
 fn cloud_options(
     model: Option<&Model>,
     mut selections: serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Map<String, serde_json::Value> {
+    let cloud = zuse_protocol::cloud_account(&selections).is_some();
     selections.retain(|id, choice| match model {
+        _ if id == accounts::OPTION => cloud,
         Some(model) => model.options.iter().any(|option| {
             option.id == *id
                 && choice
                     .as_str()
                     .is_some_and(|choice| option.choices.iter().any(|c| c.id == choice))
         }),
-        None => id != accounts::OPTION && id != zuse_providers::claude::CONNECTION_OPTION,
+        None => id != zuse_providers::claude::CONNECTION_OPTION,
     });
     selections
 }
@@ -5961,10 +5963,10 @@ impl Pickers {
                 .model_id
                 .or_else(|| selection.model.map(|m| m.id.as_str()))
                 == Some(row.model.id.as_str())
-            && row
-                .account_id
-                .as_deref()
-                .is_none_or(|id| self.effective_account_id(row.harness, cx).as_deref() == Some(id))
+            && row.account_id.as_deref().is_none_or(|id| {
+                let agent = self.row_agent(row, cx);
+                self.effective_account_id(agent, cx).as_deref() == Some(id)
+            })
     }
 
     /// The card's settings: the live ones when its model is the selected
@@ -7543,7 +7545,8 @@ impl Render for Pickers {
             && !model_label.is_empty()
             && let Some(account) = self.selected_account_label(cx)
         {
-            format!("{account} · {model_label}").into()
+            // A long account name is cut off, never the model's.
+            format!("{model_label} · {account}").into()
         } else {
             model_label
         };

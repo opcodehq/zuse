@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use zuse_protocol::cloud_catalog::{CloudAgentCatalog, CloudAgentModels, native_catalog};
 use zuse_protocol::cloud_computers::AgentId;
-use zuse_protocol::cloud_connections::{AgentConnection, ConnectionOwner, ConnectionState};
+use zuse_protocol::cloud_connections::{
+    AgentConnection, ConnectionMethod, ConnectionOwner, ConnectionState,
+};
 use zuse_protocol::cloud_launch::{Billing, Offer, OfferPayer, Offers};
 use zuse_protocol::{HarnessId, Model};
 
@@ -187,9 +189,11 @@ fn offers(
         let default_model = catalog
             .resolve_model(&catalog.default_model)
             .map(|model| model.id.clone());
-        let mut connected: Vec<_> = connections
+        let accounts: Vec<_> = connections.iter().filter(|c| c.agent == agent).collect();
+        let mut connected: Vec<_> = accounts
             .iter()
-            .filter(|c| c.agent == agent && c.state == ConnectionState::Connected)
+            .copied()
+            .filter(|c| c.state == ConnectionState::Connected)
             .collect();
         // The member's own connection first, then shared ones.
         connected.sort_by_key(|c| {
@@ -217,7 +221,7 @@ fn offers(
                 payer: OfferPayer::Connection {
                     connection_id: connection.connection_id.clone(),
                     owner: connection.owner.unwrap_or(ConnectionOwner::Member),
-                    label: connection.account_label.clone(),
+                    label: account_name(connection, &accounts),
                 },
                 models: catalog.models.clone(),
                 default_model: default_model.clone(),
@@ -235,6 +239,22 @@ fn offers(
         });
     }
     Offers { offers }
+}
+
+/// What `connection` is called among an agent's `accounts`: its own label,
+/// else, with several, the name Settings lists it under.
+fn account_name(connection: &AgentConnection, accounts: &[&AgentConnection]) -> Option<String> {
+    let own = connection.account_label.clone();
+    if accounts.len() < 2 || own.as_deref().is_some_and(|label| !label.trim().is_empty()) {
+        return own;
+    }
+    let position = accounts
+        .iter()
+        .position(|account| account.connection_id == connection.connection_id)?;
+    Some(match connection.method {
+        ConnectionMethod::ApiKey => "API key".into(),
+        _ => format!("Account {}", position + 1),
+    })
 }
 
 #[cfg(test)]

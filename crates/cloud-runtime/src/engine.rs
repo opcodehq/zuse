@@ -20,6 +20,8 @@ pub struct EngineExecutor {
     pub allow_test: bool,
     pub task_context: Option<TaskContext>,
     pub progress: Option<Arc<crate::task_progress::Publisher>>,
+    /// The logins this computer's agents start on.
+    pub accounts: Option<crate::grants::ProviderBrokers>,
 }
 impl EngineExecutor {
     fn conversation(&self, session: &str) -> Result<zuse_protocol::Chat> {
@@ -191,6 +193,13 @@ impl crate::mailbox::Executor for EngineExecutor {
                 tracing::info!(command = %payload.command_id, "Not launched: the server says this attempt is over");
                 return Ok(());
             }
+        }
+        if let (
+            Some(accounts),
+            zuse_protocol::session_commands::SessionCommandPayload::Run { request, .. },
+        ) = (&self.accounts, &run)
+        {
+            accounts.use_account(request).await;
         }
         let entry = zuse_doc::SessionCommandEntry {
             id: payload.command_id.clone(),
