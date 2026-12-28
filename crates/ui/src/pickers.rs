@@ -7538,7 +7538,8 @@ impl Render for Pickers {
             && !model_label.is_empty()
             && let Some(account) = self.selected_account_label(cx)
         {
-            format!("{account} · {model_label}").into()
+            // A long account name is cut off, never the model's.
+            format!("{model_label} · {account}").into()
         } else {
             model_label
         };
