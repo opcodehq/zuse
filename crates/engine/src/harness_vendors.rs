@@ -1,8 +1,8 @@
 //! Built-in API-key connections for the Zuse agent. Kimi and GLM both serve an
 //! Anthropic Messages endpoint, so they reuse the native Messages transport.
-//! Keys are saved owner-only beside `providers.json`, or read from the
-//! vendor's environment variable when none is saved. A key never leaves the
-//! engine.
+//! Keys, or the 1Password references that stand for them, are saved owner-only
+//! beside `providers.json`, or read from the vendor's environment variable when
+//! none is saved. A key never leaves the engine.
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -10,7 +10,10 @@ use std::{
 };
 use zeroize::Zeroizing;
 use zuse_harness::transport::{Authentication, Protocol};
-use zuse_protocol::ModelApiKey;
+use zuse_protocol::{
+    ModelApiKey,
+    secret_reference::{self, SecretProblem, saved_form, shown},
+};
 
 pub(crate) struct Vendor {
     pub id: &'static str,
@@ -177,6 +180,7 @@ pub(crate) fn vendor(id: &str) -> Option<&'static Vendor> {
 pub(crate) enum KeyError {
     UnknownConnection,
     InvalidKey,
+    Reference(SecretProblem),
     Storage,
 }
 
@@ -185,6 +189,7 @@ impl std::fmt::Display for KeyError {
         f.write_str(match self {
             Self::UnknownConnection => "Unknown API connection.",
             Self::InvalidKey => "Paste the whole API key, without spaces or line breaks.",
+            Self::Reference(problem) => return write!(f, "{problem}"),
             Self::Storage => "The API key could not be saved.",
         })
     }
@@ -236,8 +241,8 @@ impl ApiKeys {
     /// Saves `key` for the vendor, or removes the saved key when it is empty.
     pub fn set(&self, id: &str, key: &str) -> Result<(), KeyError> {
         vendor(id).ok_or(KeyError::UnknownConnection)?;
-        let key = key.trim();
-        if !key.is_empty() && !valid_key(key) {
+        let key = saved_form(key.trim()).map_err(KeyError::Reference)?;
+        if !key.is_empty() && !valid_key(&key) {
             return Err(KeyError::InvalidKey);
         }
         let mut saved = self.saved.write().unwrap_or_else(|e| e.into_inner());
@@ -245,7 +250,7 @@ impl ApiKeys {
         if key.is_empty() {
             next.remove(id);
         } else {
-            next.insert(id.to_owned(), Zeroizing::new(key.to_owned()));
+            next.insert(id.to_owned(), Zeroizing::new(key));
         }
         if let Some(path) = &self.path {
             persist(path, &next)?;
@@ -258,12 +263,14 @@ impl ApiKeys {
         VENDORS
             .iter()
             .map(|v| {
-                let has_key = self.saved(v.id).is_some();
+                let saved = self.saved(v.id);
+                let has_key = saved.is_some();
                 ModelApiKey {
                     id: v.id.into(),
                     label: v.label.into(),
                     description: v.description.into(),
                     has_key,
+                    secret_reference: saved.as_deref().and_then(|key| shown(key)),
                     environment_variable: v.credential_env.into(),
                     from_environment: !has_key && self.key(v).is_some(),
                     models: v.models.iter().map(|m| m.label.into()).collect(),
@@ -274,8 +281,12 @@ impl ApiKeys {
     }
 }
 
+/// A key, or the 1Password reference that stands for one.
 fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 1024 && key.bytes().all(|b| b.is_ascii_graphic())
+    match secret_reference::parse(key) {
+        Some(reference) => reference.is_ok(),
+        None => !key.is_empty() && key.len() <= 1024 && key.bytes().all(|b| b.is_ascii_graphic()),
+    }
 }
 
 fn persist(path: &Path, keys: &BTreeMap<String, Zeroizing<String>>) -> Result<(), KeyError> {

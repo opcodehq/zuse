@@ -129,15 +129,14 @@ impl Plugins {
             "Local MCP servers are not available on this computer.",
         ))?;
         let mut slot = self.local.lock().await;
-        if let Some((owner, store)) = &*slot {
-            if owner == subject {
-                return Ok(store.clone());
-            }
+        if let Some((_, store)) = slot.as_ref().filter(|(owner, _)| owner == subject) {
+            return Ok(store.clone());
         }
         let store = Arc::new(LocalServers::new(
             root,
             subject,
             Arc::new(local_environment),
+            |values| Box::pin(zuse_providers::onepassword::resolve_all(values)),
         ));
         *slot = Some((subject.to_owned(), store.clone()));
         Ok(store)

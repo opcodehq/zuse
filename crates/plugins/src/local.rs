@@ -1,9 +1,11 @@
 //! Account-scoped MCP servers that run on or are reached from this computer:
 //! stdio commands, or URLs only this computer can reach. Commands, environment
-//! and header values are stored locally and never reach the hosted plugin API.
+//! and header values are stored locally and never reach the hosted plugin API. A
+//! value can be a 1Password reference, read each time the server starts.
 //! Their tools join the same agent gateway as hosted plugins.
 
 use crate::PluginError;
+use futures::future::BoxFuture;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, RoleClient,
     model::{
@@ -27,12 +29,14 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
+use zeroize::Zeroizing;
 use zuse_protocol::{
     plugin_setup::{MAX_LOCAL_SERVERS, display_url, validate_local_server, validate_local_url},
     plugins::{
         LOCAL_SERVER_PREFIX, PluginConnection, PluginConnectionState, PluginDefinition,
         PluginResponse, PluginToolRequest,
     },
+    secret_reference::SecretProblem,
 };
 
 const STARTUP: Duration = Duration::from_secs(30);
@@ -156,24 +160,38 @@ struct Slot {
 }
 
 type Environment = Arc<dyn Fn() -> BTreeMap<String, String> + Send + Sync>;
+/// Reads the values of variables or headers that are 1Password references. The
+/// error names the entry that has none.
+pub type ReadSecrets =
+    fn(
+        BTreeMap<String, String>,
+    )
+        -> BoxFuture<'static, Result<BTreeMap<String, Zeroizing<String>>, (String, SecretProblem)>>;
 
 /// One store per signed-in account. Dropping it stops every server it launched.
 pub struct LocalServers {
     dir: PathBuf,
     path: PathBuf,
     environment: Environment,
+    read_secrets: ReadSecrets,
     writes: Mutex<()>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
 }
 
 impl LocalServers {
-    pub fn new(root: &Path, subject: &str, environment: Environment) -> Self {
+    pub fn new(
+        root: &Path,
+        subject: &str,
+        environment: Environment,
+        read_secrets: ReadSecrets,
+    ) -> Self {
         let dir = root.join("local-plugins");
         let path = dir.join(format!("{:x}.json", Sha256::digest(subject.as_bytes())));
         Self {
             dir,
             path,
             environment,
+            read_secrets,
             writes: Mutex::new(()),
             slots: Mutex::new(HashMap::new()),
         }
@@ -348,9 +366,7 @@ impl LocalServers {
             .map(|d| d.as_millis() as f64)
             .unwrap_or_default();
         let slot = Arc::new(Slot::default());
-        let connection = tokio::time::timeout(STARTUP, self.connect(&row))
-            .await
-            .map_err(|_| PluginError::Local("The local server did not start in time."))??;
+        let connection = self.connect(&row).await?;
         discover(&connection).await?;
         rows.push(row.clone());
         self.save(&rows)?;
@@ -544,12 +560,7 @@ impl LocalServers {
                 "The local server failed to start. Try again shortly.",
             ));
         }
-        let started = tokio::time::timeout(STARTUP, self.connect(row))
-            .await
-            .unwrap_or(Err(PluginError::Local(
-                "The local server did not start in time.",
-            )));
-        match started {
+        match self.connect(row).await {
             Ok(connection) => {
                 *current = Some(connection.clone());
                 Ok(connection)
@@ -561,22 +572,51 @@ impl LocalServers {
         }
     }
 
+    /// Someone may have to approve reading a secret, so that doesn't count
+    /// towards the time the server has to start.
     async fn connect(&self, row: &Row) -> Result<Arc<Connection>, PluginError> {
-        if let Some(url) = &row.url {
-            return connect_url(url, &row.headers).await;
-        }
-        let mut environment = (self.environment)();
-        environment.extend(row.env.clone());
+        let saved = if row.url.is_some() {
+            &row.headers
+        } else {
+            &row.env
+        };
+        let secrets = (self.read_secrets)(saved.clone())
+            .await
+            .map_err(|(name, problem)| PluginError::Secret { name, problem })?;
+        let start = async {
+            match &row.url {
+                Some(url) => connect_url(url, &secrets).await,
+                None => self.launch(row, &secrets).await,
+            }
+        };
+        tokio::time::timeout(STARTUP, start)
+            .await
+            .unwrap_or(Err(PluginError::Local(
+                "The local server did not start in time.",
+            )))
+    }
+
+    async fn launch(
+        &self,
+        row: &Row,
+        secrets: &BTreeMap<String, Zeroizing<String>>,
+    ) -> Result<Arc<Connection>, PluginError> {
+        let environment = (self.environment)();
         let mut command = tokio::process::Command::new(&row.command);
         command
             .args(&row.args)
             .env_clear()
             .envs(&environment)
+            .envs(secrets.iter().map(|(name, value)| (name, value.as_str())))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        if let Some(home) = environment.get("HOME").or(environment.get("USERPROFILE")) {
+        let set = |name| {
+            let own = secrets.get(name).map(|value| value.as_str());
+            own.or(environment.get(name).map(String::as_str))
+        };
+        if let Some(home) = set("HOME").or(set("USERPROFILE")) {
             command.current_dir(home);
         }
         #[cfg(unix)]
@@ -630,7 +670,7 @@ async fn finish(
 /// verification instead of being saved.
 async fn connect_url(
     url: &str,
-    headers: &BTreeMap<String, String>,
+    headers: &BTreeMap<String, Zeroizing<String>>,
 ) -> Result<Arc<Connection>, PluginError> {
     let headers = http::headers(headers).ok_or(PluginError::Local(
         "Header values can't contain line breaks or control characters.",

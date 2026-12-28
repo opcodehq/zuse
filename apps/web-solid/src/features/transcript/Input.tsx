@@ -2,7 +2,9 @@
 // Desktop shows these in place of the composer; here they dock at the transcript's foot, above the composer.
 import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
+import { holdsReference } from "@/core/secretReference";
 import { view } from "@/core/view";
+import { ReferenceCheck, referenceRefusal } from "@/features/settings/ReferenceCheck";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
 import { isAnswered, respondInput, submitSecret } from "./actions";
@@ -86,7 +88,7 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
           >
             <Show
               when={!q().id.startsWith(SECRET)}
-              fallback={<Secret question={q()} onSubmit={(value, decline) => void submitSecret(props.chatId, props.part.requestId, q().id.slice(SECRET.length), value, decline)} />}
+              fallback={<Secret question={q()} device={state.chats[props.chatId]?.deviceId} onSubmit={(value, decline) => submitSecret(props.chatId, props.part.requestId, q().id.slice(SECRET.length), value, decline)} />}
             >
               <QuestionTray
                 question={q()}
@@ -316,8 +318,20 @@ function QuestionTray(props: {
   );
 }
 
-function Secret(props: { question: Question; onSubmit: (value: string, decline: boolean) => void }) {
+function Secret(props: { question: Question; device?: string; onSubmit: (value: string, decline: boolean) => Promise<string | null> }) {
   const [value, setValue] = createSignal("");
+  const [reading, setReading] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const reference = () => holdsReference(value());
+  const submit = async () => {
+    if (!value() || reading()) return;
+    const refused = referenceRefusal([value()], props.device);
+    setError(refused);
+    if (refused) return;
+    setReading(reference());
+    setError(await props.onSubmit(value(), false));
+    setReading(false);
+  };
   let input!: HTMLInputElement;
   createEffect(() => props.question.id, () => input.focus());
   return (
@@ -326,7 +340,7 @@ function Secret(props: { question: Question; onSubmit: (value: string, decline: 
       aria-label={props.question.header || "Secret"}
       onSubmit={(e) => {
         e.preventDefault();
-        if (value()) props.onSubmit(value(), false);
+        void submit();
       }}
     >
       <div class="t-question-tray">
@@ -335,11 +349,14 @@ function Secret(props: { question: Question; onSubmit: (value: string, decline: 
         </div>
       </div>
       <div class="t-question-composer">
-        <input ref={input} class="t-question-input" type="password" autocomplete="off" placeholder="Enter secret…" aria-label="Secret value" value={value()} onInput={(e) => setValue(e.currentTarget.value)} />
+        <input ref={input} class="t-question-input" type={reference() ? "text" : "password"} autocomplete="off" spellcheck="false" placeholder="Enter a secret or a 1Password reference…" aria-label="Secret value" value={value()} onInput={(e) => { setValue(e.currentTarget.value); setError(null); }} />
+        <Show when={error()} fallback={<ReferenceCheck values={[value()]} device={props.device} />}>
+          {(text) => <div class="t-question-error" role="alert">{text()}</div>}
+        </Show>
         <div class="t-question-foot">
-          <span>Private · used once · kept out of chat</span>
-          <button type="button" class="t-ghost" onClick={() => props.onSubmit("", true)}>Decline</button>
-          <button type="submit" class="t-primary" disabled={!value()}>Approve and use</button>
+          <span>{reference() ? "" : "Private · used once · kept out of chat"}</span>
+          <button type="button" class="t-ghost" onClick={() => void props.onSubmit("", true)}>Decline</button>
+          <button type="submit" class="t-primary" disabled={!value() || reading()}>{reading() ? "Reading…" : "Approve and use"}</button>
         </div>
       </div>
     </form>

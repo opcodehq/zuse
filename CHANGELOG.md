@@ -11,6 +11,7 @@
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
 - Zuse has a tray icon on Windows and Linux, with the same menu as in the macOS menu bar. The menu shows what needs you first, then the chats that are working, then three recent ones. Your Interns are in a submenu. When you close the last window on Windows or Linux, Zuse stays in the tray and your agents keep working until you choose Quit Zuse. On Linux this needs a desktop that shows tray icons, such as KDE Plasma or Ubuntu. On every system, Zuse now also alerts you about your agents while no window is open.
 - `zuse daemon` works on Windows: Zuse runs in the background from when you sign in, starts again after a crash and restarts itself when you update. `zuse daemon logs` shows the service log on every platform.
+- Keep keys in 1Password: enter a reference like op://vault/item/field for a provider key, an agent's environment, an MCP server or a secret an agent asks for. Zuse reads it when an agent needs it and never saves the key.
 
 ### Changed
 
