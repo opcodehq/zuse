@@ -1354,14 +1354,7 @@ impl Pickers {
             Some(choice) => choice.model.as_deref(),
             None => self.config.model.as_deref(),
         };
-        match (
-            harness,
-            model.and_then(zuse_protocol::cloud_catalog::native_provider),
-        ) {
-            (HarnessId::Zuse, Some("grok")) => HarnessId::Grok,
-            (HarnessId::Zuse, Some("codex")) => HarnessId::Codex,
-            _ => harness,
-        }
+        accounts::paying_agent(harness, model)
     }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {
         self.cloud_connection_of(self.cloud_credential_harness(agent))

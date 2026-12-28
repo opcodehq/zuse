@@ -5961,7 +5961,10 @@ impl Pickers {
             && row
                 .account_id
                 .as_deref()
-                .is_none_or(|id| self.effective_account_id(row.harness, cx).as_deref() == Some(id))
+                .is_none_or(|id| {
+                    let agent = self.row_agent(row, cx);
+                    self.effective_account_id(agent, cx).as_deref() == Some(id)
+                })
     }
 
     /// The card's settings: the live ones when its model is the selected

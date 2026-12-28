@@ -129,6 +129,19 @@ pub(super) fn family(harness: HarnessId) -> HarnessId {
     }
 }
 
+/// The agent whose accounts run `model` on `harness` in a cloud chat: the Zuse
+/// agent runs the models of a connected ChatGPT or SuperGrok plan.
+pub(super) fn paying_agent(harness: HarnessId, model: Option<&str>) -> HarnessId {
+    match (
+        harness,
+        model.and_then(zuse_protocol::cloud_catalog::native_provider),
+    ) {
+        (HarnessId::Zuse, Some("codex")) => HarnessId::Codex,
+        (HarnessId::Zuse, Some("grok")) => HarnessId::Grok,
+        _ => harness,
+    }
+}
+
 pub(super) fn label_key(harness: HarnessId, account: Option<&str>) -> String {
     let harness = String::from(harness);
     account.map_or_else(|| harness.clone(), |id| format!("{harness}/{id}"))
@@ -262,11 +275,35 @@ impl Pickers {
         if choices.len() > 1 { choices } else { vec![] }
     }
 
+    /// The agent whose accounts run `model` when it is picked on `harness`.
+    pub(super) fn account_agent(
+        &self,
+        harness: HarnessId,
+        model: Option<&str>,
+        cx: &App,
+    ) -> HarnessId {
+        if self.cloud_models_active(cx) {
+            paying_agent(harness, model)
+        } else {
+            harness
+        }
+    }
+
+    pub(super) fn row_agent(&self, row: &ModelRowData, cx: &App) -> HarnessId {
+        self.account_agent(row.harness, Some(&row.model.id), cx)
+    }
+
+    /// The agent whose accounts run the selected model.
+    pub(super) fn selected_agent(&self, cx: &App) -> Option<HarnessId> {
+        let selection = self.selection(cx);
+        Some(self.account_agent(selection.harness?, selection.model_id, cx))
+    }
+
     /// The account's short name beside a row whose list mixes accounts
     /// (favorites, single-line lists); `None` when the provider has one.
     pub(super) fn account_tag(&self, row: &ModelRowData, cx: &App) -> Option<SharedString> {
         let id = row.account_id.as_deref()?;
-        let choices = self.account_choices(row.harness, cx);
+        let choices = self.account_choices(self.row_agent(row, cx), cx);
         let index = choices.iter().position(|a| a.id == id)?;
         Some(self.account_names(&choices).swap_remove(index))
     }
@@ -350,8 +387,7 @@ impl Pickers {
     /// The label of the way a row runs on (its account, or CLIProxyAPI),
     /// when its provider has more than one.
     pub(super) fn way_label(&self, row: &ModelRowData, cx: &App) -> Option<SharedString> {
-        let family = family(row.harness);
-        let ways = self.ways(family, cx);
+        let ways = self.ways(family(self.row_agent(row, cx)), cx);
         let way = if row.harness == HarnessId::ClaudeProxy {
             Way::Proxy
         } else if let Some(id) = &row.account_id {
@@ -410,7 +446,7 @@ impl Pickers {
         let mut current: HashMap<HarnessId, Option<Way>> = HashMap::new();
         rows.into_iter()
             .filter_map(|mut row| {
-                let family = family(row.harness);
+                let family = family(self.row_agent(&row, cx));
                 let way = current
                     .entry(family)
                     .or_insert_with(|| self.current_way(family, cx))
@@ -491,7 +527,7 @@ impl Pickers {
     /// The short/custom label of the selected account when the current harness
     /// has more than one account (for the composer model pill).
     pub(super) fn selected_account_label(&self, cx: &App) -> Option<SharedString> {
-        let harness = self.selection(cx).harness?;
+        let harness = self.selected_agent(cx)?;
         let choices = self.account_choices(harness, cx);
         let id = self.effective_account_id(harness, cx)?;
         let index = choices.iter().position(|a| a.id == id)?;
@@ -530,7 +566,7 @@ impl Pickers {
         let Some(id) = row.account_id.clone() else {
             return;
         };
-        self.select_account(row.harness, id, cx);
+        self.select_account(self.row_agent(row, cx), id, cx);
     }
 }
 
@@ -698,46 +734,74 @@ mod tests {
             .unwrap();
     }
 
-    fn two_claude_accounts() -> serde_json::Value {
-        serde_json::json!({"accountId":"owner","ownerId":"owner","organizationId":null,
-            "agentConnections":[
-                {"agent":"claude","state":"connected","connectionId":"connection_a","method":"setup-token","connectionScope":"personal"},
-                {"agent":"claude","state":"connected","connectionId":"connection_b","method":"setup-token","connectionScope":"personal"},
-                {"agent":"codex","state":"connected","connectionId":"connection_x","method":"device-code","connectionScope":"personal"}]})
+    /// An agent with two accounts, and a model it runs: Claude Code itself,
+    /// or the Zuse agent on a connected ChatGPT plan.
+    #[derive(Clone, Copy)]
+    struct TwoAccounts {
+        agent: HarnessId,
+        harness: &'static str,
+        model: &'static str,
     }
-    fn claude_models() -> serde_json::Value {
-        serde_json::json!({"providers":[{"id":"claude-code","name":"Claude",
-            "defaultModel":"opus","models":[{"id":"opus","label":"Opus"}]}]})
-    }
-    /// What the server says an open chat runs with.
-    fn runs_on(revision: i64, account: &str) -> crate::cloud_settings::Observed {
-        let view = serde_json::json!({"sessionId":"chat","revision":revision,"account":account,
-            "settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write"}});
-        crate::cloud_settings::read(&serde_json::from_value(view).unwrap(), &[])
-    }
-    /// The heading lists both accounts, the one in use is current, and
-    /// picking the model on the other one moves the chat there.
-    fn pick_the_second_account(picker: &mut Pickers, cx: &mut Context<Pickers>) {
-        let claude = HarnessId::ClaudeCode;
-        let ways: Vec<_> = picker
-            .ways(claude, cx)
-            .into_iter()
-            .map(|w| w.label)
-            .collect();
-        assert_eq!(ways, ["Account 1", "Account 2"]);
-        let current = |picker: &Pickers, cx: &App| picker.effective_account_id(claude, cx);
-        assert_eq!(current(picker, cx).as_deref(), Some("connection_a"));
-        picker.open.open(PickerKind::HarnessModel);
-        picker.show_way(claude, Way::Account("connection_b".into()), cx);
-        let rows = picker.model_rows(cx);
-        let index = rows
-            .iter()
-            .position(|row| row.account_id.as_deref() == Some("connection_b"))
-            .expect("the other account's copy of the model is listed");
-        assert!(!picker.row_is_selected(&rows[index], cx));
-        picker.activate_model_index(index, cx);
-        assert_eq!(current(picker, cx).as_deref(), Some("connection_b"));
-        assert!(picker.row_is_selected(&picker.model_rows(cx)[index], cx));
+    const CLAUDE: TwoAccounts = TwoAccounts {
+        agent: HarnessId::ClaudeCode,
+        harness: "claude-code",
+        model: "opus",
+    };
+    const CHATGPT: TwoAccounts = TwoAccounts {
+        agent: HarnessId::Codex,
+        harness: "zuse",
+        model: "chatgpt/gpt-6",
+    };
+    impl TwoAccounts {
+        fn context(self) -> serde_json::Value {
+            let (agent, other) = match self.agent {
+                HarnessId::Codex => ("codex", "claude"),
+                _ => ("claude", "codex"),
+            };
+            serde_json::json!({"accountId":"owner","ownerId":"owner","organizationId":null,
+                "agentConnections":[
+                    {"agent":agent,"state":"connected","connectionId":"connection_a","method":"setup-token","connectionScope":"personal"},
+                    {"agent":agent,"state":"connected","connectionId":"connection_b","method":"setup-token","connectionScope":"personal"},
+                    {"agent":other,"state":"connected","connectionId":"connection_x","method":"device-code","connectionScope":"personal"}]})
+        }
+        fn models(self) -> serde_json::Value {
+            serde_json::json!({"providers":[{"id":self.harness,"name":"Agent",
+                "defaultModel":self.model,"models":[{"id":self.model,"label":"Model"}]}]})
+        }
+        /// What the server says an open chat runs with.
+        fn runs_on(self, revision: i64, account: &str) -> crate::cloud_settings::Observed {
+            let view = serde_json::json!({"sessionId":"chat","revision":revision,"account":account,
+                "settings":{"harness":self.harness,"model":self.model,"sandbox":"workspace-write"}});
+            crate::cloud_settings::read(&serde_json::from_value(view).unwrap(), &[])
+        }
+        /// The heading lists both accounts, the one in use is current, and
+        /// picking the model on the other one moves the chat there.
+        fn pick_the_second(self, picker: &mut Pickers, cx: &mut Context<Pickers>) {
+            let agent = self.agent;
+            let ways: Vec<_> = picker
+                .ways(agent, cx)
+                .into_iter()
+                .map(|w| w.label)
+                .collect();
+            assert_eq!(ways, ["Account 1", "Account 2"]);
+            let current = |picker: &Pickers, cx: &App| picker.effective_account_id(agent, cx);
+            assert_eq!(current(picker, cx).as_deref(), Some("connection_a"));
+            assert_eq!(
+                picker.selected_account_label(cx).as_deref(),
+                Some("Account 1")
+            );
+            picker.open.open(PickerKind::HarnessModel);
+            picker.show_way(agent, Way::Account("connection_b".into()), cx);
+            let rows = picker.model_rows(cx);
+            let index = rows
+                .iter()
+                .position(|row| row.account_id.as_deref() == Some("connection_b"))
+                .expect("the other account's copy of the model is listed");
+            assert!(!picker.row_is_selected(&rows[index], cx));
+            picker.activate_model_index(index, cx);
+            assert_eq!(current(picker, cx).as_deref(), Some("connection_b"));
+            assert!(picker.row_is_selected(&picker.model_rows(cx)[index], cx));
+        }
     }
 
     /// 2026-12-28: the picker hid the accounts of an open cloud chat, so a
@@ -745,6 +809,17 @@ mod tests {
     /// at once and the next message carries it, as on this computer.
     #[gpui::test]
     fn an_open_cloud_chat_moves_to_the_account_picked_in_it(cx: &mut gpui::TestAppContext) {
+        open_chat_moves(CLAUDE, cx);
+    }
+
+    /// The Zuse agent runs a ChatGPT plan's models: its accounts were in no
+    /// list, not even for a new chat.
+    #[gpui::test]
+    fn an_open_cloud_chat_moves_between_chatgpt_accounts(cx: &mut gpui::TestAppContext) {
+        open_chat_moves(CHATGPT, cx);
+    }
+
+    fn open_chat_moves(accounts: TwoAccounts, cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         cx.update(|cx| {
@@ -775,15 +850,15 @@ mod tests {
                     None,
                     cx,
                 );
-                picker.seed_cloud_context_for_test(two_claude_accounts());
-                picker.receive_cloud_models(claude_models(), cx);
-                picker.observe_cloud_settings(Some(runs_on(1, "connection_a")), None, cx);
-                pick_the_second_account(picker, cx);
+                picker.seed_cloud_context_for_test(accounts.context());
+                picker.receive_cloud_models(accounts.models(), cx);
+                picker.observe_cloud_settings(Some(accounts.runs_on(1, "connection_a")), None, cx);
+                accounts.pick_the_second(picker, cx);
                 let sent = picker.cloud_task_choice().unwrap().model_options;
                 assert_eq!(zuse_protocol::cloud_account(&sent), Some("connection_b"));
                 assert!(picker.unsent_cloud_task_choice().is_some());
                 // The message that carried it was taken.
-                picker.observe_cloud_settings(Some(runs_on(2, "connection_b")), None, cx);
+                picker.observe_cloud_settings(Some(accounts.runs_on(2, "connection_b")), None, cx);
                 assert!(picker.unsent_cloud_task_choice().is_none());
             })
             .unwrap();
@@ -819,10 +894,10 @@ mod tests {
         });
         handle
             .update(cx, |picker, _, cx| {
-                picker.seed_cloud_context_for_test(two_claude_accounts());
-                picker.receive_cloud_models(claude_models(), cx);
-                picker.observe_cloud_settings(Some(runs_on(1, "connection_a")), None, cx);
-                pick_the_second_account(picker, cx);
+                picker.seed_cloud_context_for_test(CLAUDE.context());
+                picker.receive_cloud_models(CLAUDE.models(), cx);
+                picker.observe_cloud_settings(Some(CLAUDE.runs_on(1, "connection_a")), None, cx);
+                CLAUDE.pick_the_second(picker, cx);
                 let sent = picker.resolved(cx).model_options;
                 assert_eq!(zuse_protocol::cloud_account(&sent), Some("connection_b"));
             })
