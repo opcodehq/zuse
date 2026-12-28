@@ -1449,3 +1449,23 @@ native-storage_measuring = 計測中…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = ストレージを表示するには、このコンピュータの Zuse を更新してください。
+
+native-compact_idle_group = 長いチャット
+
+native-compact_idle = Claude の長いチャットを圧縮
+
+native-compact_idle_detail = しばらく間が空くと、Claude は長いチャットを読み直す必要があり、時間がかかってプランの使用量も増えます。圧縮するとチャットが要約に置き換わります。圧縮にもプランの使用量が少しかかります。
+
+native-compact_idle_on_return = 戻ったとき
+
+native-compact_idle_before_expiry = キャッシュの期限が切れる前
+
+native-compact_idle_never = しない
+
+native-compact_idle_on_return_detail = Claude のキャッシュからチャットが消えると、送信ボタンの横に「圧縮」が表示されます。
+
+native-compact_idle_before_expiry_detail = キャッシュの期限が切れる少し前に、使われていないチャットを Zuse が圧縮します。最後のターンから、サブスクリプションでは約 1 時間、API キーでは 5 分です。
+
+native-compact_offer = 圧縮
+
+native-compact_offer_detail = このチャットは Claude のキャッシュに残っていません。要約に圧縮すると、次のメッセージからプランの使用量が減ります。

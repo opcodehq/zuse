@@ -1366,6 +1366,13 @@ pub enum AgentEvent {
         tokens: Option<u64>,
         window: Option<u64>,
     },
+    /// The provider keeps the conversation cached until then, in Unix
+    /// milliseconds, unless it is used again. Only from a provider that says
+    /// how long it keeps one.
+    #[serde(rename_all = "camelCase")]
+    PromptCache {
+        expires_at: i64,
+    },
     /// Kept as a harness passthrough (rate-limit probes); never persisted to docs.
     #[serde(rename_all = "camelCase")]
     Usage {
@@ -1549,6 +1556,9 @@ mod tests {
 pub struct ContextUsage {
     pub tokens: Option<u64>,
     pub window: Option<u64>,
+    /// See [`AgentEvent::PromptCache`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_until: Option<i64>,
 }
 
 impl ContextUsage {

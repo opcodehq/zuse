@@ -66,6 +66,7 @@ pub enum ShortcutsEvent {
 
 pub struct ShortcutsPage {
     analytics: Entity<super::analytics::AnalyticsCard>,
+    compact_idle: Entity<super::compact_idle::CompactIdleCard>,
     usage_resume: Entity<super::usage_resume::UsageResumeCard>,
     appshots_page: bool,
     general_page: bool,
@@ -119,6 +120,7 @@ impl ShortcutsPage {
             .detach();
         Self {
             analytics: cx.new(|cx| super::analytics::AnalyticsCard::new(state.clone(), cx)),
+            compact_idle: cx.new(|_| super::compact_idle::CompactIdleCard::new(state.clone())),
             usage_resume: cx.new(|cx| super::usage_resume::UsageResumeCard::new(state.clone(), cx)),
             appshots_page: false,
             general_page: false,

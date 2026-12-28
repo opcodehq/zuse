@@ -26,6 +26,7 @@ pub mod cloud_phones;
 pub mod cloud_previews;
 pub mod cloud_task_commands;
 pub mod code_review;
+pub mod compact_idle;
 pub mod control;
 pub mod creation_source;
 pub mod custom_acp;

@@ -10446,6 +10446,7 @@ mod tests {
                     context_usage: Some(zuse_protocol::ContextUsage {
                         tokens: Some(1200),
                         window: Some(100_000),
+                        ..Default::default()
                     }),
                     replay_baseline: None,
                     rejected_sends: Vec::new(),

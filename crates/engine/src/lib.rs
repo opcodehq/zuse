@@ -863,6 +863,10 @@ impl EngineCore {
         sessions.set_analytics(analytics.clone());
         analytics.capture("app opened", serde_json::json!({}));
         boot.mark("analytics");
+        // Nothing wakes or bills a cloud computer for this.
+        if !profile.durable_command_commits() {
+            sessions.start_compacting_idle_chats();
+        }
         let memory_watchdog =
             memory_watchdog::MemoryWatchdog::start(sessions.clone(), doc_host.clone());
         let intern_supervisor = interns::InternSupervisor::start(

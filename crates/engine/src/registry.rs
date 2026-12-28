@@ -104,6 +104,7 @@ struct HarnessPrefsFile {
     /// on without a trip to Settings.
     disabled: Vec<HarnessId>,
     titles: TitleSettings,
+    compact_idle: CompactIdleSettings,
     /// The allow-list written back when enablement was a fixed default set.
     /// Read once, folded into `disabled`, and never written again.
     #[serde(skip_serializing)]
@@ -111,6 +112,7 @@ struct HarnessPrefsFile {
 }
 
 pub use zuse_protocol::TitleSettings;
+use zuse_protocol::compact_idle::CompactIdleSettings;
 
 type Factory = Box<dyn Fn() -> Result<Arc<dyn Harness>, HarnessError> + Send + Sync>;
 type InstalledProbe = Box<dyn Fn() -> bool + Send + Sync>;
@@ -527,6 +529,15 @@ impl HarnessRegistry {
         self.prefs().titles = settings;
         self.persist_prefs();
         Ok(())
+    }
+
+    pub fn compact_idle(&self) -> CompactIdleSettings {
+        self.prefs().compact_idle
+    }
+
+    pub fn set_compact_idle(&self, settings: CompactIdleSettings) {
+        self.prefs().compact_idle = settings;
+        self.persist_prefs();
     }
 
     /// Install before any task starts; private requests are left unchanged.

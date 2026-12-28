@@ -17,6 +17,7 @@
 //! Every dying path must instead carry its own visible error (child crash with stderr,
 //! spawn failure, stream error, engine-restart recovery).
 
+mod compact_idle;
 mod handoff_fence;
 mod usage_resume;
 
@@ -543,6 +544,7 @@ struct Inner {
     /// run config from this (chat config rows land with the workspace doc in M4).
     last_requests: Mutex<HashMap<String, RunRequest>>,
     usage_resume: Mutex<usage_resume::Store>,
+    compact_idle: compact_idle::CompactIdle,
     usage_resume_connection: OnceLock<UsageResumeConnection>,
     usage_scheduler_started: std::sync::atomic::AtomicBool,
     /// Harness-native session ids per chat (resume continuity across turns) —
@@ -801,6 +803,7 @@ impl SessionsEngine {
                 places: Mutex::new(HashMap::new()),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 usage_resume: Mutex::new(usage_resume::Store::open(journal.usage_resume_path())),
+                compact_idle: Default::default(),
                 usage_resume_connection: OnceLock::new(),
                 usage_scheduler_started: std::sync::atomic::AtomicBool::new(false),
                 journal,
@@ -2171,6 +2174,7 @@ impl SessionsEngine {
                         .interns
                         .get()
                         .and_then(|z| z.protect_turn(chat_id, id))
+                        .or_else(|| self.sent_to_compact(id))
                 })
             });
         let mut turn_source = None;
@@ -2993,7 +2997,8 @@ impl SessionsEngine {
                     .inner
                     .interns
                     .get()
-                    .and_then(|z| z.protect_turn(chat_id, &user_id)),
+                    .and_then(|z| z.protect_turn(chat_id, &user_id))
+                    .or_else(|| self.sent_to_compact(&user_id)),
                 epoch: 0,
                 prompt: prompt.to_string(),
                 message_id: user_id.clone(),
@@ -7311,6 +7316,12 @@ async fn drive_run(
             }
             if let Err(err) = doc_ref.update_context_usage(*tokens, *window) {
                 tracing::warn!(%chat_id, error = %err, "context usage write failed");
+            }
+            continue;
+        }
+        if let AgentEvent::PromptCache { expires_at } = &event {
+            if let Err(err) = doc_ref.set_cached_until(Some(*expires_at)) {
+                tracing::warn!(%chat_id, error = %err, "prompt cache time write failed");
             }
             continue;
         }

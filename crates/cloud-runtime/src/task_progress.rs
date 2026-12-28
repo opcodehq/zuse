@@ -1186,6 +1186,7 @@ fn acts(event: &AgentEvent) -> bool {
         AgentEvent::SessionStarted { .. }
             | AgentEvent::RequestUsage { .. }
             | AgentEvent::ContextUsage { .. }
+            | AgentEvent::PromptCache { .. }
             | AgentEvent::Usage { .. }
             | AgentEvent::AvailableCommands { .. }
             | AgentEvent::McpServers { .. }

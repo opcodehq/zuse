@@ -27,6 +27,7 @@ pub mod bedtime;
 pub mod cloud_billing;
 pub mod cloud_chat_computers;
 mod command_labels;
+mod compact_idle;
 pub mod composer;
 pub mod defaults;
 pub mod devices;

@@ -45,6 +45,7 @@
 pub mod catalog;
 mod discovery;
 mod normalize;
+mod prompt_cache;
 mod shell;
 mod wire;
 mod workflow;

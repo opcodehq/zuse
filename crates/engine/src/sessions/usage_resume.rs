@@ -152,6 +152,13 @@ impl SessionsEngine {
         })
     }
 
+    pub(super) fn waits_for_usage_limit(&self, chat: &str) -> bool {
+        lock(&self.inner.usage_resume)
+            .saved
+            .pending
+            .contains_key(chat)
+    }
+
     pub fn set_usage_resume(&self, chat: Option<&str>, enabled: bool) -> Result<(), EngineError> {
         lock(&self.inner.usage_resume).update(|saved| {
             if let Some(chat) = chat {

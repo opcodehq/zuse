@@ -747,6 +747,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
         | AgentEvent::RequestUsage { .. }
         | AgentEvent::ThreadGoal { .. }
         | AgentEvent::ContextUsage { .. }
+        | AgentEvent::PromptCache { .. }
         | AgentEvent::AvailableCommands { .. }
         | AgentEvent::McpServers { .. }
         | AgentEvent::UsageLimit { .. }

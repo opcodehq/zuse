@@ -4,6 +4,7 @@
 use serde_json::Value;
 use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, TodoItem, TodoStatus, ToolCall, ToolDiff};
 
+use super::prompt_cache::PromptCache;
 use super::wire::{ContentBlock, Frame, SystemFrame};
 
 /// Human-readable text for the CLI's assistant-level error codes. These arrive
@@ -331,6 +332,7 @@ pub(crate) struct Normalizer {
     assistant_message_id: String,
     /// The tool row of a compaction the CLI has announced but not finished.
     compaction: Option<String>,
+    prompt_cache: PromptCache,
     /// The turn already reported which usage limit blocked it.
     limit_reported: bool,
     /// The turn already reported why it failed.
@@ -355,6 +357,7 @@ impl Normalizer {
             file_diffs: std::collections::HashMap::new(),
             assistant_message_id: new_message_id(),
             compaction: None,
+            prompt_cache: PromptCache::default(),
             limit_reported: false,
             error_reported: false,
             session_id: None,
@@ -750,6 +753,10 @@ impl Normalizer {
             // `AgentEvent::Subagent` instead — the engine routes them to the
             // subagent's own doc.
             Frame::StreamEvent(f) => {
+                if f.event.kind == "message_start" && f.parent_tool_use_id.is_none() {
+                    self.prompt_cache
+                        .request_started(chrono::Utc::now().timestamp_millis());
+                }
                 if f.event.kind != "content_block_delta" {
                     return Vec::new();
                 }
@@ -907,6 +914,8 @@ impl Normalizer {
                     .collect();
                 self.last_model = f.message.model.clone().or(self.last_model.take());
                 if let Some(usage) = &f.message.usage {
+                    self.prompt_cache
+                        .answered(usage, chrono::Utc::now().timestamp_millis());
                     let fields = [
                         "input_tokens",
                         "cache_read_input_tokens",
@@ -1173,6 +1182,12 @@ impl Normalizer {
                         window: Some(window),
                     });
                 }
+                // Once a turn: it is written to the chat's document.
+                out.extend(
+                    self.prompt_cache
+                        .expires_at()
+                        .map(|expires_at| AgentEvent::PromptCache { expires_at }),
+                );
                 out.extend([usage, done]);
                 out
             }

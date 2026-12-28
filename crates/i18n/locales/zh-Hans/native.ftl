@@ -1449,3 +1449,23 @@ native-storage_measuring = 正在计算…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = 请更新这台电脑上的 Zuse 以查看其存储。
+
+native-compact_idle_group = 长聊天
+
+native-compact_idle = 压缩较长的 Claude 聊天
+
+native-compact_idle_detail = 隔一段时间后，Claude 需要重新读取长聊天，速度慢，也会用掉更多套餐额度。压缩会用摘要代替聊天内容，这也会用掉一些套餐额度。
+
+native-compact_idle_on_return = 返回时
+
+native-compact_idle_before_expiry = 缓存过期前
+
+native-compact_idle_never = 从不
+
+native-compact_idle_on_return_detail = 当 Claude 不再缓存该聊天时，“发送”旁会出现“压缩”按钮。
+
+native-compact_idle_before_expiry_detail = Zuse 会在缓存即将过期时压缩空闲的聊天。使用订阅时约为最后一轮后一小时，使用 API 密钥时为五分钟。
+
+native-compact_offer = 压缩
+
+native-compact_offer_detail = Claude 已不再缓存此聊天。将它压缩为摘要，之后的消息会少用一些套餐额度。

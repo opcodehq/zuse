@@ -4,6 +4,7 @@
 
 ### Added
 
+- Zuse can compact a long Claude chat around the time Claude stops keeping it cached, so coming back to it is faster and uses less of your plan. By default a Compact button appears beside Send when you return. Settings, General can do it before the cache expires instead, or never.
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
 - Word documents, Excel spreadsheets and EPUB books open in the Files panel, read-only, from any connected computer. A spreadsheet has a tab for each sheet and shows its first 10,000 rows and 256 columns. A book has a list of its chapters.
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below.

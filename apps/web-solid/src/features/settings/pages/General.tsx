@@ -18,6 +18,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { data, message } from "../data";
 import { browseFolders, closeFolders, general, joinPath, loadNaming, loadWorktrees, parentPath, saveNaming, saveWorktrees, setGeneral } from "../general";
 import { activeLocale, languageLoadError, LOCALES, t } from "../i18n";
+import { chooseCompactIdle, compactIdleNow, compactIdleOptions, readCompactIdle, type CompactIdleSettings, type CompactIdleWhen } from "../compactIdle";
 import { ModelPicker } from "../ModelPicker";
 import { pref, PRESET_LABELS, PRESETS, setPref, type CompletionPreset } from "../prefs";
 import { playCompletion } from "../sound";
@@ -39,6 +40,7 @@ export function General() {
         <Analytics />
         {/* These are kept on a computer, which the hosted app doesn't have. */}
         <Show when={!hostedBrowser()}>
+          <CompactIdle />
           <UsageResume />
           <ThreadNaming />
           <Worktrees />
@@ -709,6 +711,43 @@ function About() {
               </>
             }
           />
+        </Group>
+      )}
+    </Show>
+  );
+}
+
+function CompactIdle() {
+  const [settings, setSettings] = createSignal<CompactIdleSettings | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+  const title = () => t("native-compact_idle", "Compact long Claude chats");
+  // An engine that predates the setting shows none.
+  createEffect(() => [state.epoch, state.connection.kind] as const, ([epoch, connection]) => {
+    setSettings(null);
+    if (connection === "connected") void readCompactIdle().then((read) => { if (state.epoch === epoch) setSettings(read); }, () => {});
+  });
+  const choose = (when: CompactIdleWhen) => {
+    setError(null);
+    chooseCompactIdle(when).then(setSettings, (cause) => setError(message(cause)));
+  };
+  return (
+    <Show when={settings()}>
+      {(saved) => (
+        <Group title={t("native-compact_idle_group", "Long chats")}>
+          <Card>
+            <Row
+              title={title()}
+              description={
+                <>
+                  {t("native-compact_idle_detail", "After a break, Claude has to read a long chat again, which is slow and uses more of your plan. Compacting replaces it with a summary, which uses some of your plan too.")}
+                  <Show when={compactIdleNow(saved().when)}>{(now) => <div role="status">{now()}</div>}</Show>
+                </>
+              }
+            >
+              <Select value={saved().when} options={compactIdleOptions()} label={title()} width={210} onChange={choose} />
+            </Row>
+          </Card>
+          <Show when={error()}>{(value) => <ErrorStrip>{value()}</ErrorStrip>}</Show>
         </Group>
       )}
     </Show>

@@ -4868,6 +4868,20 @@ impl EngineRpc {
                 }
                 RpcReply::value(&self.sessions.usage_resume_status(p.chat_id.as_deref()))
             }
+            methods::GET_COMPACT_IDLE => RpcReply::value(&self.sessions.compact_idle_settings()),
+            methods::SET_COMPACT_IDLE => {
+                self.sessions.set_compact_idle(parse_params(params)?);
+                RpcReply::value(&self.sessions.compact_idle_settings())
+            }
+            methods::WATCH_COMPACT_IDLE_OFFER => {
+                let p: zuse_protocol::compact_idle::WatchCompactIdleOfferParams =
+                    parse_params(params)?;
+                let offer = self
+                    .sessions
+                    .watch_compact_idle_offer(p.chat_id)
+                    .map_err(failed)?;
+                Ok(RpcReply::Stream(watch_stream(offer)))
+            }
             methods::GET_TITLE_SETTINGS => RpcReply::value(&self.registry.title_settings()),
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;

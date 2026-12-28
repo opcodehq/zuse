@@ -38,6 +38,26 @@ Cloud chats use their own connection: see [Connect Claude Code](/how-to/connect-
 
 Claude Code's own `/` commands appear in the composer and are sent to the CLI as written, so their behavior follows the installed version.
 
+## Compact a long chat after a break
+
+Claude keeps a conversation cached for about an hour on a subscription and five minutes with an API key. After that, your next message makes it read the whole chat again, which is slow and uses more of your plan. Compacting replaces the chat with a summary for Claude. The messages stay in Zuse.
+
+**Settings → General → Compact long Claude chats** decides what happens to a chat that sits idle:
+
+| Choice | What it does |
+| --- | --- |
+| **When I return** | The default. A **Compact** button appears beside **Send** once the chat is no longer cached. Your draft stays where it is |
+| **Before the cache expires** | Zuse compacts the chat about two minutes before that, while reading it is still cheap. If the time was missed, for example because the computer slept, you get the button instead |
+| **Never** | Zuse neither compacts nor offers it. You can still send `/compact` yourself |
+
+Compacting uses some of your plan too, and Claude keeps the summary instead of every detail. Zuse only does or offers it when:
+
+- The chat holds 100,000 tokens or more.
+- Claude reported how long it keeps the chat cached.
+- Nothing is running, queued or waiting for your answer, and the chat isn't waiting for a usage limit to reset.
+
+The computer that runs the chat keeps the choice, and must be running Zuse to compact a chat in time. Cloud chats don't use it, so a sleeping cloud computer is never woken for this. Interns manage their own context.
+
 ## Limits and recovery
 
 Model availability, context size, rate limits, and subscription entitlement come from Claude Code. Zuse reports provider errors but cannot override those account limits.

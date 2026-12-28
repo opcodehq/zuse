@@ -14,6 +14,7 @@ use zuse_i18n::messages as msg;
 mod add_menu;
 mod archive;
 mod background_tray;
+mod compact_idle;
 pub(crate) mod file_preview;
 mod permission_inspector;
 mod permission_prompt;
@@ -7094,6 +7095,7 @@ pub struct Composer {
     /// The footer's rings: plan usage of the session harness's live
     /// account, and context occupancy — each opening a popover.
     account_usage: Entity<crate::account_usage::AccountUsage>,
+    compact_offer: Option<compact_idle::Watched>,
     /// A side chat's composer: its footer keeps only the context ring.
     side_chat: bool,
     _picker_focus: Subscription,
@@ -7465,6 +7467,7 @@ impl Composer {
             state.context_usage = Some(zuse_protocol::ContextUsage {
                 tokens: Some(241_400),
                 window: Some(1_000_000),
+                ..Default::default()
             });
             cx.notify();
         });
@@ -8029,6 +8032,7 @@ impl Composer {
             _context_usage: context_usage,
             _pickers_observe: pickers_observe,
             account_usage,
+            compact_offer: None,
             side_chat: false,
             _picker_focus: picker_focus,
             _input_events: input_events,
@@ -15233,6 +15237,7 @@ impl Render for Composer {
             }
         });
 
+        let compact_key = self.render_compact_key(mode, cx);
         let send_button = self.render_send_button(mode, cx);
         // The usage ring follows the session's harness and device; side
         // chats borrow their parent's usage, so they show none.
@@ -15694,6 +15699,7 @@ impl Render for Composer {
                             .flex()
                             .items_center()
                             .pl(px(ACTION_PRIMARY_GAP))
+                            .children(compact_key)
                             .child(send_button),
                     ),
             );

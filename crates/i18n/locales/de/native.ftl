@@ -1450,3 +1450,23 @@ native-storage_measuring = Wird gemessen…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Aktualisiere Zuse auf diesem Computer, um seinen Speicher zu sehen.
+
+native-compact_idle_group = Lange Chats
+
+native-compact_idle = Lange Claude-Chats komprimieren
+
+native-compact_idle_detail = Nach einer Pause muss Claude einen langen Chat erneut lesen. Das ist langsam und verbraucht mehr von deinem Tarif. Beim Komprimieren wird er durch eine Zusammenfassung ersetzt, was ebenfalls etwas von deinem Tarif verbraucht.
+
+native-compact_idle_on_return = Wenn ich zurückkomme
+
+native-compact_idle_before_expiry = Bevor der Cache abläuft
+
+native-compact_idle_never = Nie
+
+native-compact_idle_on_return_detail = Neben „Senden“ erscheint „Komprimieren“, sobald Claude den Chat nicht mehr im Cache hat.
+
+native-compact_idle_before_expiry_detail = Zuse komprimiert einen ruhenden Chat kurz bevor der Cache abläuft. Das ist mit einem Abo etwa eine Stunde nach dem letzten Zug und mit einem API-Schlüssel nach fünf Minuten.
+
+native-compact_offer = Komprimieren
+
+native-compact_offer_detail = Claude hat diesen Chat nicht mehr im Cache. Komprimiere ihn zu einer Zusammenfassung, damit deine nächsten Nachrichten weniger von deinem Tarif verbrauchen.

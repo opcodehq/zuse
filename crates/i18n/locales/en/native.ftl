@@ -1090,3 +1090,33 @@ native-storage_measuring = Measuring…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Update Zuse on this computer to see its storage.
+
+# Context: Settings, General: heading of the setting about long chats.
+native-compact_idle_group = Long chats
+
+# Context: Settings, General: when a long Claude chat that sits idle is replaced by a summary (compacted).
+native-compact_idle = Compact long Claude chats
+
+# Context: Settings, General: under "Compact long Claude chats". The plan is the person's subscription with the provider.
+native-compact_idle_detail = After a break, Claude has to read a long chat again, which is slow and uses more of your plan. Compacting replaces it with a summary, which uses some of your plan too.
+
+# Context: Choice of "Compact long Claude chats": offered when the person comes back to the chat.
+native-compact_idle_on_return = When I return
+
+# Context: Choice of "Compact long Claude chats": done without asking, before the provider drops its copy of the chat (the cache).
+native-compact_idle_before_expiry = Before the cache expires
+
+# Context: Choice of "Compact long Claude chats".
+native-compact_idle_never = Never
+
+# Context: Settings, General: what "When I return" does.
+native-compact_idle_on_return_detail = A Compact button appears beside Send once Claude no longer has the chat cached.
+
+# Context: Settings, General: what "Before the cache expires" does.
+native-compact_idle_before_expiry_detail = Zuse compacts an idle chat shortly before the cache expires. That is about an hour after its last turn on a subscription, and five minutes with an API key.
+
+# Context: Button beside Send: replaces the long chat by a summary for the agent.
+native-compact_offer = Compact
+
+# Context: Tooltip of the Compact button beside Send.
+native-compact_offer_detail = Claude no longer has this chat cached. Compact it to a summary, so your next messages use less of your plan.

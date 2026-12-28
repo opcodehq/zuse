@@ -1450,3 +1450,23 @@ native-storage_measuring = Mesure en cours…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Mettez à jour Zuse sur cet ordinateur pour voir son stockage.
+
+native-compact_idle_group = Longues discussions
+
+native-compact_idle = Compacter les longues discussions Claude
+
+native-compact_idle_detail = Après une pause, Claude doit relire une longue discussion, ce qui est lent et consomme davantage de votre forfait. La compacter la remplace par un résumé, ce qui consomme aussi une partie de votre forfait.
+
+native-compact_idle_on_return = À mon retour
+
+native-compact_idle_before_expiry = Avant l'expiration du cache
+
+native-compact_idle_never = Jamais
+
+native-compact_idle_on_return_detail = Un bouton Compacter apparaît à côté d'Envoyer dès que Claude n'a plus la discussion en cache.
+
+native-compact_idle_before_expiry_detail = Zuse compacte une discussion inactive peu avant l'expiration du cache. C'est environ une heure après son dernier tour avec un abonnement, et cinq minutes avec une clé API.
+
+native-compact_offer = Compacter
+
+native-compact_offer_detail = Claude n'a plus cette discussion en cache. Compactez-la en un résumé pour que vos prochains messages consomment moins de votre forfait.

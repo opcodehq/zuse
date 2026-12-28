@@ -246,6 +246,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-chip[data-tone="accent"] { color: var(--accent); padding: 0 9px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .cmp-chip[data-tone="accent"]:hover:not(:disabled) { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .cmp-chip .cmp-chevron { opacity: 0.6; }
+.cmp-compact { margin-right: 4px; background: color-mix(in srgb, var(--cmp-muted) 65%, transparent); color: var(--text); }
 
 .cmp-model {
   height: 28px; max-width: min(248px, 100%); min-width: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;

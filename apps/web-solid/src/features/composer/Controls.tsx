@@ -1,6 +1,7 @@
 // Toolbar controls: add menu, agent access, plan chip, plugins, context usage, and the send/stop key.
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
+import { t } from "@/features/settings/i18n";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
@@ -226,6 +227,21 @@ export function ContextRing() {
         </Popover>
       )}
     </Show>
+  );
+}
+
+/** Offered beside Send for a long chat that Claude no longer has cached. */
+export function CompactKey(props: { disabled: boolean; onCompact: () => void }) {
+  return (
+    <button
+      type="button"
+      class="cmp-chip cmp-compact"
+      title={t("native-compact_offer_detail", "Claude no longer has this chat cached. Compact it to a summary, so your next messages use less of your plan.")}
+      disabled={props.disabled}
+      onClick={() => props.onCompact()}
+    >
+      {t("native-compact_offer", "Compact")}
+    </button>
   );
 }
 

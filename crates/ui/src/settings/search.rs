@@ -121,6 +121,13 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::General,
+        group: "Long chats",
+        title: "Compact long Claude chats",
+        description: "Compact a long chat around the time its prompt cache expires.",
+        keywords: &["compact", "context", "summary", "cache", "idle", "tokens"],
+    },
+    SettingEntry {
+        section: SettingsSection::General,
         group: "Usage limits",
         title: "Auto-resume after usage limits",
         description: "Continue paused chats when Claude Code or Codex limits reset.",
