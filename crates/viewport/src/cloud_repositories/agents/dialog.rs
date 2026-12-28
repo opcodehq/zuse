@@ -157,7 +157,12 @@ impl RepositoryPanel {
         // A failed attempt says why, in the place the next step would go.
         let failure = operation
             .filter(|o| o.state == LoginState::Error)
-            .map(|o| login_error(o.error_code.as_deref()));
+            .map(|o| o.error_code.as_deref())
+            .or(match &self.agents.check {
+                Check::Refused(code) => Some(code.as_deref()),
+                Check::None | Check::Waiting(_) => None,
+            })
+            .map(login_error);
         if let Some(message) = self.agents.error.clone() {
             body = body.child(dialog::notice(Tone::Error, message, None));
         } else if let Some(detail) = failure {
@@ -233,11 +238,14 @@ impl RepositoryPanel {
             })
     }
 
-    /// Whether a sign-in or credential request is on its way.
+    /// Whether a sign-in or credential request is on its way, or the server
+    /// is still trying the credential.
     fn agent_requesting(&self) -> bool {
-        self.pending
-            .values()
-            .any(|p| matches!(p.kind, "agent-login" | "agent-configure"))
+        matches!(self.agents.check, Check::Waiting(_))
+            || self
+                .pending
+                .values()
+                .any(|p| matches!(p.kind, "agent-login" | "agent-configure"))
     }
 
     /// Whether this sign-in may be submitted, or the server is too old to
@@ -539,7 +547,7 @@ impl RepositoryPanel {
                 None,
             ));
         }
-        let enabled = filled && allowed && !busy && !waiting;
+        let enabled = filled && allowed && !busy && !verifying;
         let label = match (verifying, replacing) {
             (true, _) => "Verifying…",
             (false, true) => "Replace",
@@ -704,6 +712,57 @@ mod tests {
             login[0].1["connectionScope"],
             json!(ConnectionOwner::Member)
         );
+    }
+
+    /// Saving a token answers before the server has tried it.
+    #[gpui::test]
+    fn a_pasted_token_is_connected_only_once_the_server_has_tried_it(cx: &mut TestAppContext) {
+        cx.update(crate::initialize);
+        let window = cx.add_window(RepositoryPanel::new);
+        let row = |id: &str, state: &str, code: Value| {
+            json!({
+                "connectionId": id, "agent": "claude", "method": "setup-token",
+                "state": state, "accountLabel": null, "expiresAt": null,
+                "version": 1, "errorCode": code,
+            })
+        };
+        window
+            .update(cx, |panel, _, cx| {
+                panel.bind_owner(Some(("account".into(), None)), cx);
+                panel.account_feed_live = true;
+                panel.fixture_connect_agent(AgentId::Claude, cx);
+                let edit = panel.agents.edit;
+                let first = panel.agents.selection.clone().unwrap().idempotency_key;
+
+                panel.receive_agents("agent-configure", row("c-1", "pending", Value::Null), cx);
+                assert!(panel.agents.connected.is_none());
+                assert_eq!(panel.agents.edit, edit);
+                assert!(panel.agent_requesting());
+                assert!(panel.agents.poll.is_some());
+
+                let refused = row("c-1", "error", json!("auth_token_rejected"));
+                let list = json!({"connections": [], "failedSignIns": [refused]});
+                panel.receive_agents("agents", list, cx);
+                assert!(panel.agents.connected.is_none());
+                assert_eq!(panel.agents.edit, edit);
+                assert_eq!(
+                    panel.agents.check,
+                    Check::Refused(Some("auth_token_rejected".into()))
+                );
+                assert!(!panel.agent_requesting());
+                assert_ne!(
+                    panel.agents.selection.as_ref().unwrap().idempotency_key,
+                    first
+                );
+
+                panel.receive_agents("agent-configure", row("c-2", "pending", Value::Null), cx);
+                let list = json!({"connections": [row("c-2", "connected", Value::Null)]});
+                panel.receive_agents("agents", list, cx);
+                assert_eq!(panel.agents.connected, Some(AgentId::Claude));
+                assert!(panel.agents.edit.is_none());
+                assert_eq!(panel.agents.check, Check::None);
+            })
+            .unwrap();
     }
 
     #[gpui::test]
