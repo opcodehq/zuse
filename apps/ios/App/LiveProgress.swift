@@ -45,7 +45,10 @@ extension WorkspaceModel {
       showsNames = settings.object(forKey: "progress.names") as? Bool ?? true
       Self.current = self
       #if DEBUG
-        if ProgressPreview.enabled { return ProgressPreview.start() }
+        if ProgressPreview.enabled {
+          ProgressPreview.start()
+          return
+        }
       #endif
       for activity in Activity<ProgressAttributes>.activities { follow(activity) }
       Task { [weak self] in
