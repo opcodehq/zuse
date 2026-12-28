@@ -488,8 +488,11 @@ function ThreadNaming() {
 /** The person's own rules for commit messages and pull requests, saved on leaving the field. */
 function GitInstructions(props: { disabled: boolean }) {
   const saved = () => general.naming?.gitInstructions ?? "";
-  const save = (text: string) => {
-    if (text.trim() !== saved()) void saveNaming(general.naming?.harness ?? null, general.naming?.model ?? null, text);
+  // What is typed stays until it is saved, also when saving fails.
+  const [draft, setDraft] = createSignal<string | null>(null);
+  const save = async (text: string) => {
+    if (text.trim() !== saved()) await saveNaming(general.naming?.harness ?? null, general.naming?.model ?? null, text);
+    if (text.trim() === saved() && draft() === text) setDraft(null);
   };
   return (
     <div class="st-row st-instructions">
@@ -503,9 +506,10 @@ function GitInstructions(props: { disabled: boolean }) {
         maxlength={4000}
         aria-label={t("native-git_instructions", "Commit and pull request instructions")}
         placeholder={t("native-git_instructions_placeholder", "For example: use Conventional Commits and keep descriptions short.")}
-        value={saved()}
+        value={draft() ?? saved()}
         disabled={props.disabled}
-        onChange={(e) => save(e.currentTarget.value)}
+        onInput={(e) => setDraft(e.currentTarget.value)}
+        onChange={(e) => void save(e.currentTarget.value)}
       />
     </div>
   );
