@@ -297,7 +297,7 @@ impl PullRequestDetailPage {
                     false,
                 ),
                 None => div()
-                    .text_size(crate::typography::text_sm())
+                    .text_size(crate::typography::text_md())
                     .text_color(theme.text)
                     .child(comment.body.clone())
                     .into_any_element(),
@@ -501,7 +501,7 @@ impl PullRequestDetailPage {
                 .child(writing_box(input, 56.0, theme, cx))
                 .child(self.open_draft_actions(id, theme, cx)),
             None => div()
-                .text_size(crate::typography::text_sm())
+                .text_size(crate::typography::text_md())
                 .text_color(theme.text)
                 .child(text),
         };
