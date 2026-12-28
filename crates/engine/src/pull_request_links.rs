@@ -86,6 +86,12 @@ pub fn handles(method: &str) -> bool {
     )
 }
 
+/// A pull request Zuse Cloud opened, and what its opener should know.
+pub struct CreatedPullRequest {
+    pub url: String,
+    pub note: Option<String>,
+}
+
 impl PullRequestLinks {
     pub fn new(
         store_root: &std::path::Path,
@@ -343,7 +349,7 @@ impl PullRequestLinks {
         base: &str,
         body: &str,
         draft: bool,
-    ) -> Option<String> {
+    ) -> Option<CreatedPullRequest> {
         let value = self
             .request(
                 reqwest::Method::POST,
@@ -359,9 +365,15 @@ impl PullRequestLinks {
             )
             .await
             .ok()?;
-        value["url"]
+        let url = value["url"]
             .as_str()
-            .and_then(|u| crate::source_control::validated_pull_request_url(u).ok())
+            .and_then(|u| crate::source_control::validated_pull_request_url(u).ok())?;
+        Some(CreatedPullRequest {
+            url,
+            note: value["appRefusal"].is_string().then(|| {
+                "Opened as you: Zuse's GitHub App has no access to this repository.".to_owned()
+            }),
+        })
     }
 
     async fn request(

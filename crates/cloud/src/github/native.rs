@@ -826,11 +826,36 @@ impl NativeGithub {
         let grant = self
             .scoped_git(&access.owner_id, &access.actor.account_id, repository)
             .await?;
+        let as_app = self
+            .effective_pr_settings(&access.owner_id, &access.actor.account_id)
+            .await?
+            .git
+            .commit_author
+            .authors_as_app();
+        let mut app_refusal = None;
+        let token = if as_app {
+            match self
+                .scoped_app_git(&access.owner_id, &access.actor.account_id, repository)
+                .await
+            {
+                Ok(app) => app.token,
+                Err(error) => {
+                    tracing::warn!(
+                        code = error.code,
+                        "Zuse's GitHub App has no token here; opening the pull request as the user"
+                    );
+                    app_refusal = Some(error.code);
+                    grant.token
+                }
+            }
+        } else {
+            grant.token
+        };
         let (status, value) = self
             .response(
                 self.http
                     .post(self.api(&format!("/repos/{repository}/pulls")))
-                    .bearer_auth(grant.token.as_str())
+                    .bearer_auth(token.as_str())
                     .json(
                         &json!({"title":title,"head":head,"base":base,"body":body,"draft":draft}),
                     ),
@@ -849,7 +874,7 @@ impl NativeGithub {
             .and_then(zuse_protocol::github::https_url)
             .ok_or_else(unavailable)?;
         Ok(
-            json!({"url":url.as_str(),"number":value["number"].as_u64().ok_or_else(unavailable)?,"draft":value["draft"].as_bool().unwrap_or(false)}),
+            json!({"url":url.as_str(),"number":value["number"].as_u64().ok_or_else(unavailable)?,"draft":value["draft"].as_bool().unwrap_or(false),"openedAs":if as_app && app_refusal.is_none() {"app"} else {"user"},"appRefusal":app_refusal}),
         )
     }
     pub async fn disconnect(&self, access: &Access) -> Result<(), ApiError> {

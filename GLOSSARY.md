@@ -22,6 +22,9 @@ _Avoid_: Personal connection
 
 **Local agent login**: A coding agent's own sign-in on one computer (for example Claude Code or Codex). It belongs to the computer, not to an account or workspace.
 
+**1Password reference**: Text like `op://vault/item/field` that names a key in 1Password. Zuse saves the reference where it would save the key, and the computer that runs the agent reads the key when it needs it.
+_Avoid_: Secret link, vault path
+
 ## Computers and conversations
 
 **Cloud computer**: A hosted working environment with files and compute shared by its conversations.

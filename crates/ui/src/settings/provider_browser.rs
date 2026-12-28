@@ -6,7 +6,9 @@ use zuse_protocol::{
     AgentAccountsSnapshot, ClaudeConnection, CustomModel, InferenceEndpoint,
     InferenceEndpointModel, InferenceProtocol, ModelApiKey, ProviderModel, ProviderModelPrefs,
     ProxyHealth, SaveInferenceEndpointRequest,
+    secret_reference::{SecretProblem, is_reference},
 };
+use zuse_viewport::secret_reference::ReferenceCheck;
 
 /// The selected provider's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -48,11 +50,13 @@ pub(super) struct BrowserState {
     pub proxy_editing: bool,
     pub proxy_url_input: Entity<ComposerInput>,
     pub proxy_key_input: Entity<ComposerInput>,
+    pub proxy_key_check: Entity<ReferenceCheck>,
     /// The Zuse agent's built-in Kimi and GLM key connections.
     pub api_keys: Loadable<Vec<ModelApiKey>>,
     pub api_keys_task: Option<Task<()>>,
     pub api_key_editing: Option<String>,
     pub api_key_input: Entity<ComposerInput>,
+    pub api_key_check: Entity<ReferenceCheck>,
     pub api_key_error: Option<String>,
     pub api_key_busy: bool,
     /// User-configured custom inference endpoints (Vercel Token Pass, OpenRouter, custom URLs).
@@ -69,8 +73,38 @@ pub(super) struct BrowserState {
     pub endpoint_name_input: Entity<ComposerInput>,
     pub endpoint_url_input: Entity<ComposerInput>,
     pub endpoint_key_input: Entity<ComposerInput>,
+    pub endpoint_key_check: Entity<ReferenceCheck>,
     pub endpoint_models_input: Entity<ComposerInput>,
     pub _subscriptions: Vec<gpui::Subscription>,
+}
+
+/// The check under `input`, which holds the values `read` finds in its text.
+pub(super) fn reference_check(
+    input: &Entity<ComposerInput>,
+    read: impl Fn(&str) -> Vec<String> + 'static,
+    cx: &mut Context<HarnessesPage>,
+) -> Entity<ReferenceCheck> {
+    let page = cx.weak_entity();
+    let check = cx.new(|_| {
+        crate::secret_checks::field_check(std::rc::Rc::new(move |reference, cx| {
+            let Ok((state, target)) = page.read_with(cx, |page, _| {
+                (page.state.clone(), page.target_device.clone())
+            }) else {
+                return Task::ready(Ok(Err(SecretProblem::Failed).into()));
+            };
+            crate::secret_checks::ask(&state, target, reference, cx)
+        }))
+    });
+    let shown = check.clone();
+    cx.observe(input, move |_, input, cx| {
+        let values = read(input.read(cx).text());
+        shown.update(cx, |check, cx| {
+            check.set_values(values.iter().map(String::as_str), cx)
+        });
+        cx.notify();
+    })
+    .detach();
+    check
 }
 
 impl BrowserState {
@@ -78,13 +112,19 @@ impl BrowserState {
         let model_input = cx.new(|cx| ComposerInput::new("Model ID, e.g. claude-opus-5-5", cx));
         let proxy_url_input = cx.new(|cx| ComposerInput::new("http://127.0.0.1:8317", cx));
         let proxy_key_input = cx.new(|cx| ComposerInput::new("Access key (optional)", cx));
-        let api_key_input = cx.new(|cx| ComposerInput::new("Paste your API key", cx));
+        let api_key_input =
+            cx.new(|cx| ComposerInput::new("Paste your API key or a 1Password reference", cx));
         let endpoint_name_input = cx.new(|cx| ComposerInput::new("Vercel Token Pass", cx));
         let endpoint_url_input =
             cx.new(|cx| ComposerInput::new("https://ai-gateway.vercel.sh/v1", cx));
-        let endpoint_key_input = cx.new(|cx| ComposerInput::new("Paste API key", cx));
+        let endpoint_key_input =
+            cx.new(|cx| ComposerInput::new("Paste an API key or a 1Password reference", cx));
         let endpoint_models_input = cx
             .new(|cx| ComposerInput::new("Optional: model-1, model-2 (auto-fetched if empty)", cx));
+        let whole = |text: &str| vec![text.to_owned()];
+        let proxy_key_check = reference_check(&proxy_key_input, whole, cx);
+        let api_key_check = reference_check(&api_key_input, whole, cx);
+        let endpoint_key_check = reference_check(&endpoint_key_input, whole, cx);
         let subscriptions = vec![
             cx.subscribe(&api_key_input, |page: &mut HarnessesPage, _, event, cx| {
                 if matches!(event, ComposerInputEvent::Submitted) {
@@ -144,10 +184,12 @@ impl BrowserState {
             proxy_editing: false,
             proxy_url_input,
             proxy_key_input,
+            proxy_key_check,
             api_keys: Loadable::Idle,
             api_keys_task: None,
             api_key_editing: None,
             api_key_input,
+            api_key_check,
             api_key_error: None,
             api_key_busy: false,
             endpoints: Loadable::Idle,
@@ -163,6 +205,7 @@ impl BrowserState {
             endpoint_name_input,
             endpoint_url_input,
             endpoint_key_input,
+            endpoint_key_check,
             endpoint_models_input,
             _subscriptions: subscriptions,
         }
@@ -173,21 +216,27 @@ const LIST_WIDTH: f32 = 248.0;
 
 impl HarnessesPage {
     /// One engine call whose reply lands back on the page.
-    fn browser_call(
+    pub(super) fn browser_call(
         &self,
         method: &'static str,
         params: serde_json::Value,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Context<Self>) + 'static,
     ) -> Option<Task<()>> {
-        let engine = self.state.read(cx).engine().cloned()?;
+        let state = self.state.read(cx);
+        let engine = state.engine().cloned()?;
+        let refusal =
+            crate::secret_checks::refusal(state, self.target_device.as_deref(), &params, cx);
         let params = self.with_target(params);
         Some(cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(method, params)
-                .await
-                .map_err(|e| e.to_string());
+            let result = match refusal {
+                Some(refusal) => Err(refusal),
+                None => engine
+                    .client()
+                    .call(method, params)
+                    .await
+                    .map_err(|e| e.to_string()),
+            };
             this.update(cx, |page, cx| {
                 done(page, result, cx);
                 cx.notify();
@@ -551,11 +600,19 @@ impl HarnessesPage {
         if self.browser.api_key_busy {
             return;
         }
+        // A reference isn't a secret, so it can be corrected in place.
+        let saved = match (&self.browser.api_keys, &id) {
+            (Loadable::Ready(rows), Some(id)) => rows
+                .iter()
+                .find(|row| &row.id == id)
+                .and_then(|row| row.secret_reference.clone()),
+            _ => None,
+        };
         self.browser.api_key_editing = id;
         self.browser.api_key_error = None;
-        self.browser
-            .api_key_input
-            .update(cx, |input, cx| input.set_text("", cx));
+        self.browser.api_key_input.update(cx, |input, cx| {
+            input.set_text(saved.unwrap_or_default(), cx)
+        });
         cx.notify();
     }
 
@@ -699,9 +756,10 @@ impl HarnessesPage {
         self.browser
             .endpoint_url_input
             .update(cx, |input, cx| input.set_text(url, cx));
+        let reference = ep.secret_reference.clone().unwrap_or_default();
         self.browser
             .endpoint_key_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.set_text(reference, cx));
         self.browser
             .endpoint_models_input
             .update(cx, |input, cx| input.set_text(models, cx));
@@ -1820,6 +1878,7 @@ impl HarnessesPage {
                                 .child(popover::dialog_field(
                                     self.browser.endpoint_key_input.clone().into_any_element(),
                                 ))
+                                .child(self.browser.endpoint_key_check.clone())
                                 .when(!is_custom && !self.browser.endpoint_advanced, |col| {
                                     col.child(
                                         div()
@@ -1853,7 +1912,8 @@ impl HarnessesPage {
                         )
                     })
                     .when(!is_local, |el| {
-                        let on = self.browser.endpoint_cloud_sync;
+                        let reference = is_reference(self.browser.endpoint_key_input.read(cx).text());
+                        let on = self.browser.endpoint_cloud_sync && !reference;
                         el.child(div().h(px(1.)).bg(theme.border)).child(
                             div()
                                 .flex()
@@ -1870,17 +1930,27 @@ impl HarnessesPage {
                                             div()
                                                 .text_size(px(11.5))
                                                 .text_color(theme.text_muted)
-                                                .child("Deliver encrypted key to cloud workspaces"),
+                                                .child(if reference {
+                                                    tr(cx, msg::secrets::reference_local).into()
+                                                } else {
+                                                    SharedString::from(
+                                                        "Deliver encrypted key to cloud workspaces",
+                                                    )
+                                                }),
                                         ),
                                 )
                                 .child(
                                     widgets::toggle_switch(theme, on, "endpoint-cloud-toggle")
                                         .id("endpoint-cloud-toggle")
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |page, _, _, cx| {
-                                            page.browser.endpoint_cloud_sync = !on;
-                                            cx.notify();
-                                        })),
+                                        .when(reference, |toggle| toggle.opacity(0.5))
+                                        .when(!reference, |toggle| {
+                                            toggle.cursor_pointer().on_click(cx.listener(
+                                                move |page, _, _, cx| {
+                                                    page.browser.endpoint_cloud_sync = !on;
+                                                    cx.notify();
+                                                },
+                                            ))
+                                        }),
                                 ),
                         )
                     })
@@ -2011,12 +2081,16 @@ impl HarnessesPage {
         let mut card = widgets::section_card(theme).mt_0();
         for (ix, row) in rows.into_iter().enumerate() {
             let editing = self.browser.api_key_editing.as_deref() == Some(row.id.as_str());
-            let status = if row.has_key {
-                "Key saved".to_owned()
+            let models = row.models.join(", ");
+            let status = if row.secret_reference.is_some() {
+                models
+            } else if row.has_key {
+                format!("Key saved · {models}")
             } else if row.from_environment {
-                format!("Using {} from the environment", row.environment_variable)
+                let variable = &row.environment_variable;
+                format!("Using {variable} from the environment · {models}")
             } else {
-                "No key".to_owned()
+                format!("No key · {models}")
             };
             let dot = if row.has_key || row.from_environment {
                 theme.success
@@ -2036,15 +2110,20 @@ impl HarnessesPage {
                             .flex_col()
                             .gap(px(2.))
                             .child(widgets::row_title(theme, row.label.clone()))
-                            .child(div().text_size(px(11.)).text_color(theme.text_muted).child(
-                                SharedString::from(format!("{status} · {}", row.models.join(", "))),
-                            ))
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(theme.text_muted)
-                                    .child(SharedString::from(row.description.clone())),
-                            ),
+                                    .child(SharedString::from(status)),
+                            )
+                            .child(div().text_size(px(11.)).text_color(theme.text_muted).child(
+                                SharedString::from(match &row.secret_reference {
+                                    Some(reference) => tr(cx, |l| {
+                                        msg::secrets::reference_saved(l, reference.as_str())
+                                    }),
+                                    None => row.description.clone(),
+                                }),
+                            )),
                     )
                     .child(
                         widgets::text_action(theme, widgets::ActionTone::Quiet, "Get a key")
@@ -2090,7 +2169,8 @@ impl HarnessesPage {
                                 .child(widgets::field_label(theme, "API key"))
                                 .child(popover::dialog_field(
                                     self.browser.api_key_input.clone().into_any_element(),
-                                )),
+                                ))
+                                .child(self.browser.api_key_check.clone()),
                         )
                         .child(
                             div()
@@ -2223,10 +2303,18 @@ impl HarnessesPage {
                                 .child(widgets::row_title(theme, line))
                                 .child(
                                     div().text_size(px(11.)).text_color(theme.text_muted).child(
-                                        match (c.saved, c.has_key) {
-                                            (false, _) => "Found on this computer",
-                                            (true, true) => "Access key saved",
-                                            (true, false) => "No access key",
+                                        match (&c.secret_reference, c.saved, c.has_key) {
+                                            (Some(reference), ..) => {
+                                                SharedString::from(tr(cx, |l| {
+                                                    msg::secrets::reference_saved(
+                                                        l,
+                                                        reference.as_str(),
+                                                    )
+                                                }))
+                                            }
+                                            (None, false, _) => "Found on this computer".into(),
+                                            (None, true, true) => "Access key saved".into(),
+                                            (None, true, false) => "No access key".into(),
                                         },
                                     ),
                                 ),
@@ -2262,18 +2350,19 @@ impl HarnessesPage {
                                     .id("proxy-edit")
                                     .debug_selector(|| "proxy-edit".into())
                                     .on_click(cx.listener(|page, _, _, cx| {
-                                        let url = match &page.browser.connection {
-                                            Loadable::Ready(c) => {
-                                                c.base_url.clone().unwrap_or_default()
-                                            }
-                                            _ => String::new(),
+                                        let (url, reference) = match &page.browser.connection {
+                                            Loadable::Ready(c) => (
+                                                c.base_url.clone().unwrap_or_default(),
+                                                c.secret_reference.clone().unwrap_or_default(),
+                                            ),
+                                            _ => Default::default(),
                                         };
                                         page.browser
                                             .proxy_url_input
                                             .update(cx, |i, cx| i.set_text(url, cx));
                                         page.browser
                                             .proxy_key_input
-                                            .update(cx, |i, cx| i.set_text("", cx));
+                                            .update(cx, |i, cx| i.set_text(reference, cx));
                                         page.browser.proxy_editing = true;
                                         cx.notify();
                                     })),
@@ -2314,6 +2403,7 @@ impl HarnessesPage {
                                         )),
                                 ),
                         )
+                        .child(self.browser.proxy_key_check.clone())
                         .child(
                             div()
                                 .flex()
