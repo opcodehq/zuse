@@ -467,7 +467,7 @@ impl UsageDashboard {
         let link = self
             .text_button("usage-prices-open", &label, false, Action::Prices, cx)
             .h(px(16.))
-            .px(px(4.))
+            .px(px(0.))
             .text_color(look::text())
             .underline();
         Some(link.into_any_element())

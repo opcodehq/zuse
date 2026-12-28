@@ -430,7 +430,7 @@ label.st-search input::placeholder { color: var(--text-faint); }
 .us-metric-head { display: flex; justify-content: space-between; gap: 8px; font-size: var(--text-xs); font-weight: 500; color: var(--text-muted); }
 .us-metric-head span:last-child { font-size: 10px; font-weight: 400; }
 .us-metric-value { margin-top: 8px; font-size: var(--page-title); line-height: 28px; font-weight: 500; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.us-metric-hint { display: flex; gap: 6px; margin-top: 8px; font-size: 10px; line-height: 16px; color: var(--text-muted); }
+.us-metric-hint { display: flex; flex-wrap: wrap; column-gap: 6px; margin-top: 8px; font-size: 10px; line-height: 16px; color: var(--text-muted); }
 .us-metric-hint > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .us-prices-link { flex: none; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .us-prices { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }

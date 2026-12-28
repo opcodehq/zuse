@@ -1263,7 +1263,8 @@ impl UsageDashboard {
                     )
                     .child(
                         row()
-                            .gap(px(6.))
+                            .flex_wrap()
+                            .gap_x(px(6.))
                             .mt(px(8.))
                             .child(label(hint, 10.).text_color(rgb(MUTED)).truncate())
                             // The first card is the cost.
