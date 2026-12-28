@@ -2,6 +2,7 @@
 //! leave the authority. Tokens live in memory, never Git URLs/config/argv or disks.
 mod cli;
 mod fork;
+mod open_pull_request;
 #[cfg(feature = "local-acceptance")]
 pub use cli::validate_runtime_api;
 pub use cli::{managed_cli_receipt, managed_cli_version, run_cli, run_profile};
@@ -171,6 +172,16 @@ impl GitRecipient {
             user_email,
             bot_name,
             bot_email,
+            git_defaults: zuse_protocol::pull_request_settings::GitDefaults {
+                branch_prefix: value["branchPrefix"]
+                    .as_str()
+                    .unwrap_or(zuse_protocol::pull_request_settings::DEFAULT_BRANCH_PREFIX)
+                    .to_owned(),
+                open_as: serde_json::from_value(value["openAs"].clone()).unwrap_or_default(),
+                ..Default::default()
+            },
+            open_in_zuse: value["openInZuseButton"] == true,
+            settings_known: value["openAs"].is_string(),
         })
     }
 }
@@ -234,6 +245,11 @@ struct Credential {
     user_email: String,
     bot_name: String,
     bot_email: Option<String>,
+    git_defaults: zuse_protocol::pull_request_settings::GitDefaults,
+    /// Pull requests opened here link back to the chat.
+    open_in_zuse: bool,
+    /// The grant carried the settings; without them the fields are defaults.
+    settings_known: bool,
 }
 struct Broker {
     recipient: GitRecipient,
@@ -340,6 +356,14 @@ impl Broker {
         *cache = Some(credential.clone());
         Ok(credential)
     }
+    /// A new grant, for the user's settings as they are now. Git and `gh` wait
+    /// for it instead of running on the old ones.
+    async fn refreshed(&self) -> Result<Arc<Credential>> {
+        let mut cache = self.cached.lock().await;
+        let credential = self.grant(None, false).await?;
+        *cache = Some(credential.clone());
+        Ok(credential)
+    }
     async fn app_credential(&self) -> Result<Arc<Credential>> {
         let mut cache = self.cached_app.lock().await;
         if let Some(known) = cache
@@ -414,6 +438,39 @@ impl Broker {
         }
         Ok(credential)
     }
+    /// How `gh pr create` opens a pull request, for the launcher.
+    fn pull_request_fields(&self, credential: &Credential, app_refusal: Option<&str>) -> String {
+        let mut out = String::new();
+        // Without the setting the launcher keeps the agent's own choice.
+        if credential.settings_known {
+            use zuse_protocol::pull_request_settings::PullRequestOpenAs;
+            out.push_str(open_pull_request::OPEN_AS_KEY);
+            out.push_str(match credential.git_defaults.open_as {
+                PullRequestOpenAs::Draft => open_pull_request::DRAFT,
+                PullRequestOpenAs::Ready => open_pull_request::READY,
+            });
+            out.push('\n');
+        }
+        if let Some(url) = self.chat_url(credential) {
+            out.push_str(open_pull_request::CHAT_URL_KEY);
+            out.push_str(&url);
+            out.push('\n');
+        }
+        if let Some(code) = app_refusal {
+            out.push_str(open_pull_request::APP_REFUSAL_KEY);
+            out.push_str(code);
+            out.push('\n');
+        }
+        out
+    }
+    fn chat_url(&self, credential: &Credential) -> Option<String> {
+        credential
+            .open_in_zuse
+            .then(|| {
+                zuse_protocol::pull_request_settings::open_in_zuse_url(&self.recipient.workspace)
+            })
+            .flatten()
+    }
     async fn respond(&self, input: &[u8], operation: &str) -> Result<Zeroizing<Vec<u8>>> {
         let fields = parse_input(input)?;
         let path = fields
@@ -434,26 +491,41 @@ impl Broker {
             .unwrap_or("commit");
         match operation {
             "get" => {
+                let mut app_refusal = None;
+                // The user's grant is renewed as each turn starts; the App's
+                // may carry older settings.
+                let mut settings = None;
                 let credential = match fork {
                     // Never just drop the connection: git would only print
                     // "github_credential_unavailable" and the agent would guess
                     // (it once offered to connect the GitHub plugin instead).
                     None => {
-                        let resolved = match requested_identity {
-                            "app" => match self.app_credential().await {
+                        let user = self.credential().await;
+                        settings = user.as_ref().ok().cloned();
+                        let wants_app = match (requested_identity, &user) {
+                            ("app", _) => true,
+                            ("user", _) | (_, Err(_)) => false,
+                            (_, Ok(user)) => user.commit_author_mode.authors_as_app(),
+                        };
+                        let resolved = if wants_app {
+                            match self.app_credential().await {
                                 Ok(app) => Ok(app),
-                                Err(_) => self.credential().await,
-                            },
-                            "user" => self.credential().await,
-                            _ => match self.credential().await {
-                                Ok(user) if user.commit_author_mode.authors_as_app() => {
-                                    match self.app_credential().await {
-                                        Ok(app) => Ok(app),
-                                        Err(_) => Ok(user),
-                                    }
+                                Err(error) => {
+                                    // The work still goes through, as the user;
+                                    // never silently, or it looks like the
+                                    // Commit author setting does nothing.
+                                    let code = grant_failure_code(&error);
+                                    tracing::warn!(
+                                        repository = %self.repository,
+                                        code,
+                                        "Zuse's GitHub App has no token here; using the user's"
+                                    );
+                                    app_refusal = Some(code);
+                                    user
                                 }
-                                other => other,
-                            },
+                            }
+                        } else {
+                            user
                         };
                         match resolved {
                             Ok(credential) => credential,
@@ -490,9 +562,16 @@ impl Broker {
                         .is_none_or(|username| username == &credential.login),
                     "github_credential_scope_mismatch"
                 );
+                // Only the managed gh asks for an identity; git gets its own
+                // two fields and nothing else.
+                let extra = if fields.contains_key("zuse_identity") {
+                    self.pull_request_fields(settings.as_ref().unwrap_or(&credential), app_refusal)
+                } else {
+                    String::new()
+                };
                 Ok(Zeroizing::new(
                     format!(
-                        "username={}\npassword={}\n\n",
+                        "username={}\npassword={}\n{extra}\n",
                         credential.login,
                         credential.token.as_str()
                     )
@@ -633,68 +712,168 @@ impl GithubAuth {
     pub async fn verify(&self) -> Result<()> {
         self.broker.credential().await.map(|_| ())
     }
-    pub async fn configure_checkout(&self, checkout: &Path) -> Result<()> {
-        let credential = self.broker.credential().await?;
-        let mode = credential.commit_author_mode;
-        let (author_name, author_email) = if mode.authors_as_app()
-            && let Some(bot_email) = credential.bot_email.as_deref()
-        {
-            (credential.bot_name.as_str(), bot_email)
-        } else {
-            (
-                credential.user_login.as_str(),
-                credential.user_email.as_str(),
-            )
-        };
-        for args in [
-            vec![
-                "config",
-                "--local",
-                "--replace-all",
-                "credential.helper",
-                "",
-            ],
-            vec![
-                "config",
-                "--local",
-                "--add",
-                "credential.helper",
-                self.helper.as_str(),
-            ],
-            vec!["config", "--local", "credential.useHttpPath", "true"],
-            vec!["config", "--local", "user.name", author_name],
-            vec!["config", "--local", "user.email", author_email],
-        ] {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(checkout)
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()?;
-            ensure!(status.success(), "github_credential_configuration_failed");
+    /// The checkout's identity and Git settings, to apply now and again as the
+    /// user changes them.
+    pub fn checkout_settings(&self, checkout: &Path) -> CheckoutSettings {
+        CheckoutSettings {
+            broker: self.broker.clone(),
+            helper: self.helper.clone(),
+            checkout: checkout.to_owned(),
+            applied: Arc::default(),
         }
-        let coauthor = if mode.includes_zuse_coauthor() {
-            credential.bot_email.as_deref().map(|email| {
-                zuse_protocol::pull_request_settings::format_coauthor_trailer(
-                    &credential.bot_name,
-                    email,
-                )
-            })
-        } else if mode.includes_user_coauthor() {
-            Some(
-                zuse_protocol::pull_request_settings::format_coauthor_trailer(
-                    &credential.user_login,
-                    &credential.user_email,
-                ),
-            )
-        } else {
-            None
-        };
-        let _ = configure_coauthor_hook(checkout, coauthor.as_deref());
-        Ok(())
     }
+}
+/// See [`GithubAuth::checkout_settings`]. Clones share what was applied.
+#[derive(Clone)]
+pub struct CheckoutSettings {
+    broker: Arc<Broker>,
+    helper: String,
+    checkout: PathBuf,
+    applied: Arc<Mutex<Option<CommitIdentity>>>,
+}
+/// Whose name the checkout's commits carry.
+#[derive(Clone, PartialEq, Eq)]
+struct CommitIdentity {
+    name: String,
+    email: String,
+    trailer: Option<String>,
+}
+/// What the engine follows besides the checkout's own git config.
+pub struct EngineSettings {
+    pub git_defaults: zuse_protocol::pull_request_settings::GitDefaults,
+    pub chat_url: Option<String>,
+}
+impl CheckoutSettings {
+    /// Read the user's settings and apply them.
+    pub async fn apply(&self) -> Result<EngineSettings> {
+        let credential = self.broker.refreshed().await?;
+        let identity = commit_identity(&credential);
+        let mut applied = self.applied.lock().await;
+        // The grant came without them: the last ones stay.
+        ensure!(
+            credential.settings_known || applied.is_none(),
+            "git_settings_unavailable"
+        );
+        if applied.as_ref() != Some(&identity) {
+            let (helper, checkout, next) =
+                (self.helper.clone(), self.checkout.clone(), identity.clone());
+            tokio::task::spawn_blocking(move || configure_identity(&checkout, &helper, &next))
+                .await??;
+            *applied = Some(identity);
+        }
+        Ok(EngineSettings {
+            git_defaults: credential.git_defaults.clone(),
+            chat_url: self.broker.chat_url(&credential),
+        })
+    }
+}
+/// Apply the settings again as each turn starts, so a computer that has been up
+/// for days follows a change without a restart.
+#[cfg(feature = "engine")]
+pub async fn follow_settings(
+    settings: CheckoutSettings,
+    repos: zuse_engine::Repos,
+    mut sessions: watch::Receiver<Vec<zuse_protocol::Session>>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    let mut working = std::collections::HashSet::new();
+    loop {
+        let now: std::collections::HashSet<String> = sessions
+            .borrow_and_update()
+            .iter()
+            .filter(|s| s.status == zuse_protocol::SessionStatus::Working)
+            .map(|s| s.chat_id.clone())
+            .collect();
+        let started = now.iter().any(|chat| !working.contains(chat));
+        working = now;
+        if started {
+            // Only a fixed code: grant errors may carry URLs or bodies.
+            match settings.apply().await {
+                Ok(engine) => engine.set(&repos),
+                Err(error) => tracing::warn!(
+                    code = grant_failure_code(&error),
+                    "Git settings could not be read; keeping the last ones"
+                ),
+            }
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            changed = sessions.changed() => if changed.is_err() { return },
+        }
+    }
+}
+#[cfg(feature = "engine")]
+impl EngineSettings {
+    pub fn set(self, repos: &zuse_engine::Repos) {
+        repos.set_chat_url(self.chat_url);
+        if let Err(error) = repos.set_git_defaults(self.git_defaults) {
+            tracing::warn!(%error, "Git defaults could not be saved");
+        }
+    }
+}
+fn commit_identity(credential: &Credential) -> CommitIdentity {
+    let mode = credential.commit_author_mode;
+    let (author_name, author_email) = if mode.authors_as_app()
+        && let Some(bot_email) = credential.bot_email.as_deref()
+    {
+        (credential.bot_name.as_str(), bot_email)
+    } else {
+        (
+            credential.user_login.as_str(),
+            credential.user_email.as_str(),
+        )
+    };
+    let coauthor = if mode.includes_zuse_coauthor() {
+        credential.bot_email.as_deref().map(|email| {
+            zuse_protocol::pull_request_settings::format_coauthor_trailer(
+                &credential.bot_name,
+                email,
+            )
+        })
+    } else if mode.includes_user_coauthor() {
+        Some(
+            zuse_protocol::pull_request_settings::format_coauthor_trailer(
+                &credential.user_login,
+                &credential.user_email,
+            ),
+        )
+    } else {
+        None
+    };
+    CommitIdentity {
+        name: author_name.to_owned(),
+        email: author_email.to_owned(),
+        trailer: coauthor,
+    }
+}
+fn configure_identity(checkout: &Path, helper: &str, identity: &CommitIdentity) -> Result<()> {
+    for args in [
+        vec![
+            "config",
+            "--local",
+            "--replace-all",
+            "credential.helper",
+            "",
+        ],
+        vec!["config", "--local", "--add", "credential.helper", helper],
+        vec!["config", "--local", "credential.useHttpPath", "true"],
+        vec!["config", "--local", "user.name", identity.name.as_str()],
+        vec!["config", "--local", "user.email", identity.email.as_str()],
+    ] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        ensure!(status.success(), "github_credential_configuration_failed");
+    }
+    if let Err(error) = configure_coauthor_hook(checkout, identity.trailer.as_deref()) {
+        tracing::warn!(%error, "commit co-author could not be set");
+    }
+    Ok(())
 }
 
 const COAUTHOR_HOOK_MARKER: &str = "# zuse-managed-coauthor-hook";
@@ -887,6 +1066,62 @@ mod tests {
     fn payload(recipient: &GitRecipient) -> Value {
         json!({"protocolVersion":1,"requestId":"request","workspaceId":"task","ownerId":"organization:team","actorId":"actor","repository":"team/project","runtimeGeneration":4,"credentialKeyThumbprint":recipient.thumb,"expiresAtMs":now_ms()+600000,"token":"scoped-token","login":"actor","email":"42+actor@users.noreply.github.com"})
     }
+    fn git(checkout: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+    #[test]
+    fn a_grants_settings_decide_who_commits_and_a_later_grant_changes_it() {
+        let recipient = recipient();
+        let open = |mode: &str, prefix: &str, open_as: &str| {
+            let mut value = payload(&recipient);
+            for (key, field) in [
+                ("commitAuthorMode", json!(mode)),
+                ("userLogin", json!("actor")),
+                ("userEmail", json!("actor@example.com")),
+                ("botName", json!("Zuse Triager")),
+                ("botEmail", json!("7+zuse[bot]@users.noreply.github.com")),
+                ("branchPrefix", json!(prefix)),
+                ("openAs", json!(open_as)),
+                ("openInZuseButton", json!(true)),
+            ] {
+                value[key] = field;
+            }
+            let response = json!({"protocolVersion":1,"requestId":"request","runtimeGeneration":4,"expiresAtMs":value["expiresAtMs"],"sealedGrant":seal(&recipient.key,&value)});
+            recipient
+                .open(&response, "request", "team/project", None)
+                .unwrap()
+        };
+        let checkout = tempfile::tempdir().unwrap();
+        let path = checkout.path();
+        git(path, &["init", "-q"]);
+        let commit = |credential: &Credential| {
+            configure_identity(path, "!helper", &commit_identity(credential)).unwrap();
+            git(path, &["commit", "-q", "--allow-empty", "-m", "Work"]);
+            git(path, &["log", "-1", "--format=%an <%ae>%n%b"])
+        };
+        let zuse = open("zuse-with-you-co-author", "ada", "draft");
+        assert_eq!(
+            commit(&zuse),
+            "Zuse Triager <7+zuse[bot]@users.noreply.github.com>\nCo-authored-by: actor <actor@example.com>"
+        );
+        assert_eq!(zuse.git_defaults.branch("fix"), "ada/fix");
+        assert_eq!(
+            zuse.git_defaults.open_as,
+            zuse_protocol::pull_request_settings::PullRequestOpenAs::Draft
+        );
+        assert!(zuse.open_in_zuse);
+        assert_eq!(
+            commit(&open("you", "zuse", "ready")),
+            "actor <actor@example.com>"
+        );
+    }
     #[test]
     fn git_grants_bind_recipient_actor_generation_repository_and_expiry() {
         let recipient = recipient();
@@ -1028,6 +1263,9 @@ mod tests {
                 user_email: "42+actor@users.noreply.github.com".into(),
                 bot_name: "Zuse".into(),
                 bot_email: None,
+                git_defaults: Default::default(),
+                open_in_zuse: false,
+                settings_known: false,
             }))),
             cached_app: Mutex::new(None),
             forks: Mutex::new(HashMap::new()),
@@ -1084,6 +1322,34 @@ mod tests {
             assert!(message.contains(says), "{fork}: {message}");
             assert!(!message.contains("token"));
         }
+        // `gh pr create` as Zuse, where the server has no App token: it goes
+        // through as the user, and the answer says so.
+        let mut zuse = credential(now_ms() + 600_000, now_ms());
+        zuse.commit_author_mode = zuse_protocol::pull_request_settings::CommitAuthorMode::Zuse;
+        zuse.git_defaults.open_as = zuse_protocol::pull_request_settings::PullRequestOpenAs::Draft;
+        zuse.settings_known = true;
+        zuse.open_in_zuse = true;
+        *broker.cached.lock().await = Some(Arc::new(zuse));
+        let answer = broker
+            .respond(
+                b"protocol=https\nhost=github.com\npath=team/project.git\nzuse_identity=commit\n\n",
+                "get",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&answer).unwrap(),
+            "username=actor\npassword=token\nzuse_open_as=draft\nzuse_chat_url=https://code.zuse.sh/app/?cloud-chat=task\nzuse_app_refusal=workspace_runtime_fenced\n\n"
+        );
+        // git itself is told nothing extra.
+        assert_eq!(
+            broker
+                .respond(&ask("team/project"), "get")
+                .await
+                .unwrap()
+                .as_slice(),
+            b"username=actor\npassword=token\n\n"
+        );
         broker.respond(&ask("team/project"), "erase").await.unwrap();
         assert!(broker.forks.lock().await.is_empty());
     }
@@ -1101,6 +1367,9 @@ mod tests {
             user_email: "42+actor@users.noreply.github.com".into(),
             bot_name: "Zuse".into(),
             bot_email: None,
+            git_defaults: Default::default(),
+            open_in_zuse: false,
+            settings_known: false,
         }
     }
 

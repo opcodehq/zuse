@@ -1,3 +1,4 @@
+import { cloudChatLink } from "./cloud-chat-link";
 import { frameId } from "@/features/connection/multi/model";
 // Local view state: what is open, not what exists. Persisted preferences live here too.
 import { createEffect, createRoot, createSignal, createStore, untrack } from "solid-js";
@@ -78,6 +79,12 @@ export interface ViewState {
 }
 
 // What this tab had open survives a reload, as desktop reopens the last chat. Per tab, so two tabs can differ.
+function takeCloudChatLink(): { workspaceId: string | null } | null {
+  const link = typeof location === "undefined" ? null : cloudChatLink(location.href);
+  if (!link) return null;
+  history.replaceState(null, "", link.address);
+  return link;
+}
 const TAB = "zuse.web.tab.v1" + (frameId() ? `:computer:${frameId()}` : "");
 type TabState = Pick<ViewState, "selectedChatId" | "draftProjectPath" | "rightPanel"> & { cloudTask?: string };
 function loadTab(): TabState {
@@ -96,7 +103,10 @@ function loadTab(): TabState {
     return empty;
   }
 }
-const { cloudTask, ...tab } = loadTab();
+const { cloudTask: lastCloudTask, ...tab } = loadTab();
+const linkedChat = takeCloudChatLink();
+// A link that names no chat opens none, rather than whatever this tab had open.
+const cloudTask = linkedChat ? linkedChat.workspaceId ?? undefined : lastCloudTask;
 /** The chat restored from the last session of this tab, until the first chat list confirms it still exists. */
 export const restoredChatId = tab.selectedChatId;
 

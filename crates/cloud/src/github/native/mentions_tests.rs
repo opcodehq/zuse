@@ -364,9 +364,22 @@ async fn issue_mentions_reach_members_only_and_report_back_on_github() {
             "base": {"ref": "main", "sha": "b".repeat(40), "repo": {"id": 11}}
         }
     });
+    // The chat's pull request starts on its user's settings.
+    sqlx::query("INSERT INTO zuse_rust_github_pr_settings(scope_id,pr_policy,updated_by,updated_at) VALUES('user:actor-one','{\"ciResults\":\"ignore\"}','actor-one',1)").execute(&f.pool).await.unwrap();
     f.deliver("pull_request", opened.clone()).await;
     f.deliver("pull_request", opened).await;
     f.settle().await;
+    let policy: Value =
+        sqlx::query_scalar("SELECT policy FROM zuse_rust_pull_request_owners WHERE number=50")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    let expected = zuse_protocol::pull_request_settings::PullRequestPolicySettings {
+        ci_results: zuse_protocol::pull_request_links::EventAction::Ignore,
+        ..Default::default()
+    }
+    .to_event_policy();
+    assert_eq!(policy, serde_json::to_value(&expected).unwrap());
     let posts = f.take_posts();
     let comments: Vec<_> = posts
         .iter()
