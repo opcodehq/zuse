@@ -463,6 +463,7 @@ impl Shell {
         };
         self.update_sidebar_controls(cx);
         let update = self.render_update_pill(theme, cx);
+        let awake = self.render_keep_awake_mark(theme, cx);
         let help = self.render_help_trigger(theme, cx);
         let settings = self.render_settings_trigger(theme, cx);
         let pull_requests = tr(cx, msg::native::pull_requests);
@@ -566,6 +567,7 @@ impl Shell {
             })
             .child(div().flex_1())
             .children(update)
+            .children(awake)
             .child(help)
             .child(
                 div()
