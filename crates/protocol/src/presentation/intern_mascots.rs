@@ -156,11 +156,12 @@ pub fn resolve(avatar: &InternAvatar) -> (&'static Mascot, &'static MascotColor)
 /// the web client hold the mapping.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Mood {
-    /// Active with nothing running, or nothing known: calm and a little
-    /// curious, glancing around now and then.
+    /// Nothing to report on, as in a picker or a message's sender line: calm
+    /// and a little curious, glancing around now and then.
     #[default]
     Awake,
-    /// Paused or stopped: eyes closed, head dipped, still.
+    /// Nothing running, or paused or stopped: asleep, eyes closed and head
+    /// dipped, so it never looks like one at work.
     Resting,
     /// Its home device is offline: eyes closed and the picture dimmed, so
     /// stale state never reads as activity.

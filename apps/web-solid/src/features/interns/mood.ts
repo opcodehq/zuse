@@ -21,5 +21,6 @@ export function moodFor(intern: Intern, homeOnline: boolean, coordinator: Indica
   if (coordinator === "working") return "working";
   if (workers.includes("working")) return "delegating";
   if (coordinator === "completed") return "done";
-  return "awake";
+  // Nothing runs, or nothing is known to: asleep, so the list tells at a glance who is working.
+  return "resting";
 }

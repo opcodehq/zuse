@@ -1347,7 +1347,12 @@ impl Shell {
                                     .text_color(theme.text)
                                     .child(
                                         intern_avatar::intern_mascot(
-                                            &intern_avatar::intern_face_in(source, owner),
+                                            &intern_avatar::intern_face_in(
+                                                source,
+                                                self.state.read(cx),
+                                                owner,
+                                                cx,
+                                            ),
                                             22.,
                                         )
                                         .flex_none(),
@@ -1411,7 +1416,12 @@ impl Shell {
                         }))
                         .child(
                             intern_avatar::intern_mascot(
-                                &intern_avatar::intern_face_in(source, owner),
+                                &intern_avatar::intern_face_in(
+                                    source,
+                                    self.state.read(cx),
+                                    owner,
+                                    cx,
+                                ),
                                 24.,
                             )
                             .flex_none(),
