@@ -38,6 +38,9 @@ class LiveCloudChatTests {
     private val api = MockWebServer()
     private val gateway = MockWebServer()
     private val sockets = CopyOnWriteArrayList<WebSocket>()
+
+    /** The chat's computer can't be reached. */
+    @Volatile private var asleep = false
     private val chat = CloudChat("w", "cloud-project", "thread", "first", title = "Chat", repositoryDisplayName = "acme/web", state = "ready", runtimeState = "online")
     private lateinit var model: WorkspaceViewModel
 
@@ -63,6 +66,7 @@ class LiveCloudChatTests {
         when {
             item != null -> socket.send("""{"id":$id,"item":$item}""")
             request.text("method") == "ListHarnesses" -> socket.send("""{"id":$id,"ok":[]}""")
+            request.text("method") == "UploadCommit" -> socket.send("""{"id":$id,"ok":{"path":"/uploads/notes.txt"}}""")
             request.text("method") != null -> socket.send("""{"id":$id,"ok":{"deviceId":"d"}}""")
         }
     }
@@ -74,7 +78,8 @@ class LiveCloudChatTests {
         gateway.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest) =
-                    MockResponse()
+                    if (asleep) MockResponse().setResponseCode(503)
+                    else MockResponse()
                         .setHeader("Sec-WebSocket-Protocol", "zuse-workspace-rust-v1")
                         .withWebSocketUpgrade(
                             object : WebSocketListener() {
@@ -190,6 +195,51 @@ class LiveCloudChatTests {
         until("opens it") { model.synced }
         assertEquals("page=first open=second", onScreen())
         repeat(2) { drop("page=first open=second") }
+    }
+
+    /** What another app shares is in the message as soon as it can be, and is left there to send. */
+    @Test
+    fun aShareWaitsInTheMessageForTheChatsComputer() {
+        open()
+        model.updateDraft("Look at this")
+        asleep = true
+        sockets.last().close(1012, "service restarting")
+        until("notices") { !model.connected }
+        runBlocking {
+            app.shares.receive("https://example.com/report", listOf(ShareInbox.Offer("notes.txt", "text/plain") { "hello".byteInputStream() }), "thread")
+        }
+        until("has the text") { model.draft == "Look at this\n\nhttps://example.com/report" }
+        assertEquals(listOf("notes.txt"), model.sharing.here.map { it.file.name })
+        model.send()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        assertEquals("nothing is sent without its file", "Look at this\n\nhttps://example.com/report", model.draft)
+
+        asleep = false
+        until("has the file") { model.attachments.size == 1 && model.sharing.here.isEmpty() }
+        assertEquals("notes.txt", model.attachments.single().text("originalName"))
+        assertTrue(app.shares.shares.value.isEmpty())
+        assertEquals("it is still to be sent", "Look at this\n\nhttps://example.com/report", model.draft)
+    }
+
+    /** A share for a new chat outlives the app until that chat is started. */
+    @Test
+    fun aShareWithoutAChatIsAskedAboutUntilItHasOne() {
+        open()
+        runBlocking { app.shares.receive("Read this", emptyList()) }
+        until("asks") { model.sharing.asking != null }
+        model.sharing.askLater(model.sharing.asking!!)
+        assertNull(model.sharing.asking)
+        assertEquals(1, model.sharing.waiting.size)
+        model.sharing.askAgain()
+        until("asks again") { model.sharing.asking != null }
+        model.sharing.choose(model.sharing.asking!!, null)
+        assertEquals("Read this", model.newChatPrompt)
+        assertNull(model.sharing.asking)
+
+        model = WorkspaceViewModel(app)
+        until("asks after a restart") { model.sharing.asking?.text == "Read this" }
+        model.sharing.discard(model.sharing.asking!!)
+        until("is gone") { app.shares.shares.value.isEmpty() }
     }
 
     companion object {
