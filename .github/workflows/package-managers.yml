@@ -115,7 +115,10 @@ jobs:
           mkdir -p "$(brew --repository opcodehq/tap)/Casks"
           cp definitions/homebrew/Casks/zuse.rb "$(brew --repository opcodehq/tap)/Casks/"
           brew style --cask opcodehq/tap/zuse
+          # Installing by full name trusts the cask by itself; auditing doesn't.
+          brew trust --cask opcodehq/tap/zuse
           brew audit --cask --strict --online opcodehq/tap/zuse
+          brew untrust --cask opcodehq/tap/zuse
       - name: Install, start and uninstall
         run: |
           brew install --cask opcodehq/tap/zuse

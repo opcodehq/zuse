@@ -63,7 +63,7 @@ def homebrew(release):
   url "{url}"
   name "Zuse"
   desc "{SUMMARY}"
-  homepage "{HOMEPAGE}"
+  homepage "{HOMEPAGE}/"
 
   livecheck do
     url :url
