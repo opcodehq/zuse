@@ -1,0 +1,1134 @@
+{
+  "dark": {
+    "grow": false,
+    "key": null,
+    "kind": {
+      "Stack": {
+        "align": "Start",
+        "axis": "Vertical",
+        "children": [
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Text": {
+                "align": "Start",
+                "color": null,
+                "italic": false,
+                "mono": false,
+                "size": "Lg",
+                "spans": [
+                  {
+                    "color": null,
+                    "italic": false,
+                    "mono": false,
+                    "text": "Approval cards",
+                    "weight": null
+                  }
+                ],
+                "truncate": false,
+                "weight": "Semibold"
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Text": {
+                "align": "Start",
+                "color": {
+                  "alpha": 1.0,
+                  "mix": null,
+                  "token": "Muted"
+                },
+                "italic": false,
+                "mono": false,
+                "size": "Sm",
+                "spans": [
+                  {
+                    "color": null,
+                    "italic": false,
+                    "mono": false,
+                    "text": "Before and ",
+                    "weight": null
+                  },
+                  {
+                    "color": {
+                      "alpha": 1.0,
+                      "mix": null,
+                      "token": "Accent"
+                    },
+                    "italic": false,
+                    "mono": false,
+                    "text": "after",
+                    "weight": "Bold"
+                  }
+                ],
+                "truncate": false,
+                "weight": "Regular"
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Tabs": {
+                "on_change": 0,
+                "options": [
+                  "Light",
+                  "Dark"
+                ],
+                "value": "Dark"
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Image": {
+                "alt": "The card in Dark",
+                "asset": "dark.png",
+                "height": 320.0
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Stack": {
+                "align": "Start",
+                "axis": "Horizontal",
+                "children": [
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Stat": {
+                        "delta": "-8%",
+                        "label": "p95 latency",
+                        "tone": {
+                          "alpha": 1.0,
+                          "mix": null,
+                          "token": "Success"
+                        },
+                        "value": "158 ms"
+                      }
+                    },
+                    "width": null
+                  },
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Stat": {
+                        "delta": null,
+                        "label": "uptime",
+                        "tone": null,
+                        "value": "99.95%"
+                      }
+                    },
+                    "width": null
+                  }
+                ],
+                "gap": 16.0,
+                "hover": false,
+                "justify": "Between",
+                "on_click": null,
+                "wrap": false
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Chart": {
+                "format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": "ms"
+                },
+                "height": 160.0,
+                "horizontal": false,
+                "kind": "Bar",
+                "legend": true,
+                "series": [
+                  {
+                    "color": {
+                      "alpha": 1.0,
+                      "mix": null,
+                      "token": {
+                        "Chart": 0
+                      }
+                    },
+                    "name": "p95",
+                    "points": [],
+                    "values": [
+                      182.0,
+                      175.0,
+                      190.0,
+                      168.0
+                    ]
+                  },
+                  {
+                    "color": {
+                      "alpha": 1.0,
+                      "mix": null,
+                      "token": {
+                        "Chart": 1
+                      }
+                    },
+                    "name": "p50",
+                    "points": [],
+                    "values": [
+                      92.0,
+                      88.0,
+                      95.0,
+                      84.0
+                    ]
+                  }
+                ],
+                "stacked": false,
+                "x": [
+                  "Mon",
+                  "Tue",
+                  "Wed",
+                  "Thu"
+                ],
+                "x_format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": ""
+                },
+                "y_max": null,
+                "y_min": null
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Chart": {
+                "format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": ""
+                },
+                "height": 120.0,
+                "horizontal": false,
+                "kind": "Line",
+                "legend": true,
+                "series": [
+                  {
+                    "color": {
+                      "alpha": 1.0,
+                      "mix": null,
+                      "token": "Danger"
+                    },
+                    "name": "Errors",
+                    "points": [],
+                    "values": [
+                      4.0,
+                      2.0,
+                      7.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "stacked": false,
+                "x": [
+                  "Mon",
+                  "Tue",
+                  "Wed",
+                  "Thu"
+                ],
+                "x_format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": ""
+                },
+                "y_max": null,
+                "y_min": null
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Slider": {
+                "format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": ""
+                },
+                "label": "Window",
+                "max": 7.0,
+                "min": 1.0,
+                "on_change": 1,
+                "step": 1.0,
+                "value": 3.0
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Stack": {
+                "align": "Center",
+                "axis": "Horizontal",
+                "children": [
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Toggle": {
+                        "label": "Grid",
+                        "on_change": 2,
+                        "value": true
+                      }
+                    },
+                    "width": null
+                  },
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Button": {
+                        "label": "Reset",
+                        "on_click": 3,
+                        "primary": true
+                      }
+                    },
+                    "width": null
+                  }
+                ],
+                "gap": 12.0,
+                "hover": false,
+                "justify": "Start",
+                "on_click": null,
+                "wrap": false
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": "Rule",
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Table": {
+                "columns": [
+                  {
+                    "align": "Start",
+                    "label": "Day",
+                    "width": null
+                  },
+                  {
+                    "align": "End",
+                    "label": "p95",
+                    "width": null
+                  }
+                ],
+                "hover": true,
+                "rows": [
+                  [
+                    {
+                      "grow": false,
+                      "key": null,
+                      "kind": {
+                        "Text": {
+                          "align": "Start",
+                          "color": null,
+                          "italic": false,
+                          "mono": false,
+                          "size": "Body",
+                          "spans": [
+                            {
+                              "color": null,
+                              "italic": false,
+                              "mono": false,
+                              "text": "Mon",
+                              "weight": null
+                            }
+                          ],
+                          "truncate": false,
+                          "weight": "Regular"
+                        }
+                      },
+                      "width": null
+                    },
+                    {
+                      "grow": false,
+                      "key": null,
+                      "kind": {
+                        "Text": {
+                          "align": "Start",
+                          "color": null,
+                          "italic": false,
+                          "mono": false,
+                          "size": "Body",
+                          "spans": [
+                            {
+                              "color": null,
+                              "italic": false,
+                              "mono": false,
+                              "text": "182",
+                              "weight": null
+                            }
+                          ],
+                          "truncate": false,
+                          "weight": "Regular"
+                        }
+                      },
+                      "width": null
+                    }
+                  ],
+                  [
+                    {
+                      "grow": false,
+                      "key": null,
+                      "kind": {
+                        "Text": {
+                          "align": "Start",
+                          "color": null,
+                          "italic": false,
+                          "mono": false,
+                          "size": "Body",
+                          "spans": [
+                            {
+                              "color": null,
+                              "italic": false,
+                              "mono": false,
+                              "text": "Tue",
+                              "weight": null
+                            }
+                          ],
+                          "truncate": false,
+                          "weight": "Regular"
+                        }
+                      },
+                      "width": null
+                    },
+                    {
+                      "grow": false,
+                      "key": null,
+                      "kind": {
+                        "Text": {
+                          "align": "Start",
+                          "color": null,
+                          "italic": false,
+                          "mono": false,
+                          "size": "Body",
+                          "spans": [
+                            {
+                              "color": null,
+                              "italic": false,
+                              "mono": false,
+                              "text": "175",
+                              "weight": null
+                            }
+                          ],
+                          "truncate": false,
+                          "weight": "Regular"
+                        }
+                      },
+                      "width": null
+                    }
+                  ]
+                ]
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Grid": {
+                "children": [
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Text": {
+                        "align": "Start",
+                        "color": null,
+                        "italic": false,
+                        "mono": false,
+                        "size": "Body",
+                        "spans": [
+                          {
+                            "color": null,
+                            "italic": false,
+                            "mono": false,
+                            "text": "One",
+                            "weight": null
+                          }
+                        ],
+                        "truncate": false,
+                        "weight": "Regular"
+                      }
+                    },
+                    "width": null
+                  },
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Text": {
+                        "align": "Start",
+                        "color": null,
+                        "italic": false,
+                        "mono": false,
+                        "size": "Body",
+                        "spans": [
+                          {
+                            "color": null,
+                            "italic": false,
+                            "mono": false,
+                            "text": "Two",
+                            "weight": null
+                          }
+                        ],
+                        "truncate": false,
+                        "weight": "Regular"
+                      }
+                    },
+                    "width": null
+                  }
+                ],
+                "columns": 2,
+                "gap": 8.0
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Canvas": {
+                "animate": false,
+                "draw": 4,
+                "height": 80.0,
+                "on_click": 5
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Link": {
+                "label": "Read more",
+                "url": "https://example.com"
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Space": 16.0
+            },
+            "width": null
+          }
+        ],
+        "gap": 12.0,
+        "hover": false,
+        "justify": "Start",
+        "on_click": null,
+        "wrap": false
+      }
+    },
+    "width": null
+  },
+  "opened": {
+    "grow": false,
+    "key": null,
+    "kind": {
+      "Stack": {
+        "align": "Start",
+        "axis": "Vertical",
+        "children": [
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Text": {
+                "align": "Start",
+                "color": null,
+                "italic": false,
+                "mono": false,
+                "size": "Lg",
+                "spans": [
+                  {
+                    "color": null,
+                    "italic": false,
+                    "mono": false,
+                    "text": "Approval cards",
+                    "weight": null
+                  }
+                ],
+                "truncate": false,
+                "weight": "Semibold"
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Text": {
+                "align": "Start",
+                "color": {
+                  "alpha": 1.0,
+                  "mix": null,
+                  "token": "Muted"
+                },
+                "italic": false,
+                "mono": false,
+                "size": "Sm",
+                "spans": [
+                  {
+                    "color": null,
+                    "italic": false,
+                    "mono": false,
+                    "text": "Before and ",
+                    "weight": null
+                  },
+                  {
+                    "color": {
+                      "alpha": 1.0,
+                      "mix": null,
+                      "token": "Accent"
+                    },
+                    "italic": false,
+                    "mono": false,
+                    "text": "after",
+                    "weight": "Bold"
+                  }
+                ],
+                "truncate": false,
+                "weight": "Regular"
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Tabs": {
+                "on_change": 0,
+                "options": [
+                  "Light",
+                  "Dark"
+                ],
+                "value": "Light"
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Image": {
+                "alt": "The card in Light",
+                "asset": "light.png",
+                "height": 320.0
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Stack": {
+                "align": "Start",
+                "axis": "Horizontal",
+                "children": [
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Stat": {
+                        "delta": "-8%",
+                        "label": "p95 latency",
+                        "tone": {
+                          "alpha": 1.0,
+                          "mix": null,
+                          "token": "Success"
+                        },
+                        "value": "158 ms"
+                      }
+                    },
+                    "width": null
+                  },
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Stat": {
+                        "delta": null,
+                        "label": "uptime",
+                        "tone": null,
+                        "value": "99.95%"
+                      }
+                    },
+                    "width": null
+                  }
+                ],
+                "gap": 16.0,
+                "hover": false,
+                "justify": "Between",
+                "on_click": null,
+                "wrap": false
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Chart": {
+                "format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": "ms"
+                },
+                "height": 160.0,
+                "horizontal": false,
+                "kind": "Bar",
+                "legend": true,
+                "series": [
+                  {
+                    "color": {
+                      "alpha": 1.0,
+                      "mix": null,
+                      "token": {
+                        "Chart": 0
+                      }
+                    },
+                    "name": "p95",
+                    "points": [],
+                    "values": [
+                      182.0,
+                      175.0,
+                      190.0,
+                      168.0
+                    ]
+                  },
+                  {
+                    "color": {
+                      "alpha": 1.0,
+                      "mix": null,
+                      "token": {
+                        "Chart": 1
+                      }
+                    },
+                    "name": "p50",
+                    "points": [],
+                    "values": [
+                      92.0,
+                      88.0,
+                      95.0,
+                      84.0
+                    ]
+                  }
+                ],
+                "stacked": false,
+                "x": [
+                  "Mon",
+                  "Tue",
+                  "Wed",
+                  "Thu"
+                ],
+                "x_format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": ""
+                },
+                "y_max": null,
+                "y_min": null
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Chart": {
+                "format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": ""
+                },
+                "height": 120.0,
+                "horizontal": false,
+                "kind": "Line",
+                "legend": true,
+                "series": [
+                  {
+                    "color": {
+                      "alpha": 1.0,
+                      "mix": null,
+                      "token": "Danger"
+                    },
+                    "name": "Errors",
+                    "points": [],
+                    "values": [
+                      4.0,
+                      2.0,
+                      7.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "stacked": false,
+                "x": [
+                  "Mon",
+                  "Tue",
+                  "Wed",
+                  "Thu"
+                ],
+                "x_format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": ""
+                },
+                "y_max": null,
+                "y_min": null
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Slider": {
+                "format": {
+                  "decimals": null,
+                  "prefix": "",
+                  "unit": ""
+                },
+                "label": "Window",
+                "max": 7.0,
+                "min": 1.0,
+                "on_change": 1,
+                "step": 1.0,
+                "value": 3.0
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Stack": {
+                "align": "Center",
+                "axis": "Horizontal",
+                "children": [
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Toggle": {
+                        "label": "Grid",
+                        "on_change": 2,
+                        "value": true
+                      }
+                    },
+                    "width": null
+                  },
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Button": {
+                        "label": "Reset",
+                        "on_click": 3,
+                        "primary": true
+                      }
+                    },
+                    "width": null
+                  }
+                ],
+                "gap": 12.0,
+                "hover": false,
+                "justify": "Start",
+                "on_click": null,
+                "wrap": false
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": "Rule",
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Table": {
+                "columns": [
+                  {
+                    "align": "Start",
+                    "label": "Day",
+                    "width": null
+                  },
+                  {
+                    "align": "End",
+                    "label": "p95",
+                    "width": null
+                  }
+                ],
+                "hover": true,
+                "rows": [
+                  [
+                    {
+                      "grow": false,
+                      "key": null,
+                      "kind": {
+                        "Text": {
+                          "align": "Start",
+                          "color": null,
+                          "italic": false,
+                          "mono": false,
+                          "size": "Body",
+                          "spans": [
+                            {
+                              "color": null,
+                              "italic": false,
+                              "mono": false,
+                              "text": "Mon",
+                              "weight": null
+                            }
+                          ],
+                          "truncate": false,
+                          "weight": "Regular"
+                        }
+                      },
+                      "width": null
+                    },
+                    {
+                      "grow": false,
+                      "key": null,
+                      "kind": {
+                        "Text": {
+                          "align": "Start",
+                          "color": null,
+                          "italic": false,
+                          "mono": false,
+                          "size": "Body",
+                          "spans": [
+                            {
+                              "color": null,
+                              "italic": false,
+                              "mono": false,
+                              "text": "182",
+                              "weight": null
+                            }
+                          ],
+                          "truncate": false,
+                          "weight": "Regular"
+                        }
+                      },
+                      "width": null
+                    }
+                  ],
+                  [
+                    {
+                      "grow": false,
+                      "key": null,
+                      "kind": {
+                        "Text": {
+                          "align": "Start",
+                          "color": null,
+                          "italic": false,
+                          "mono": false,
+                          "size": "Body",
+                          "spans": [
+                            {
+                              "color": null,
+                              "italic": false,
+                              "mono": false,
+                              "text": "Tue",
+                              "weight": null
+                            }
+                          ],
+                          "truncate": false,
+                          "weight": "Regular"
+                        }
+                      },
+                      "width": null
+                    },
+                    {
+                      "grow": false,
+                      "key": null,
+                      "kind": {
+                        "Text": {
+                          "align": "Start",
+                          "color": null,
+                          "italic": false,
+                          "mono": false,
+                          "size": "Body",
+                          "spans": [
+                            {
+                              "color": null,
+                              "italic": false,
+                              "mono": false,
+                              "text": "175",
+                              "weight": null
+                            }
+                          ],
+                          "truncate": false,
+                          "weight": "Regular"
+                        }
+                      },
+                      "width": null
+                    }
+                  ]
+                ]
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Grid": {
+                "children": [
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Text": {
+                        "align": "Start",
+                        "color": null,
+                        "italic": false,
+                        "mono": false,
+                        "size": "Body",
+                        "spans": [
+                          {
+                            "color": null,
+                            "italic": false,
+                            "mono": false,
+                            "text": "One",
+                            "weight": null
+                          }
+                        ],
+                        "truncate": false,
+                        "weight": "Regular"
+                      }
+                    },
+                    "width": null
+                  },
+                  {
+                    "grow": false,
+                    "key": null,
+                    "kind": {
+                      "Text": {
+                        "align": "Start",
+                        "color": null,
+                        "italic": false,
+                        "mono": false,
+                        "size": "Body",
+                        "spans": [
+                          {
+                            "color": null,
+                            "italic": false,
+                            "mono": false,
+                            "text": "Two",
+                            "weight": null
+                          }
+                        ],
+                        "truncate": false,
+                        "weight": "Regular"
+                      }
+                    },
+                    "width": null
+                  }
+                ],
+                "columns": 2,
+                "gap": 8.0
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Canvas": {
+                "animate": false,
+                "draw": 4,
+                "height": 80.0,
+                "on_click": 5
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Link": {
+                "label": "Read more",
+                "url": "https://example.com"
+              }
+            },
+            "width": null
+          },
+          {
+            "grow": false,
+            "key": null,
+            "kind": {
+              "Space": 16.0
+            },
+            "width": null
+          }
+        ],
+        "gap": 12.0,
+        "hover": false,
+        "justify": "Start",
+        "on_click": null,
+        "wrap": false
+      }
+    },
+    "width": null
+  }
+}

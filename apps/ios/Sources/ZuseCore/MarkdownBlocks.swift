@@ -1,10 +1,22 @@
 import Foundation
 
 public struct MarkdownBlock: Identifiable, Equatable, Sendable {
-  public enum Kind: Sendable { case text, diagram, fileCitation }
+  public enum Kind: Equatable, Sendable {
+    case text, diagram, fileCitation
+    /// What a picture shows; `content` is where it is.
+    case picture(String)
+    /// A web page an agent made; `content` is its file's path.
+    case page
+  }
   public let id: Int
   public let kind: Kind
   public let content: String
+  /// Whether a picture is on the web rather than a file on the chat's computer.
+  public var isRemote: Bool { Self.isRemote(content) }
+  private static func isRemote(_ source: String) -> Bool {
+    let start = source.prefix(8).lowercased()
+    return start.hasPrefix("http://") || start.hasPrefix("https://")
+  }
   public static func parse(_ markdown: String) -> [MarkdownBlock] {
     var blocks: [MarkdownBlock] = []
     var text: [String] = []
@@ -188,12 +200,87 @@ extension MarkdownBlock {
         result.append(MarkdownBlock(id: 0, kind: .fileCitation, content: citation.path))
         index = citation.end
         start = index
+      } else if !escaped(index), let found = picture(chars, from: index) ?? page(chars, from: index)
+      {
+        emit(index)
+        result.append(MarkdownBlock(id: 0, kind: found.kind, content: found.content))
+        index = found.end
+        start = index
       } else {
         index += 1
       }
     }
     emit(chars.count)
     return result
+  }
+
+  private typealias Found = (kind: Kind, content: String, end: Int)
+
+  private static func lineStart(_ chars: [Character], _ from: Int) -> Int {
+    chars[..<from].lastIndex(of: "\n").map { $0 + 1 } ?? 0
+  }
+
+  /// `![what it shows](where "title")`. One inside a link or a table stays text.
+  private static func picture(_ chars: [Character], from: Int) -> Found? {
+    guard chars[from] == "!", from + 1 < chars.count, chars[from + 1] == "[",
+      from == 0 || chars[from - 1] != "[",
+      chars[lineStart(chars, from)..<from].first(where: { !$0.isWhitespace }) != "|"
+    else { return nil }
+    let end = chars[from...].firstIndex(of: "\n") ?? chars.count
+    guard let close = (from + 2..<end).first(where: { chars[$0] == "]" && $0 + 1 < end && chars[$0 + 1] == "(" })
+    else { return nil }
+    var index = close + 2
+    let angled = index < end && chars[index] == "<"
+    if angled { index += 1 }
+    let start = index
+    var depth = 0
+    while index < end {
+      let character = chars[index]
+      if angled {
+        if character == ">" { break }
+      } else if character == "(" {
+        depth += 1
+      } else if character == ")" {
+        if depth == 0 { break }
+        depth -= 1
+      } else if character == " " {
+        break
+      }
+      index += 1
+    }
+    let source = String(chars[start..<index])
+    if angled { index += 1 }
+    // A title may follow; nothing shows it on a phone.
+    let rest = String(chars[min(index, end)..<end])
+    guard !source.isEmpty, !source.lowercased().hasPrefix("data:"),
+      !source.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+      let title = rest.range(
+        of: #"^\s*(?:"[^"]*"|'[^']*')?\s*\)"#, options: .regularExpression)
+    else { return nil }
+    let file = source.hasPrefix("file://") ? String(source.dropFirst(7)) : source
+    return (
+      .picture(String(chars[(from + 2)..<close]).trimmingCharacters(in: .whitespaces)),
+      isRemote(source) ? source : file.removingPercentEncoding ?? file,
+      min(index, end) + rest[title].count
+    )
+  }
+
+  /// A web page an agent drew, on a line of its own; the same words elsewhere stay text.
+  private static func page(_ chars: [Character], from: Int) -> Found? {
+    let opening = Array("\u{E200}visualize\u{E202}")
+    guard chars[from] == opening[0], chars[from...].starts(with: opening),
+      let close = chars[from...].firstIndex(of: "\u{E201}"),
+      chars[lineStart(chars, from)..<from].allSatisfy(\.isWhitespace),
+      chars[(close + 1)...].prefix(while: { $0 != "\n" }).allSatisfy(\.isWhitespace),
+      let value = try? JSONValue(
+        json: Data(String(chars[(from + opening.count)..<close]).utf8)),
+      let path = value["path"].string, path.hasPrefix("/"),
+      [".html", ".htm"].contains(where: path.lowercased().hasSuffix),
+      !path.unicodeScalars.contains(where: {
+        CharacterSet.controlCharacters.contains($0) || $0 == "\\"
+      })
+    else { return nil }
+    return (.page, path, close + 1)
   }
 
   private static func citation(_ chars: [Character], from start: Int) -> (path: String, end: Int)? {
