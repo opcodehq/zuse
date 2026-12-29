@@ -7,6 +7,7 @@ use crate::{
     markdown::{self, BlockTree, parser::InlineImage, render::MediaUi},
     theme::Theme,
 };
+use zuse_viewport::privacy::SensitiveText;
 
 pub(super) fn parse_description(source: &str) -> BlockTree {
     markdown::html::parse(source)
@@ -58,7 +59,7 @@ fn placeholder(label: String, theme: &Theme) -> AnyElement {
         .bg(theme.glass_hover())
         .text_size(px(12.0))
         .text_color(theme.text_muted)
-        .child(label)
+        .child(SensitiveText::new(label))
         .into_any_element()
 }
 
@@ -560,7 +561,7 @@ pub(super) fn render_description(
                         div()
                             .text_size(px(12.0))
                             .text_color(theme.text_muted)
-                            .child(label),
+                            .child(SensitiveText::new(label)),
                     );
                 }
                 for (index, run) in runs.iter().enumerate() {

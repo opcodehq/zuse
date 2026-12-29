@@ -12,6 +12,7 @@ import { openCloud } from "./cloudTarget";
 import { messageLine } from "@/features/interns/messages";
 import { act, conversation, queuedMessages, remove } from "./messages";
 import { contentOf, type Content } from "./messages/contract";
+import { besides, storeKeysFirst } from "./pastedKeys";
 import { draftFor, fail, holdPersistedDraft, setDraft, snapshotDraft, type Draft } from "./drafts";
 
 export interface QueuedMessage {
@@ -94,7 +95,7 @@ export async function beginQueueEdit(chatId: string, row: QueuedMessage) {
   setEdit(pending);
   if (openCloud) {
     holdPersistedDraft(chatId, pending.previous ?? { text: "", mentions: [], skills: [] });
-    setDraft(chatId, { text: queueText(row.text), mentions: [], skills: [], annotations: [] });
+    setDraft(chatId, { text: queueText(row.text), mentions: [], skills: [], keys: [], annotations: [] });
     return void setEdit({ ...pending, attachments: row.attachments ?? [] });
   }
   try {
@@ -119,7 +120,7 @@ export async function beginQueueEdit(chatId: string, row: QueuedMessage) {
     }
     holdPersistedDraft(chatId, pending.previous ?? { text: "", mentions: [], skills: [] });
     rememberLease({ chatId, id: row.id, leaseId, hash });
-    setDraft(chatId, { text: queueText(typeof reply.text === "string" ? reply.text : row.text), mentions: [], skills: [], annotations: [] });
+    setDraft(chatId, { text: queueText(typeof reply.text === "string" ? reply.text : row.text), mentions: [], skills: [], keys: [], annotations: [] });
     setEdit({ ...pending, lease: { id: leaseId, baseTextHash: hash }, attachments: Array.isArray(reply.attachments) ? (reply.attachments as string[]) : [] });
     clearInterval(renewTimer);
     renewTimer = setInterval(() => void renew(), 20_000);
@@ -208,7 +209,7 @@ function leave() {
     rememberLease(null);
     holdPersistedDraft(current.chatId, null);
   }
-  if (current?.attachments) setDraft(current.chatId, current.previous ?? { text: "", mentions: [], skills: [] });
+  if (current?.attachments) setDraft(current.chatId, current.previous ?? { text: "", mentions: [], skills: [], keys: [] });
   setEdit(null);
 }
 
@@ -216,6 +217,7 @@ function leave() {
 export function commitQueueEdit() {
   const current = edit();
   if (!current) return false;
+  if (storeKeysFirst(current.chatId, () => void commitQueueEdit())) return true;
   void finish(draftFor(current.chatId).text.trim() || current.attachments?.length ? "commit" : "discard");
   return true;
 }
@@ -240,15 +242,16 @@ createRoot(() => {
     if (!current?.attachments || current.finishing) return null;
     const rows = queuedRows(current.chatId);
     if (rows.some(row => row.id === current.id)) return null;
-    return { current, text: [current.previous?.text ?? "", draftFor(current.chatId).text].filter(t => t.trim()).join("\n\n") };
+    const edited = besides(draftFor(current.chatId), current.previous?.keys ?? []);
+    return { current, text: [current.previous?.text ?? "", edited.text].filter(t => t.trim()).join("\n\n"), keys: [...(current.previous?.keys ?? []), ...edited.keys] };
   }, (removed) => {
     if (!removed) return;
-    const { current, text } = removed;
+    const { current, text, keys } = removed;
     clearInterval(renewTimer);
     rememberLease(null);
     holdPersistedDraft(current.chatId, null);
     setEdit(null);
-    setDraft(current.chatId, { text, mentions: current.previous?.mentions ?? [], skills: current.previous?.skills ?? [] });
+    setDraft(current.chatId, { text, mentions: current.previous?.mentions ?? [], skills: current.previous?.skills ?? [], keys: [...keys] });
     fail(current.chatId, "The queued message was removed; your edit remains in the composer");
   });
 });

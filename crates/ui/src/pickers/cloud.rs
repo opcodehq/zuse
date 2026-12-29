@@ -2065,7 +2065,7 @@ impl Pickers {
                                     .p_2()
                                     .text_size(px(11.))
                                     .text_color(theme.warning)
-                                    .child(reason),
+                                    .child(SensitiveText::new(reason)),
                             )
                         })
                 },
@@ -2153,7 +2153,7 @@ impl Pickers {
                                 .pb_1()
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_muted)
-                                .child(SharedString::from(reason)),
+                                .child(SensitiveText::new(reason)),
                         )
                 },
             )
@@ -2233,7 +2233,7 @@ impl Pickers {
                         .p_2()
                         .text_size(crate::typography::text_xs())
                         .text_color(theme.text_muted)
-                        .child(SharedString::from(error)),
+                        .child(SensitiveText::new(error)),
                 )
             })
             .into_any_element()

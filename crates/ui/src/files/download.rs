@@ -6,6 +6,7 @@ use crate::{
 };
 use gpui::{Context, Render, Task, Window, div, prelude::*, px};
 use std::path::Path;
+use zuse_viewport::privacy::SensitiveText;
 
 pub(super) struct FileDownload {
     path: String,
@@ -183,7 +184,7 @@ impl Render for FileDownload {
                 }),
             )
             .when_some(self.status.clone(), |el, status| {
-                el.child(div().pr(px(4.0)).child(status))
+                el.child(div().pr(px(4.0)).child(SensitiveText::new(status)))
             })
     }
 }

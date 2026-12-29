@@ -4,6 +4,7 @@ use crate::localization::message as tr;
 use crate::{
     assets::icon,
     palette::{self, rgb},
+    privacy::SensitiveText,
     settings_style as style,
     shell::{BG, BORDER, MUTED, TEXT},
 };
@@ -23,7 +24,7 @@ pub(super) fn label(text: impl Into<SharedString>, size: f32) -> Div {
     div()
         .text_size(px(size))
         .line_height(px(size * 1.35))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }
 fn frame() -> Div {
     column()

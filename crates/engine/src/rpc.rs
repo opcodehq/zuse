@@ -862,6 +862,7 @@ pub struct EngineRpc {
     pull_request_work: Option<crate::source_control::pull_request_flows::PullRequestWork>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
+    pasted_keys: Option<std::sync::Arc<crate::pasted_keys::PastedKeys>>,
     agent_accounts: AgentAccounts,
     workspace_account_profile: Option<(String, String)>,
     workspace_membership: Option<String>,
@@ -956,6 +957,7 @@ impl EngineRpc {
             pull_request_work: None,
             diff_sync,
             uploads,
+            pasted_keys: None,
             agent_accounts,
             workspace_account_profile: None,
             workspace_membership: None,
@@ -1005,6 +1007,14 @@ impl EngineRpc {
 
     pub(crate) fn with_visuals(mut self, visuals: crate::visuals::Visuals) -> Self {
         self.visuals = visuals;
+        self
+    }
+
+    pub(crate) fn with_pasted_keys(
+        mut self,
+        keys: std::sync::Arc<crate::pasted_keys::PastedKeys>,
+    ) -> Self {
+        self.pasted_keys = Some(keys);
         self
     }
 
@@ -3836,6 +3846,24 @@ impl EngineRpc {
                         )
                     })?;
                 RpcReply::value(&serde_json::json!({"result":result}))
+            }
+            methods::STORE_PASTED_KEY => {
+                // Not parse_params: its errors can quote what they were given.
+                let value = params.get_mut("value").map(serde_json::Value::take);
+                let Some(serde_json::Value::String(value)) = value else {
+                    return Err(RpcError::Failed("The key is missing.".into()));
+                };
+                let value = zeroize::Zeroizing::new(value);
+                let keys = self.pasted_keys.clone().ok_or_else(|| {
+                    RpcError::Failed("This computer can't store pasted keys.".into())
+                })?;
+                let path = tokio::task::spawn_blocking(move || keys.store(value))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&zuse_protocol::pasted_keys::StoredPastedKey {
+                    path: path.to_string_lossy().into_owned(),
+                })
             }
             methods::SUBMIT_PRIVATE_SECRET => {
                 // Intentionally bypass parse_params: parser errors must not include values.

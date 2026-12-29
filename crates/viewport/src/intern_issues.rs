@@ -3,7 +3,7 @@ use crate::intern_avatar::{InternFace, intern_face, known_face, person_avatar, u
 pub use crate::intern_issue_timeline::RunState;
 use crate::intern_issue_timeline::{self as timeline, Item, Target};
 use crate::tooltip::TooltipExt as _;
-use crate::{assets::icon, input::TextInput, palette::rgb};
+use crate::{assets::icon, input::TextInput, palette::rgb, privacy::SensitiveText};
 use gpui::{prelude::*, *};
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::interns::*;
@@ -625,7 +625,7 @@ impl IssuePanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(issue.details.title.clone()),
+                    .child(SensitiveText::new(issue.details.title.clone())),
             )
             .when(queued, |d| {
                 d.child(
@@ -1091,14 +1091,19 @@ impl IssuePanel {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().truncate().text_color(rgb(TEXT)).child(title))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(TEXT))
+                            .child(SensitiveText::new(title)),
+                    )
                     .when_some(question, |d, question| {
                         d.child(
                             div()
                                 .truncate()
                                 .text_size(px(11.5))
                                 .text_color(rgb(MUTED))
-                                .child(question),
+                                .child(SensitiveText::new(question)),
                         )
                     })
                     .when(!desktop, |d| {
@@ -1110,7 +1115,7 @@ impl IssuePanel {
                                 .text_color(rgb(MUTED))
                                 .child(div().flex_none().child(format!("{code} · for")))
                                 .child(self.owner_avatar(owner.as_ref(), 13.).flex_none())
-                                .child(div().truncate().child(person)),
+                                .child(div().truncate().child(SensitiveText::new(person))),
                         )
                     }),
             )
@@ -1295,13 +1300,7 @@ impl IssuePanel {
                                 .cursor_pointer()
                                 .hover(|d| d.bg(rgb(HOVER)))
                                 .child(icon("git-branch").size(px(13.)).text_color(rgb(0xd9bf60)))
-                                .child(div().flex_1().min_w_0().truncate().child(
-                                    if pr.title.is_empty() {
-                                        "Pull request".to_owned()
-                                    } else {
-                                        pr.title.clone()
-                                    },
-                                ))
+                                .child(div().flex_1().min_w_0().truncate().child(pr_title(pr)))
                                 .child(
                                     div()
                                         .flex_none()
@@ -1402,7 +1401,7 @@ impl IssuePanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(self.thread_title(&id)),
+                    .child(SensitiveText::new(self.thread_title(&id))),
             )
             .when(!codes.is_empty(), |d| {
                 d.child(
@@ -1445,7 +1444,7 @@ impl IssuePanel {
                 .text_size(px(20.))
                 .line_height(px(25.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(issue.details.title.clone())
+                .child(SensitiveText::new(issue.details.title.clone()))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.open(EditorKind::Field(edit.clone(), Field::Title), w, cx)
                 }))
@@ -1534,7 +1533,7 @@ impl IssuePanel {
                     div()
                         .truncate()
                         .when(value.starts_with("No "), |d| d.text_color(rgb(0x898989)))
-                        .child(value.clone()),
+                        .child(SensitiveText::new(value.clone())),
                 )
                 .child(icon("alt-arrow-down").size(px(10.)).text_color(rgb(MUTED)));
             let mut property = row()
@@ -1726,13 +1725,7 @@ impl IssuePanel {
                                                     .flex_none()
                                                     .child(pr_label(pr)),
                                             )
-                                            .child(div().truncate().child(
-                                                if pr.title.is_empty() {
-                                                    "Pull request".into()
-                                                } else {
-                                                    pr.title.clone()
-                                                },
-                                            )),
+                                            .child(div().truncate().child(pr_title(pr))),
                                     )
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(IssueEvent::OpenPullRequest(url.clone()))
@@ -1778,7 +1771,9 @@ impl IssuePanel {
                                                     self.thread_state(&id),
                                                 ),
                                             ))
-                                            .child(div().truncate().child(name)),
+                                            .child(
+                                                div().truncate().child(SensitiveText::new(name)),
+                                            ),
                                     )
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(IssueEvent::OpenThread(id.clone()))
@@ -1996,11 +1991,13 @@ impl IssuePanel {
                 .when(issue.details.description.is_empty(), |d| {
                     d.text_color(rgb(0x6a6a6a))
                 })
-                .child(if issue.details.description.is_empty() {
-                    "Add a description…".into()
-                } else {
-                    issue.details.description.clone()
-                })
+                .child(SensitiveText::new(
+                    if issue.details.description.is_empty() {
+                        "Add a description…".into()
+                    } else {
+                        issue.details.description.clone()
+                    },
+                ))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.open(EditorKind::Field(edit.clone(), Field::Description), w, cx)
                 }))
@@ -2165,10 +2162,13 @@ impl IssuePanel {
                                     .map(|d| {
                                         if self.desktop {
                                             d.child(
-                                                div().min_w_0().line_height(px(17.)).child(summary),
+                                                div()
+                                                    .min_w_0()
+                                                    .line_height(px(17.))
+                                                    .child(SensitiveText::new(summary)),
                                             )
                                         } else {
-                                            d.child(summary)
+                                            d.child(SensitiveText::new(summary))
                                         }
                                     })
                                     .child(
@@ -2236,9 +2236,14 @@ impl IssuePanel {
                         ))
                         .map(|d| {
                             if self.desktop {
-                                d.child(div().min_w_0().line_height(px(18.)).child(status.text()))
+                                d.child(
+                                    div()
+                                        .min_w_0()
+                                        .line_height(px(18.))
+                                        .child(SensitiveText::new(status.text())),
+                                )
                             } else {
-                                d.child(status.text())
+                                d.child(SensitiveText::new(status.text()))
                             }
                         }),
                 ),
@@ -2350,14 +2355,14 @@ impl IssuePanel {
                     .flex_none()
                     .when(self.desktop, |d| d.max_w(relative(0.25)).truncate())
                     .text_color(rgb(0xa3a3a3))
-                    .child(actor),
+                    .child(SensitiveText::new(actor)),
             )
             .child(
                 div()
                     .text_color(rgb(MUTED))
                     .when(target.is_some(), |d| d.flex_none())
                     .when(target.is_none(), |d| d.min_w_0().truncate())
-                    .child(action),
+                    .child(SensitiveText::new(action)),
             )
             .when_some(target, |d, target| d.child(target.min_w_0().truncate()))
             .when_some(tail, |d, tail| {
@@ -2366,7 +2371,7 @@ impl IssuePanel {
                         .min_w_0()
                         .truncate()
                         .text_color(rgb(MUTED))
-                        .child(tail),
+                        .child(SensitiveText::new(tail)),
                 )
             })
             .child(div().flex_none().text_color(rgb(0x4a4a4a)).child("·"))
@@ -2404,11 +2409,11 @@ impl IssuePanel {
                 .text_size(px(13.))
                 .line_height(px(19.))
                 .when(value.is_empty(), |d| d.text_color(rgb(0x6a6a6a)))
-                .child(if value.is_empty() {
+                .child(SensitiveText::new(if value.is_empty() {
                     placeholder.to_owned()
                 } else {
                     value.to_owned()
-                })
+                }))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.open(EditorKind::Field(id.clone(), field), w, cx)
                 }))
@@ -2501,7 +2506,7 @@ impl IssuePanel {
                     if attention { GLYPH_PROMPT } else { GLYPH_REPLY },
                     if attention { 0xe5736b } else { 0x6f7a8a },
                 ))
-                .child(div().min_w_0().child(text)),
+                .child(div().min_w_0().child(SensitiveText::new(text))),
         )
     }
     /// A comment or worker report, its replies, and an inline reply box.
@@ -2592,7 +2597,7 @@ impl IssuePanel {
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(TEXT))
-                    .child(actor),
+                    .child(SensitiveText::new(actor)),
             )
             .when_some(tag, |d, tag| {
                 d.child(
@@ -2655,7 +2660,7 @@ impl IssuePanel {
                             .text_size(px(12.5))
                             .line_height(px(19.))
                             .text_color(rgb(TEXT))
-                            .child(shown),
+                            .child(SensitiveText::new(shown)),
                     )
                     .when_some(self.delivery_line(event), |d, line| d.child(line))
                     .when(long, |d| {
@@ -2708,7 +2713,7 @@ impl IssuePanel {
                                     .truncate()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(TEXT))
-                                    .child(who),
+                                    .child(SensitiveText::new(who)),
                             )
                             .child(
                                 div()
@@ -2741,7 +2746,7 @@ impl IssuePanel {
                             .text_size(px(12.5))
                             .line_height(px(19.))
                             .text_color(rgb(TEXT))
-                            .child(said.trim().to_owned()),
+                            .child(SensitiveText::new(said.trim().to_owned())),
                     )
                     .when_some(self.delivery_line(reply), |d, line| {
                         d.child(line.pl(px(20.)))
@@ -2767,7 +2772,7 @@ impl IssuePanel {
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .text_color(rgb(0xababab))
-                    .child(format!("{name} · {preview}"))
+                    .child(SensitiveText::new(format!("{name} · {preview}")))
             });
             card = card.child(
                 column()
@@ -3025,7 +3030,12 @@ impl IssuePanel {
             .text_color(rgb(MUTED))
             .when(open, |d| d.bg(rgb(0x232323)))
             .child(lead)
-            .child(div().max_w(px(84.)).truncate().child(value))
+            .child(
+                div()
+                    .max_w(px(84.))
+                    .truncate()
+                    .child(SensitiveText::new(value)),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = (this.menu != Some(id)).then_some(id);
                 cx.notify();
@@ -3111,7 +3121,7 @@ impl Render for IssuePanel {
             .text_color(rgb(TEXT))
             .child(body)
             .when_some(self.error.clone(), |d, e| {
-                d.child(div().text_color(rgb(0xe5a0a0)).child(e))
+                d.child(div().text_color(rgb(0xe5a0a0)).child(SensitiveText::new(e)))
             })
     }
 }
@@ -3365,7 +3375,13 @@ fn menu_option(
                 .justify_center()
                 .child(lead),
         )
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(label)),
+        )
         .when(current, |d| {
             d.child(icon("check").size(px(12.)).text_color(rgb(TEXT)))
         })
@@ -3478,7 +3494,7 @@ pub fn activity_notice(
                 .line_height(px(20.))
                 .text_color(rgb(TEXT))
                 .child(sender_header(&sender, timestamp))
-                .child(shown),
+                .child(SensitiveText::new(shown)),
         )
         .child(sender_footer(text, timestamp))
 }
@@ -3520,9 +3536,11 @@ pub fn sender_header_labeled(
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(crate::shell::TEXT))
-                    .child(sender.name.clone()),
+                    .child(SensitiveText::new(sender.name.clone())),
             ),
-        None => header.child(lead).child(label.to_owned()),
+        None => header
+            .child(lead)
+            .child(SensitiveText::new(label.to_owned())),
     }
 }
 
@@ -3538,7 +3556,7 @@ pub fn speaker_label(lead: Option<AnyElement>, name: Option<SharedString>, text:
             div()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text)
-                .child(name)
+                .child(SensitiveText::new(name))
         }))
 }
 
@@ -3803,6 +3821,13 @@ fn replace_whole_id(text: &str, id: &str, with: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+fn pr_title(pr: &InternIssuePullRequest) -> SensitiveText {
+    SensitiveText::new(if pr.title.is_empty() {
+        "Pull request".to_owned()
+    } else {
+        pr.title.clone()
+    })
 }
 fn pr_label(pr: &InternIssuePullRequest) -> String {
     let parts: Vec<_> = pr.url.trim_end_matches('/').rsplit('/').collect();

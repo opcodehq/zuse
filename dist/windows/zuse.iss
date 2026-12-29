@@ -31,8 +31,6 @@ Name: "{autodesktop}\Zuse"; Filename: "{app}\zuse.exe"; Parameters: "app"; Tasks
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Registry]
-; winget passes /PackageManager=winget; the app then says how to update.
-Root: HKCU; Subkey: "Software\Zuse"; ValueType: string; ValueName: "PackageManager"; ValueData: "{param:PackageManager}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: FromPackageManager
 Root: HKCU; Subkey: "Software\Classes\zuse"; ValueType: string; ValueData: "URL:Zuse Protocol"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\zuse"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\zuse\shell\open\command"; ValueType: string; ValueData: """{app}\zuse.exe"" app ""%1"""
@@ -43,10 +41,52 @@ Filename: "{app}\zuse.exe"; Parameters: "daemon uninstall-own"; RunOnceId: "Back
 [Code]
 var
   ServiceWasRunning: Boolean;
+  Reopen: String;
 
-function FromPackageManager: Boolean;
+function OpenProcess(Access: DWORD; Inherit: BOOL; Id: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+// Zuse updates itself with /WaitFor=PID, its own process, and /Relaunch=PATH
+// to open it again (crates/update/src/windows.rs).
+function UpdatingApp: Integer;
 begin
-  Result := ExpandConstant('{param:PackageManager}') <> '';
+  Result := StrToIntDef(ExpandConstant('{param:WaitFor|0}'), 0);
+end;
+
+function InitializeSetup: Boolean;
+var
+  App: THandle;
+begin
+  Result := True;
+  if UpdatingApp <> 0 then begin
+    App := OpenProcess($00100000 { SYNCHRONIZE }, False, UpdatingApp);
+    if App <> 0 then begin
+      Result := WaitForSingleObject(App, 60000) = 0;
+      CloseHandle(App);
+    end;
+  end;
+  if Result then
+    Reopen := ExpandConstant('{param:Relaunch}');
+end;
+
+// Windows doesn't let anyone write to a program that runs.
+function StaysInUse(const Path: String): Boolean;
+var
+  Attempt: Integer;
+begin
+  Result := FileExists(Path);
+  for Attempt := 1 to 20 do
+    if Result then
+      try
+        TFileStream.Create(Path, fmOpenReadWrite or fmShareDenyNone).Free;
+        Result := False;
+      except
+        Sleep(500);
+      end;
 end;
 
 function RunZuse(const Parameters: String): Boolean;
@@ -62,12 +102,20 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   if FileExists(ExpandConstant('{localappdata}\Zuse\service\service.json')) then
     ServiceWasRunning := RunZuse('daemon stop');
-  Result := '';
+  // Nobody sees an update of this kind, so it must not close other programs.
+  if (UpdatingApp <> 0) and StaysInUse(ExpandConstant('{app}\zuse.exe')) then
+    Result := 'Zuse is still running.'
+  else
+    Result := '';
 end;
 
 // Also after a cancelled or failed update.
 procedure DeinitializeSetup;
+var
+  ExitCode: Integer;
 begin
   if ServiceWasRunning then
     RunZuse('daemon start');
+  if Reopen <> '' then
+    Exec(Reopen, 'app', ExtractFileDir(Reopen), SW_SHOWNORMAL, ewNoWait, ExitCode);
 end;

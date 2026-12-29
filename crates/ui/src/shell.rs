@@ -30,6 +30,7 @@ use zuse_engine::InstanceLock;
 use zuse_protocol::WorkspaceScope;
 use zuse_protocol::presentation::intern_panel;
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::changes::{Changes, ChangesEvent, DiscardWorkingTreeRequest};
 use crate::composer::{Composer, ComposerEvent, ComposerInput, ComposerInputEvent};
@@ -1716,7 +1717,11 @@ impl Render for SurfaceTabGhost {
             .text_size(crate::typography::text_xs())
             .text_color(theme.text)
             .opacity(0.85)
-            .child(div().truncate().child(self.title.clone()))
+            .child(
+                div()
+                    .truncate()
+                    .child(SensitiveText::new(self.title.clone())),
+            )
     }
 }
 
@@ -3409,9 +3414,10 @@ impl Shell {
                     .unwrap_or_else(|| target.origin().to_owned());
                 let shell = cx.entity().downgrade();
                 let _ = window.update(cx, move |_, window, cx| {
+                    let question = format!("Connect to the computer at {host}?");
                     let answer = window.prompt(
                         gpui::PromptLevel::Info,
-                        &format!("Connect to the computer at {host}?"),
+                        &zuse_viewport::privacy::with_dots(&question, cx),
                         Some("Only connect to computers you own or trust. The link works once."),
                         &["Connect", "Cancel"],
                         cx,
@@ -4226,6 +4232,7 @@ impl Shell {
                             ),
                             body,
                             Some(crate::notify::AGENT_UPDATES_TARGET),
+                            cx,
                         );
                     }
                 })
@@ -9744,9 +9751,20 @@ impl Shell {
             .map_or(0, |l| l.right.iter().flatten().count())
     }
 
-    /// Right padding titlebar content needs to clear the platform's caption
-    /// controls (native Windows cluster / zuse-drawn Linux buttons).
-    pub(super) fn titlebar_right_pad(&self, base: f32) -> f32 {
+    /// Right padding titlebar content needs to clear the window's corner: the
+    /// caption controls and [`Self::sensitive_text_indicator`].
+    pub(super) fn titlebar_right_pad(&self, base: f32, cx: &App) -> f32 {
+        let indicator = if zuse_viewport::privacy::is_hidden(cx) {
+            workspace_layout::SENSITIVE_TEXT_INDICATOR_SLOT
+        } else {
+            0.0
+        };
+        self.captions_right_pad(base) + indicator
+    }
+
+    /// The part of it the platform's caption controls take (native Windows
+    /// cluster / zuse-drawn Linux buttons).
+    fn captions_right_pad(&self, base: f32) -> f32 {
         titlebar_right_padding(
             cfg!(target_os = "windows"),
             self.linux_right_caption_count(),
@@ -11592,7 +11610,7 @@ impl Shell {
                             el.font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_strong)
                         })
-                        .child(title),
+                        .child(SensitiveText::new(title)),
                     // Keep the title anchored when hover reveals row actions.
                     None,
                 )
@@ -13759,7 +13777,9 @@ impl Shell {
             .child(sidebar_faded_label(
                 "user-menu-label".into(),
                 false,
-                div().line_height(px(17.0)).child(user_line),
+                div()
+                    .line_height(px(17.0))
+                    .child(SensitiveText::new(user_line)),
             ));
         if self.user_menu.get().is_some() {
             let closing = self.user_menu.closing_since();
@@ -13779,7 +13799,7 @@ impl Shell {
                         .text_size(crate::typography::text_xs())
                         .text_color(theme.text_muted)
                         .truncate()
-                        .child(menu_identity),
+                        .child(SensitiveText::new(menu_identity)),
                 )
                 .when(!cfg!(target_os = "macos"), |menu| {
                     menu.child(
@@ -16527,7 +16547,7 @@ impl Shell {
                     div()
                         .text_size(crate::typography::text_md())
                         .text_color(theme.text_muted)
-                        .child(SharedString::from(error.clone())),
+                        .child(SensitiveText::new(error.clone())),
                 )
                 .child(
                     div()
@@ -17247,6 +17267,7 @@ impl Shell {
             )
         };
         root.children(crate::toast::render_toaster(window, cx))
+            .children(self.sensitive_text_indicator(cx))
             .children(self.render_windows_caption_controls(window, cx))
             .children(self.render_linux_caption_controls(window, cx))
             .children(Self::render_linux_resize_borders(window))
@@ -18538,7 +18559,8 @@ impl Render for Shell {
             )
         };
         let root = {
-            root.children(self.render_windows_caption_controls(window, cx))
+            root.children(self.sensitive_text_indicator(cx))
+                .children(self.render_windows_caption_controls(window, cx))
                 .children(self.render_linux_caption_controls(window, cx))
                 // Last so the invisible CSD resize strips sit above every
                 // other element at the window edges.
@@ -19703,8 +19725,8 @@ impl Shell {
         // `<route>:update-<manager>` offers an update to a copy that package
         // manager installed; `main` also opens the update dialog.
         if let Some(manager) = variant.strip_prefix("update-") {
-            use zuse_update::PackageManager::{Aur, Homebrew, Winget};
-            if let Some(manager) = [Homebrew, Winget, Aur]
+            use zuse_update::PackageManager::{Aur, Homebrew};
+            if let Some(manager) = [Homebrew, Aur]
                 .into_iter()
                 .find(|choice| choice.name().eq_ignore_ascii_case(manager))
             {

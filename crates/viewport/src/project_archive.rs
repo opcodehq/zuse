@@ -3,6 +3,7 @@ use crate::localization::message as tr;
 use crate::{
     assets::icon,
     palette::rgb,
+    privacy::SensitiveText,
     shell::{BG, BORDER, MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
@@ -218,7 +219,7 @@ pub fn failure<T: 'static>(
         .px(px(24.))
         .text_size(px(14.))
         .text_color(rgb(MUTED))
-        .child(text.into())
+        .child(SensitiveText::new(text))
         .child(
             button("project-archive-retry", "Retry")
                 .h(px(24.))
@@ -323,7 +324,7 @@ pub fn list<T: 'static>(
                                         .truncate()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(title.clone()),
+                                        .child(SensitiveText::new(title.clone())),
                                 )
                                 .child(
                                     div()
@@ -331,7 +332,7 @@ pub fn list<T: 'static>(
                                         .text_size(px(12.))
                                         .line_height(px(18.))
                                         .text_color(rgb(MUTED))
-                                        .child(row.summary()),
+                                        .child(SensitiveText::new(row.summary())),
                                 ),
                         )
                         .child(
@@ -401,7 +402,7 @@ pub fn list<T: 'static>(
                                         .max_w(px(256.))
                                         .text_size(px(12.))
                                         .text_color(rgb(0xf87171))
-                                        .child(text.to_owned()),
+                                        .child(SensitiveText::new(text.to_owned())),
                                 )
                             },
                         ),
@@ -591,7 +592,7 @@ fn files_banner<T: 'static>(
                             .text_size(px(11.))
                             .line_height(px(16.))
                             .text_color(rgb(MUTED))
-                            .child(description),
+                            .child(SensitiveText::new(description)),
                     ),
             )
             .child(
@@ -678,7 +679,7 @@ pub fn preview<T: 'static>(
                     ))
                     .size(px(14.)),
                 )
-                .child(div().truncate().child(name))
+                .child(div().truncate().child(SensitiveText::new(name)))
                 .on_key_down(activate(Action::Session(id.clone()), run, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     run(this, Action::Session(id.clone()), window, cx)
@@ -728,7 +729,7 @@ pub fn preview<T: 'static>(
                                 .text_size(px(14.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(thread.title()),
+                                .child(SensitiveText::new(thread.title())),
                         )
                         .child(
                             div()
@@ -788,7 +789,7 @@ pub fn preview<T: 'static>(
                                             .role(Role::Alert)
                                             .text_size(px(11.))
                                             .text_color(rgb(0xf87171))
-                                            .child(error.to_owned()),
+                                            .child(SensitiveText::new(error.to_owned())),
                                     )
                                 }),
                         )

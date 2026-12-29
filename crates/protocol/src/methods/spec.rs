@@ -435,6 +435,7 @@ pub const METHODS: &[Method] = &[
     // Someone may have to approve the read in the 1Password app first.
     m(SUBMIT_PRIVATE_SECRET).device().deadline(60),
     m(CHECK_SECRET_REFERENCE).device().read().deadline(60),
+    m(STORE_PASTED_KEY).device(),
     // Chat commands and the queue live on the chat doc, and only its host
     // may send from them.
     m(QUEUE_COMMAND).device().command().activity(),

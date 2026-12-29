@@ -19,6 +19,7 @@ members = [
     "crates/voice-session",
     "crates/orb",
     "crates/veil",
+    "crates/sensitive",
     "crates/theme",
     "crates/audio",
     "crates/protocol",
@@ -54,6 +55,7 @@ members = [
     "crates/remote",
     "crates/tailnet",
     "crates/web-link",
+    "crates/web-sensitive",
     "crates/wsl",
     "crates/keep-awake",
     "crates/plugins",
@@ -89,6 +91,7 @@ zuse-model-accounts = { path = "crates/model-accounts" }
 zuse-voice-session = { path = "crates/voice-session" }
 zuse-orb = { path = "crates/orb" }
 zuse-veil = { path = "crates/veil" }
+zuse-sensitive = { path = "crates/sensitive" }
 zuse-voice-media = { path = "crates/voice-media" }
 zuse-protocol = { path = "crates/protocol" }
 zuse-preview = { path = "crates/preview" }

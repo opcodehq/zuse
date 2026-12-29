@@ -3,7 +3,9 @@ use crate::{
     assets::icon,
     cloud_settings::style as cs,
     input::TextInput,
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     shell::{BORDER, MUTED, TEXT},
     shell::{column, row},
 };
@@ -223,7 +225,8 @@ impl RepositoryPanel {
             TextInput::new("Search repositories", window, cx).with_single_line_metrics(13., 18.)
         });
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let github_code = cx.new(|cx| TextInput::new("Code from your browser", window, cx));
+        let github_code =
+            cx.new(|cx| TextInput::new("Code from your browser", window, cx).with_sensitive_text());
         cx.observe(&github_code, |_, _, cx| cx.notify()).detach();
         Self {
             agents: agents::AgentView::new(window, cx),

@@ -5,6 +5,7 @@ use gpui::{
 };
 use zuse_i18n::messages as msg;
 use zuse_protocol::WorkspaceEntryKind;
+use zuse_viewport::privacy::SensitiveText;
 
 use super::{
     FilesSurface, WorkspacePathDrag, model::DirectoryLoadState, model::VisibleRowKind,
@@ -442,7 +443,7 @@ impl FilesSurface {
                             .font_family(theme.font_sans.clone())
                             .text_size(crate::typography::text_sm())
                             .text_color(text_color)
-                            .child(node.entry.name)
+                            .child(SensitiveText::new(node.entry.name))
                             .into_any_element()
                     }))
                     .into_any_element()
@@ -489,7 +490,7 @@ impl FilesSurface {
                         .truncate()
                         .text_size(px(10.5))
                         .text_color(theme.danger.opacity(0.82))
-                        .child(format!("{message} — Retry")),
+                        .child(SensitiveText::new(format!("{message} — Retry"))),
                 )
                 .into_any_element(),
             VisibleRowKind::LoadMore { directory, cursor } => div()

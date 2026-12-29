@@ -15,6 +15,7 @@ use zuse_engine::account::AccountStatus;
 use zuse_i18n::messages as msg;
 use zuse_rpc::methods;
 use zuse_viewport::plugin_setup::{PluginSetup, SetupColors, SetupEvent, SetupTarget};
+use zuse_viewport::privacy::SensitiveText;
 
 #[path = "catalog_ui.rs"]
 pub(crate) mod catalog_ui;
@@ -541,7 +542,12 @@ impl PluginsCard {
                                         .text_color(theme.text)
                                         .child(guild_name),
                                 )
-                                .child(div().text_xs().text_color(theme.text_muted).child(sub)),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_muted)
+                                        .child(SensitiveText::new(sub)),
+                                ),
                         )
                         .when(can_install, |d| {
                             d.child(
@@ -617,9 +623,9 @@ impl PluginsCard {
                                     .child(connect_label),
                             )
                             .child(div().text_xs().text_color(theme.text_muted).child(
-                                self.discord.notice.clone().unwrap_or_else(|| {
-                                    "Opens Discord OAuth in your browser.".into()
-                                }),
+                                SensitiveText::new(self.discord.notice.clone().unwrap_or_else(
+                                    || "Opens Discord OAuth in your browser.".into(),
+                                )),
                             )),
                     )
                     .child(
@@ -642,7 +648,7 @@ impl PluginsCard {
                 div()
                     .text_xs()
                     .text_color(theme.danger)
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         stack.into_any_element()
@@ -1570,7 +1576,10 @@ impl PluginsCard {
                 let on = import.selected.contains(&index);
                 let mut meta = vec![
                     div().child(server.source.clone()).into_any_element(),
-                    div().truncate().child(server.summary()).into_any_element(),
+                    div()
+                        .truncate()
+                        .child(SensitiveText::new(server.summary()))
+                        .into_any_element(),
                 ];
                 if !server.env.is_empty() {
                     meta.push(
@@ -1907,7 +1916,7 @@ impl PluginsCard {
                     .px(px(8.))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_muted)
-                    .child(notice)
+                    .child(SensitiveText::new(notice))
                     .into_any_element(),
             );
         }
@@ -2902,7 +2911,7 @@ impl PluginsCard {
                                                 .line_height(crate::typography::ui_rems(crate::typography::TEXT_SM + 4.))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(theme.text_strong)
-                                                .child(connection.label.clone()),
+                                                .child(SensitiveText::new(connection.label.clone())),
                                         )
                                         .children(owner)
                                         .children(status),
@@ -2913,7 +2922,7 @@ impl PluginsCard {
                                         .text_size(crate::typography::ui_rems(crate::typography::TEXT_XS))
                                         .line_height(crate::typography::ui_rems(crate::typography::TEXT_XS + 4.))
                                         .text_color(theme.text_muted)
-                                        .child(description),
+                                        .child(SensitiveText::new(description)),
                                 ),
                         )
                         .when(connect, |row| {

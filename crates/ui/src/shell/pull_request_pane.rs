@@ -903,7 +903,7 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let plus_inset = TITLEBAR_ACTION_SLOT_WIDTH * self.titlebar_plus_alpha(cx);
         let sidebar_now = self.sidebar_now(cx);
-        let right_pad = self.titlebar_right_pad(TITLEBAR_ACTION_EDGE_INSET);
+        let right_pad = self.titlebar_right_pad(TITLEBAR_ACTION_EDGE_INSET, cx);
         let open = self.pull_request_pane_open();
         let pane_width = self.pull_request_pane_visible_width(cx);
         let covers_board = open && pane_width >= self.pull_request_pane_available(cx) - 0.5;

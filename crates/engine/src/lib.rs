@@ -119,6 +119,7 @@ pub mod model_connections;
 #[cfg(unix)]
 mod native_harness;
 mod native_recovery;
+mod pasted_keys;
 pub mod permission_rules;
 mod personal_migration;
 mod plugin_callback;
@@ -291,6 +292,7 @@ pub struct EngineCore {
     pub diff_sync: CheckoutDiffSync,
     pub spaces_sync: SpacesSync,
     pub uploads: Uploads,
+    pasted_keys: Arc<pasted_keys::PastedKeys>,
     visuals: visuals::Visuals,
     /// Keeps the device's review service open between requests.
     _code_reviews: code_reviews::CodeReviews,
@@ -949,6 +951,7 @@ impl EngineCore {
             diff_sync,
             spaces_sync,
             uploads,
+            pasted_keys: pasted_keys::PastedKeys::open(data_dir),
             visuals: visuals::Visuals::default(),
             _code_reviews: code_reviews::CodeReviews::shared(data_dir),
             runtime_phones: std::sync::atomic::AtomicBool::new(false),
@@ -1147,6 +1150,7 @@ impl EngineCore {
             self.workspace_scope,
         )
         .with_archives(self.archives.clone())
+        .with_pasted_keys(self.pasted_keys.clone())
         .with_analytics(self.analytics.clone())
         .with_pr_watches(self.pr_watches.clone())
         .with_pull_request_work(self.pull_request_work.clone())

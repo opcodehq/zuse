@@ -329,6 +329,8 @@ enum Command {
     NewProject,
     Settings,
     Theme(AppearanceMode),
+    /// Hides sensitive text, or shows it again.
+    HideSensitiveText(bool),
     ArchiveThread,
     /// Opens another workspace: its id, name and place in the switcher.
     Workspace {
@@ -366,6 +368,8 @@ impl Command {
             Self::Theme(AppearanceMode::System) => "Switch to system theme",
             Self::Theme(AppearanceMode::Light) => "Switch to light theme",
             Self::Theme(AppearanceMode::Dark) => "Switch to dark theme",
+            Self::HideSensitiveText(true) => "Hide sensitive text",
+            Self::HideSensitiveText(false) => "Show sensitive text",
             Self::ArchiveThread => "Archive thread",
             Self::Tour => "Take the tour",
         }
@@ -377,6 +381,8 @@ impl Command {
             Self::NewProject => icons::FOLDER,
             Self::Settings => icons::SETTINGS,
             Self::Theme(mode) => mode.icon(),
+            Self::HideSensitiveText(true) => icons::EYE_CLOSED,
+            Self::HideSensitiveText(false) => icons::EYE,
             Self::ArchiveThread => icons::ARCHIVE_MINIMALISTIC,
             Self::Tour => icons::MAGIC_STICK_3,
             Self::Wrapped(_) => icons::CALENDAR,
@@ -475,6 +481,7 @@ fn matches_query(query: &str, text: &str) -> bool {
 fn commands_for(
     query: &str,
     is_dark: bool,
+    text_hidden: bool,
     can_archive: bool,
     workspaces: Vec<Command>,
     wrapped: zuse_protocol::wrapped::Edition,
@@ -489,6 +496,7 @@ fn commands_for(
         } else {
             AppearanceMode::Dark
         }),
+        Command::HideSensitiveText(!text_hidden),
     ]
     .into_iter()
     .chain(can_archive.then_some(Command::ArchiveThread))
@@ -964,6 +972,7 @@ impl Shell {
                 commands_for(
                     &query,
                     Theme::of(cx).appearance.is_dark(),
+                    zuse_viewport::privacy::is_hidden(cx),
                     can_archive,
                     workspaces.clone(),
                     Self::wrapped_edition(),
@@ -1323,6 +1332,7 @@ impl Shell {
                 Command::Workspace { .. }
                 | Command::NextWorkspace
                 | Command::PrevWorkspace
+                | Command::HideSensitiveText(_)
                 | Command::Wrapped(_),
             ) => None,
             RowKind::Chat(_) | RowKind::ComputerChat(_) | RowKind::Message(_) => {
@@ -1347,6 +1357,9 @@ impl Shell {
             RowKind::Command(Command::NewProject) => self.open_add_space(cx),
             RowKind::Command(Command::Settings) => self.open_last_settings(cx),
             RowKind::Command(Command::Theme(_)) => unreachable!(),
+            RowKind::Command(Command::HideSensitiveText(hidden)) => {
+                crate::sensitive_text::set_hidden(hidden, cx)
+            }
             RowKind::Command(Command::ArchiveThread) => self.archive_selected_chat(cx),
             RowKind::Command(Command::Workspace { id, .. }) => {
                 if let Some(card) = &self.workspace_card {
@@ -1454,6 +1467,9 @@ impl Shell {
             Command::PrevWorkspace => {
                 ShortcutId::Desktop(settings::keybindings::Command::PrevWorkspace)
             }
+            Command::HideSensitiveText(_) => {
+                ShortcutId::Desktop(settings::keybindings::Command::ToggleSensitiveText)
+            }
             Command::Theme(_) | Command::Tour | Command::Wrapped(_) => return None,
         };
         let combo = self.settings.keymap.get(id);
@@ -1543,7 +1559,7 @@ impl Shell {
                                         .min_w_0()
                                         .truncate()
                                         .text_color(theme.text_muted)
-                                        .child(SharedString::from(parent.to_owned())),
+                                        .child(SensitiveText::new(parent.to_owned())),
                                 )
                             }),
                     )
@@ -1582,7 +1598,7 @@ impl Shell {
                             .max_w(px(200.0))
                             .truncate()
                             .text_color(theme.text_muted)
-                            .child(SharedString::from(format!("{}:{}", found.path, found.line))),
+                            .child(SensitiveText::new(format!("{}:{}", found.path, found.line))),
                     )
                     .child(
                         div()
@@ -1653,7 +1669,7 @@ impl Shell {
                             .child(sidebar_faded_label(
                                 format!("command-message-title-{ix}").into(),
                                 true,
-                                div().line_height(px(17.0)).child(title),
+                                div().line_height(px(17.0)).child(SensitiveText::new(title)),
                             ))
                             .child(
                                 div()
@@ -1722,7 +1738,7 @@ impl Shell {
                                 div()
                                     .text_size(crate::typography::text_xs())
                                     .text_color(theme.text_muted)
-                                    .child(detail),
+                                    .child(SensitiveText::new(detail)),
                             ),
                     )
                     .into_any_element()
@@ -2315,7 +2331,7 @@ pub(super) mod cmd {
             .truncate()
             .text_size(crate::typography::text_xs())
             .text_color(theme.text_muted.opacity(0.8))
-            .child(text.into())
+            .child(SensitiveText::new(text))
     }
 
     pub(in crate::shell) fn trailing(theme: &Theme, text: &'static str) -> Div {

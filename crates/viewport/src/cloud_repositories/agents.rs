@@ -1484,7 +1484,7 @@ impl RepositoryPanel {
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .text_color(s::destructive_text())
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         let agents = kit::section(
@@ -2096,7 +2096,7 @@ impl RepositoryPanel {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(palette::rgb(TEXT))
-                    .child(name),
+                    .child(SensitiveText::new(name)),
             )
             .child(
                 row()

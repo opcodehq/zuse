@@ -11,6 +11,7 @@ zuse-icons.workspace = true
 zuse-voice-session.workspace = true
 zuse-orb.workspace = true
 zuse-remote.workspace = true
+zuse-sensitive.workspace = true
 zuse-protocol.workspace = true
 zuse-message-trace = { path = "../message-trace" }
 zuse-model.workspace = true
