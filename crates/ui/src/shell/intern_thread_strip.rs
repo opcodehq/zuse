@@ -332,6 +332,10 @@ mod tests {
     /// for two days, in Background work and in the thread opened beside.
     #[gpui::test]
     fn a_thread_whose_computer_was_refused_failed_and_says_why(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
         let (send, _requests) = tokio::sync::mpsc::channel(1);
         let (_reply, receive) = tokio::sync::mpsc::channel(1);
         let controller =
