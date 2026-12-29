@@ -207,32 +207,34 @@ impl Collector {
         self.fields = Some(fields);
     }
 
-    fn render_switch(&self, theme: &Theme, saved: &Telemetry, cx: &mut Context<Self>) -> gpui::Div {
-        let row = widgets::card_row(theme, true);
-        let title = tr(cx, export::enabled);
-        let detail = match &saved.sending {
-            Sending::Off => tr(cx, export::off),
-            Sending::Ready => tr(cx, export::ready),
-            Sending::Sent { at } => {
+    /// How sending goes, once it is on.
+    fn render_state(&self, theme: &Theme, saved: &Telemetry, cx: &App) -> Option<gpui::Div> {
+        let (status, copy) = match (&self.outcome, &saved.sending) {
+            (Some(Ok(copy)), _) => (Status::Fine, copy.clone()),
+            (Some(Err(copy)), _) => (Status::Problem, copy.clone()),
+            (None, Sending::Off) => return None,
+            (None, Sending::Ready) => (Status::Fine, tr(cx, export::ready)),
+            (None, Sending::Sent { at }) => {
                 let at = chrono::DateTime::from_timestamp_millis(*at).unwrap_or_default();
                 let time = at.with_timezone(&chrono::Local).format("%H:%M").to_string();
-                tr(cx, |l| export::sent(l, time.as_str()))
+                let sent = tr(cx, |l| export::sent(l, time.as_str()));
+                (Status::Fine, sent)
             }
-            Sending::Failing { problem: found } => problem(*found, cx),
+            (None, Sending::Failing { problem: found }) => (Status::Warning, problem(*found, cx)),
         };
-        let failing = matches!(saved.sending, Sending::Failing { .. });
-        let row = row
-            .children(failing.then(|| status_icon(theme, Status::Warning)))
-            .child(widgets::row_copy(theme, &title, &detail));
-        if saved.environment.is_some() {
-            return row;
-        }
-        let on = saved.enabled;
-        row.child(
+        Some(
+            line()
+                .child(status_icon(theme, status))
+                .child(small(theme, copy).flex_1().min_w_0()),
+        )
+    }
+
+    fn render_switch(&self, theme: &Theme, on: bool, cx: &mut Context<Self>) -> gpui::Div {
+        div().child(
             widgets::toggle_switch(theme, on, "diagnostics-export-switch")
                 .id("diagnostics-export-switch")
                 .role(gpui::Role::Switch)
-                .aria_label(title)
+                .aria_label(tr(cx, export::title))
                 .aria_toggled(if on {
                     gpui::Toggled::True
                 } else {
@@ -257,7 +259,7 @@ impl Collector {
                      detail: String,
                      input: &Entity<TextInput>,
                      action: Option<AnyElement>| {
-            widgets::card_row(theme, false)
+            line()
                 .child(widgets::row_copy(theme, &title, &detail))
                 .children(action)
                 .child(
@@ -272,7 +274,7 @@ impl Collector {
             export::headers_detail
         };
         let remove = saved.has_headers.then(|| {
-            widgets::text_action(theme, ActionTone::Outlined, tr(cx, export::headers_remove))
+            widgets::text_action(theme, ActionTone::Quiet, tr(cx, export::headers_remove))
                 .id("diagnostics-export-forget")
                 .tab_index(0)
                 .role(gpui::Role::Button)
@@ -294,8 +296,38 @@ impl Collector {
             ),
         ]
     }
+
+    /// To try the address before it is saved.
+    fn render_actions(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let test = if self.testing {
+            export::testing
+        } else {
+            export::test
+        };
+        let test = widgets::text_action(theme, ActionTone::Filled, tr(cx, test))
+            .id("diagnostics-export-test")
+            .tab_index(0)
+            .role(gpui::Role::Button)
+            .when(self.testing, |el| el.opacity(0.5))
+            .on_click(cx.listener(|this, _, _, cx| this.test(cx)));
+        let save = self.unsaved(cx).then(|| {
+            widgets::text_action(theme, ActionTone::Solid, tr(cx, export::save))
+                .id("diagnostics-export-save")
+                .tab_index(0)
+                .role(gpui::Role::Button)
+                .on_click(cx.listener(|this, _, _, cx| this.save_typed(cx)))
+        });
+        div()
+            .flex()
+            .justify_end()
+            .gap(px(6.0))
+            .pt(px(6.0))
+            .child(test)
+            .children(save)
+    }
 }
 
+/// Off, it is a sentence and a switch. The rest comes with turning it on.
 impl Render for Collector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fields(window, cx);
@@ -303,56 +335,25 @@ impl Render for Collector {
             return div();
         };
         let theme = Theme::of(cx).for_settings_surface();
-        let mut card = widgets::section_card(&theme)
-            .mt_0()
-            .child(self.render_switch(&theme, &saved, cx));
+        let switch = saved
+            .environment
+            .is_none()
+            .then(|| self.render_switch(&theme, saved.enabled, cx));
+        let page = section(&theme, tr(cx, export::title), switch)
+            .child(small(&theme, tr(cx, export::description)).mt(px(-8.0)))
+            .children(
+                self.render_state(&theme, &saved, cx)
+                    .map(|row| row.mt(px(8.0))),
+            );
         match &saved.environment {
             Some(address) => {
                 let set = tr(cx, |l| export::environment(l, address.as_str()));
-                card = card.child(note(&theme, false, set));
+                page.child(small(&theme, set).mt(px(4.0)))
             }
-            None => card = card.children(self.render_fields(&theme, &saved, cx)),
+            None if saved.enabled => page
+                .children(self.render_fields(&theme, &saved, cx))
+                .child(self.render_actions(&theme, cx)),
+            None => page,
         }
-        card = card.children(self.outcome.as_ref().map(|outcome| {
-            let (status, copy) = match outcome {
-                Ok(copy) => (Status::Fine, copy),
-                Err(copy) => (Status::Problem, copy),
-            };
-            widgets::card_row(&theme, false)
-                .child(status_icon(&theme, status))
-                .child(widgets::row_copy(&theme, copy, ""))
-        }));
-        let save = self.unsaved(cx).then(|| {
-            widgets::text_action(&theme, ActionTone::Solid, tr(cx, export::save))
-                .id("diagnostics-export-save")
-                .tab_index(0)
-                .role(gpui::Role::Button)
-                .on_click(cx.listener(|this, _, _, cx| this.save_typed(cx)))
-        });
-        let test = widgets::text_action(
-            &theme,
-            ActionTone::Filled,
-            tr(
-                cx,
-                if self.testing {
-                    export::testing
-                } else {
-                    export::test
-                },
-            ),
-        )
-        .id("diagnostics-export-test")
-        .tab_index(0)
-        .role(gpui::Role::Button)
-        .when(self.testing, |el| el.opacity(0.5))
-        .on_click(cx.listener(|this, _, _, cx| this.test(cx)));
-        let actions = div().flex().gap(px(6.0)).child(test).children(save);
-        widgets::group_with_action(
-            &theme,
-            tr(cx, export::title),
-            tr(cx, export::description),
-            Some(actions.into_any_element()),
-        )
-        .child(card)
     }
 }

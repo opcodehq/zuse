@@ -2,9 +2,7 @@
 
 telemetry-title = Traces et métriques
 # OpenTelemetry is a name.
-telemetry-description = Envoyez la durée des tours et des appels d'outils, les tokens et le coût à votre propre collecteur OpenTelemetry. Les prompts, les réponses et les noms de fichiers ne sont jamais envoyés. Les statistiques d'utilisation sont séparées.
-telemetry-enabled = Envoyer à un collecteur
-telemetry-off = Désactivé
+telemetry-description = Envoyez les durées, les tokens et le coût à votre propre collecteur OpenTelemetry. Jamais les prompts, les réponses ni les noms de fichiers.
 telemetry-ready = Activé. Rien n'a encore été envoyé.
 # $time is a clock time such as 14:03.
 telemetry-sent = Dernier envoi à { $time }.

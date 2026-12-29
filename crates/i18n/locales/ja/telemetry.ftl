@@ -2,9 +2,7 @@
 
 telemetry-title = トレースとメトリクス
 # OpenTelemetry is a name.
-telemetry-description = ターンとツール呼び出しの所要時間、トークン数、コストを自分の OpenTelemetry コレクターに送信します。プロンプト、返信、ファイル名は送信されません。利用状況の分析とは別の機能です。
-telemetry-enabled = コレクターに送信
-telemetry-off = オフ
+telemetry-description = 所要時間、トークン数、コストを自分の OpenTelemetry コレクターに送信します。プロンプト、返信、ファイル名は送信しません。
 telemetry-ready = オン。まだ何も送信していません。
 # $time is a clock time such as 14:03.
 telemetry-sent = 最終送信: { $time }

@@ -2,9 +2,7 @@
 
 telemetry-title = Traces und Metriken
 # OpenTelemetry is a name.
-telemetry-description = Sende die Dauer von Durchläufen und Tool-Aufrufen, Tokens und Kosten an deinen eigenen OpenTelemetry-Collector. Prompts, Antworten und Dateinamen werden nie gesendet. Die Nutzungsanalyse ist davon getrennt.
-telemetry-enabled = An einen Collector senden
-telemetry-off = Aus
+telemetry-description = Sende Zeiten, Tokens und Kosten an deinen eigenen OpenTelemetry-Collector. Niemals Prompts, Antworten oder Dateinamen.
 telemetry-ready = Ein. Noch nichts gesendet.
 # $time is a clock time such as 14:03.
 telemetry-sent = Zuletzt gesendet um { $time }.

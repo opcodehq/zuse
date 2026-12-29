@@ -2,9 +2,7 @@
 
 telemetry-title = 跟踪和指标
 # OpenTelemetry is a name.
-telemetry-description = 将每轮对话和工具调用的耗时、令牌数和费用发送到你自己的 OpenTelemetry 收集器。绝不发送提示词、回复和文件名。这与使用情况分析无关。
-telemetry-enabled = 发送到收集器
-telemetry-off = 已关闭
+telemetry-description = 将耗时、令牌数和费用发送到你自己的 OpenTelemetry 收集器。绝不发送提示词、回复或文件名。
 telemetry-ready = 已开启。尚未发送任何数据。
 # $time is a clock time such as 14:03.
 telemetry-sent = 上次发送时间：{ $time }

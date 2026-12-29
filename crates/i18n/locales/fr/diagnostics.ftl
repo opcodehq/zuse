@@ -1,7 +1,7 @@
 # Settings, Diagnostics: what Zuse runs on a computer and what went wrong.
 
 diagnostics-title = Diagnostic
-diagnostics-description = Voyez ce que Zuse exécute sur cet ordinateur et les erreurs récentes.
+diagnostics-description = Ce que Zuse exécute, et ce qui a échoué.
 diagnostics-cpu = Processeur
 diagnostics-memory = Mémoire
 # After a percentage in large type: 49% of 12 cores.
@@ -12,10 +12,7 @@ diagnostics-of_cores =
     }
 # After a size in large type: 3.1 GB of 34.4 GB.
 diagnostics-of_memory = sur { $total }
-# $peak is a size or a percentage.
-diagnostics-peak = Maximum des 5 dernières minutes : { $peak }
 diagnostics-running = En cours
-diagnostics-running_detail = Mesuré uniquement lorsque cette page est ouverte. Les graphiques remontent à 5 minutes au plus.
 diagnostics-idle = Aucun agent, terminal ou serveur de développement n'est en cours.
 diagnostics-kind_zuse = L'app et ses auxiliaires
 diagnostics-kind_agent = Agent
@@ -33,11 +30,7 @@ diagnostics-confirm = Arrêter { $name } ?
 diagnostics-confirm_run = Cela met fin à l'exécution de l'agent dans cette discussion. Envoyez un message pour le relancer.
 diagnostics-confirm_program = Cela ferme le terminal et met fin au programme qui s'y exécute.
 diagnostics-errors = Erreurs récentes
-diagnostics-errors_detail = Exécutions ayant échoué au cours des dernières 24 heures.
-diagnostics-errors_none = Aucune erreur.
 diagnostics-checks = Vérifications
-# Keep zuse doctor as it is: it is a command.
-diagnostics-checks_detail = Les mêmes vérifications que zuse doctor.
 # $count is how many checks found nothing wrong.
 diagnostics-checks_fine =
     { $count ->

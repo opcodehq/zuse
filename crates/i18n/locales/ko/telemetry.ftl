@@ -2,9 +2,7 @@
 
 telemetry-title = 트레이스와 메트릭
 # OpenTelemetry is a name.
-telemetry-description = 턴과 도구 호출에 걸린 시간, 토큰, 비용을 내 OpenTelemetry 수집기로 보냅니다. 프롬프트, 답변, 파일 이름은 절대 보내지 않습니다. 사용 분석과는 별개입니다.
-telemetry-enabled = 수집기로 보내기
-telemetry-off = 꺼짐
+telemetry-description = 소요 시간, 토큰, 비용을 내 OpenTelemetry 수집기로 보냅니다. 프롬프트, 답변, 파일 이름은 보내지 않습니다.
 telemetry-ready = 켜짐. 아직 보낸 데이터가 없습니다.
 # $time is a clock time such as 14:03.
 telemetry-sent = 마지막 전송: { $time }

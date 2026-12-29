@@ -21,7 +21,7 @@ use crate::icons;
 use crate::popover::{self, Loadable};
 use crate::state::AppState;
 use crate::theme::Theme;
-use chart::{Chart, Charts, Owner, draw};
+use chart::{Chart, Charts, Owner, Plot, Use};
 use collector::Collector;
 
 /// Between two measurements while the page is on screen.
@@ -42,6 +42,10 @@ pub struct DiagnosticsPage {
     scroll: widgets::PageScroll,
     running: Loadable<Running>,
     charts: Charts,
+    cpu: Plot,
+    memory: Plot,
+    /// The row under the pointer. The charts show it alone.
+    pointed: Option<String>,
     errors: Vec<RunError>,
     checks: Loadable<Report>,
     collector: Entity<Collector>,
@@ -135,6 +139,9 @@ impl DiagnosticsPage {
             scroll: widgets::PageScroll::default(),
             running: Loadable::Loading,
             charts: Charts::default(),
+            cpu: Plot::default(),
+            memory: Plot::default(),
+            pointed: None,
             errors: Vec::new(),
             checks: Loadable::Loading,
             all_checks: false,
@@ -145,6 +152,11 @@ impl DiagnosticsPage {
             watch: None,
             checking: None,
         };
+        cx.on_release(|page, cx| {
+            page.cpu.release(cx);
+            page.memory.release(cx);
+        })
+        .detach();
         page.check(cx);
         page
     }
@@ -351,59 +363,85 @@ impl DiagnosticsPage {
         Some(popover::modal("diagnostics-dialog", viewport, card))
     }
 
-    fn render_total(&self, theme: &Theme, running: &Running, cx: &App) -> gpui::Div {
-        let cpu: f32 = running.items.iter().map(|item| item.cpu).sum();
-        let memory: u64 = running.items.iter().map(|item| item.memory_bytes).sum();
-        let half = |title: String, value: String, whole: String, chart: Chart| {
-            let small = |copy: String| {
-                div()
-                    .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
-                    .line_height(crate::typography::ui_rems(16.0))
-                    .text_color(theme.text_muted)
-                    .child(copy)
+    /// What is used now over how it was, of everything or of the row under the
+    /// pointer. Before the first measurement it has the same size.
+    fn render_total(&self, theme: &Theme, running: Option<&Running>, cx: &App) -> gpui::Div {
+        let pointed = running.and_then(|running| {
+            let id = self.pointed.as_ref()?;
+            running.items.iter().find(|item| item.id == *id)
+        });
+        let half = |title: String, figures: Option<(String, String)>, plot: &Plot, chart: Chart| {
+            let title = match pointed {
+                Some(item) => format!("{title} · {}", item.name),
+                None => title,
             };
+            let color = if figures.is_some() {
+                theme.text_strong
+            } else {
+                theme.text_faint
+            };
+            let (value, whole) = figures.unwrap_or_else(|| ("–".into(), tr(cx, text::measuring)));
             div()
                 .flex_1()
                 .min_w_0()
-                .child(small(title))
+                .child(small(theme, title).truncate())
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_end()
-                        .gap_x(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(crate::typography::ui_rems(28.0))
-                                .line_height(crate::typography::ui_rems(36.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .flex_none()
+                                .text_size(crate::typography::ui_rems(32.0))
+                                .line_height(crate::typography::ui_rems(44.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .font_features(crate::typography::tabular())
-                                .text_color(theme.text_strong)
+                                .text_color(color)
                                 .child(value),
                         )
                         // Lifts it to the baseline of the large figure.
-                        .child(small(whole).pb(crate::typography::ui_rems(3.5))),
+                        .child(
+                            small(theme, whole)
+                                .min_w_0()
+                                .truncate()
+                                .pb(crate::typography::ui_rems(7.0)),
+                        ),
                 )
-                .child(draw(theme, chart).mt(px(12.0)).w_full().h(px(72.0)))
+                .child(plot.draw(theme, chart).mt(px(8.0)).w_full().h(px(96.0)))
         };
-        widgets::section_card(theme).mt_0().child(
-            div()
-                .flex()
-                .gap(px(32.0))
-                .p(px(16.0))
-                .child(half(
-                    tr(cx, text::cpu),
+        let figures = running.map(|running| {
+            let tops = running.items.iter().filter(|item| item.parent.is_none());
+            let used: Vec<_> = match pointed {
+                Some(item) => vec![Use::of(item, &running.items)],
+                None => tops.map(|item| Use::of(item, &running.items)).collect(),
+            };
+            let cpu = used.iter().map(|used| used.cpu).sum();
+            let memory: f32 = used.iter().map(|used| used.memory).sum();
+            let total = size(running.memory_total_bytes);
+            (
+                (
                     share(cpu, running.processors),
                     tr(cx, |l| text::of_cores(l, running.processors)),
-                    self.charts.total_cpu(),
-                ))
-                .child(half(
-                    tr(cx, text::memory),
-                    size(memory),
-                    tr(cx, |l| text::of_memory(l, size(running.memory_total_bytes))),
-                    self.charts.total_memory(),
-                )),
-        )
+                ),
+                (size(memory as u64), tr(cx, |l| text::of_memory(l, total))),
+            )
+        });
+        let (cpu, memory) = figures.unzip();
+        let (cpu_chart, memory_chart) = match pointed {
+            Some(item) => (self.charts.cpu(&item.id), self.charts.memory(&item.id)),
+            None => (self.charts.total_cpu(), self.charts.total_memory()),
+        };
+        div()
+            .flex()
+            .gap(px(40.0))
+            .child(half(tr(cx, text::cpu), cpu, &self.cpu, cpu_chart))
+            .child(half(
+                tr(cx, text::memory),
+                memory,
+                &self.memory,
+                memory_chart,
+            ))
     }
 
     /// The mark of what runs, in the colour it has in the charts.
@@ -426,19 +464,35 @@ impl DiagnosticsPage {
         let (id, name) = (item.id.clone(), item.name.clone());
         let stopping = self.stopping.contains(&item.id);
         let label = tr(cx, if stopping { text::stopping } else { text::stop });
-        widgets::text_action(theme, ActionTone::Quiet, label.clone())
+        let (quiet, wash, danger) = (theme.text_muted, theme.glass_hover(), theme.danger);
+        div()
             .id(("diagnostics-stop", index))
+            .size(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .group("diagnostics-stop")
+            .hover(move |s| s.bg(wash))
             .tab_index(0)
             .role(gpui::Role::Button)
             .aria_label(format!("{label}: {name}"))
             .focus_visible(|s| s.border_2().border_color(theme.accent))
-            .when(stopping, |el| el.opacity(0.5))
+            .when(stopping, |el| el.opacity(0.4))
+            .tip(label)
             .on_click(cx.listener(move |page, _, _, cx| {
                 page.stop(id.clone(), name.clone(), false, cx);
             }))
+            .child(
+                icons::icon(icons::STOP)
+                    .size(px(10.0))
+                    .text_color(quiet)
+                    .group_hover("diagnostics-stop", move |s| s.text_color(danger)),
+            )
     }
 
-    /// An agent or a terminal is a row; what it runs are short lines under it.
+    /// An agent or a terminal, or a shorter line for what it runs.
     fn render_item(
         &self,
         theme: &Theme,
@@ -448,98 +502,67 @@ impl DiagnosticsPage {
     ) -> AnyElement {
         let item = &running.items[index];
         let nested = item.parent.is_some();
-        let owner = Owner::of(item, &running.items);
         let chat = item.chat.as_ref().map(|chat| chat_title(chat, cx));
-        let mut meta = Vec::new();
-        // An agent's mark and name say what it is.
-        if item.kind != Kind::Agent || chat.is_none() {
-            meta.push(kind_label(item.kind, cx));
-        }
-        meta.extend(item.port.map(|port| format!("localhost:{port}")));
-        // A nested row is under the one that names the chat.
-        meta.extend(chat.filter(|_| !nested));
-        let meta = widgets::meta_line(
-            theme,
-            meta.into_iter()
-                .map(|part| {
-                    let part = SensitiveText::new(part);
-                    div().truncate().child(part).into_any_element()
-                })
-                .collect(),
-        );
-        let title = div()
-            .truncate()
-            .child(widgets::row_title(theme, item.name.clone()));
-        let used = |id: &'static str, value: String, peak: String, chart: Chart| {
-            div()
-                .id((id, index))
-                .flex_none()
-                .w(px(116.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .tip(tr(cx, |l| text::peak(l, peak.as_str())))
-                .child(draw(theme, chart).w(px(52.0)).h(px(20.0)))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_right()
-                        .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
-                        .font_features(crate::typography::tabular())
-                        .text_color(if nested { theme.text_muted } else { theme.text })
-                        .child(value),
-                )
+        let detail = match (item.kind, item.port, chat) {
+            (_, Some(port), _) => format!("localhost:{port}"),
+            // A nested row is under the one that names the chat.
+            (_, _, Some(chat)) if !nested => chat,
+            (kind, ..) => kind_label(kind, cx),
         };
-        let (cpu, memory) = (self.charts.cpu(&item.id), self.charts.memory(&item.id));
-        let cpu = used(
-            "diagnostics-cpu",
-            share(item.cpu, running.processors),
-            share(cpu.peak, running.processors),
-            cpu,
-        );
-        let memory = used(
-            "diagnostics-memory",
-            size(item.memory_bytes),
-            size(memory.peak as u64),
-            memory,
-        );
-        let last_nested = nested
-            && running
-                .items
-                .get(index + 1)
-                .is_none_or(|next| next.parent.is_none());
-        widgets::card_row(theme, index == 0 || nested)
-            .flex_nowrap()
-            .when(nested, |row| {
-                row.pl(px(38.0))
-                    .py_0()
-                    .min_h(px(32.0))
-                    .when(last_nested, |row| row.mb(px(8.0)))
-            })
-            .when(!nested, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .child(Self::render_mark(theme, item, owner)),
-                )
-            })
+        let used = Use::of(item, &running.items);
+        let figure = |value: String| {
+            small(theme, value)
+                .flex_none()
+                .w(px(FIGURE_WIDTH))
+                .text_right()
+                .font_features(crate::typography::tabular())
+                .when(!nested, |el| el.text_color(theme.text))
+        };
+        let id = item.id.clone();
+        div()
+            .id(("diagnostics-item", index))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .mx(px(-12.0))
+            .px(px(12.0))
+            .rounded(px(8.0))
+            .h(crate::typography::ui_rems(if nested { 30.0 } else { 36.0 }))
+            .when(index > 0 && !nested, |row| row.mt(px(8.0)))
+            .hover(|row| row.bg(theme.glass_hover()))
+            .on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
+                if *hovered {
+                    page.pointed = Some(id.clone());
+                } else if page.pointed.as_ref() == Some(&id) {
+                    page.pointed = None;
+                }
+                cx.notify();
+            }))
+            .child(div().flex_none().w(px(16.0)).when(!nested, |place| {
+                let owner = Owner::of(item, &running.items);
+                place.child(Self::render_mark(theme, item, owner))
+            }))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(nested, |copy| copy.flex().items_center().gap(px(8.0)))
-                    .child(title)
-                    .child(meta.when(nested, |meta| meta.mt_0())),
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .child(if nested {
+                        small(theme, item.name.clone()).text_color(theme.text)
+                    } else {
+                        widgets::row_title(theme, item.name.clone())
+                    })
+                    .child(small(theme, detail).flex_1().min_w_0().truncate()),
             )
-            .child(cpu)
-            .child(memory.ml(px(12.0)))
+            .child(figure(share(used.cpu, running.processors)))
+            .child(figure(size(used.memory as u64)))
             // Zuse's own row keeps the others' columns in line.
             .child(
                 div()
                     .flex_none()
-                    .w(px(76.0))
-                    .flex()
-                    .justify_end()
+                    .w(px(24.0))
                     .when(item.can_stop(), |place| {
                         place.child(self.render_stop(theme, index, item, cx))
                     }),
@@ -553,36 +576,42 @@ impl DiagnosticsPage {
         running: &Running,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut card = widgets::section_card(theme).mt_0();
+        let column = |name: String| {
+            small(theme, name)
+                .flex_none()
+                .w(px(FIGURE_WIDTH))
+                .text_right()
+        };
+        let columns = div()
+            .flex()
+            .gap(px(12.0))
+            .pr(px(36.0))
+            .child(column(tr(cx, text::cpu)))
+            .child(column(tr(cx, text::memory)));
+        let mut section = section(theme, tr(cx, text::running), Some(columns));
         for index in 0..running.items.len() {
-            card = card.child(self.render_item(theme, index, running, cx));
+            section = section.child(self.render_item(theme, index, running, cx));
         }
-        if running.items.len() < 2 {
-            card = card.child(note(theme, running.items.is_empty(), tr(cx, text::idle)));
-        }
-        widgets::group(theme, tr(cx, text::running), tr(cx, text::running_detail)).child(card)
+        section.when(running.items.len() < 2, |section| {
+            section.child(small(theme, tr(cx, text::idle)).mt(px(8.0)))
+        })
     }
 
     fn render_errors(&self, theme: &Theme, cx: &App) -> gpui::Div {
-        let mut card = widgets::section_card(theme).mt_0();
-        for (index, error) in self.errors.iter().enumerate() {
+        let rows = self.errors.iter().map(|error| {
             let time = error.at.with_timezone(&chrono::Local).format("%H:%M");
-            card = card.child(
-                widgets::card_row(theme, index == 0).child(widgets::row_copy(
-                    theme,
-                    &error.message,
-                    &format!("{} · {time}", chat_title(&error.chat, cx)),
-                )),
-            );
-        }
-        if self.errors.is_empty() {
-            card = card.child(note(theme, true, tr(cx, text::errors_none)));
-        }
-        widgets::group(theme, tr(cx, text::errors), tr(cx, text::errors_detail)).child(card)
+            let chat = chat_title(&error.chat, cx);
+            line().child(widgets::row_copy(
+                theme,
+                &error.message,
+                &format!("{chat} · {time}"),
+            ))
+        });
+        section(theme, tr(cx, text::errors), None).children(rows)
     }
 
     fn render_checks(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let mut card = widgets::section_card(theme).mt_0();
+        let mut rows = Vec::new();
         let mut copy = None;
         match &self.checks {
             Loadable::Ready(report) => {
@@ -591,17 +620,14 @@ impl DiagnosticsPage {
                     .checks
                     .iter()
                     .filter(|check| self.all_checks || check.status != Status::Fine);
-                let mut rows = 0;
-                for check in shown {
-                    card = card.child(check_row(theme, rows == 0, check));
-                    rows += 1;
-                }
+                rows.extend(shown.map(|check| check_row(theme, check).into_any_element()));
                 if !self.all_checks && fine > 0 {
                     let label = tr(cx, |l| text::checks_fine(l, fine));
-                    card = card.child(
-                        widgets::card_row(theme, rows == 0)
+                    rows.push(
+                        line()
                             .id("diagnostics-all-checks")
                             .cursor_pointer()
+                            .rounded(px(6.0))
                             .tab_index(0)
                             .role(gpui::Role::Button)
                             .aria_label(label.clone())
@@ -611,13 +637,14 @@ impl DiagnosticsPage {
                                 cx.notify();
                             }))
                             .child(status_icon(theme, Status::Fine))
-                            .child(widgets::row_copy(theme, &label, ""))
+                            .child(widgets::row_title(theme, label))
                             .child(
                                 icons::icon(icons::ALT_ARROW_DOWN)
                                     .size(px(12.0))
                                     .flex_none()
                                     .text_color(theme.text_muted),
-                            ),
+                            )
+                            .into_any_element(),
                     );
                 }
                 let report = plain(report);
@@ -634,14 +661,10 @@ impl DiagnosticsPage {
                 );
             }
             Loadable::Error(error) => {
-                card = card.child(
-                    widgets::card_row(theme, true)
-                        .child(widgets::inline_error(theme, error.clone())),
-                );
+                rows.push(widgets::inline_error(theme, error.clone()).into_any_element());
             }
-            Loadable::Idle | Loadable::Loading => {
-                card = card.child(note(theme, true, tr(cx, text::checking)));
-            }
+            // The button says that it checks.
+            Loadable::Idle | Loadable::Loading => {}
         }
         let checking = self.checking.is_some();
         let again = tr(
@@ -652,7 +675,7 @@ impl DiagnosticsPage {
                 text::check_again
             },
         );
-        let again = widgets::text_action(theme, ActionTone::Filled, again)
+        let again = widgets::text_action(theme, ActionTone::Quiet, again)
             .id("diagnostics-check")
             .tab_index(0)
             .role(gpui::Role::Button)
@@ -662,14 +685,9 @@ impl DiagnosticsPage {
                     page.check(cx);
                 }
             }));
-        let actions = div().flex().gap(px(6.0)).children(copy).child(again);
-        widgets::group_with_action(
-            theme,
-            tr(cx, text::checks),
-            tr(cx, text::checks_detail),
-            Some(actions.into_any_element()),
-        )
-        .child(card)
+        // The words, not the buttons' edges, end where the page does.
+        let actions = div().flex().mr(px(-16.0)).children(copy).child(again);
+        section(theme, tr(cx, text::checks), Some(actions)).children(rows)
     }
 
     fn on_scroll_hovered(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -679,14 +697,42 @@ impl DiagnosticsPage {
     }
 }
 
-/// A row that says there is nothing, or not yet.
-fn note(theme: &Theme, first: bool, copy: String) -> gpui::Div {
-    widgets::card_row(theme, first).child(
+/// The width of a column of numbers.
+const FIGURE_WIDTH: f32 = 72.0;
+
+fn small(theme: &Theme, copy: String) -> gpui::Div {
+    div()
+        .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
+        .line_height(crate::typography::ui_rems(16.0))
+        .text_color(theme.text_muted)
+        .child(SensitiveText::new(copy))
+}
+
+/// A part of the page: a title, with something at its right, over rows without
+/// frames or lines.
+fn section(theme: &Theme, title: String, end: Option<gpui::Div>) -> gpui::Div {
+    div().flex().flex_col().child(
         div()
-            .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
-            .text_color(theme.text_muted)
-            .child(SensitiveText::new(copy)),
+            .flex()
+            .items_center()
+            .justify_between()
+            .min_h(px(28.0))
+            .mb(px(8.0))
+            .child(
+                div()
+                    .text_size(crate::typography::ui_rems(15.0))
+                    .line_height(crate::typography::ui_rems(20.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_strong)
+                    .child(title),
+            )
+            .children(end),
     )
+}
+
+/// A row of a [`section`].
+fn line() -> gpui::Div {
+    div().flex().items_center().gap(px(12.0)).py(px(6.0))
 }
 
 fn status_icon(theme: &Theme, status: Status) -> gpui::Svg {
@@ -701,17 +747,19 @@ fn status_icon(theme: &Theme, status: Status) -> gpui::Svg {
         .text_color(color)
 }
 
-fn check_row(theme: &Theme, first: bool, check: &Check) -> gpui::Div {
-    let copy = widgets::row_copy(theme, &check.title, &check.detail);
-    widgets::card_row(theme, first)
-        .child(status_icon(theme, check.status))
-        .child(copy.children(check.fix.as_ref().map(|fix| {
+fn check_row(theme: &Theme, check: &Check) -> gpui::Div {
+    let fix = check.fix.as_ref().map(|fix| fix.replace('`', ""));
+    line()
+        .items_start()
+        .child(status_icon(theme, check.status).mt(px(2.0)))
+        .child(
             div()
-                .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
-                .line_height(crate::typography::ui_rems(16.))
-                .text_color(theme.text)
-                .child(SensitiveText::new(fix.replace('`', "")))
-        })))
+                .flex_1()
+                .min_w_0()
+                .child(widgets::row_title(theme, check.title.clone()))
+                .child(small(theme, check.detail.clone()))
+                .children(fix.map(|fix| small(theme, fix).text_color(theme.text))),
+        )
 }
 
 impl popover::ScrollRailHost for DiagnosticsPage {
@@ -729,7 +777,7 @@ impl Render for DiagnosticsPage {
         self.seen = true;
         self.watch(cx);
         let theme = Theme::of(cx).for_settings_surface();
-        let mut stack = widgets::section_stack();
+        let mut stack = div().mt(px(24.0)).flex().flex_col().gap(px(40.0));
         if let Some(error) = &self.failed {
             stack = stack.child(widgets::inline_error(&theme, error.clone()));
         }
@@ -737,16 +785,13 @@ impl Render for DiagnosticsPage {
         let running = std::mem::replace(&mut self.running, Loadable::Loading);
         stack = match &running {
             Loadable::Ready(running) => stack
-                .child(self.render_total(&theme, running, cx))
+                .child(self.render_total(&theme, Some(running), cx))
                 .child(self.render_running(&theme, running, cx))
-                .child(self.render_errors(&theme, cx)),
+                .when(!self.errors.is_empty(), |stack| {
+                    stack.child(self.render_errors(&theme, cx))
+                }),
             Loadable::Error(error) => stack.child(widgets::inline_error(&theme, error.clone())),
-            Loadable::Idle | Loadable::Loading => stack.child(
-                div()
-                    .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
-                    .text_color(theme.text_muted)
-                    .child(tr(cx, text::measuring)),
-            ),
+            Loadable::Idle | Loadable::Loading => stack.child(self.render_total(&theme, None, cx)),
         };
         self.running = running;
         let stack = stack

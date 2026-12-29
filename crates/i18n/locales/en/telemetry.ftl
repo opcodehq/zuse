@@ -2,9 +2,7 @@
 
 telemetry-title = Traces and metrics
 # OpenTelemetry is a name.
-telemetry-description = Send how long turns and tool calls take, tokens and cost to your own OpenTelemetry collector. Prompts, replies and file names are never sent. Usage analytics is separate.
-telemetry-enabled = Send to a collector
-telemetry-off = Off
+telemetry-description = Send timings, tokens and cost to your own OpenTelemetry collector. Never prompts, replies or file names.
 telemetry-ready = On. Nothing sent yet.
 # $time is a clock time such as 14:03.
 telemetry-sent = Last sent at { $time }.
