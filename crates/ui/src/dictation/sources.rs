@@ -86,9 +86,13 @@ pub(crate) fn choose(source: DictationSource, cx: &mut App) {
     });
 }
 
+/// Also settles who listens, which is what tells this from a person who never
+/// dictated.
 pub(crate) fn turn_off(cx: &mut App) {
+    let source = chosen(cx).unwrap_or(DictationSource::Local);
     settings::update(settings::SavePolicy::Immediate, cx, |settings| {
         settings.dictation_enabled = false;
+        settings.dictation_source = Some(source);
     });
 }
 

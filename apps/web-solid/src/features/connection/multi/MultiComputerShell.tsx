@@ -56,11 +56,15 @@ function ComputerHost(props: { children: JSX.Element }) {
   const order = createMemo(() => rows().filter(visible).map(row => ({ computer: row.computer, chat: row.id })));
   const send = (computer: string, action: ComputerAction) => {
     activateComputer(computer); setDrawer(false);
+    tell(computer, action);
+  };
+  const tell = (computer: string, action: ComputerAction) => {
     if (computer === "primary") { dispatchComputerAction(action); return; }
     const frame = frames.get(computer);
     if (frame?.contentWindow && ready.has(computer)) frame.contentWindow.postMessage({ type: "zuse.computer.action", frame: computer, action }, location.origin);
     else pending.set(computer, [...(pending.get(computer) ?? []), action]);
   };
+  createEffect(active, (_, left) => { if (left && (left === "primary" || ready.has(left))) tell(left, { kind: "leave" }); });
   const latestUndo = () => [...computers()].sort((a, b) => (b.snapshot?.undoToken ?? 0) - (a.snapshot?.undoToken ?? 0))[0];
   createEffect(() => computers().map(computer => ({ id: computer.id, token: computer.snapshot?.undoToken ?? 0 })), values => {
     const token = Math.max(0, ...values.map(value => value.token));

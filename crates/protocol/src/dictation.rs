@@ -1,7 +1,7 @@
 //! Turning a recording into text for the message box. `Dictate` only ever
 //! listens on the computer: sending audio to Codex is a method of its own, so
 //! no engine, old or new, can mistake one for the other.
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Who turns speech into text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -69,10 +69,21 @@ pub struct DictationOption {
 /// What the computer can dictate with now, best first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DictationOptions {
+    #[serde(deserialize_with = "crate::skew::known_items")]
     pub options: Vec<DictationOption>,
     /// The person's own words, newest first. Absent where none can be kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "known_words",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub words: Option<Vec<DictationWord>>,
+}
+
+fn known_words<'de, D: Deserializer<'de>>(
+    words: D,
+) -> Result<Option<Vec<DictationWord>>, D::Error> {
+    crate::skew::known_items(words).map(Some)
 }
 
 /// A name or term dictation should get right.

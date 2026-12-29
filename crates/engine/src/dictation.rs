@@ -32,9 +32,9 @@ mod speech {
     pub(crate) struct OnDevice(Option<Speech>);
 
     impl OnDevice {
-        pub fn new(data_dir: &Path) -> Self {
+        pub fn shared(data_dir: &Path) -> Self {
             Self(
-                Speech::new(data_dir.join("speech"))
+                Speech::shared(&data_dir.join("speech"))
                     .inspect_err(|error| tracing::warn!(%error, "speech recognition unavailable"))
                     .ok(),
             )
@@ -98,7 +98,7 @@ pub(crate) struct OnDevice;
 impl OnDevice {
     const NONE: &str = "This computer can't dictate on its own.";
 
-    pub fn new(_: &Path) -> Self {
+    pub fn shared(_: &Path) -> Self {
         Self
     }
     pub fn watch(&self) -> watch::Receiver<DictationOptions> {

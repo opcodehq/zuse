@@ -19,9 +19,10 @@ use catalog::Model;
 use download::Progress;
 use host::Recognizer;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -34,7 +35,8 @@ use zuse_protocol::dictation::{
 /// A model that hears nothing for this long leaves memory. Loading it again
 /// takes about as long as opening the microphone.
 const IDLE: Duration = Duration::from_secs(60);
-/// No phrase takes this long, even on a slow computer: the recognizer hangs.
+/// Neither loading a model nor a phrase takes this long, even on a slow
+/// computer: the recognizer hangs.
 const STUCK: Duration = Duration::from_secs(300);
 /// Kept next to the models.
 const WORDS: &str = "words.json";
@@ -77,9 +79,25 @@ struct Inner {
     uses: AtomicU64,
 }
 
+/// One service per folder in this process.
+static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Inner>>>> = LazyLock::new(Mutex::default);
+
 impl Speech {
-    /// `folder` holds the downloaded models.
-    pub fn new(folder: PathBuf) -> std::io::Result<Self> {
+    /// The one service for `folder`, which holds the downloaded models. Every
+    /// open workspace shares it, so none overwrites another's words or
+    /// download, and only one model is ever in memory.
+    pub fn shared(folder: &Path) -> std::io::Result<Self> {
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(inner) = open.get(folder).and_then(Weak::upgrade) {
+            return Ok(Self(inner));
+        }
+        open.retain(|_, inner| inner.strong_count() > 0);
+        let speech = Self::new(folder.to_owned())?;
+        open.insert(folder.to_owned(), Arc::downgrade(&speech.0));
+        Ok(speech)
+    }
+
+    fn new(folder: PathBuf) -> std::io::Result<Self> {
         let models = if host::supported_processor() {
             catalog::models()
         } else {
@@ -289,7 +307,7 @@ impl Speech {
         if self.readiness(source)? != Readiness::Ready {
             return Err(SpeechError::NotDownloaded);
         }
-        self.warm_now(source).await
+        in_time(self.warm_now(source)).await
     }
 
     async fn warm_now(&self, source: Source) -> Result<(), SpeechError> {
@@ -307,10 +325,8 @@ impl Speech {
         }
         let mut slot = self.0.worker.lock().await;
         // Out of the slot while it works: abandoned or failed, it ends here.
-        let mut worker = self.worker(slot.take(), source).await?;
-        let text = tokio::time::timeout(STUCK, worker.transcribe(pcm))
-            .await
-            .map_err(|_| SpeechError::Stopped)??;
+        let mut worker = in_time(self.worker(slot.take(), source)).await?;
+        let text = in_time(worker.transcribe(pcm)).await?;
         *slot = Some(worker);
         self.used();
         Ok(self.spell(&text))
@@ -319,11 +335,14 @@ impl Speech {
     /// The running recognizer when it is the right one, or a new one.
     async fn worker(&self, running: Option<Worker>, source: Source) -> Result<Worker, SpeechError> {
         let recognizer = self.recognizer(source)?;
-        match running {
-            Some(worker) if worker.runs(&recognizer) => Ok(worker),
+        if let Some(worker) = running {
+            if worker.runs(&recognizer) {
+                return Ok(worker);
+            }
             // One model in memory at a time.
-            _ => Worker::start(&self.0.program, recognizer).await,
+            worker.stop().await;
         }
+        Worker::start(&self.0.program, recognizer).await
     }
 
     fn recognizer(&self, source: Source) -> Result<Recognizer, SpeechError> {
@@ -395,6 +414,12 @@ impl Speech {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+async fn in_time<T>(work: impl Future<Output = Result<T, SpeechError>>) -> Result<T, SpeechError> {
+    tokio::time::timeout(STUCK, work)
+        .await
+        .unwrap_or(Err(SpeechError::Stopped))
 }
 
 fn at_rest(downloaded: bool) -> Readiness {

@@ -76,29 +76,31 @@ export function Microphone(props: { draftKey: string }) {
 function Setup(props: { close: () => void }) {
   const computer = () => ({ computer: computerName() });
   const model = () => pending();
-  const isReady = () => model()?.readiness.state === "ready";
+  /** The model that still has to arrive. Codex can be missing beside one that is there. */
+  const missing = () => (model()?.readiness.state === "ready" ? undefined : model());
   const words = (): { title: string; text: string } => {
     const current = model();
     if (loading(current)) return { title: t("native-dictation_downloading", "Downloading the speech model"), text: progressText(current!) };
     if (problem(current)) return { title: t("native-dictation_failed_title", "The download didn't finish"), text: problem(current)! };
-    if (isReady()) return { title: t("native-dictation_ready_title", "Ready to dictate"), text: t("native-dictation_web_ready", "Select the microphone and talk.") };
+    if (ready()) return { title: t("native-dictation_ready_title", "Ready to dictate"), text: t("native-dictation_web_ready", "Select the microphone and talk.") };
+    if (current && !missing()) return { title: t("native-dictation_none_title", "Use Codex to dictate"), text: t("native-dictation_codex_missing", "Sign in to Codex under Agents to use it.") };
     if (outdated()) return { title: t("native-dictation_outdated_title", "Zuse needs an update"), text: t("native-dictation_web_outdated", "Update Zuse on { $computer } to dictate here.", computer()) };
     if (offered() && !current) return { title: t("native-dictation_none_title", "Use Codex to dictate"), text: t("native-dictation_web_none", "{ $computer } can't run the speech model. You can dictate with Codex once it is signed in there.", computer()) };
     return { title: t("native-dictation_web_setup_title", "Dictate with { $computer }", computer()), text: t("native-dictation_web_setup", "Works offline after one download. Audio goes only to { $computer }.", computer()) };
   };
   return (
     <>
-      <Wave fraction={isReady() ? 1 : loading(model()) ? fraction(model()!) ?? 0 : 0} />
+      <Wave fraction={ready() ? 1 : loading(model()) ? fraction(model()!) ?? 0 : 0} />
       <div class="dct-words">
         <Popover.Title class="dct-title">{words().title}</Popover.Title>
         <Popover.Description class="dct-text" data-problem={problem(model()) ? "" : undefined} role="status">{words().text}</Popover.Description>
       </div>
-      <Show when={!isReady()}>
+      <Show when={!ready()}>
         <div class="dct-actions">
           <Show when={!loading(model())}>
-            <button type="button" class="btn" data-variant={model() ? "ghost" : "outline"} onClick={() => { props.close(); navigate({ kind: "settings", section: "voice" }); }}>{t("native-dictation_other", "Other options")}</button>
+            <button type="button" class="btn" data-variant={missing() ? "ghost" : "outline"} onClick={() => { props.close(); navigate({ kind: "settings", section: "voice" }); }}>{t("native-dictation_other", "Other options")}</button>
           </Show>
-          <Show when={model()}>
+          <Show when={missing()}>
             {current => (
               <ModelAction model={current()}>
                 {(action, run) => <button type="button" class="btn" data-variant={action().commit ? "primary" : "outline"} onClick={run}>{action().label}</button>}

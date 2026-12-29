@@ -47,7 +47,6 @@ impl Words {
     }
 
     fn change(&mut self, change: ChangeDictationWords, cx: &mut Context<Self>) {
-        // One at a time, so a second Enter doesn't clear what is typed next.
         if self.changing.is_some() {
             return;
         }
@@ -57,9 +56,13 @@ impl Words {
             this.update(cx, |this, cx| {
                 this.changing = None;
                 this.error = changed.err();
-                if this.error.is_none() && matches!(change, ChangeDictationWords::Save(_)) {
-                    for input in [&this.write, &this.heard] {
-                        input.update(cx, |input, cx| input.set_value(String::new(), cx));
+                if let (None, ChangeDictationWords::Save(word)) = (&this.error, change) {
+                    let sent = [Some(&word.write), word.heard.first()];
+                    for (input, sent) in [&this.write, &this.heard].into_iter().zip(sent) {
+                        // What was typed meanwhile is the next word.
+                        if Some(&input.read(cx).value(cx)) == sent {
+                            input.update(cx, |input, cx| input.set_value(String::new(), cx));
+                        }
                     }
                     this.write.update(cx, |input, cx| input.focus(cx));
                 }

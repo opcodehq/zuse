@@ -14338,6 +14338,13 @@ impl Composer {
         cx.notify();
     }
 
+    /// The permission bridge checks the originating key window before starting
+    /// any capture after a prompt.
+    fn dictation_asks_permission(&self, cx: &App) -> bool {
+        self.input.read(cx).dictation.phase == crate::dictation::Phase::Requesting
+            && crate::dictation::permission_pending()
+    }
+
     /// Microphone at rest; the one Stop control while dictating. `t` morphs
     /// the mic glyph out and the accent glass plate, stop square or spinner
     /// in; the glow follows the live voice level.
@@ -14593,8 +14600,9 @@ impl Composer {
         cx.notify();
     }
 
-    /// Dictation outcomes that need reading (no speech, errors) appear as a tooltip on top of the microphone, where
-    /// the pointer already is. The input returns to idle once shown.
+    /// Dictation outcomes that need reading (no speech, errors) appear as a
+    /// tooltip on top of the microphone, where the pointer already is. The
+    /// input returns to idle once shown.
     fn show_dictation_hint(&mut self, cx: &mut Context<Self>) {
         use crate::dictation::Phase;
         let phase = self.input.read(cx).dictation.phase.clone();
@@ -14978,23 +14986,16 @@ impl Render for Composer {
             .update(cx, |input, _| input.keys_as_chips = !answering);
         let moved_away = self.moved_away(cx);
         if self.dictation_blur.is_none() {
-            // Stop, Send and keyboard navigation within the composer must not
-            // discard capture. Only leaving the whole composer invalidates it.
+            // Stop, Send and keyboard navigation within the composer go on
+            // listening. Leaving it closes the microphone, whose controls may
+            // be gone, and keeps what was said.
             let focus = self.dictation_focus.clone();
-            self.dictation_blur = Some(cx.on_focus_out(&focus, window, |this, _, _, cx| {
-                this.input.update(cx, |input, cx| {
-                    if !input.dictation.phase.active() {
-                        return;
-                    }
-                    if input.dictation.phase == crate::dictation::Phase::Requesting
-                        && crate::dictation::permission_pending()
-                    {
-                        return;
-                    }
-                    input.cancel_dictation();
-                    cx.emit(DictationInputEvent::Changed);
-                    cx.notify();
-                });
+            self.dictation_blur = Some(cx.on_focus_out(&focus, window, |this, _, window, cx| {
+                // People look at other windows while they talk.
+                if window.is_window_active() && !this.dictation_asks_permission(cx) {
+                    this.input
+                        .update(cx, |input, cx| input.finish_dictation(false, cx));
+                }
             }));
         }
         if self.dictation_button_focused.is_none() {
@@ -15005,22 +15006,12 @@ impl Render for Composer {
         if self.dictation_activation.is_none() {
             self.dictation_activation =
                 Some(cx.observe_window_activation(window, |this, window, cx| {
-                    if !window.is_window_active() {
-                        this.input.update(cx, |input, cx| {
-                            if !input.dictation.phase.active() {
-                                return;
-                            }
-                            // The permission bridge checks the originating key
-                            // window before starting any capture after a prompt.
-                            if input.dictation.phase == crate::dictation::Phase::Requesting
-                                && crate::dictation::permission_pending()
-                            {
-                                return;
-                            }
-                            input.cancel_dictation();
-                            cx.notify();
-                        });
-                        cx.notify();
+                    // The release of a hold goes to the other window.
+                    if !window.is_window_active()
+                        && !this.dictation_asks_permission(cx)
+                        && let Some(DictationHold { source, .. }) = this.dictation_hold
+                    {
+                        this.release_dictation(source, cx);
                     }
                 }));
         }

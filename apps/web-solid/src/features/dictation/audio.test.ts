@@ -37,5 +37,9 @@ test("words go in at the caret and keep the draft", () => {
   assert.deepEqual(insert("", 0, "Fix the test"), { text: "Fix the test", caret: 12 });
   assert.deepEqual(insert("Please", 6, "fix it."), { text: "Please fix it.", caret: 14 });
   assert.deepEqual(insert("Open file", 5, "the"), { text: "Open the file", caret: 9 });
+  assert.equal(insert("Приветмир", 6, "мой").text, "Привет мой мир");
+  assert.equal(insert("مرحبا", 5, "بالعالم").text, "مرحبا بالعالم");
+  assert.equal(insert("파일을", 3, "열어").text, "파일을 열어");
   assert.deepEqual(insert("確認", 2, "してください"), { text: "確認してください", caret: 8 });
+  assert.equal(insert("สวัสดี", 6, "ครับ").text, "สวัสดีครับ");
 });

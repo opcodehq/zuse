@@ -13,15 +13,15 @@ export function Words() {
   let first!: HTMLInputElement;
 
   const change = async (next: WordChange) => {
-    // One at a time, so a second Enter doesn't clear what is typed next.
     if (changing()) return;
     setChanging(true);
     const problem = await changeWords(next);
     setChanging(false);
     setError(problem);
     if (problem || !("save" in next)) return;
-    setWrite("");
-    setHeard("");
+    // What was typed meanwhile is the next word.
+    if (write() === next.save.write) setWrite("");
+    if (heard() === next.save.heard?.[0]) setHeard("");
     first.focus();
   };
   const add = (event: SubmitEvent) => {

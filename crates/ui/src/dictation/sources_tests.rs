@@ -42,13 +42,16 @@ fn the_first_press_turns_dictation_on_when_the_computer_is_ready(cx: &mut TestAp
 
 #[gpui::test]
 fn dictation_that_was_turned_off_stays_off(cx: &mut TestAppContext) {
-    let _folder = with(|_| {}, "ready", cx);
-    cx.update(|cx| {
-        assert!(ready(cx));
-        turn_off(cx);
-        assert!(!ready(cx));
-        assert!(!settings::current(cx).dictation_enabled);
-    });
+    // Before any press, and by a person who had it on before the choice existed.
+    for enabled in [false, true] {
+        let prepare = |settings: &mut UiSettings| settings.dictation_enabled = enabled;
+        let _folder = with(prepare, "ready", cx);
+        cx.update(|cx| {
+            turn_off(cx);
+            assert!(!ready(cx));
+            assert!(!settings::current(cx).dictation_enabled);
+        });
+    }
 }
 
 #[gpui::test]

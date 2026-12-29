@@ -42,7 +42,7 @@ Add its file to `catalog.rs` with the exact revision, then compare both on real 
 
 ```sh
 python3 scripts/cargo_dev.py build --release -p zuse-cli
-scripts/measure-speech.py target/release/zuse-cli model.gguf speech.wav
+scripts/measure-speech.py "$(python3 scripts/cargo_dev.py --print-target-dir)/release/zuse-cli" model.gguf speech.wav
 ```
 
 It prints the time to load, the time for each file, the memory at its highest and the text.

@@ -61,7 +61,8 @@ pub(crate) async fn fetch(
         let _ = tokio::fs::remove_file(&part).await;
         return Err(DownloadProblem::Checksum);
     }
-    tokio::fs::rename(&part, path).await.map_err(disk)
+    // Not a point where cancelling can cut in: the model is there or it isn't.
+    std::fs::rename(&part, path).map_err(disk)
 }
 
 /// Adds the bytes `part` still lacks.

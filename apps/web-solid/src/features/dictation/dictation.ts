@@ -47,6 +47,12 @@ export function cancelDictation() {
   if (current) end(current);
 }
 
+/** Its message box went out of sight: the microphone closes, and what was said still goes into the draft. */
+export function leaveDictation() {
+  if (phase() === "opening") cancelDictation();
+  else finishDictation();
+}
+
 function microphoneProblem(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
   if (name === "NotAllowedError") return t("native-dictation_web_denied", "Allow the microphone for this site in your browser, then try again.");
@@ -100,6 +106,8 @@ async function transcribe(session: Session, recording: Blob) {
     const samples = (await context.decodeAudioData(await recording.arrayBuffer())).getChannelData(0);
     let heard = false;
     for (const piece of silent(samples) ? [] : pieces(samples)) {
+      // Canceled, also while decoding: nothing more is sent.
+      if (current !== session) return;
       const audio = base64(wav(piece));
       // Codex has a method of its own, so no engine can take one for the other.
       const { text } = session.source === "codex"

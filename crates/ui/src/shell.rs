@@ -19812,7 +19812,9 @@ impl Shell {
         // setup card open above the microphone outside Settings.
         if let Some(state) = variant.strip_prefix("dictation-") {
             crate::dictation::sources::fixture(state, cx);
-            if state != "off" {
+            if state == "off" {
+                crate::dictation::sources::turn_off(cx);
+            } else {
                 let local = zuse_protocol::dictation::DictationSource::Local;
                 crate::dictation::sources::choose(local, cx);
             }

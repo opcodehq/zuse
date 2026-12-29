@@ -236,6 +236,23 @@ async fn own_words_are_kept_and_everyone_watching_sees_them() {
     assert_eq!(seen.borrow_and_update().words, Some(Vec::new()));
 }
 
+#[tokio::test]
+async fn open_workspaces_share_one_list_of_words() {
+    use zuse_protocol::dictation::{ChangeDictationWords, DictationWord};
+    let home = tempfile::tempdir().unwrap();
+    let [one, other] = [(); 2].map(|()| Speech::shared(home.path()).unwrap());
+    for (speech, write) in [(&one, "Tokio"), (&other, "Serde")] {
+        let word = DictationWord {
+            write: write.into(),
+            heard: Vec::new(),
+        };
+        speech
+            .change_words(&ChangeDictationWords::Save(word))
+            .unwrap();
+    }
+    assert_eq!(one.watch().borrow().words.as_ref().unwrap().len(), 2);
+}
+
 /// A recognizer that notes each start, answers with how much it heard, hangs
 /// on 6 bytes and crashes on 8.
 #[cfg(unix)]

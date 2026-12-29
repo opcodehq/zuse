@@ -51,15 +51,14 @@ pub(crate) fn with(
             && !same(&other, &write)
             && !heard.iter().any(|known| same(known, &other))
         {
+            if heard.len() == MOST_HEARD {
+                return Err(SpeechError::WordUnusable);
+            }
             heard.push(other);
         }
     }
     let too_long = |text: &String| text.chars().count() > LONGEST;
-    if !write.chars().any(char::is_alphanumeric)
-        || too_long(&write)
-        || heard.iter().any(too_long)
-        || heard.len() > MOST_HEARD
-    {
+    if !write.chars().any(char::is_alphanumeric) || too_long(&write) || heard.iter().any(too_long) {
         return Err(SpeechError::WordUnusable);
     }
     let mut list = without(words, &write);
@@ -111,7 +110,15 @@ mod tests {
     #[test]
     fn what_is_no_word_is_refused() {
         let long = "a".repeat(LONGEST + 1);
-        for unusable in [word("  ", &[]), word("...", &[]), word(&long, &[])] {
+        let many = (0..=MOST_HEARD)
+            .map(|n| format!("h{n},"))
+            .collect::<String>();
+        for unusable in [
+            word("  ", &[]),
+            word("...", &[]),
+            word(&long, &[]),
+            word("Tokio", &[&many]),
+        ] {
             assert_eq!(with(&[], &unusable), Err(SpeechError::WordUnusable));
         }
         let full: Vec<_> = (0..MOST_WORDS)

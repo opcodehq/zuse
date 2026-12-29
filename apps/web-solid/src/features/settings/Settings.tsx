@@ -272,7 +272,8 @@ export function Settings() {
           searchInput?.focus();
           return;
         }
-        if (trimmedQuery()) {
+        // The fields of the page beside the results have keys of their own.
+        if (trimmedQuery() && !panel?.contains(event.target as Node)) {
           const hits = flatHits();
           if (event.key === "ArrowDown" && hits.length > 0) {
             event.preventDefault();

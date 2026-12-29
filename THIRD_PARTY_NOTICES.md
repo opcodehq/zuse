@@ -29,7 +29,7 @@ Zuse source code is licensed under the terms in `LICENSE`. Bundled third-party c
 
 ## Speech recognition
 
-On-device dictation is built on these components, compiled from the source in the pinned `transcribe-cpp-sys` crate.
+On-device dictation is built on these components, compiled from the source in the pinned `transcribe-cpp-sys` crate. Their complete licenses are in `crates/speech/THIRD_PARTY_LICENSES.md`.
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |

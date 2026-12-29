@@ -11,6 +11,7 @@ const model = process.env.ZUSE_SPEECH_MODEL;
 const recording = process.env.ZUSE_SPEECH_WAV;
 if (!model || !recording) throw new Error("Set ZUSE_SPEECH_MODEL and ZUSE_SPEECH_WAV");
 const shots = process.env.ZUSE_SHOTS;
+const source = basename(model).startsWith("whisper") ? "local-multilingual" : "local";
 const theme = process.env.ZUSE_THEME ?? "dark";
 const scratch = mkdtempSync(join(tmpdir(), "zuse-dictation-"));
 mkdirSync(join(scratch, "home"));
@@ -83,6 +84,12 @@ try {
   });
 
   await step("speech becomes text at the caret and keeps the draft", async () => {
+    // The model under test, also on a Mac that would listen by itself.
+    await page.press(".st-select");
+    await page.waitFor(`document.querySelector('.st-select-item[data-key="${source}"]')`);
+    await sleep(300);
+    await page.press(`.st-select-item[data-key="${source}"]`);
+    await page.waitFor(`!document.querySelector(".st-select-item")`);
     await back();
     await E(`(() => { document.querySelector(".cmp-input").focus(); return true })()`);
     await page.type("Please: ");

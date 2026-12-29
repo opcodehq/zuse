@@ -1014,7 +1014,7 @@ impl EngineCore {
             ),
             agent_accounts,
             harness_updates,
-            speech: dictation::OnDevice::new(data_dir),
+            speech: dictation::OnDevice::shared(data_dir),
             device_id,
             workspace_scope: profile.scope(),
             workspace_account_profile: profile
