@@ -142,6 +142,7 @@ impl GitControls {
                     .flex()
                     .items_center()
                     .gap(px(10.))
+                    .w_full()
                     .h(ROW)
                     .px(INSET - px(4.))
                     .min_w_0()

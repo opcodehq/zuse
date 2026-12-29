@@ -68,7 +68,9 @@ export function Changes(props: { target: Target }) {
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [branches, setBranches] = createSignal<string[]>([]);
-  const [base, setBase] = createSignal<string | null>(null);
+  const [picked, setPicked] = createSignal<string | null>(null);
+  const [preselected, setBase] = createSignal<string | null>(null);
+  const base = () => picked() ?? preselected();
   const [wrap, setWrap] = createSignal(false);
   const [confirmDiscard, setConfirmDiscard] = createSignal(false);
   const [discarding, setDiscarding] = createSignal(false);
@@ -150,7 +152,7 @@ export function Changes(props: { target: Target }) {
       (list) => {
         const names = Array.isArray(list) ? list : [];
         setBranches(names);
-        const compared = base() ?? defaultBaseRef(names, props.target.branch);
+        const compared = defaultBaseRef(names, props.target.branch);
         setBase(compared);
         setComparable(!!compared);
       },
@@ -166,7 +168,8 @@ export function Changes(props: { target: Target }) {
     clearTimeout(timer);
     timer = setTimeout(refresh, diff() ? 250 : 0);
   });
-  createEffect(scope, (s) => { void (s === "branch" && !branches().length && loadBranches()); });
+  // The base follows the branch: checking out another one asks again.
+  createEffect(() => [scope() === "branch", props.target.branch] as const, ([compare]) => { if (compare) loadBranches(); });
   onCleanup(() => clearTimeout(timer));
 
   const label = () => {
@@ -264,7 +267,7 @@ export function Changes(props: { target: Target }) {
             )}
             items={
               branches().length
-                ? branches().map((name) => ({ label: name, icon: name === base() ? "check" : undefined, onSelect: () => setBase(name) }))
+                ? branches().map((name) => ({ label: name, icon: name === base() ? "check" : undefined, onSelect: () => setPicked(name) }))
                 : [{ label: "No branches", disabled: true }]
             }
           />

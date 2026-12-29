@@ -73,8 +73,8 @@ impl GitControls {
             .line_height(px(20.))
             .child(
                 div()
+                    .debug_selector(move || format!("git-{field:?}-{lines}"))
                     .relative()
-                    .min_h(px(20. * lines as f32))
                     .child(editor)
                     .when(waiting, |text| {
                         text.child(self.placeholder_lines(lines, cx))

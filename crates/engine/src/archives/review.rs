@@ -125,6 +125,7 @@ impl Archives {
                 .cwd
                 .clone()
                 .unwrap_or_else(|| record.checkout.to_string_lossy().into_owned()),
+            branch: record.branch.clone(),
             patch: snapshot.patch,
             files: snapshot.files,
             additions: snapshot.additions,

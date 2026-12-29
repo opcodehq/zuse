@@ -1744,6 +1744,8 @@ pub struct Changes {
     /// Comparison ref for [`DiffScope::Branch`] — preset to the repo's
     /// default branch once the branch list lands.
     base_ref: Option<String>,
+    /// Whether the base was chosen in the menu.
+    base_picked: bool,
     branches: Vec<String>,
     /// `device:cwd` the branch list was fetched for.
     branches_for: Option<String>,
@@ -1850,6 +1852,7 @@ impl Changes {
             scope: DiffScope::default(),
             scope_picked: false,
             base_ref: None,
+            base_picked: false,
             branches: Vec::new(),
             branches_for: None,
             branches_task: None,
@@ -2149,6 +2152,13 @@ impl Changes {
         self.chat(self.state.read(cx))?.cwd.clone()
     }
 
+    /// The branch checked out in the shown checkout.
+    fn branch(&self, cx: &App) -> Option<String> {
+        self.resolved_ref(cx)
+            .and_then(|diff| diff.branch.clone())
+            .or_else(|| self.chat(self.state.read(cx))?.branch.clone())
+    }
+
     /// The diff the pane currently displays: the watch stream for the working
     /// tree, the one-shot scoped capture otherwise.
     fn active_diff_ref<'a>(&'a self, cx: &App) -> Option<&'a CheckoutDiff> {
@@ -2191,7 +2201,14 @@ impl Changes {
             return;
         };
         let target = self.desired_target(cx);
-        let key = format!("{}:{}", target.as_deref().unwrap_or("local"), cwd);
+        // The base follows the branch: checking out another one asks again.
+        let branch = self.branch(cx);
+        let key = format!(
+            "{}:{}:{}",
+            target.as_deref().unwrap_or("local"),
+            cwd,
+            branch.as_deref().unwrap_or_default()
+        );
         if self.branches_for.as_deref() == Some(key.as_str()) {
             return;
         }
@@ -2224,16 +2241,15 @@ impl Changes {
                     Ok(value) => {
                         changes.branches =
                             serde_json::from_value::<Vec<String>>(value).unwrap_or_default();
-                        let keep = changes
-                            .base_ref
-                            .as_ref()
-                            .is_some_and(|base| changes.branches.contains(base));
+                        let keep = changes.base_picked
+                            && changes
+                                .base_ref
+                                .as_ref()
+                                .is_some_and(|base| changes.branches.contains(base));
                         if !keep {
-                            let current = changes
-                                .chat(changes.state.read(cx))
-                                .and_then(|chat| chat.branch.clone());
+                            changes.base_picked = false;
                             changes.base_ref =
-                                default_base_ref(&changes.branches, current.as_deref());
+                                default_base_ref(&changes.branches, branch.as_deref());
                         }
                         if changes.base_ref.is_none() {
                             changes.fall_back_to_working_tree();
@@ -2485,6 +2501,7 @@ impl Changes {
     }
 
     fn set_base_ref(&mut self, base: String, cx: &mut Context<Self>) {
+        self.base_picked = true;
         if self.base_ref.as_deref() != Some(base.as_str()) {
             self.base_ref = Some(base);
             self.sync(cx);
@@ -5878,6 +5895,7 @@ impl Changes {
             checkout_id: chat.checkout_id.clone().unwrap_or_else(|| "fixture".into()),
             device_id: chat.device_id.clone(),
             cwd: chat.cwd.clone().unwrap_or_default(),
+            branch: chat.branch.clone(),
             patch: patch.to_owned(),
             additions: summaries.iter().map(|file| file.additions).sum(),
             deletions: summaries.iter().map(|file| file.deletions).sum(),
@@ -5964,6 +5982,7 @@ mod tests {
                 checkout_id: "co-1".into(),
                 device_id: "dev-1".into(),
                 cwd: "/tmp/repo".into(),
+                branch: None,
                 patch: String::new(),
                 files: Vec::new(),
                 additions: 0,

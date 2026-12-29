@@ -8,10 +8,9 @@ impl Changes {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chat = self.chat(self.state.read(cx));
         let base = self.base_ref.clone().unwrap_or_default();
         let title = match self.scope {
-            DiffScope::Branch if chat.and_then(|chat| chat.branch.as_ref()) == Some(&base) => {
+            DiffScope::Branch if self.branch(cx).as_ref() == Some(&base) => {
                 tr(cx, |l| msg::native::diff_nothing_new_on(l, base))
             }
             DiffScope::Branch => tr(cx, |l| msg::native::diff_nothing_new(l, base)),

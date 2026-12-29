@@ -116,6 +116,33 @@ fn a_written_message_fills_the_field_and_offers_back_what_it_replaced(cx: &mut T
 }
 
 #[gpui::test]
+fn the_field_grows_with_its_text(cx: &mut TestAppContext) {
+    let panel = Panel::new(cx);
+    panel.run(cx, |view, _, cx| {
+        let snapshot = json!({
+            "chatId": "a", "checkoutId": "c", "cwd": "/repo", "branch": "drafts",
+            "headSha": "abc", "upstream": null, "ahead": 0, "behind": 0,
+            "complete": true, "revision": "1",
+            "files": [{"path": "a", "oldPath": null, "index": "modified", "worktree": "unchanged"}],
+        });
+        view.snapshot = Some(serde_json::from_value(snapshot).unwrap());
+        cx.notify();
+    });
+    let mut height = |text: &str| {
+        panel.type_message(cx, text);
+        // The rows are counted in one frame and take their room in the next.
+        panel.run(cx, |_, _, cx| cx.notify());
+        VisualTestContext::from_window(*panel.window, cx)
+            .debug_bounds("git-Commit-2")
+            .unwrap()
+            .size
+            .height
+    };
+    assert_eq!(height("Add a"), px(40.));
+    assert_eq!(height("Add a\n\nWhy.\n- One\n- Two"), px(100.));
+}
+
+#[gpui::test]
 fn a_failure_keeps_what_was_typed(cx: &mut TestAppContext) {
     let panel = Panel::new(cx);
     panel.type_message(cx, "my own words");

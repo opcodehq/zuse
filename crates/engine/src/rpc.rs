@@ -6494,6 +6494,7 @@ impl EngineRpc {
                         checkout_id: identity.id,
                         device_id: self.doc_host.device_id().to_string(),
                         cwd: identity.root.to_string_lossy().to_string(),
+                        branch: Some(snapshot.branch),
                         patch: snapshot.patch,
                         files: snapshot.files,
                         additions: snapshot.additions,

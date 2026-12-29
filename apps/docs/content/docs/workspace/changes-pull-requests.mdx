@@ -28,8 +28,8 @@ The review opens in the workspace pane beside the conversation. Each chat keeps 
 
 Pick what to compare from the scope menu:
 
+- **Branch changes** shows everything the branch adds, committed or not. The panel opens here. The branch it's compared with is named beside the menu, the default branch to begin with; click it to pick another. On that branch itself, you see what isn't pushed yet.
 - **Working tree** shows uncommitted changes and updates as files change.
-- **Branch changes** compares the branch with a base branch. The default branch is preselected; use **Search branches…** to pick another.
 - **Latest turn** shows only what the agent's most recent turn changed.
 - **History** shows the commit graph. Select a commit to open its diff in its own tab.
 
@@ -43,7 +43,7 @@ Hover a line on the new side of the diff and click **+** to open a comment box. 
 
 ## Commit and push
 
-Click **Source control and commit** in the review toolbar to show the Git panel above the diff. Its top row shows the branch, how far it is ahead of or behind its upstream, and the one next step as a button:
+The Git panel sits above the diff; **Source control and commit** in the toolbar hides and shows it. Its top row shows the branch, how far it is ahead of or behind its upstream, and the one next step as a button:
 
 - **Publish** when the branch has no upstream yet
 - **Pull** with the number of commits behind
@@ -52,7 +52,7 @@ Click **Source control and commit** in the review toolbar to show the Git panel 
 
 A branch that is both ahead and behind gets no one-click step, because a fast-forward pull and a plain push would both refuse it.
 
-Changed files are checkbox rows: a checked file is staged. Check files one at a time or use **Stage all changes**, enter a **Commit message**, and click **Commit**. Only staged files are committed, so you can leave unrelated edits out of a commit without hiding them from review.
+Changed files are checkbox rows: a checked file is staged. Check files one at a time or use **Stage all changes**, enter a **Commit message**, and click **Commit _N_ files**. Only staged files are committed, so you can leave unrelated edits out of a commit without hiding them from review.
 
 **More Git actions** (**…**) holds **Fetch**, **Pull**, **Push** (or **Publish branch**), **Create pull request…**, **New branch…**, **Switch branch…**, and **Refresh**. These run directly in Git on the chat's device, without involving the agent. Pull only fast-forwards, nothing force-pushes, and Git refuses a branch switch that would overwrite your changes. Your Git hooks, signing settings, and credential helpers still apply.
 
@@ -72,7 +72,7 @@ If **Write** isn't there, update Zuse on the chat's computer.
 
 ## Create a pull request
 
-Choose **Create pull request…** from **More Git actions**. Enter a **Title** and description, optionally a **Base branch (optional)**, and turn on **Draft** if the work is not ready for review. Leave the base empty to target the repository's default branch. For a fork, the pull request targets the parent repository unless you choose **Other repository…**. The branch must be published with no unpushed commits first.
+Choose **Create pull request…** from **More Git actions**. The top row shows where the branch goes; type another branch over **Default branch** to change it. Enter a title and description, and turn on **Draft** if the work is not ready for review. For a fork, the pull request targets the parent repository unless you choose **Other repository…**. The branch must be published with no unpushed commits first.
 
 You can also ask the agent to open one. When an agent runs `gh pr create`, the chat shows a live pull request card that follows its checks, conflicts, and merge state, with the next step as a button: **Resolve conflicts**, **Fix checks**, **Mark ready**, or **Merge**.
 
