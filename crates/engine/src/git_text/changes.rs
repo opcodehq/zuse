@@ -1,5 +1,5 @@
-//! What a diff says, cut to a size a small model reads quickly. Every changed
-//! file is named. Lockfiles, generated and binary files are only named, and
+//! What a diff says, cut to a size a small model reads quickly. Changed files
+//! are named, up to a limit. Lockfiles, generated and binary files are only named, and
 //! files that hold secrets never leave this computer.
 use std::collections::HashSet;
 use std::path::Path;
@@ -53,7 +53,8 @@ pub(super) async fn read(root: &Path, range: &[&str]) -> Result<Option<Changes>,
                 paths.extend(names.map(String::as_str));
             }
         } else {
-            hidden.extend(folders(&file.path));
+            let names = file.old.iter().chain([&file.path]);
+            hidden.extend(names.flat_map(|name| folders(name)));
         }
         if index < FILES_MAX {
             list.push_str(&file.line(left_out));

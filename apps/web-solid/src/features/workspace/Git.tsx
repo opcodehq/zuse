@@ -1,6 +1,7 @@
 // Git controls: stage, commit, push/pull/fetch, branches and pull request creation.
 // Same behaviour as crates/viewport/src/git_controls.rs (rendered by desktop's GitPanel); actions never replay.
 import { rpc } from "@/core/connection";
+import { registerShortcut } from "@/core/keys";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
@@ -39,6 +40,14 @@ export function GitPanel(props: { target: Target }) {
   const [form, setForm] = createSignal<null | "create" | "switch" | "pr">(null);
   const [branchName, setBranchName] = createSignal("");
   const [pr, setPr] = createSignal({ title: "", body: "", base: "", repository: "", draft: false, showRepository: false });
+  let messageField: HTMLTextAreaElement | undefined;
+  onCleanup(registerShortcut({
+    keys: "mod+enter",
+    label: "Commit staged changes",
+    inInputs: true,
+    when: (event) => !!messageField && event.target === messageField,
+    run: () => messageField?.form?.requestSubmit(),
+  }));
   const [created, setCreated] = createSignal<string | null>(null);
   const [createdNote, setCreatedNote] = createSignal<string | null>(null);
 
@@ -90,9 +99,10 @@ export function GitPanel(props: { target: Target }) {
       setNotice(null);
       gitPending.add(chatId);
     }
-    // Text about what is already on its way would arrive too late.
-    if (operation?.action === "commit") messageWriter.stop();
-    if (operation?.action === "createPullRequest") prWriter.stop();
+    // Text about what is already on its way, or about another branch, would arrive too late.
+    const leaves = operation?.action === "createBranch" || operation?.action === "switchBranch";
+    if (leaves || operation?.action === "commit") messageWriter.stop();
+    if (leaves || operation?.action === "createPullRequest") prWriter.stop();
     setPending({ mutation, label });
     let settled = false;
     const deadline = setTimeout(
@@ -288,7 +298,7 @@ export function GitPanel(props: { target: Target }) {
                   </Prose>
                   <WritingNote writer={prWriter} />
                   <div class="ws-card-actions" data-ruled="">
-                    <WriteButton writer={prWriter} label="Write the title and description" />
+                    <WriteButton writer={prWriter} label="Write the title and description" disabled={busy()} />
                     <div class="ws-grow" />
                     <label class="ws-inline-toggle">
                       <Toggle checked={pr().draft} label="Draft" onChange={(draft) => !busy() && setPr({ ...pr(), draft })} />
@@ -387,16 +397,12 @@ export function GitPanel(props: { target: Target }) {
                     rows={2}
                     value={message()}
                     onInput={(e) => setMessage(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-                      e.preventDefault();
-                      e.currentTarget.form?.requestSubmit();
-                    }}
+                    ref={messageField}
                   />
                 </Prose>
                 <WritingNote writer={messageWriter} />
                 <div class="ws-card-actions">
-                  <WriteButton writer={messageWriter} label={stagedPaths().length ? "Write a message from the staged changes" : "Stage changes to write a message"} disabled={!stagedPaths().length} />
+                  <WriteButton writer={messageWriter} label={stagedPaths().length ? "Write a message from the staged changes" : "Stage changes to write a message"} disabled={!stagedPaths().length || busy()} />
                   <div class="ws-grow" />
                   <Button size="sm" variant={canCommit() ? "primary" : "default"} type="submit" disabled={!canCommit() || !s().complete}>
                     {stagedPaths().length ? `Commit ${plural(stagedPaths().length, "file")}` : "Commit"}

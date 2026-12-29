@@ -17,6 +17,7 @@ struct Agent {
     reply: Option<&'static str>,
     prompts: Mutex<Vec<String>>,
     interrupt: Mutex<Option<CancellationToken>>,
+    started: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -54,6 +55,7 @@ impl Harness for Agent {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt);
         *self.interrupt.lock().unwrap() = Some(controls.interrupt);
+        self.started.notify_one();
         let Some(reply) = self.reply else {
             return Ok(futures::stream::pending().boxed());
         };
@@ -105,6 +107,7 @@ impl Fixture {
             reply,
             prompts: Mutex::default(),
             interrupt: Mutex::default(),
+            started: Default::default(),
         });
         let registry = HarnessRegistry::new();
         registry.register(agent.clone());
@@ -209,14 +212,9 @@ async fn cancelling_the_request_stops_the_agent() {
     f.stage("a.rs", "fn a() {}\n");
     let request = f.request(json!({"kind": "commitMessage"}));
     let call = f.client.call_scoped(methods::WRITE_GIT_TEXT, request);
-    let running = async {
-        while f.agent.interrupt.lock().unwrap().is_none() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    };
     tokio::select! {
         _ = call => panic!("the agent never answers"),
-        _ = running => {}
+        _ = f.agent.started.notified() => {}
     }
     let interrupt = f.agent.interrupt.lock().unwrap().clone().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), interrupt.cancelled())

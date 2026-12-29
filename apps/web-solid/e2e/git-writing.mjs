@@ -109,6 +109,12 @@ try {
   await page.key("Enter");
   await page.waitFor("!!document.querySelector('[aria-label=\"Pull request title\"]')");
   await expect("Create waits for a title", "document.querySelector('form[aria-label=\"Create pull request\"] [type=submit]').disabled");
+  const base = (name) => page.eval(`(() => { const f = document.querySelector('[aria-label="Base branch"]'); f.value = ${JSON.stringify(name)}; f.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
+  await press("Write the title and description");
+  await page.waitFor(WRITING);
+  await base("release");
+  await page.waitFor("gitText.stopped === 2 && !" + WRITING);
+  await base("");
   await press("Write the title and description");
   await answer({ title: "Keep drafts offline", body: "Drafts are saved before they sync, so closing the app without a connection no longer loses them.\n\n- Saves every draft to disk first\n- Syncs when the connection returns" });
   await page.waitFor("document.querySelector('[aria-label=\"Pull request title\"]').value === 'Keep drafts offline'");
@@ -118,6 +124,14 @@ try {
   await page.eval("parity.theme('light')");
   await picture("pull-request-light");
   await expect("writing never commits, pushes or opens anything", "gitText.others.length === 0");
+
+  await press("Cancel");
+  await page.waitFor(`!!document.querySelector('${MESSAGE}')`);
+  await typed("Keep drafts");
+  await page.eval(`document.querySelector('${MESSAGE}').focus()`);
+  await page.key("Enter", "Enter", 13, 2);
+  await page.waitFor("gitText.others.length === 1");
+  await expect("Ctrl+Enter commits the message", "gitText.others[0].operation.action === 'commit' && gitText.others[0].operation.message === 'Keep drafts'");
 
   const FIELD = ".st-instructions textarea";
   await page.eval("parity.page({ kind: 'settings', section: 'general' })");

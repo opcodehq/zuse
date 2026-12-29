@@ -121,9 +121,9 @@ async fn pull_request(
     base: &str,
     repository: Option<&str>,
 ) -> Result<(&'static str, serde_json::Value), EngineError> {
-    let base = base_ref(root, base, repository)
-        .await
-        .ok_or_else(|| error("Enter a base branch that exists on this computer."))?;
+    let base = base_ref(root, base, repository).await.ok_or_else(|| {
+        error("This computer doesn't have that base branch. Fetch it or enter another one.")
+    })?;
     let start = crate::diff_sync::merge_base(root, &base)
         .await
         .map_err(|_| error("This branch shares no history with the base branch."))?;
@@ -176,12 +176,14 @@ async fn subjects(root: &Path, reference: &str) -> String {
 
 /// The local ref of the branch a pull request goes to.
 async fn base_ref(root: &Path, base: &str, repository: Option<&str>) -> Option<String> {
-    let remotes = remotes(root, repository).await;
+    let (remotes, named_repository) = remotes(root, repository).await;
     let named = |name: &str| {
+        // A branch of this name elsewhere isn't the named repository's.
+        let local = (!named_repository).then(|| format!("refs/heads/{name}"));
         remotes
             .iter()
             .map(|remote| format!("refs/remotes/{remote}/{name}"))
-            .chain([format!("refs/heads/{name}")])
+            .chain(local)
             .collect::<Vec<_>>()
     };
     let candidates = if base.is_empty() {
@@ -206,8 +208,9 @@ async fn base_ref(root: &Path, base: &str, repository: Option<&str>) -> Option<S
     None
 }
 
-/// Remote names, the one the pull request goes to first.
-async fn remotes(root: &Path, repository: Option<&str>) -> Vec<String> {
+/// Remote names, `origin` first. When some of them are `repository`, only
+/// those, and `true`.
+async fn remotes(root: &Path, repository: Option<&str>) -> (Vec<String>, bool) {
     let listed = text(root, &["remote", "-v"]).await.unwrap_or_default();
     let repository = repository
         .map(|name| name.trim().trim_end_matches(".git").to_ascii_lowercase())
@@ -227,7 +230,9 @@ async fn remotes(root: &Path, repository: Option<&str>) -> Vec<String> {
         .collect();
     remotes.sort();
     remotes.dedup();
-    remotes.into_iter().map(|(.., name)| name).collect()
+    let named = remotes.iter().any(|(other, ..)| !other);
+    remotes.retain(|(other, ..)| !(named && *other));
+    (remotes.into_iter().map(|(.., name)| name).collect(), named)
 }
 
 /// The repository's pull request template on `base`, where GitHub reads it.

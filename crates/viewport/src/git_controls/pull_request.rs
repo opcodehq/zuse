@@ -52,8 +52,7 @@ impl GitControls {
                         self.quiet_button("git-create-pr-cancel", tr(cx, msg::common::cancel))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.pending.is_none() {
-                                    this.creating_pr = false;
-                                    this.stop_writing(cx);
+                                    this.leave_pull_request(cx);
                                 }
                             })),
                     )

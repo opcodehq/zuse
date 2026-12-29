@@ -27,7 +27,7 @@ const RETRY_DELAYS: &[Duration] = &[Duration::from_millis(250), Duration::from_s
 /// One background attempt.
 const ATTEMPT: Duration = Duration::from_secs(30);
 /// Everything, when someone is waiting for the text.
-const WAIT: Duration = Duration::from_secs(60);
+pub(crate) const WAIT: Duration = Duration::from_secs(60);
 const DISCOVERY: Duration = Duration::from_secs(10);
 /// No request reads more than this, whatever its caller put together.
 const MAX_INPUT: usize = 120_000;
@@ -195,12 +195,12 @@ impl TextGenerator {
         lease: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
     ) -> Result<Option<String>, TextError> {
         let rules = self.rules.current().await?;
+        let proxied = connection
+            .values()
+            .filter_map(serde_json::Value::as_str)
+            .any(|c| c.starts_with(zuse_providers::claude::PROXY_CONNECTION));
         // A proxy and Zuse's own agent have no cheaper tier to assume.
-        let keeps_model = id == HarnessId::Zuse
-            || connection
-                .values()
-                .filter_map(serde_json::Value::as_str)
-                .any(|c| c.starts_with(zuse_providers::claude::PROXY_CONNECTION));
+        let keeps_model = proxied || id == HarnessId::Zuse;
         let fixed = chosen.or_else(|| own.filter(|_| keeps_model)?.model.clone());
         if let Some(model) = fixed {
             return if rules.allow(&model) {
@@ -209,14 +209,22 @@ impl TextGenerator {
                 Err(TextError::NotAllowed(model))
             };
         }
-        let mut models = tokio::time::timeout(
-            DISCOVERY,
-            self.registry.discover_models_with_lease(id, lease),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
+        if proxied {
+            // The agent's own list isn't what the proxy serves, so the proxy
+            // chooses, unless a team has to know what it is.
+            return if rules.restrict() {
+                Err(TextError::NotAllowed("this chat's default model".into()))
+            } else {
+                Ok(None)
+            };
+        }
+        let found = self.registry.discover_models_with_lease(id, lease);
+        let mut models = match tokio::time::timeout(DISCOVERY, found).await {
+            Ok(Ok(models)) => models,
+            _ if !rules.restrict() => Vec::new(),
+            Ok(Err(error)) => return Err(failed(&error.to_string())),
+            Err(_) => return Err(TextError::TimedOut),
+        };
         models.retain(|model| rules.allow(&model.id));
         let model = cheapest_model(&models);
         if model.is_none() && rules.restrict() {

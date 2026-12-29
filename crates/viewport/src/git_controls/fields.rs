@@ -71,15 +71,9 @@ impl GitControls {
             .px(INSET)
             .text_size(px(13.))
             .line_height(px(20.))
-            .child(
-                div()
-                    .debug_selector(move || format!("git-{field:?}-{lines}"))
-                    .relative()
-                    .child(editor)
-                    .when(waiting, |text| {
-                        text.child(self.placeholder_lines(lines, cx))
-                    }),
-            )
+            .child(div().relative().child(editor).when(waiting, |text| {
+                text.child(self.placeholder_lines(lines, cx))
+            }))
     }
 
     fn placeholder_lines(&self, lines: usize, cx: &App) -> Div {

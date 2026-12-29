@@ -41,7 +41,20 @@ impl EngineRpc {
         &self,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        let request: zuse_protocol::git_text::WriteGitText = parse_params(params)?;
+        // Reading the changes counts too: someone is waiting.
+        let limit = crate::text_generation::WAIT;
+        tokio::time::timeout(limit, self.git_text(parse_params(params)?))
+            .await
+            .unwrap_or_else(|_| {
+                let late = crate::text_generation::TextError::TimedOut;
+                Err(RpcError::Failed(late.to_string()))
+            })
+    }
+
+    async fn git_text(
+        &self,
+        request: zuse_protocol::git_text::WriteGitText,
+    ) -> Result<RpcReply, RpcError> {
         let texts = self
             .texts
             .as_ref()

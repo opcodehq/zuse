@@ -102,6 +102,16 @@ async fn a_file_that_became_a_folder_does_not_show_the_secrets_in_it() {
     let input = repo.read(GitTextKind::CommitMessage).await.unwrap();
     assert!(!input.to_string().contains("hunter2"));
     assert!(input["files"].as_str().unwrap().contains("config/.env"));
+
+    // The same when the file with secrets was moved out of that folder.
+    let repo = Repo::new();
+    repo.commit("config/.env", "TOKEN=hunter2\n", "Start");
+    std::fs::remove_dir_all(repo.0.path().join("config")).unwrap();
+    repo.write("settings.txt", "TOKEN=hunter2\n");
+    repo.write("config", "plain\n");
+    repo.git(&["add", "-A"]);
+    let input = repo.read(GitTextKind::CommitMessage).await.unwrap();
+    assert!(!input.to_string().contains("hunter2"));
 }
 
 #[tokio::test]
@@ -161,6 +171,9 @@ async fn the_base_is_read_from_the_remote_the_pull_request_goes_to() {
         base_ref(root, "main", None).await.unwrap(),
         "refs/remotes/origin/main"
     );
+    // A branch only the fork has isn't the parent repository's.
+    repo.git(&["update-ref", "refs/remotes/origin/release", &old]);
+    assert_eq!(base_ref(root, "release", Some("sample/app")).await, None);
     // The remote's own default branch, whatever it is called.
     repo.git(&["update-ref", "refs/remotes/origin/trunk", &old]);
     repo.git(&[

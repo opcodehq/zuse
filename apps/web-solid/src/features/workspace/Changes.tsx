@@ -169,7 +169,7 @@ export function Changes(props: { target: Target }) {
     timer = setTimeout(refresh, diff() ? 250 : 0);
   });
   // The base follows the branch: checking out another one asks again.
-  createEffect(() => [scope() === "branch", props.target.branch] as const, ([compare]) => { if (compare) loadBranches(); });
+  createEffect(() => [(scopes[chatId]?.scope ?? "branch") === "branch", props.target.branch] as const, ([compare]) => { if (compare) loadBranches(); });
   onCleanup(() => clearTimeout(timer));
 
   const label = () => {

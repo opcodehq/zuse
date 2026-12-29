@@ -28,6 +28,8 @@ pub struct ThreadNamingCard {
     epoch: u64,
     confirmed: bool,
     attempt: Option<TitleSettings>,
+    /// A model picked while instructions were being saved.
+    waiting: Option<TitleSettings>,
     instructions: Option<(Entity<TextInput>, Subscription)>,
     typing: Option<Task<()>>,
     _picked: Subscription,
@@ -62,6 +64,7 @@ impl ThreadNamingCard {
                 this.settings = Loadable::Idle;
                 this.error = None;
                 this.attempt = None;
+                this.waiting = None;
                 this.instructions = None;
                 this.typing = None;
             }
@@ -79,6 +82,7 @@ impl ThreadNamingCard {
             epoch: 0,
             confirmed: false,
             attempt: None,
+            waiting: None,
             instructions: None,
             typing: None,
             _picked: picked,
@@ -89,7 +93,11 @@ impl ThreadNamingCard {
     }
     /// Read after an uncertain write; a lost response never repeats the write.
     fn call(&mut self, save: Option<TitleSettings>, cx: &mut Context<Self>) {
-        if self.task.is_some() || (save.is_some() && !self.confirmed) {
+        if self.task.is_some() {
+            self.waiting = save.or(self.waiting.take());
+            return;
+        }
+        if save.is_some() && !self.confirmed {
             return;
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
@@ -154,6 +162,9 @@ impl ThreadNamingCard {
                         card.settings = Loadable::Ready(settings);
                         if writing || attempt.is_none() || reconciled {
                             card.error = None;
+                        }
+                        if let Some(waiting) = card.waiting.take() {
+                            card.call(Some(waiting), cx);
                         }
                     }
                     Err(error) => {

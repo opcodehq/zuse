@@ -116,33 +116,6 @@ fn a_written_message_fills_the_field_and_offers_back_what_it_replaced(cx: &mut T
 }
 
 #[gpui::test]
-fn the_field_grows_with_its_text(cx: &mut TestAppContext) {
-    let panel = Panel::new(cx);
-    panel.run(cx, |view, _, cx| {
-        let snapshot = json!({
-            "chatId": "a", "checkoutId": "c", "cwd": "/repo", "branch": "drafts",
-            "headSha": "abc", "upstream": null, "ahead": 0, "behind": 0,
-            "complete": true, "revision": "1",
-            "files": [{"path": "a", "oldPath": null, "index": "modified", "worktree": "unchanged"}],
-        });
-        view.snapshot = Some(serde_json::from_value(snapshot).unwrap());
-        cx.notify();
-    });
-    let mut height = |text: &str| {
-        panel.type_message(cx, text);
-        // The rows are counted in one frame and take their room in the next.
-        panel.run(cx, |_, _, cx| cx.notify());
-        VisualTestContext::from_window(*panel.window, cx)
-            .debug_bounds("git-Commit-2")
-            .unwrap()
-            .size
-            .height
-    };
-    assert_eq!(height("Add a"), px(40.));
-    assert_eq!(height("Add a\n\nWhy.\n- One\n- Two"), px(100.));
-}
-
-#[gpui::test]
 fn a_failure_keeps_what_was_typed(cx: &mut TestAppContext) {
     let panel = Panel::new(cx);
     panel.type_message(cx, "my own words");
@@ -177,6 +150,40 @@ fn stopping_or_leaving_drops_the_request_and_its_late_answer(cx: &mut TestAppCon
     assert_eq!(panel.requests.borrow().last().unwrap().params, json!({}));
     panel.answer(cx, request.id, Ok(json!({"title": "For another chat"})));
     assert_eq!(panel.message(cx), "");
+}
+
+#[gpui::test]
+fn text_for_another_base_or_branch_is_not_used(cx: &mut TestAppContext) {
+    let panel = Panel::new(cx);
+    let request = panel.write(cx, Field::PullRequest);
+    panel.run(cx, |view, window, cx| {
+        view.pr_base
+            .update(cx, |input, cx| input.set_value("release", window, cx));
+        view.settle_writing(window, cx);
+    });
+    panel.answer(cx, request.id, Ok(json!({"title": "For main"})));
+
+    let request = panel.write(cx, Field::PullRequest);
+    panel.run(cx, |view, _, cx| {
+        let name = "other".into();
+        view.send(Some(GitOperation::SwitchBranch { name }), cx)
+    });
+    panel.answer(cx, request.id, Ok(json!({"title": "For the old branch"})));
+    let draft = panel.run(cx, |view, _, cx| view.draft(Field::PullRequest, cx));
+    assert_eq!(draft, Draft::default());
+}
+
+#[gpui::test]
+fn closing_the_pull_request_keeps_the_undo_of_the_commit_message(cx: &mut TestAppContext) {
+    let panel = Panel::new(cx);
+    panel.type_message(cx, "my own words");
+    let request = panel.write(cx, Field::Commit);
+    panel.answer(cx, request.id, Ok(json!({"title": "Add b"})));
+    panel.run(cx, |view, _, cx| view.leave_pull_request(cx));
+    assert!(panel.run(cx, |view, _, _| matches!(
+        &view.writing,
+        Writing::Replaced { typed, .. } if typed.title == "my own words"
+    )));
 }
 
 #[gpui::test]

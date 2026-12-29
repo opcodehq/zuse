@@ -79,5 +79,7 @@ test("aborting a call stops it on the engine and ignores its late answer", async
   transport.onMessage?.(JSON.stringify({ id: sent[2]!.id, ok: { title: "Add a" } }));
   assert.deepEqual(await next, { title: "Add a" });
   done.abort();
+  // Nor does a call that was given up before it was made.
+  await assert.rejects(rpc.call(M.WRITE_GIT_TEXT, {}, { signal: done.signal }), /Stopped/);
   assert.equal(sent.length, 3);
 });

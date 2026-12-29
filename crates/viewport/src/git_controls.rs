@@ -265,8 +265,15 @@ impl GitControls {
         if mutation {
             self.notice = None;
         }
-        if self.pending_commit || self.pending_pr {
-            // Text about what is already on its way would arrive too late.
+        if self.pending_commit
+            || self.pending_pr
+            || matches!(
+                operation,
+                Some(GitOperation::CreateBranch { .. } | GitOperation::SwitchBranch { .. })
+            )
+        {
+            // Text about what is already on its way, or about another branch,
+            // would arrive too late.
             self.stop_writing(cx);
         }
         if let Some(operation) = operation {

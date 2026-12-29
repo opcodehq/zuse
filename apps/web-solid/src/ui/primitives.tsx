@@ -102,7 +102,7 @@ export function Menu(props: { trigger: (triggerProps: Record<string, unknown>) =
           <For keyed={false} each={props.items}>
             {(item) => (
               <Show when={!item().separator} fallback={<DropdownMenu.Separator class="menu-sep" />}>
-                <DropdownMenu.Item class="menu-item" data-danger={item().danger ? "true" : undefined} disabled={item().disabled} onSelect={() => item().onSelect?.()}>
+                <DropdownMenu.Item class="menu-item" data-danger={item().danger ? "true" : undefined} disabled={item().disabled} textValue={item().label} onSelect={() => item().onSelect?.()}>
                   {item().glyph?.() ?? <Show when={item().icon}>{(name) => <Icon name={name()} size={14} />}</Show>}
                   {item().label}
                   <Show when={item().note}><span class="menu-note">{item().note}</span></Show>

@@ -543,14 +543,19 @@ impl HarnessRegistry {
             return Err("Choose a title harness before choosing a model".into());
         }
         settings.model = settings.model.filter(|model| !model.trim().is_empty());
-        settings.git_instructions = match settings.git_instructions {
-            Some(text) => {
-                let text = text.trim().chars();
-                Some(text.take(TitleSettings::GIT_INSTRUCTIONS_MAX).collect())
-            }
-            None => current.git_instructions,
-        };
-        self.prefs().titles = settings;
+        settings.git_instructions = settings.git_instructions.map(|text| {
+            let text = text.trim().chars();
+            text.take(TitleSettings::GIT_INSTRUCTIONS_MAX).collect()
+        });
+        {
+            // Left out, they stay as they are now: the check above takes long
+            // enough for another window to save new ones.
+            let saved = &mut self.prefs().titles;
+            settings.git_instructions = settings
+                .git_instructions
+                .or_else(|| saved.git_instructions.take());
+            *saved = settings;
+        }
         self.persist_prefs();
         Ok(())
     }

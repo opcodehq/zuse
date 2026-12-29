@@ -52,11 +52,7 @@ impl AccountRules {
 #[async_trait::async_trait]
 impl ModelRules for AccountRules {
     async fn current(&self) -> Result<Rules, TextError> {
-        let Some((team, source)) = self
-            .account
-            .selected_workspace()
-            .zip(WorkspaceModels::new(self.account.clone()))
-        else {
+        let Some(team) = self.account.selected_workspace() else {
             return Ok(Rules::default());
         };
         let last = self
@@ -70,14 +66,18 @@ impl ModelRules for AccountRules {
         {
             return Ok(rules.clone());
         }
-        match source.policy().await {
-            Ok(policy) => {
+        let policy = match WorkspaceModels::new(self.account.clone()) {
+            Some(source) => source.policy().await.ok(),
+            None => None,
+        };
+        match policy {
+            Some(policy) => {
                 let rules = Rules(Some(policy));
                 *self.last.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some((team, Instant::now(), rules.clone()));
                 Ok(rules)
             }
-            Err(_) => last.map(|(.., rules)| rules).ok_or(TextError::RulesUnknown),
+            None => last.map(|(.., rules)| rules).ok_or(TextError::RulesUnknown),
         }
     }
 }

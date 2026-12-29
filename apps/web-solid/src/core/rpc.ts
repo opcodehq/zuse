@@ -130,6 +130,7 @@ export class RpcClient {
   }
 
   call<T = unknown>(method: string, params: unknown = {}, options?: CallOptions): Promise<T> {
+    if (options?.signal?.aborted) return Promise.reject(new RpcError("Stopped."));
     if (this.held && !this.transport) return new Promise<T>((resolve, reject) => this.held!.push(() => this.call<T>(method, params, options).then(resolve, reject)));
     if (this.transport && SHARED_READS.has(method) && isRead(method, params)) return this.share<T>(method, params, options);
     return this.ask<T>(method, params, options);

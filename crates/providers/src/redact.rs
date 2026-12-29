@@ -50,8 +50,14 @@ pub fn redact_keys(text: &str) -> String {
     while !rest.is_empty() {
         let end = rest.find(|c| !part_of_key(c)).unwrap_or(rest.len());
         let (word, tail) = rest.split_at(end);
+        // A deleted line of a diff puts its `-` right before the key.
+        let (dashes, word) = word.split_at(word.len() - word.trim_start_matches('-').len());
+        out.push_str(dashes);
+        // Random text has digits or capitals; names in code such as
+        // `sk-loading-spinner-row` have neither.
+        let random = |b: u8| b.is_ascii_digit() || b.is_ascii_uppercase();
         let key = word.len() >= KEY_MIN
-            && word.bytes().any(|b| b.is_ascii_digit())
+            && word.bytes().any(random)
             && (SECRET_PREFIXES.iter().any(|p| word.starts_with(p))
                 || word.starts_with("eyJ") && word.matches('.').count() == 2);
         out.push_str(if key { REDACTED } else { word });
@@ -770,6 +776,10 @@ mod tests {
         assert_eq!(
             redact_keys("+key = \"ghp_abcOTPdefKEYghi0123456789\";\n"),
             "+key = \"[redacted]\";\n"
+        );
+        assert_eq!(
+            redact_keys("-ghp_abcOTPdefKEYghi0123456789\n-sk-AbcdefGhijklMnopqrStuv\n"),
+            "-[redacted]\n-[redacted]\n"
         );
         assert_eq!(
             redact_keys("jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl é"),

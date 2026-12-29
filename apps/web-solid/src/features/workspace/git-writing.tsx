@@ -6,7 +6,7 @@ import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorText, type Target } from "./store";
 import type { GitText, GitTextKind } from "./types";
 
@@ -39,6 +39,8 @@ export function createWriter(options: { target: () => Target; kind: () => GitTex
     setOutcome(null);
   };
   onCleanup(() => request?.abort());
+  // Text for another base than the one asked about is no use.
+  createEffect(() => JSON.stringify(options.kind()), () => { if (request) stop(); }, { defer: true });
 
   const start = () => {
     stop();

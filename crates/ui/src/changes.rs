@@ -1734,7 +1734,8 @@ pub struct Changes {
     list: ListState,
     /// What the pane diffs against (toolbar dropdown).
     scope: DiffScope,
-    /// Whether the scope was chosen in the menu rather than opened on.
+    /// Whether the scope was chosen, in the menu or by what the pane is for,
+    /// rather than opened on.
     scope_picked: bool,
     /// Unified or side-by-side (toolbar toggle, persisted per user).
     mode: DiffMode,
@@ -1911,6 +1912,7 @@ impl Changes {
         let mut changes = Self::new(state, cx);
         changes.file_path = Some(path);
         changes.scope = DiffScope::WorkingTree;
+        changes.scope_picked = true;
         changes.mode = DiffMode::Split;
         changes
     }
@@ -1924,6 +1926,7 @@ impl Changes {
     ) -> Self {
         let mut changes = Self::new(state, cx);
         changes.scope = DiffScope::Commit;
+        changes.scope_picked = true;
         changes.commit = Some(commit);
         changes
     }
@@ -1933,6 +1936,7 @@ impl Changes {
     pub fn for_history(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let mut changes = Self::new(state, cx);
         changes.scope = DiffScope::History;
+        changes.scope_picked = true;
         changes
     }
 
@@ -2359,7 +2363,7 @@ impl Changes {
                     return; // superseded
                 }
                 changes.scoped_inflight = None;
-                let mut lost = false;
+                let mut again = false;
                 match result.and_then(|value| {
                     serde_json::from_value::<CheckoutDiff>(value)
                         .map_err(|e| zuse_rpc::RpcError::Failed(e.to_string()))
@@ -2369,20 +2373,23 @@ impl Changes {
                         changes.scoped_error = None;
                     }
                     Err(err) => {
-                        lost = matches!(
+                        let lost = matches!(
                             err,
                             zuse_rpc::RpcError::Transport(_) | zuse_rpc::RpcError::Closed
                         );
                         changes.scoped = None;
-                        if lost || !changes.fall_back_to_working_tree() {
+                        let shown = lost || !changes.fall_back_to_working_tree();
+                        if shown {
                             changes.scoped_error = Some(err.to_string().into());
                         }
+                        again = lost || !shown;
                     }
                 }
                 changes.scoped_for = Some(key);
                 changes.sync(cx);
-                if lost {
-                    // Asked again once the engine is back.
+                if again {
+                    // Asked again once the engine is back, or when branch
+                    // changes are chosen after all.
                     changes.scoped_for = None;
                 }
                 cx.notify();
@@ -5891,6 +5898,8 @@ impl Changes {
                 binary: false,
             })
             .collect::<Vec<_>>();
+        self.scope = DiffScope::WorkingTree;
+        self.scope_picked = true;
         self.diffs = vec![CheckoutDiff {
             checkout_id: chat.checkout_id.clone().unwrap_or_else(|| "fixture".into()),
             device_id: chat.device_id.clone(),

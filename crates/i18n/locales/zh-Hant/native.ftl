@@ -336,7 +336,7 @@ native-git_default_branch = 預設分支
 native-git_create = 建立
 
 # Context: Create pull request, link that shows a field for another base repository.
-native-git_other_repository = 其他儲存庫…
+native-git_other_repository = 其他存放庫…
 
 # Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
 native-diff_nothing_new = 與 { $base } 相比沒有新變更

@@ -29,6 +29,8 @@ pub(super) enum Writing {
     Running {
         id: u64,
         field: Field,
+        /// What it is written for.
+        text: GitTextKind,
         _deadline: Task<()>,
     },
     /// Put into the field with the next frame.
@@ -49,11 +51,8 @@ impl GitControls {
         self.can_write = can_write;
     }
 
-    fn start_writing(&mut self, field: Field, cx: &mut Context<Self>) {
-        let Some(target) = self.target.as_ref().filter(|t| !t.archived) else {
-            return;
-        };
-        let text = match field {
+    fn kind(&self, field: Field, cx: &App) -> GitTextKind {
+        match field {
             Field::Commit => GitTextKind::CommitMessage,
             Field::PullRequest => {
                 let repository = self.pr_repository.read(cx).value().trim().to_owned();
@@ -62,6 +61,16 @@ impl GitControls {
                     base_repository: (!repository.is_empty()).then_some(repository),
                 }
             }
+        }
+    }
+
+    fn start_writing(&mut self, field: Field, cx: &mut Context<Self>) {
+        if matches!(self.pending, Some((_, true))) {
+            return;
+        }
+        let text = self.kind(field, cx);
+        let Some(target) = self.target.as_ref().filter(|t| !t.archived) else {
+            return;
         };
         let params = json!({"chatId":target.chat_id,"cwd":target.cwd,"targetDeviceId":target.device_id,"text":text});
         self.next = self.next.wrapping_add(1);
@@ -69,6 +78,7 @@ impl GitControls {
         self.writing = Writing::Running {
             id,
             field,
+            text,
             _deadline: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DEADLINE).await;
                 let _ = this.update(cx, |panel, cx| {
@@ -100,6 +110,20 @@ impl GitControls {
             self.cancel_request(cx);
         }
         self.writing = Writing::Idle;
+        cx.notify();
+    }
+
+    /// Closing the pull request sheet leaves the commit message as it is.
+    pub(super) fn leave_pull_request(&mut self, cx: &mut Context<Self>) {
+        self.creating_pr = false;
+        if let Writing::Running { field, .. }
+        | Writing::Arrived(field, _)
+        | Writing::Failed(field, _)
+        | Writing::Replaced { field, .. } = self.writing
+            && field == Field::PullRequest
+        {
+            self.stop_writing(cx);
+        }
         cx.notify();
     }
 
@@ -165,8 +189,8 @@ impl GitControls {
         }
     }
 
-    /// Put arrived text into its field, and stop offering an undo that would
-    /// lose what was typed since.
+    /// Put arrived text into its field, stop offering an undo that would lose
+    /// what was typed since, and stop writing for a base that was changed.
     pub(super) fn settle_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.writing {
             Writing::Arrived(field, written) => {
@@ -187,6 +211,9 @@ impl GitControls {
             }
             Writing::Replaced { field, written, .. } if self.draft(*field, cx) != *written => {
                 self.writing = Writing::Idle;
+            }
+            Writing::Running { field, text, .. } if self.kind(*field, cx) != *text => {
+                self.stop_writing(cx);
             }
             _ => {}
         }

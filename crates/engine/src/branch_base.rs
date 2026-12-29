@@ -46,7 +46,13 @@ async fn copies(root: &Path, base: &str, branch: Option<&str>) -> Vec<String> {
     )
     .await
     .unwrap_or_default();
-    let found: Vec<String> = found.lines().map(str::to_owned).collect();
+    // Git also lists the branches below `base/`, which are other branches.
+    let below = format!("{local}/");
+    let found: Vec<String> = found
+        .lines()
+        .filter(|name| !name.starts_with(&below))
+        .map(str::to_owned)
+        .collect();
     let elsewhere: Vec<String> = match branch {
         Some(branch) if branch == base => found.iter().filter(|r| **r != local).cloned().collect(),
         _ => Vec::new(),
@@ -142,5 +148,16 @@ mod tests {
         let start = fork_point(root, "release", "HEAD", Some("main")).await;
         assert_eq!(start.unwrap(), first);
         assert!(fork_point(root, "missing", "HEAD", None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_branch_named_below_the_base_is_not_the_base() {
+        let (dir, first) = repository();
+        let root = dir.path();
+        git(root, &["update-ref", "refs/remotes/origin/release", &first]);
+        git(root, &["checkout", "-q", "-b", "release/wip"]);
+        commit(root, "mine");
+        let start = fork_point(root, "release", "HEAD", Some("release/wip")).await;
+        assert_eq!(start.unwrap(), first);
     }
 }
