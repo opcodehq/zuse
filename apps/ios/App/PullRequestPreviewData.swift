@@ -179,8 +179,35 @@
 
     private static let botBody = """
       <!-- walkthrough-start -->
-      > [!NOTE]
-      > Automated review summary for this pull request.
+      > [!WARNING]
+      > ## Two things to check
+      > The preview waits up to 20 seconds for each file.
+      >
+      > <details open>
+      > <summary><strong>Review details</strong></summary>
+      > <dl>
+      > <dd>
+      > <br>
+      >
+      > **Reviewed:** all 12 changed files.
+      >
+      > <details>
+      > <summary><strong><picture><img src="https://example.com/cog.svg" width="16" height="16" \
+      alt=""></picture> Run configuration</strong></summary>
+      > <dl>
+      > <dd>
+      > <br>
+      >
+      > - **Profile**: Careful
+      > - **Plan**: Team
+      >
+      > </dd>
+      > </dl>
+      > </details>
+      >
+      > </dd>
+      > </dl>
+      > </details>
 
       <details><summary>Walkthrough</summary>
 
@@ -190,8 +217,11 @@
 
       | Area | Risk |
       | --- | --- |
-      | Preview server | Moderate |
+      | Preview server | Moderate<br>[Details](https://example.com) |
       | File reads | Low |
+
+      - [ ] <!-- {"id": 1} --> <strong title="Keep fixing">Autofix</strong> · Keep fixing findings
+      - [x] Summary written
       """
 
     private static let threadHunk = """

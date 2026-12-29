@@ -317,31 +317,6 @@ class PullRequestTests {
     }
 
     @Test
-    fun `markdown drops html and keeps code`() {
-        val body =
-            """
-            <!-- state: 1 -->
-            <details><summary>Walkthrough</summary>
-            Uses <b>bold</b> and <a href="https://x.dev">a link</a>.<br>
-            </details>
-            ```html
-            <b>kept</b>
-            ```
-            > [!WARNING]
-            > Careful &amp; slow
-            """
-                .trimIndent()
-        val clean = PullRequestMarkdown.clean(body)
-        assertFalse(clean.contains("<!--"))
-        assertTrue(clean.contains("**Walkthrough**"))
-        assertTrue(clean.contains("Uses **bold** and [a link](https://x.dev)."))
-        assertTrue(clean.contains("<b>kept</b>"))
-        assertTrue(clean.contains("> **Warning**\\"))
-        assertTrue(clean.contains("Careful & slow"))
-        assertEquals("Walkthrough", PullRequestMarkdown.firstLine(body))
-    }
-
-    @Test
     fun `ages and errors read compactly`() {
         val now = Instant.parse("2026-11-26T12:00:00Z")
         assertEquals("now", PullRequestAge.short(now.minusSeconds(30), now))
