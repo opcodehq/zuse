@@ -327,4 +327,66 @@ mod tests {
             });
         }
     }
+
+    /// 2026-12-29: three threads whose computers were refused read "working"
+    /// for two days, in Background work and in the thread opened beside.
+    #[gpui::test]
+    fn a_thread_whose_computer_was_refused_failed_and_says_why(cx: &mut gpui::TestAppContext) {
+        let (send, _requests) = tokio::sync::mpsc::channel(1);
+        let (_reply, receive) = tokio::sync::mpsc::channel(1);
+        let controller =
+            crate::state::Controller::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let z = intern(serde_json::json!([{"chatId": "worker-1", "deviceId": "",
+            "spaceId": "", "objective": "Audit titles", "followups": 0}]));
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}));
+            state
+                .cloud_intern_workspaces
+                .insert(z.id.clone(), "home".into());
+            state.interns = vec![z.clone()];
+            state
+        });
+        cx.update(|cx| crate::computers::claim_this_computer(&state, cx));
+        let thread = cx.new(|_| {
+            let mut thread = AppState::new();
+            thread.open_test_cloud_computer(crate::state::CloudTarget {
+                controller,
+                subject: "owner".into(),
+                organization: None,
+                workspace: "w1".into(),
+                initial_session: "s1".into(),
+            });
+            thread
+        });
+        for (refused, mark) in [(false, ThreadMark::Working), (true, ThreadMark::Failed)] {
+            let mut row = serde_json::json!({"workspaceId":"w1","projectId":"p",
+                "state":"provisioning","desiredState":"ready","createdAt":1,"updatedAt":2,
+                "initialSessionId":"s1","computerPurpose":"zapper-thread",
+                "zapperThread":{"zapperId":"seo","coordinatorChatId":"intern-seo-0",
+                    "workerChatId":"worker-1","name":"Audit titles"}});
+            if refused {
+                row["allocationRecovery"] = serde_json::json!({"state":"rejected",
+                    "reason":"no-computer","retryAvailable":true,"operationId":"op"});
+            }
+            state.update(cx, |state, cx| {
+                assert!(state.apply_cloud_sidebar_catalog(
+                    &serde_json::json!({"accountId":"owner","organizationId":null,
+                        "ownerId":"owner","projects":[]}),
+                    &serde_json::json!({"accountId":"owner","organizationId":null,
+                        "workspaces":[row]}),
+                    cx,
+                ));
+            });
+            state.read_with(cx, |state, cx| {
+                let entries = intern_thread_entries(&z, state, state, |_| false, cx);
+                assert_eq!(entries[0].mark, mark);
+                assert_eq!(working(entries).is_empty(), refused);
+            });
+            assert_eq!(
+                thread.read_with(cx, |thread, cx| thread.start_refused(cx)),
+                refused.then_some("No computer is available right now")
+            );
+        }
+    }
 }

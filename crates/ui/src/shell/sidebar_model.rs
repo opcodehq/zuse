@@ -220,7 +220,8 @@ impl CloudRow {
     /// conversation here follows the chat, and nothing hides it. With no
     /// turn, one that finished out of sight reads done until the chat is
     /// opened, and a computer seen online is idle even while the listed row
-    /// still reads starting.
+    /// still reads starting. A computer that was refused its start runs
+    /// nothing, however long its row stays at starting.
     pub(crate) fn status(&self, activity: &crate::state::CloudChatActivity) -> ChatIndicator {
         let live = activity.live.unwrap_or_default();
         let settled = if activity.unseen {
@@ -231,6 +232,9 @@ impl CloudRow {
         match self.state.as_deref() {
             _ if live.working => ChatIndicator::Working,
             _ if live.awaiting_input => ChatIndicator::AwaitingInput,
+            _ if !live.online && crate::state::refused_start(&self.raw).is_some() => {
+                ChatIndicator::Errored
+            }
             _ if self.turn.as_deref() == Some("running") => ChatIndicator::Working,
             _ if self.turn.as_deref() == Some("waiting-input") => ChatIndicator::AwaitingInput,
             _ if live.online => settled,
@@ -919,6 +923,29 @@ mod tests {
         let old = serde_json::json!({"workspaceId":"w","state":"ready","createdAt":1,
             "updatedAt":2});
         assert_eq!(CloudRow::parse(&old).unwrap().updated(), 2);
+    }
+
+    /// 2026-12-29: threads whose computer was refused read "working" for two
+    /// days. The row stays at `provisioning`, with the refusal beside it.
+    #[test]
+    fn a_refused_start_is_failed_not_working() {
+        let status = |raw: serde_json::Value| {
+            CloudRow::parse(&raw)
+                .unwrap()
+                .status(&crate::state::CloudChatActivity::default())
+        };
+        let mut row = serde_json::json!({"workspaceId":"w","state":"provisioning",
+            "desiredState":"ready","createdAt":1,"updatedAt":2});
+        assert_eq!(status(row.clone()), ChatIndicator::Working, "starting");
+        row["allocationRecovery"] = serde_json::json!({"state":"rejected",
+            "reason":"no-computer","retryAvailable":true,"operationId":"op"});
+        assert_eq!(status(row.clone()), ChatIndicator::Errored);
+        // The message that waits for the computer is no running turn.
+        row["turn"] = serde_json::json!("running");
+        assert_eq!(status(row.clone()), ChatIndicator::Errored);
+        // Asked for again.
+        row["allocationRecovery"] = serde_json::Value::Null;
+        assert_eq!(status(row), ChatIndicator::Working);
     }
 
     #[test]

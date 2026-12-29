@@ -62,6 +62,9 @@ pub(crate) enum Line {
     NotDelivered { reason: Option<SharedString> },
     /// A cloud chat's message its computer refused is back in the draft.
     Refused,
+    /// The computer this conversation is on was refused its start: why.
+    /// Nothing runs, and its last message waits.
+    NotStarted(&'static str),
     /// A cloud chat's message is on its way to the server.
     Stage(SharedString),
 }

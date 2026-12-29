@@ -316,7 +316,7 @@ pub(crate) use conversation_end::Ended;
 mod overlay;
 mod pull_request_route;
 pub(crate) use cloud_availability::{
-    Access, CloudAvailability, Controls, Lifecycle, Tools, woke_on_its_own,
+    Access, CloudAvailability, Controls, Lifecycle, Tools, refused_start, woke_on_its_own,
 };
 pub(crate) use cloud_computer_changes::CloudComputersChanged;
 pub use cloud_connection::CloudTarget;
