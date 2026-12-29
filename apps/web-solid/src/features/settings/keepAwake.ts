@@ -28,6 +28,12 @@ onConnected(() => {
   return rpc.subscribe<KeepAwakeStatus>(M.WATCH_KEEP_AWAKE, {}, setStatus);
 });
 
+export const keepAwakeChoices = (): { value: KeepAwakeWhen; label: string }[] => [
+  { value: "pluggedIn", label: t("native-keep_awake_plugged_in", "While plugged in") },
+  { value: "always", label: t("native-keep_awake_always", "Always") },
+  { value: "never", label: t("native-keep_awake_never", "Never") },
+];
+
 /** The new choice comes back on the watch. */
 export const chooseKeepAwake = (when: KeepAwakeWhen) => rpc.call(M.SET_KEEP_AWAKE, { when });
 

@@ -1313,17 +1313,17 @@ native-keep_awake_always = Always
 # Context: Choice of "Keep this computer awake".
 native-keep_awake_never = Never
 
-# Context: Settings and sidebar tooltip: the computer does not sleep because of this chat. $chat (string): its title.
+# Context: Settings and the menu of the cup in the sidebar: the computer does not sleep because of this chat. $chat (string): its title.
 native-keep_awake_for_chat = Kept awake for "{ $chat }"
 
-# Context: Settings and sidebar tooltip: the computer does not sleep because of these chats. $count (number): chats at work.
+# Context: Settings and the menu of the cup in the sidebar: the computer does not sleep because of these chats. $count (number): chats at work.
 native-keep_awake_for_chats_plural =
     { $count ->
         [one] Kept awake for 1 chat
        *[other] Kept awake for { $count } chats
     }
 
-# Context: Settings and sidebar tooltip: the computer does not sleep because of a chat in a Zuse workspace that is not on screen.
+# Context: Settings and the menu of the cup in the sidebar: the computer does not sleep because of a chat in a Zuse workspace that is not on screen.
 native-keep_awake_elsewhere = Kept awake for a chat in another workspace
 
 # Context: Settings: under "Keep this computer awake" when it is set to "While plugged in".
@@ -1334,6 +1334,22 @@ native-keep_awake_no_login_session = Not available here. Linux offers it only in
 
 # Context: Settings: under "Keep this computer awake".
 native-keep_awake_unsupported = Not available here. This computer's system doesn't offer it.
+
+# Context: Tooltip of the cup in the sidebar and heading of its menu: Zuse stops this computer from sleeping while chats work.
+native-keep_awake_this_computer = Keeping this computer awake
+
+# Context: Tooltip of the cup in the sidebar and heading of its menu: the same for another computer. $computer (string): its name.
+native-keep_awake_computer = Keeping { $computer } awake
+
+# Context: Tooltip of the cup in the sidebar: the same for several computers. $count (number): how many.
+native-keep_awake_computers_plural =
+    { $count ->
+        [one] Keeping 1 computer awake
+       *[other] Keeping { $count } computers awake
+    }
+
+# Context: Menu of the cup in the sidebar: heading above the choices "While plugged in", "Always" and "Never".
+native-keep_awake_when = Keep awake
 
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = This chat

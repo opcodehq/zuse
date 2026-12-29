@@ -1,7 +1,9 @@
 //! Whether this state's computer is kept awake, and how that reads.
 use gpui::App;
 use zuse_i18n::messages::native as msg;
-use zuse_protocol::keep_awake::{KeepAwakeStatus, KeepAwakeUnavailable};
+use zuse_protocol::keep_awake::{
+    KeepAwakeStatus, KeepAwakeUnavailable, KeepAwakeWhen, SetKeepAwakeRequest,
+};
 
 use super::AppState;
 use crate::localization::message as tr;
@@ -18,6 +20,24 @@ impl AppState {
         let changed = self.keep_awake != next;
         self.keep_awake = next;
         changed
+    }
+
+    /// Save the choice on the computer. Its watch brings it back. `None` while
+    /// the computer is not connected.
+    pub(crate) fn choose_keep_awake(
+        &self,
+        when: KeepAwakeWhen,
+    ) -> Option<impl Future<Output = Result<(), String>> + use<>> {
+        let engine = self.engine()?.clone();
+        Some(async move {
+            let params = serde_json::to_value(SetKeepAwakeRequest { when }).unwrap_or_default();
+            engine
+                .client()
+                .call(zuse_rpc::methods::SET_KEEP_AWAKE, params)
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// What keeps the computer awake now, naming the chat when it is one.

@@ -1667,6 +1667,17 @@ native-keep_awake_no_login_session = ここでは使えません。Linux では�
 
 native-keep_awake_unsupported = ここでは使えません。このコンピューターのシステムは対応していません。
 
+native-keep_awake_this_computer = このコンピューターはスリープしません
+
+native-keep_awake_computer = { $computer } はスリープしません
+
+native-keep_awake_computers_plural =
+    { $count ->
+       *[other] { $count } 台のコンピューターはスリープしません
+    }
+
+native-keep_awake_when = スリープさせない
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = このチャット
 

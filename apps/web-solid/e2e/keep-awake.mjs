@@ -23,8 +23,9 @@ exec cat
 chmodSync(join(bin, "systemd-inhibit"), 0o700);
 
 const assets = process.env.ZUSE_ASSETS ?? buildApp();
-const MARK = `document.querySelector('.sb-foot [aria-label^="Kept awake"]')`;
+const MARK = `document.querySelector('.sb-foot [aria-label="Keeping this computer awake"]')`;
 const ROW = `document.querySelector('[aria-label^="Keep this computer awake"]')`;
+const NOW = `${ROW}.closest(".st-row").querySelector("[role=status]")`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A connected page on its own engine. */
@@ -75,15 +76,29 @@ try {
     await page.eval(`(document.querySelector(".cmp-input").focus(), true)`);
     await page.type("Move the importer to the new parser, slowly");
     await page.key("Enter", "Enter", 13);
-    await page.waitFor(`${MARK}?.getAttribute("aria-label") === 'Kept awake for "Refactor the importer"'`);
+    await page.waitFor(`!!${MARK}`);
     assert.equal(holding(), true);
-    await shot(page, "working");
+    // The cup's menu names the chat, opens it, and has the setting.
+    await page.click('[aria-label="New chat"]');
+    await page.waitFor(`window.__zuse.view.selectedChatId === null`);
+    await page.press('.sb-foot [aria-label="Keeping this computer awake"]');
+    await page.waitFor(`document.querySelector(".sb-awake")?.innerText.includes("Refactor the importer")`);
+    assert.equal(await page.eval(`document.querySelector(".sb-awake [aria-checked=true]")?.innerText.trim()`), "While plugged in");
+    await shot(page, "menu");
+    await page.press(".sb-awake .menu-item");
+    await page.waitFor(`window.__zuse.view.route.kind === "chat" && window.__zuse.view.selectedChatId === "awake-chat"`);
+    await page.waitFor(`!document.querySelector(".sb-awake")`);
+    await page.press('.sb-foot [aria-label="Keeping this computer awake"]');
+    await page.waitFor(`document.querySelectorAll(".sb-awake [role=menuitemcheckbox]").length === 3`);
+    await page.press(".sb-awake [role=menuitemcheckbox]:nth-last-child(2)");
+    await page.waitFor(`!document.querySelector(".sb-awake")`);
     await settings(page);
-    await page.waitFor(`document.querySelector(".st-row-text [role=status]")?.textContent === 'Kept awake for "Refactor the importer"'`);
+    await page.waitFor(`${ROW}.innerText.includes("Always")`);
+    await page.waitFor(`${NOW}?.textContent === 'Kept awake for "Refactor the importer"'`);
     await shot(page, "settings");
-    await page.waitFor(`!${MARK}`);
+    // Settings hides the sidebar, so its own line says when the turn ended.
+    await page.waitFor(`!${NOW}`);
     assert.equal(holding(), false, "the system may put the computer to sleep again");
-    assert.equal(await page.eval(`!!document.querySelector(".st-row-text [role=status]")`), false, "nothing to say once the turn ended");
 
     await page.press(`button[aria-label^="Keep this computer awake"]`);
     await page.waitFor(`[...document.querySelectorAll("[role=option]")].some((e) => e.innerText === "Never")`);
@@ -96,7 +111,7 @@ try {
   writeFileSync(refuse, "");
   await open(async (page) => {
     await settings(page);
-    await page.waitFor(`document.querySelector(".st-row-text [role=status]")?.textContent.startsWith("Not available here. Linux offers it only in a login session")`);
+    await page.waitFor(`${NOW}?.textContent.startsWith("Not available here. Linux offers it only in a login session")`);
     assert.equal(await page.eval(`document.querySelector('button[aria-label^="Keep this computer awake"]').disabled`), true);
     await shot(page, "unavailable");
   });

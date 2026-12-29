@@ -243,6 +243,10 @@
 .sb-meter[data-warning="true"] > div { background-color: #fcd34d; }
 .sb-detail-empty { padding: 24px 0; text-align: center; font-size: var(--text-sm); color: var(--text-muted); }
 
+/* Keep awake menu */
+.sb-awake { width: 264px; }
+.sb-awake .menu-item > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Menus opened from the sidebar share the primitives' .menu surface. */
 .sb-menu-check { margin-left: auto; display: inline-flex; color: var(--text); }
 .sb-menu-value { margin-left: auto; color: var(--text-muted); }

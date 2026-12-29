@@ -2,17 +2,21 @@
 // plan, provider usage limits, the running-agent count and Settings.
 import { hostedBrowser } from "@/core/auth";
 import { formatKeys } from "@/core/keys";
+import { state } from "@/core/store";
 import { navigate, view } from "@/core/view";
-import { keptAwakeFor } from "@/features/settings/keepAwake";
+import { chooseKeepAwake, keepAwake, keepAwakeChoices, keptAwakeFor } from "@/features/settings/keepAwake";
+import { t } from "@/features/settings/i18n";
+import { message } from "@/features/settings/data";
 import { WorkspaceSwitcher } from "@/features/switcher/WorkspaceSwitcher";
 import { Icon } from "@/ui/Icon";
-import { Tooltip } from "@/ui/primitives";
-import { For, Match, Show, Switch } from "solid-js";
+import { toast, Tooltip } from "@/ui/primitives";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { account, accountAction, accountDisabled, type AgentAccount, available, loadUsage, percentLeft, planLabel, providerAccounts, PROVIDERS, resetLabel, signedIn } from "./account";
-import { toggleSettings } from "./actions";
+import { selectChat, toggleSettings } from "./actions";
 import { EntriesMenu, type Entry } from "./menus";
 import { workingThreads } from "./model";
-import { now } from "./util";
+import { titleOf } from "./overlay";
+import { now, singleLine } from "./util";
 
 function AccountButton() {
   const label = () => planLabel();
@@ -125,6 +129,51 @@ function usageEntries(): Entry[] {
   return entries;
 }
 
+/** The chats the computer is awake for, then the setting. */
+function keepAwakeEntries(): Entry[] {
+  const status = keepAwake();
+  const chats = (status?.chats ?? []).flatMap((id) => state.chats[id] ?? []);
+  const why = keptAwakeFor();
+  return [
+    ...(chats.length
+      ? [
+          { kind: "heading", label: t("native-keep_awake_this_computer", "Keeping this computer awake") } as Entry,
+          ...chats.map((chat): Entry => ({ kind: "item", label: singleLine(titleOf(chat)) || "New session", onSelect: () => selectChat(chat.id) })),
+          { kind: "separator" } as Entry,
+        ]
+      : why ? [{ kind: "heading", label: why } as Entry, { kind: "separator" } as Entry] : []),
+    { kind: "heading", label: t("native-keep_awake_when", "Keep awake") },
+    ...keepAwakeChoices().map((choice): Entry => ({
+      kind: "item",
+      label: choice.label,
+      checked: status?.when === choice.value,
+      onSelect: () => { chooseKeepAwake(choice.value).catch((cause) => toast(message(cause), "danger")); },
+    })),
+  ];
+}
+
+function KeepAwakeMark() {
+  // An open menu stays when the work ends under the pointer.
+  const [open, setOpen] = createSignal(false);
+  const label = () => t("native-keep_awake_this_computer", "Keeping this computer awake");
+  return (
+    <Show when={keptAwakeFor() || open()}>
+      <EntriesMenu
+        label={label()}
+        placement="top-end"
+        class="sb-awake"
+        entries={keepAwakeEntries}
+        onOpenChange={setOpen}
+        trigger={(p) => (
+          <button type="button" {...p} class="sb-fbtn" title={label()}>
+            <Icon name="coffee" size={14} />
+          </button>
+        )}
+      />
+    </Show>
+  );
+}
+
 export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean; working?: number }) {
   const working = () => props.working ?? workingThreads(now());
   const settingsOpen = () => props.settingsOpen ?? view.route.kind === "settings";
@@ -163,15 +212,7 @@ export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean;
           <Icon name="bot" size={14} />
           {workingAvailable() ? working() : "—"}
         </span>
-        <Show when={keptAwakeFor()}>
-          {(why) => (
-            <Tooltip content={why()}>
-              <button type="button" class="sb-fbtn" aria-label={why()} onClick={() => navigate({ kind: "settings", section: "general" })}>
-                <Icon name="coffee" size={14} />
-              </button>
-            </Tooltip>
-          )}
-        </Show>
+        <KeepAwakeMark />
       </Show>
       <Tooltip content={`${settingsOpen() ? "Close settings" : "Settings"} · ${formatKeys("mod+,")}`}>
         <button type="button" class="sb-fbtn" data-tour="settings" aria-label={settingsOpen() ? "Close settings" : "Settings"} aria-pressed={(settingsOpen()) ? "true" : "false"} onClick={() => props.onSettings ? props.onSettings() : toggleSettings()}>

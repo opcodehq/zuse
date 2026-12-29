@@ -85,7 +85,7 @@ pub(super) fn tab_close_button(
         )
 }
 
-fn conversation_tab_title(title: Option<&str>) -> &str {
+pub(super) fn conversation_tab_title(title: Option<&str>) -> &str {
     title.unwrap_or("New chat")
 }
 

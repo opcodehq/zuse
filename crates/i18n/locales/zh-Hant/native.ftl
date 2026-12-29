@@ -1667,6 +1667,17 @@ native-keep_awake_no_login_session = 此處無法使用。Linux 只在登入工�
 
 native-keep_awake_unsupported = 此處無法使用。這台電腦的系統不提供此功能。
 
+native-keep_awake_this_computer = 正在讓這台電腦保持喚醒
+
+native-keep_awake_computer = 正在讓 { $computer } 保持喚醒
+
+native-keep_awake_computers_plural =
+    { $count ->
+       *[other] 正在讓 { $count } 台電腦保持喚醒
+    }
+
+native-keep_awake_when = 保持喚醒
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = 此聊天
 

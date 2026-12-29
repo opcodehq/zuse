@@ -2902,6 +2902,9 @@ pub struct Shell {
     harness_update_scroll: settings::widgets::PageScroll,
     user_menu: popover::Popup<()>,
     help_menu: popover::Popup<()>,
+    /// The keys of the computers it lists.
+    keep_awake_menu: popover::Popup<Vec<String>>,
+    keep_awake_submenus: popover::Submenus,
     bug_report: Option<bug_report::BugReport>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
@@ -3780,6 +3783,8 @@ impl Shell {
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             help_menu: popover::Popup::default(),
+            keep_awake_menu: popover::Popup::default(),
+            keep_awake_submenus: popover::Submenus::default(),
             bug_report: None,
             sidebar_notice: None,
             update_restart: None,
@@ -13991,6 +13996,10 @@ impl Shell {
         }
         if self.help_menu.is_open() {
             self.close_help_menu(cx);
+            return true;
+        }
+        if self.keep_awake_menu.is_open() {
+            self.close_keep_awake_menu(cx);
             return true;
         }
         if self.delete_space_confirm.is_some()
