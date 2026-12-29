@@ -1740,6 +1740,7 @@ fn tool_approval_question(tool: &str, input: &Value) -> UserInputQuestion {
         prefill: None,
         multiline: false,
         multi_select: false,
+        takes_files: false,
     }
 }
 
@@ -1782,6 +1783,7 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
                             .into(),
                     })
                     .collect(),
+                takes_files: true,
             }
         })
         .collect()
@@ -1875,11 +1877,40 @@ mod tests {
         let answers = vec![UserInputAnswer {
             question_id: qs[0].id.clone(),
             labels: vec!["B".into()],
+            attachments: Vec::new(),
         }];
         let updated = updated_input_with_answers(&input, &qs, &answers);
         assert_eq!(updated["answers"]["Pick one"], json!("B"));
         // Original input is preserved alongside the answers.
         assert!(updated["questions"].is_array());
+    }
+
+    #[test]
+    fn files_reach_claude_with_the_answer_they_belong_to() {
+        let input = json!({"questions": [
+            {"header": "Layout", "question": "Which layout?", "options": ["Grid", "List"]},
+            {"header": "Parts", "question": "Which parts?", "options": ["Head", "Foot"], "multiSelect": true}
+        ]});
+        let asked = parse_questions(&input);
+        assert!(asked.iter().all(|question| question.takes_files));
+        let given = |ix: usize, label: &str, file: &str| UserInputAnswer {
+            question_id: asked[ix].id.clone(),
+            labels: vec![label.into()],
+            attachments: vec![file.into()],
+        };
+        let answers = zuse_protocol::answer_files::for_agent(
+            &asked,
+            &[
+                given(0, "Like this", "/up/sketch.png"),
+                given(1, "Head", "/up/notes.txt"),
+            ],
+        );
+        let updated = updated_input_with_answers(&input, &asked, &answers);
+        let said = |question: &str| updated["answers"][question].as_str().unwrap().to_owned();
+        assert!(said("Which layout?").starts_with("Like this\n"));
+        assert!(said("Which layout?").ends_with("- /up/sketch.png"));
+        assert!(said("Which parts?").starts_with("Head"));
+        assert!(said("Which parts?").ends_with("- /up/notes.txt"));
     }
 }
 

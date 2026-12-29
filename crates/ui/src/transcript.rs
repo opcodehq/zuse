@@ -68,6 +68,7 @@ pub(crate) use find::MessageTarget;
 mod image_generation;
 mod inline_images;
 mod mcp_apps;
+mod prompt_link;
 mod row_model;
 #[cfg(test)]
 pub(crate) mod shown_form;
@@ -2439,6 +2440,10 @@ pub fn rows_for_entry(
                             for field in [&item.question, &item.answer] {
                                 version_bytes.push(0);
                                 version_bytes.extend_from_slice(field.as_bytes());
+                            }
+                            for file in &item.files {
+                                version_bytes.push(1);
+                                version_bytes.extend_from_slice(file.path.as_bytes());
                             }
                         }
                         rows.push(Row {
@@ -7526,6 +7531,14 @@ impl Transcript {
         let devices = self.attachment_device_ids(cx);
         let mut keys = std::collections::HashSet::new();
         for row in self.row_model.rows() {
+            if let RowKind::InputChip { answered, .. } = &row.kind {
+                for file in answered.iter().flat_map(|item| &item.files) {
+                    let here = crate::attachments::SENT_HERE;
+                    for dev in devices.iter().map(String::as_str).chain([here]) {
+                        keys.insert((dev.to_owned(), file.path.clone()));
+                    }
+                }
+            }
             // Generated images use bounded LRU retention, not history-wide protection.
             if let RowKind::User {
                 attachments,
@@ -9981,7 +9994,7 @@ impl Transcript {
         None
     }
 
-    /// The right-aligned thumbnail strip above a user bubble.
+    /// The thumbnails of a message above its bubble, or of an answer.
     fn render_user_attachments(
         &mut self,
         row_id: &SharedString,
@@ -9989,21 +10002,11 @@ impl Transcript {
         files: &[SharedString],
         _window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
         use crate::attachments::AttachmentSnapshot;
         let glyph = Theme::of(cx).glyph;
         let device_ids = self.attachment_device_ids(cx);
-        let mut strip = div()
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .justify_end()
-            .items_center()
-            .gap(px(6.0))
-            .pb(px(6.0));
+        let mut strip = crate::attachments::tile_row();
         for (fix, path) in files.iter().enumerate() {
             let name = path.rsplit('/').next().unwrap_or(path.as_ref());
             strip = strip.child(
@@ -10412,7 +10415,7 @@ impl Transcript {
             }
             strip = strip.child(tile);
         }
-        strip.into_any_element()
+        strip
     }
 
     // ---- rendering ----
@@ -10975,10 +10978,14 @@ impl Transcript {
                             ))
                         });
                 }
+                let prompt_link = (!coordinator)
+                    .then(|| self.prompt_link_button(row, theme, cx))
+                    .flatten();
                 let metadata = metadata
                     .child(timestamp)
                     .children(actions)
                     .children(copy)
+                    .children(prompt_link)
                     .children(fork);
                 div()
                     .h(px(Theme::SPACE_SM + Theme::SPACE_MD * 2.0))
@@ -11315,13 +11322,11 @@ impl Transcript {
                         );
                     }
                     if !attachments.is_empty() || !files.is_empty() {
-                        column = column.child(self.render_user_attachments(
-                            &row.id,
-                            &attachments,
-                            &files,
-                            window,
-                            cx,
-                        ));
+                        column = column.child(
+                            self.render_user_attachments(&row.id, &attachments, &files, window, cx)
+                                .justify_end()
+                                .pb(px(6.0)),
+                        );
                     }
                     if !text.is_empty() {
                         // `min_w_0` is load-bearing: gpui text answers min/max-content
@@ -11677,7 +11682,11 @@ impl Transcript {
                 } else if answered.is_empty() {
                     input_chip(header.clone(), *resolved, &theme)
                 } else {
-                    answered_card(answered, &theme)
+                    let mut tiles = |ix: usize, item: &AnsweredQuestion| {
+                        let id = SharedString::from(format!("{}#answer{ix}", row.id));
+                        self.render_user_attachments(&id, &item.files, &[], window, cx)
+                    };
+                    answered_card(answered, &mut tiles, &theme)
                 }
             }
             RowKind::GeneratedImage {

@@ -46,6 +46,7 @@ impl InputAnswers {
                 Some(UserInputAnswer {
                     question_id: question.id.clone(),
                     labels: labels.to_vec(),
+                    attachments: Vec::new(),
                 })
             })
             .collect()
@@ -67,6 +68,7 @@ mod tests {
             multi_select,
             prefill: None,
             multiline: true,
+            takes_files: false,
         }
     }
 

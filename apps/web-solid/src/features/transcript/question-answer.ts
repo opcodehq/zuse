@@ -12,7 +12,8 @@ export function answerLabels(question: Answerable, typed: string, picked: number
   return question.multiSelect ? [...selected.filter(label => label !== typed), typed] : [typed];
 }
 
-export const canAnswer = (question: Answerable, typed: string, picked: number[]) => answerLabels(question, typed, picked).length > 0;
+/** Text, a pick or a file: any of them is an answer. */
+export const canAnswer = (question: Answerable, typed: string, picked: number[], files = 0) => files > 0 || answerLabels(question, typed, picked).length > 0;
 
 /** Choosing an option: the new picks, and whether the choice alone answers the question. */
 export function choose(question: Answerable, typed: string, picked: number[], ix: number): { picked: number[]; answers: boolean } {

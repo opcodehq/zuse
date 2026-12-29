@@ -178,6 +178,7 @@ pub(super) fn asked(item: &Value) -> Option<Vec<UserInputQuestion>> {
             prefill: None,
             multiline: false,
             multi_select: false,
+            takes_files: true,
         })
         .collect();
     (!questions.is_empty()).then_some(questions)

@@ -36,7 +36,7 @@ use zuse_doc::{
 };
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, ToolCall,
-    UserInputAnswer, UserInputQuestion,
+    UserInputAnswer, UserInputQuestion, answer_files,
 };
 use zuse_providers::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 
@@ -80,12 +80,14 @@ type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
 /// Added to a question asked again because its answer said nothing.
 const ANSWER_WAS_EMPTY: &str = "Your answer arrived empty. Type your answer, or update Zuse.";
 
-/// Whether `answers` hold neither text nor an option, as released apps send
+/// Whether `answers` hold neither text, an option nor a file, as released apps send
 /// for a clicked option. An agent given that ends its run on it. No answers
 /// at all is something else: the card was dismissed.
 pub(crate) fn says_nothing(answers: &[UserInputAnswer]) -> bool {
     let mut labels = answers.iter().flat_map(|answer| &answer.labels);
-    !answers.is_empty() && labels.all(|label| label.trim().is_empty())
+    !answers.is_empty()
+        && labels.all(|label| label.trim().is_empty())
+        && answers.iter().all(|answer| answer.attachments.is_empty())
 }
 
 /// One request waiting for the user's answer.
@@ -123,6 +125,7 @@ impl PendingInput {
         }
     }
     fn send(self, answers: Vec<UserInputAnswer>) -> Result<(), Vec<UserInputAnswer>> {
+        let answers = answer_files::for_agent(&self.questions, &answers);
         self.resolver.send(answers)
     }
     /// A person sent a message instead of an answer: the agent goes on and
@@ -3660,6 +3663,7 @@ impl SessionsEngine {
         let Some(resolver) = lock(&pending).remove(request_id) else {
             return Ok(false);
         };
+        let answers = answer_files::accepted(&resolver.questions, answers);
         // Said before the resolver acts: it may ask the same again.
         let _ = engine_tx.send(AgentEvent::InputResolved {
             request_id: request_id.to_string(),
@@ -3704,6 +3708,7 @@ impl SessionsEngine {
                     Some(UserInputAnswer {
                         question_id: question.id.clone(),
                         labels: vec![question.approval.as_ref()?.allow_label.clone()],
+                        attachments: Vec::new(),
                     })
                 })
                 .collect();
@@ -9874,6 +9879,7 @@ mod permission_display_secret_merge_tests {
                     deny_label: "Deny".into(),
                     choices: Vec::new(),
                 }),
+                takes_files: false,
             }];
             assert!(
                 filter.questions(&mut questions),

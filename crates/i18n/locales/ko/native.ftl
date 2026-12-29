@@ -1558,3 +1558,69 @@ native-mcp_app_failed_result = 이 보기를 표시할 수 없습니다. 도구�
 
 # Context: Chat, an MCP server's view: button that loads the view again.
 native-mcp_app_retry = 다시 시도
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = 연결되어 있지 않아 답변을 보내지 못했습니다.
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = 이 링크에는 프롬프트가 없습니다.
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = 링크의 프롬프트가 8,000자를 넘습니다.
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = 링크의 프롬프트에 보이는 텍스트가 없습니다.
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = 링크의 저장소를 읽을 수 없습니다.
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = 링크의 새 채팅을 열지 못했습니다.
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = 프롬프트 링크 복사
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = 프롬프트 링크를 복사했습니다
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = 파일과 메모를 빼고 링크를 복사했습니다
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = 8,000자를 넘어 링크로 만들 수 없습니다.
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = 링크에 넣을 텍스트가 없습니다.
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = 먼저 이 프롬프트를 확인하세요
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = 링크에서 온 프롬프트입니다. 직접 보내기 전에는 아무것도 전송되지 않습니다.
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = 보내지 않은 초안이 있습니다
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = 이 링크의 프롬프트를 아래에 추가하거나 텍스트를 바꾸세요.
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 보이지 않는 문자 1개를 제거했습니다.
+       *[other] 보이지 않는 문자 { $count }개를 제거했습니다.
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = 메시지 입력란은 웹 주소를 줄여 보여 줍니다. 여기에는 전체가 표시됩니다.
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = 초안에 추가
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = 텍스트 바꾸기
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = 프롬프트 사용
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } 사용 불가, 기본값 사용

@@ -7,6 +7,9 @@ import { RpcError } from "@/core/rpc";
 import { holdsReference } from "@/core/secretReference";
 import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
+import { restoreAttachments, takeAttachments } from "@/features/composer/drafts";
+import { questionSlot } from "@/features/composer/questionFiles";
+import { placeFiles } from "@/features/composer/send";
 import { readCloudTarget } from "@/features/connection/cloud";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot, createStore } from "solid-js";
@@ -26,6 +29,8 @@ function failure(action: string, error: unknown) {
 export interface InputAnswer {
   questionId: string;
   labels: string[];
+  /** The files given with it, by their paths on the chat's computer. */
+  attachments?: string[];
 }
 
 /** Requests answered from this tab, hidden until the engine resolves the part. */
@@ -47,21 +52,32 @@ createRoot(() => {
   });
 });
 
+/** Whether the answer was taken. */
 async function answer(chatId: string, requestId: string, action: string, send: () => Promise<unknown>) {
   setAnswered(draft => { draft[requestId] = true; });
   try {
     await send();
+    return true;
   } catch (error) {
     if (error instanceof RpcError && error.outcomeUnknown) unsure.set(requestId, { chatId, epoch: state.epoch });
     else setAnswered(draft => { delete draft[requestId]; });
     failure(action, error);
+    return false;
   }
 }
 
-export function respondInput(chatId: string, requestId: string, answers: InputAnswer[]) {
-  return answer(chatId, requestId, "Answer", () =>
-    rpc.call(M.QUEUE_COMMAND, chatRequest(chatId, { command: { kind: "respondInput", requestId, answers } })),
-  );
+/** Sends the answers once the `files` of each are on the chat's computer. The files stay staged when that fails. */
+export async function respondInput(chatId: string, requestId: string, answers: InputAnswer[]) {
+  const slots = answers.map((_, page) => questionSlot(chatId, requestId, page));
+  const files = slots.map(takeAttachments);
+  const taken = await answer(chatId, requestId, "Answer", async () => {
+    const deviceId = state.chats[chatId]?.deviceId ?? "";
+    const placed = await Promise.all(files.map(list => placeFiles(list, deviceId)));
+    const named = answers.map((said, page) => (placed[page]!.length ? { ...said, attachments: placed[page]! } : said));
+    await rpc.call(M.QUEUE_COMMAND, chatRequest(chatId, { command: { kind: "respondInput", requestId, answers: named } }));
+  });
+  if (!taken) slots.forEach((slot, page) => { if (files[page]!.length) restoreAttachments(slot, files[page]!); });
+  return taken;
 }
 
 /** Resolves to what is wrong with a 1Password reference: its card stays open until the engine has read it. */
