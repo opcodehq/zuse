@@ -18,18 +18,21 @@ impl ChatSurface {
     /// Run a multi-entry move or delete one entry at a time through the same
     /// guarded path as a single operation. The filesystem has no transaction,
     /// so the first failure stops the queue and completed entries stay applied.
+    /// So does leaving the chat it was started from.
     pub(super) fn start_file_mutations(
         &mut self,
         source: Entity<FilesSurface>,
         intents: Vec<MutationIntent>,
         cx: &mut Context<Self>,
     ) {
+        let owner = self.panel_key(cx);
         let total = intents.len();
-        self.run_file_mutation_queue(source, intents.into(), total, cx);
+        self.run_file_mutation_queue(owner, source, intents.into(), total, cx);
     }
 
     fn run_file_mutation_queue(
         &mut self,
+        owner: String,
         source: Entity<FilesSurface>,
         mut queue: std::collections::VecDeque<MutationIntent>,
         total: usize,
@@ -120,9 +123,7 @@ impl ChatSurface {
                 }
                 let owner_active = shell
                     .update(cx, |shell, cx| {
-                        matches!(shell.chrome.route, Route::Chat)
-                            && intent.origin.context.target.chat_id.as_deref()
-                                == Some(shell.panel_key(cx).as_str())
+                        shell.accepts_file_navigation(&owner, &source, cx)
                     })
                     .unwrap_or(false);
                 if !owner_active
@@ -177,7 +178,7 @@ impl ChatSurface {
             }
             if applied {
                 let _ = shell.update(cx, |shell, cx| {
-                    shell.run_file_mutation_queue(source, queue, total, cx)
+                    shell.run_file_mutation_queue(owner, source, queue, total, cx)
                 });
             } else if total > 1 {
                 let completed = total - queue.len() - 1;
@@ -208,4 +209,197 @@ fn batch_failure_message(
     let path = &intent.entry.path;
     let name = path.rsplit('/').next().unwrap_or(path);
     format!("{verb} {completed} of {total} — {name}: {message}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext, TestAppContext};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use zuse_rpc::{RpcError, RpcReply, methods};
+
+    /// A workspace holding these entries, all folders.
+    struct Host(Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Host {
+        async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+            let mut folders = self.0.lock().unwrap();
+            match method {
+                methods::LIST_WORKSPACE_DIRECTORY => Ok(RpcReply::Value(json!({
+                    "checkoutId": "checkout", "directory": "", "truncated": false,
+                    "mutationCapabilities": {"moveEntry": true, "deleteEntry": true},
+                    "entries": folders.iter().map(|path| json!({
+                        "path": path, "name": path, "kind": "directory",
+                        "ignored": false, "readOnly": true, "mutationRevision": "listed",
+                    })).collect::<Vec<_>>(),
+                }))),
+                methods::DELETE_WORKSPACE_ENTRY => {
+                    folders.retain(|path| params["path"] != path.as_str());
+                    Ok(RpcReply::Value(json!({
+                        "status": "applied", "operationId": params["operationId"],
+                        "checkoutId": "checkout",
+                        "change": {"operationId": params["operationId"], "kind": "removed",
+                            "path": params["path"]},
+                    })))
+                }
+                _ => Ok(RpcReply::Stream(Box::pin(futures::stream::pending()))),
+            }
+        }
+    }
+
+    struct Setup {
+        runtime: tokio::runtime::Runtime,
+        window: gpui::WindowHandle<Shell>,
+        host: Arc<Host>,
+        files: Entity<FilesSurface>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Setup {
+        /// Chat `a` in front, its Files panel listing `docs`, `src` and `old`.
+        fn new(cx: &mut TestAppContext) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            cx.update(|cx| {
+                gpui_base::init(cx);
+                cx.set_global(Theme::default());
+                crate::app_menus::init(cx);
+                gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            });
+            let host = Arc::new(Host(Mutex::new(
+                ["docs", "src", "old"].map(String::from).to_vec(),
+            )));
+            let entered = runtime.enter();
+            let engine =
+                crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(host.clone()));
+            let data_dir = dir.path().to_path_buf();
+            let window = cx.add_window(move |_, cx| {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.set_test_engine(engine);
+                    state.local_device_id = Some("device".into());
+                    state.chats = ["a", "b"]
+                        .map(|id| {
+                            serde_json::from_value::<zuse_protocol::Chat>(json!({
+                                "id": id, "deviceId": "device", "archived": false,
+                                "spaceId": "space", "cwd": "/workspace",
+                                "checkoutId": "checkout", "createdAt": "2026-01-01T00:00:00Z",
+                            }))
+                            .unwrap()
+                        })
+                        .to_vec();
+                    state
+                });
+                let boot = EngineBootConfig {
+                    target: None,
+                    data_dir,
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                };
+                Shell::new(state, boot, cx)
+            });
+            let files = window
+                .update(cx, |shell, window, cx| {
+                    shell.open_chat("a".into(), cx);
+                    shell.with_chat(cx, |chat, cx| {
+                        let files = chat.files_explorer(window, cx).unwrap();
+                        files.update(cx, |files, cx| files.ensure_loaded(cx));
+                        files
+                    })
+                })
+                .unwrap();
+            drop(entered);
+            let setup = Self {
+                runtime,
+                window,
+                host,
+                files,
+                _dir: dir,
+            };
+            setup.settle(cx);
+            setup
+        }
+
+        /// Let requests and their replies through, all on this thread.
+        fn settle(&self, cx: &mut TestAppContext) {
+            for _ in 0..20 {
+                self.runtime.block_on(async {
+                    for _ in 0..50 {
+                        tokio::task::yield_now().await;
+                    }
+                });
+                let _entered = self.runtime.enter();
+                cx.run_until_parked();
+            }
+        }
+
+        /// What confirming Delete for `paths` in the panel sends.
+        fn delete(&self, paths: &[&str], cx: &mut TestAppContext) {
+            let _entered = self.runtime.enter();
+            self.files.update(cx, |files, cx| {
+                let origin = files.interaction_origin(cx).unwrap();
+                let intents = paths
+                    .iter()
+                    .map(|path| MutationIntent {
+                        operation_id: format!("delete-{path}"),
+                        origin: origin.clone(),
+                        entry: files.tree().node(path).unwrap().entry.clone(),
+                        destination: None,
+                    })
+                    .collect();
+                cx.emit(FilesEvent::MutateMany(intents));
+            });
+        }
+
+        fn on_disk(&self) -> Vec<String> {
+            self.host.0.lock().unwrap().clone()
+        }
+    }
+
+    #[gpui::test]
+    fn deleting_folders_in_the_files_panel_removes_them(cx: &mut TestAppContext) {
+        let setup = Setup::new(cx);
+        setup.delete(&["src", "old"], cx);
+        setup.settle(cx);
+        assert_eq!(
+            setup.files.read_with(cx, |files, _| files.mutation_error()),
+            None
+        );
+        assert_eq!(setup.on_disk(), ["docs"]);
+        setup.files.read_with(cx, |files, _| {
+            assert!(files.tree().node("docs").is_some());
+            assert!(files.tree().node("src").is_none());
+            assert!(files.tree().node("old").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_delete_stops_when_its_chat_is_no_longer_in_front(cx: &mut TestAppContext) {
+        let setup = Setup::new(cx);
+        setup.delete(&["src"], cx);
+        {
+            let _entered = setup.runtime.enter();
+            setup
+                .window
+                .update(cx, |shell, _, cx| shell.open_chat("b".into(), cx))
+                .unwrap();
+        }
+        setup.settle(cx);
+        assert_eq!(setup.on_disk(), ["docs", "src", "old"]);
+        assert!(
+            setup
+                .files
+                .read_with(cx, |files, _| files.mutation_error())
+                .is_some()
+        );
+    }
 }
