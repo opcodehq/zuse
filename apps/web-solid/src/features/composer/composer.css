@@ -259,7 +259,6 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-chip[data-tone="accent"] { color: var(--accent); padding: 0 9px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .cmp-chip[data-tone="accent"]:hover:not(:disabled) { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .cmp-chip .cmp-chevron { opacity: 0.6; }
-.cmp-compact { margin-right: 4px; background: color-mix(in srgb, var(--cmp-muted) 65%, transparent); color: var(--text); }
 
 .cmp-model {
   height: 28px; max-width: min(248px, 100%); min-width: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;
@@ -302,6 +301,17 @@ button.cmp-pill-body { cursor: pointer; }
 /* Hover only washes the key; the ring keeps its reading colour. */
 .cmp-ring, .cmp-ring:hover:not(:disabled), .cmp-ring[data-expanded] { color: var(--text-muted); }
 .cmp-ring[data-high="true"], .cmp-ring[data-high="true"]:hover:not(:disabled), .cmp-ring[data-high="true"][data-expanded] { color: var(--warning); }
+/* The ring and its Compact key are one pill, like the model beside it. */
+.cmp-compact { display: inline-flex; flex-shrink: 0; margin-right: 6px; border-radius: 999px; background: color-mix(in srgb, var(--cmp-muted) 65%, transparent); }
+.cmp-compact .cmp-ring { width: 26px; padding-left: 4px; border-radius: 999px 0 0 999px; }
+.cmp-compact-key {
+  height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px 0 4px; border: 0; border-radius: 0 999px 999px 0;
+  background: transparent; color: var(--text); font-size: var(--text-xs); font-weight: 500; cursor: pointer; white-space: nowrap; transition: background-color 150ms, color 150ms;
+}
+.cmp-compact-key:first-child { padding-left: 12px; border-radius: 999px; }
+.cmp-compact:hover:has(.cmp-compact-key:hover:not(:disabled)) { background: var(--cmp-muted); }
+.cmp-compact-key:hover:not(:disabled) { color: var(--text-strong); }
+.cmp-compact-key:disabled { opacity: 0.5; cursor: default; }
 .cmp-ring-track { stroke: color-mix(in srgb, currentColor 30%, transparent); }
 .cmp-usage-card { width: 240px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: var(--text-xs); }
 .cmp-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }

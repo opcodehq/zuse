@@ -29,7 +29,7 @@ export const compactIdleOptions = (): { value: CompactIdleWhen; label: string }[
 /** What the choice does. */
 export function compactIdleNow(when: CompactIdleWhen): string | null {
   if (when === "onReturn")
-    return t("native-compact_idle_on_return_detail", "A Compact button appears beside Send once Claude no longer has the chat cached.");
+    return t("native-compact_idle_on_return_detail", "A Compact button appears in the message box once Claude no longer has the chat cached.");
   if (when === "beforeExpiry")
     return t("native-compact_idle_before_expiry_detail", "Zuse compacts an idle chat shortly before the cache expires. That is about an hour after its last turn on a subscription, and five minutes with an API key.");
   return null;

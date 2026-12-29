@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CompactIdleWhen {
-    /// Offered beside Send, once the chat is no longer cached.
+    /// Offered in the message box, once the chat is no longer cached.
     #[default]
     OnReturn,
     /// Done without asking, while reading the chat is still cheap.

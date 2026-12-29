@@ -1511,7 +1511,7 @@ native-compact_idle_before_expiry = キャッシュの期限が切れる前
 
 native-compact_idle_never = しない
 
-native-compact_idle_on_return_detail = Claude のキャッシュからチャットが消えると、送信ボタンの横に「圧縮」が表示されます。
+native-compact_idle_on_return_detail = Claude のキャッシュからチャットが消えると、入力欄に「圧縮」が表示されます。
 
 native-compact_idle_before_expiry_detail = キャッシュの期限が切れる少し前に、使われていないチャットを Zuse が圧縮します。最後のターンから、サブスクリプションでは約 1 時間、API キーでは 5 分です。
 

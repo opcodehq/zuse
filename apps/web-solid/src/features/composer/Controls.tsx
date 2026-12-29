@@ -160,9 +160,11 @@ export function formatTokens(count: number) {
   return compact(count / 1_000_000, "M");
 }
 
+const contextUsage = () => state.transcript?.contextUsage as { tokens?: number | null; used?: number | null; window?: number | null } | null | undefined;
+
 /** The selected chat's context occupancy as reported by the host. */
 export function contextReading() {
-  const usage = state.transcript?.contextUsage as { tokens?: number | null; used?: number | null; window?: number | null } | null | undefined;
+  const usage = contextUsage();
   const window = usage?.window;
   if (!usage || !window || window <= 0) return null;
   const tokens = usage.tokens ?? usage.used ?? null;
@@ -230,18 +232,23 @@ export function ContextRing() {
   );
 }
 
-/** Offered beside Send for a long chat that Claude no longer has cached. */
-export function CompactKey(props: { disabled: boolean; onCompact: () => void }) {
+/** The context ring of a long chat that Claude no longer has cached: beside how full it is, what helps. */
+export function CompactPill(props: { disabled: boolean; onCompact: () => void }) {
+  const tokens = () => contextUsage()?.tokens;
   return (
-    <button
-      type="button"
-      class="cmp-chip cmp-compact"
-      title={t("native-compact_offer_detail", "Claude no longer has this chat cached. Compact it to a summary, so your next messages use less of your plan.")}
-      disabled={props.disabled}
-      onClick={() => props.onCompact()}
-    >
-      {t("native-compact_offer", "Compact")}
-    </button>
+    <span class="cmp-compact">
+      <ContextRing />
+      <button
+        type="button"
+        class="cmp-compact-key"
+        title={t("native-compact_offer_detail", "Claude no longer has this chat cached. Compact it to a summary, so your next messages use less of your plan.")}
+        disabled={props.disabled}
+        onClick={() => props.onCompact()}
+      >
+        {t("native-compact_offer", "Compact")}
+        <Show when={tokens()}>{(count) => <span class="cmp-model-suffix">{formatTokens(count())}</span>}</Show>
+      </button>
+    </span>
   );
 }
 

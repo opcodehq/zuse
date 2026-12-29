@@ -1511,7 +1511,7 @@ native-compact_idle_before_expiry = 快取過期前
 
 native-compact_idle_never = 永不
 
-native-compact_idle_on_return_detail = 當 Claude 不再快取該聊天時，「傳送」旁會出現「壓縮」按鈕。
+native-compact_idle_on_return_detail = 當 Claude 不再快取該聊天時，訊息框中會出現「壓縮」按鈕。
 
 native-compact_idle_before_expiry_detail = Zuse 會在快取即將過期時壓縮閒置的聊天。使用訂閱時約為最後一輪後一小時，使用 API 金鑰時為五分鐘。
 

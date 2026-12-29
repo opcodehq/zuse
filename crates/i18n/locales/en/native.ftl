@@ -1172,13 +1172,13 @@ native-compact_idle_before_expiry = Before the cache expires
 native-compact_idle_never = Never
 
 # Context: Settings, General: what "When I return" does.
-native-compact_idle_on_return_detail = A Compact button appears beside Send once Claude no longer has the chat cached.
+native-compact_idle_on_return_detail = A Compact button appears in the message box once Claude no longer has the chat cached.
 
 # Context: Settings, General: what "Before the cache expires" does.
 native-compact_idle_before_expiry_detail = Zuse compacts an idle chat shortly before the cache expires. That is about an hour after its last turn on a subscription, and five minutes with an API key.
 
-# Context: Button beside Send: replaces the long chat by a summary for the agent.
+# Context: Button in the message box, beside the context ring: replaces the long chat by a summary for the agent.
 native-compact_offer = Compact
 
-# Context: Tooltip of the Compact button beside Send.
+# Context: Tooltip of the Compact button in the message box.
 native-compact_offer_detail = Claude no longer has this chat cached. Compact it to a summary, so your next messages use less of your plan.

@@ -1511,7 +1511,7 @@ native-compact_idle_before_expiry = 캐시가 만료되기 전
 
 native-compact_idle_never = 안 함
 
-native-compact_idle_on_return_detail = Claude의 캐시에서 채팅이 사라지면 보내기 옆에 압축 버튼이 나타납니다.
+native-compact_idle_on_return_detail = Claude의 캐시에서 채팅이 사라지면 메시지 입력란에 압축 버튼이 나타납니다.
 
 native-compact_idle_before_expiry_detail = 캐시가 만료되기 직전에 Zuse가 쉬고 있는 채팅을 압축합니다. 마지막 턴 이후 구독은 약 1시간, API 키는 5분입니다.
 

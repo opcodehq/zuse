@@ -1511,7 +1511,7 @@ native-compact_idle_before_expiry = 缓存过期前
 
 native-compact_idle_never = 从不
 
-native-compact_idle_on_return_detail = 当 Claude 不再缓存该聊天时，“发送”旁会出现“压缩”按钮。
+native-compact_idle_on_return_detail = 当 Claude 不再缓存该聊天时，消息框中会出现“压缩”按钮。
 
 native-compact_idle_before_expiry_detail = Zuse 会在缓存即将过期时压缩空闲的聊天。使用订阅时约为最后一轮后一小时，使用 API 密钥时为五分钟。
 

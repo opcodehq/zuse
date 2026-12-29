@@ -85,7 +85,7 @@ done
   renameSync(next, path);
 }
 
-const COMPACT = `document.querySelector(".cmp-compact")`;
+const COMPACT = `document.querySelector(".cmp-compact-key")`;
 const ROW = `document.querySelector('button[aria-label^="Compact long Claude chats"]')`;
 const LINE = `[...document.querySelectorAll(".t-compaction")].at(-1)`;
 const DRAFT = "Now add a benchmark for it";
@@ -140,7 +140,7 @@ try {
   await page.waitFor(`!!${COMPACT}`, 45_000);
   await page.type(DRAFT);
   await shot(page, "offer");
-  await page.press(".cmp-compact");
+  await page.press(".cmp-compact-key");
   await page.waitFor(`${LINE}?.innerText === "Compacting context…"`);
   await shot(page, "compacting");
   await page.waitFor(`!${COMPACT} && ${LINE}.innerText.replace(/\\s+/g, " ") === "Context compacted 241.4K → 9.2K tokens" && window.__zuse.state.transcript.contextUsage.tokens === 9200 && window.__zuse.state.sessions["compact-chat"].status === "idle"`);

@@ -1513,7 +1513,7 @@ native-compact_idle_before_expiry = Avant l'expiration du cache
 
 native-compact_idle_never = Jamais
 
-native-compact_idle_on_return_detail = Un bouton Compacter apparaît à côté d'Envoyer dès que Claude n'a plus la discussion en cache.
+native-compact_idle_on_return_detail = Un bouton Compacter apparaît dans la zone de message dès que Claude n'a plus la discussion en cache.
 
 native-compact_idle_before_expiry_detail = Zuse compacte une discussion inactive peu avant l'expiration du cache. C'est environ une heure après son dernier tour avec un abonnement, et cinq minutes avec une clé API.
 

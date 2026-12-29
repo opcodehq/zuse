@@ -1513,7 +1513,7 @@ native-compact_idle_before_expiry = Bevor der Cache abläuft
 
 native-compact_idle_never = Nie
 
-native-compact_idle_on_return_detail = Neben „Senden“ erscheint „Komprimieren“, sobald Claude den Chat nicht mehr im Cache hat.
+native-compact_idle_on_return_detail = Im Nachrichtenfeld erscheint „Komprimieren“, sobald Claude den Chat nicht mehr im Cache hat.
 
 native-compact_idle_before_expiry_detail = Zuse komprimiert einen ruhenden Chat kurz bevor der Cache abläuft. Das ist mit einem Abo etwa eine Stunde nach dem letzten Zug und mit einem API-Schlüssel nach fünf Minuten.
 

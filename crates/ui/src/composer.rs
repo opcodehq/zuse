@@ -15329,7 +15329,7 @@ impl Render for Composer {
             }
         });
 
-        let compact_key = self.render_compact_key(mode, cx);
+        let context_ring = self.render_context_ring(mode, cx);
         let send_button = self.render_send_button(mode, cx);
         // The usage ring follows the session's harness and device; side
         // chats borrow their parent's usage, so they show none.
@@ -15777,7 +15777,7 @@ impl Render for Composer {
                                         .when(voice_t > 0.0, |el| {
                                             el.max_w(px(36.0 * beneath_voice)).overflow_hidden()
                                         })
-                                        .child(self.account_usage.clone()),
+                                        .child(context_ring),
                                 )
                                 .child(model_picker.opacity(beneath_voice * reveal))
                             })
@@ -15791,7 +15791,6 @@ impl Render for Composer {
                             .flex()
                             .items_center()
                             .pl(px(ACTION_PRIMARY_GAP))
-                            .children(compact_key)
                             .child(send_button),
                     ),
             );
