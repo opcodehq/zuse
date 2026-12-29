@@ -138,7 +138,9 @@ public struct CanonicalTranscript: Sendable {
         Date(timeIntervalSince1970: Double($0) / 1000).formatted(.iso8601)
       }
       return entry["parts"].array.compactMap { part -> ChatMessage? in
-        guard let kind = part["kind"].string, !["input", "messageSource"].contains(kind),
+        // An MCP server's own view needs the desktop or web app; its tool call shows the plain result.
+        guard let kind = part["kind"].string,
+          !["input", "messageSource", "mcpApp"].contains(kind),
           let entryID = entry["id"].string, let partID = part["id"].string,
           case .object(var content) = part
         else { return nil }

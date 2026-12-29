@@ -1042,6 +1042,21 @@ impl Normalizer {
                         out.push(tag(&b.tool_use_id, settled(DoneStatus::Errored)));
                     }
                 }
+                // The result beside the block belongs to its only call.
+                if let [
+                    AgentEvent::ToolResult {
+                        id,
+                        is_error: false,
+                        ..
+                    },
+                ] = out.as_slice()
+                    && let Some(reply) = mcp_reply(&f.tool_use_result)
+                {
+                    out.push(AgentEvent::McpToolReply {
+                        id: id.clone(),
+                        reply,
+                    });
+                }
                 out
             }
 
@@ -1200,6 +1215,16 @@ impl Normalizer {
             | Frame::PromptSuggestion(_)
             | Frame::Other => Vec::new(),
         }
+    }
+}
+
+/// A result shaped like an MCP server's. One without structured content
+/// arrives as its content alone.
+fn mcp_reply(result: &Value) -> Option<Value> {
+    match result {
+        Value::Object(fields) if fields.contains_key("content") => Some(result.clone()),
+        Value::Array(_) | Value::String(_) => Some(serde_json::json!({ "content": result })),
+        _ => None,
     }
 }
 
@@ -1524,6 +1549,39 @@ mod tests {
                 }),
             }]
         );
+    }
+
+    #[test]
+    fn a_finished_mcp_call_hands_on_its_whole_reply() {
+        let reply = |result: &str, block: &str| {
+            let line = format!(
+                r#"{{"type":"user","message":{{"content":[{block}]}},"tool_use_result":{result}}}"#
+            );
+            normalize_one(&line)
+                .into_iter()
+                .filter_map(|event| match event {
+                    AgentEvent::McpToolReply { id, reply } => Some((id, reply)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let done = r#"{"type":"tool_result","tool_use_id":"t1","is_error":false}"#;
+        let failed = r#"{"type":"tool_result","tool_use_id":"t1","is_error":true}"#;
+        let full = r#"{"content":[{"type":"text","text":"3"}],"structuredContent":{"cards":3}}"#;
+        let expect = |reply: Value| vec![("t1".to_string(), reply)];
+        assert_eq!(
+            reply(full, done),
+            expect(serde_json::from_str(full).unwrap())
+        );
+        let content = serde_json::json!([{ "type": "text", "text": "3" }]);
+        assert_eq!(
+            reply(&content.to_string(), done),
+            expect(serde_json::json!({ "content": content }))
+        );
+        assert_eq!(reply(full, failed), []);
+        // Another tool's result, and one that can't be told apart from its neighbour.
+        assert_eq!(reply(r#"{"stdout":"3"}"#, done), []);
+        assert_eq!(reply(full, &format!("{done},{done}")), []);
     }
 
     #[test]

@@ -261,6 +261,16 @@ pub enum MessagePart {
         id: String,
         spec: String,
     },
+    /// An MCP tool's interactive view, right after its tool part. The page and
+    /// its last result stay on the host, found by `id`. Builds that don't know
+    /// it show the plain tool call alone.
+    #[serde(rename_all = "camelCase")]
+    McpApp {
+        id: String,
+        tool_id: String,
+        title: String,
+        server: String,
+    },
     /// Model thinking. Carries its body in a dedicated doc field (`reasoning`,
     /// never `text`) so pre-reasoning desktop builds — whose unknown-kind
     /// fallback renders `text` as prose — degrade to an invisible empty text
@@ -366,6 +376,25 @@ pub enum MessagePart {
 }
 
 impl MessagePart {
+    /// The part an [`AgentEvent::McpApp`] adds.
+    pub fn mcp_app(event: &AgentEvent) -> Option<Self> {
+        let AgentEvent::McpApp {
+            id,
+            tool_id,
+            title,
+            server,
+        } = event
+        else {
+            return None;
+        };
+        Some(Self::McpApp {
+            id: id.clone(),
+            tool_id: tool_id.clone(),
+            title: title.clone(),
+            server: server.clone(),
+        })
+    }
+
     pub fn id(&self) -> &str {
         match self {
             MessagePart::MessageSource { id, .. }
@@ -374,6 +403,7 @@ impl MessagePart {
             | MessagePart::Image { id, .. }
             | MessagePart::Visual { id, .. }
             | MessagePart::UiBlock { id, .. }
+            | MessagePart::McpApp { id, .. }
             | MessagePart::Reasoning { id, .. }
             | MessagePart::Tool { id, .. }
             | MessagePart::Input { id, .. }
@@ -433,6 +463,12 @@ impl MessagePart {
             } => id.len() + path.len() + name.len() + mime_type.len(),
             MessagePart::Visual { id, path, title } => id.len() + path.len() + title.len(),
             MessagePart::UiBlock { id, spec } => id.len() + spec.len(),
+            MessagePart::McpApp {
+                id,
+                tool_id,
+                title,
+                server,
+            } => id.len() + tool_id.len() + title.len() + server.len(),
             MessagePart::Error { message, .. } => message.len(),
             MessagePart::Fork {
                 source_chat_id,
@@ -514,6 +550,18 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 *existing = block;
             } else {
                 out.push(block);
+            }
+        }
+        AgentEvent::McpApp { id, tool_id, .. } => {
+            // A view belongs to its call. Other calls and text may already
+            // follow it, so it goes in between rather than at the end.
+            if let Some(view) = MessagePart::mcp_app(event)
+                && let Some(call) = out
+                    .iter()
+                    .position(|p| matches!(p, MessagePart::Tool { id, .. } if id == tool_id))
+                && !out.iter().any(|p| p.id() == id)
+            {
+                out.insert(call + 1, view);
             }
         }
         AgentEvent::ReasoningDelta { text } => {
@@ -741,6 +789,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
         // subagent sink writes it), never a part of the assistant message.
         // A Notice is live working-row status on the session row only.
         AgentEvent::GeneratedImageData { .. }
+        | AgentEvent::McpToolReply { .. }
         | AgentEvent::Notice { .. }
         | AgentEvent::PromptSuggestion { .. }
         | AgentEvent::AssistantMessageCompleted { .. }
@@ -1482,6 +1531,36 @@ mod tests {
             MessagePart::Text { text, .. } => assert_eq!(text, "after"),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_tools_view_stays_with_its_call() {
+        let call = |id: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            call: ToolCall::Exec {
+                command: "ls".into(),
+            },
+        };
+        let view = |tool: &str| AgentEvent::McpApp {
+            id: format!("{tool}:view"),
+            tool_id: tool.into(),
+            title: "Board".into(),
+            server: "board".into(),
+        };
+        let mut parts = Vec::new();
+        // The agent has moved on by the time the page is read.
+        for event in [call("t1"), call("t2"), text_delta("Done."), view("t1")] {
+            fold_event_into_parts(&mut parts, &event);
+        }
+        // Twice, or for a call that isn't here: nothing to add.
+        fold_event_into_parts(&mut parts, &view("t1"));
+        fold_event_into_parts(&mut parts, &view("t9"));
+        let ids: Vec<_> = parts.iter().map(MessagePart::id).collect();
+        assert_eq!(ids[..3], ["t1", "t1:view", "t2"]);
+        assert_eq!(ids.len(), 4);
+        // Text goes on where it was.
+        fold_event_into_parts(&mut parts, &text_delta(" Bye."));
+        assert!(matches!(&parts[3], MessagePart::Text { text, .. } if text == "Done. Bye."));
     }
 
     #[test]

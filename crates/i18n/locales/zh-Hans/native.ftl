@@ -1520,3 +1520,51 @@ native-compact_offer = 压缩
 native-compact_confirm = 压缩此聊天？
 
 native-compact_confirm_detail = Claude 已不再缓存它，下一条消息会重新读取全部内容。压缩后 Claude 只保留摘要，并会使用一些套餐额度。你的消息仍会留在这里。
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = 允许
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = 在此始终允许
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = 不允许
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = 允许此视图在 { $server } 上运行“{ $tool }”吗？
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = 打开此链接？
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = 将来自 { $server } 的这条消息发送到聊天？
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = 保存此文件？
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = 全屏
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = 退出全屏
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = 未连接
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = 代理的会话已结束。这是最后的结果。
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = 正在加载视图…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = 正在等待连接…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = 无法显示此视图。
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = 无法显示此视图。以下是工具的结果。
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = 重试

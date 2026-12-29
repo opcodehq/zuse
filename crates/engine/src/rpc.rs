@@ -67,6 +67,7 @@ pub mod handoff;
 mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
+mod mcp_apps;
 mod message_search;
 pub(crate) mod port_tunnels;
 mod simulators;
@@ -5487,8 +5488,16 @@ impl EngineRpc {
                     // Historical approvals belong to the source runtime; they
                     // must never block or send answers from the new composer.
                     for part in &mut entry.parts {
-                        if let zuse_doc::MessagePart::Input { resolved, .. } = part {
-                            *resolved = true;
+                        match part {
+                            zuse_doc::MessagePart::Input { resolved, .. } => *resolved = true,
+                            zuse_doc::MessagePart::McpApp { id, .. } => {
+                                let views =
+                                    |chat| crate::mcp_apps::Store::new(self.uploads.dir(), chat);
+                                if let Err(error) = views(&source.id).share(id, &views(&chat.id)) {
+                                    tracing::warn!(%error, "a view was not copied");
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     target
@@ -7842,6 +7851,7 @@ impl EngineRpc {
             methods::OPEN_VISUAL | methods::CONTROL_VISUAL | methods::DRAW_VISUAL => {
                 self.visual_rpc(method, params).await
             }
+            methods::OPEN_MCP_APP | methods::CALL_MCP_APP => self.mcp_app_rpc(method, params).await,
             methods::PUBLISH_VISUAL => {
                 let p: PublishVisualParams = parse_params(params)?;
                 let title: String = p

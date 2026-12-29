@@ -23,6 +23,7 @@ uuid.workspace = true
 subtle.workspace = true
 anyhow.workspace = true
 base64 = "0.22"
+zuse-mcp-apps.workspace = true
 zuse-protocol.workspace = true
 url.workspace = true
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

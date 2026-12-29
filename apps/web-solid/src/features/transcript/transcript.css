@@ -80,7 +80,7 @@
 .t-item[data-kind="group"] + .t-item, .t-item + .t-item[data-kind="group"],
 .t-item[data-kind="fold"] + .t-item, .t-item + .t-item[data-kind="fold"],
 .t-item[data-kind="workflow"] + .t-item, .t-item + .t-item[data-kind="workflow"] { margin-top: 4px; }
-.t-item + .t-item[data-kind="visual"], .t-item + .t-item[data-kind="uiBlock"] { margin-top: 12px; }
+.t-item + .t-item[data-kind="visual"], .t-item + .t-item[data-kind="uiBlock"], .t-item + .t-item[data-kind="mcpApp"], .t-item[data-kind="mcpApp"] + .t-item { margin-top: 12px; }
 
 .t-user-row { display: flex; justify-content: flex-end; }
 .t-ended {

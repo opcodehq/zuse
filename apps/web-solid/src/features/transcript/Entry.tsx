@@ -31,6 +31,7 @@ import { UnrunFiles, UnrunReason } from "./Unrun";
 
 // Agent visuals are rare; their renderer loads with the first one.
 const VisualPart = lazy(() => import("@/features/extras/Visual").then((m) => ({ default: m.VisualPart })));
+const McpApp = lazy(() => import("@/features/mcp-app/McpApp").then((m) => ({ default: m.McpApp })));
 
 const sameList = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
@@ -202,6 +203,9 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
           {(it) => <Show when={view.route.kind === "interns"} fallback={<UiBlockNotice part={it().part} />}>
             <Summary spec={it().part.spec} fallback={<UiBlockNotice part={it().part} />} />
           </Show>}
+        </Match>
+        <Match when={props.item.kind === "mcpApp" && props.item}>
+          {(it) => <McpApp chatId={props.ctx.chatId} part={it().part} tool={it().tool} />}
         </Match>
         <Match when={props.item.kind === "input" && props.item}>
           {(it) => <Show when={view.route.kind !== "interns" || it().part.resolved}><InputChip part={it().part} answerTool={it().answerTool} /></Show>}

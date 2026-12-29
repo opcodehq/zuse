@@ -741,6 +741,9 @@ pub const METHODS: &[Method] = &[
     m(OPEN_VISUAL).device().stream(),
     m(CONTROL_VISUAL).device(),
     m(DRAW_VISUAL).device(),
+    m(OPEN_MCP_APP).device().read().versioned_stream(),
+    // The tool itself may take a while; the server decides, not the page.
+    m(CALL_MCP_APP).device().deadline(5 * 60),
     m(PUBLISH_VISUAL),
     m(PUBLISH_UI_BLOCK),
     m(FETCH_TOOL_BLOB).device().read(),

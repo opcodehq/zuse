@@ -1522,3 +1522,51 @@ native-compact_offer = Komprimieren
 native-compact_confirm = Diesen Chat komprimieren?
 
 native-compact_confirm_detail = Claude hat ihn nicht mehr im Cache und müsste ihn bei deiner nächsten Nachricht ganz neu lesen. Beim Komprimieren behält Claude nur eine Zusammenfassung, was etwas von deinem Tarif verbraucht. Deine Nachrichten bleiben hier.
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = Erlauben
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = Hier immer erlauben
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = Nicht erlauben
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = Darf diese Ansicht „{ $tool }“ auf { $server } ausführen?
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = Diesen Link öffnen?
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = Diese Nachricht von { $server } an den Chat senden?
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = Diese Datei speichern?
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = Vollbild
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = Vollbild beenden
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = Nicht live
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = Die Sitzung des Agenten ist beendet. Dies ist das letzte Ergebnis.
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = Ansicht wird geladen…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = Warten auf die Verbindung…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = Diese Ansicht konnte nicht angezeigt werden.
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = Diese Ansicht konnte nicht angezeigt werden. Hier ist das Ergebnis des Tools.
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = Erneut versuchen

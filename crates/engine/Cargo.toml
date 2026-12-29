@@ -43,6 +43,7 @@ zuse-rpc.workspace = true
 zuse-update.workspace = true
 zuse-visual.workspace = true
 zuse-ui-block.workspace = true
+zuse-mcp-apps.workspace = true
 loro.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
