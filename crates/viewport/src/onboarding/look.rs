@@ -4,7 +4,9 @@
 //! sections with these pieces too, so every step reads as one page.
 use crate::{
     assets::icon,
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     shell::{MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
@@ -53,7 +55,7 @@ pub fn subtitle(label: impl Into<SharedString>) -> Div {
         .text_size(px(15.))
         .line_height(px(22.))
         .text_color(muted())
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 pub fn note(label: impl Into<SharedString>) -> Div {
@@ -61,7 +63,7 @@ pub fn note(label: impl Into<SharedString>) -> Div {
         .text_size(px(13.))
         .line_height(px(19.))
         .text_color(muted())
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 pub fn error(label: impl Into<SharedString>) -> Div {
@@ -69,7 +71,7 @@ pub fn error(label: impl Into<SharedString>) -> Div {
         .text_size(px(13.))
         .line_height(px(19.))
         .text_color(s::destructive_text())
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 /// The step's one primary, full-width action.
@@ -290,7 +292,7 @@ pub fn list_row(
                         .line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(text())
-                        .child(title.into()),
+                        .child(SensitiveText::new(title)),
                 )
                 .when(!description.is_empty(), |v| {
                     v.child(
@@ -299,7 +301,7 @@ pub fn list_row(
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(muted())
-                            .child(description),
+                            .child(SensitiveText::new(description)),
                     )
                 }),
         )
@@ -372,7 +374,7 @@ pub fn connected(label: impl Into<SharedString>) -> Div {
                 .size(px(15.))
                 .text_color(crate::cloud_settings::kit::accent()),
         )
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 pub fn spinner(id: impl Into<ElementId>, size: f32) -> AnyElement {

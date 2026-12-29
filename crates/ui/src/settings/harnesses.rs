@@ -33,6 +33,7 @@ use zuse_protocol::managed_policy::{CUSTOM_AGENTS, Capability, Rules};
 use zuse_protocol::{HarnessId, HarnessUpdatePhase, HarnessUpdatePolicy, HarnessUpdateStatus};
 
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::motion;
 use crate::pickers::visible_harnesses;

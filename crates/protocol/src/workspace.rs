@@ -17,6 +17,8 @@ pub mod capabilities {
         "message-queue-clean-attachment-text-v1";
     pub const MESSAGE_QUEUE_EDIT_LEASE_V1: &str = "message-queue-edit-lease-v1";
     pub const CUSTOM_ACP_AGENTS_V1: &str = "custom-acp-agents-v1";
+    /// `StorePastedKey`, and messages with chips for pasted keys.
+    pub const PASTED_KEYS_V1: &str = "pasted-keys-v1";
     /// Keys, variables and private answers may be 1Password references.
     pub const SECRET_REFERENCES_V1: &str = "secret-references-v1";
     pub const CHECKOUT_ARCHIVES_V1: &str = "checkout-archives-v1";
@@ -65,6 +67,7 @@ pub mod capabilities {
         CLOUD_HANDOFF_DESTINATION_V1,
         MCP_DELEGATION_V1,
         MANAGED_POLICY_V1,
+        PASTED_KEYS_V1,
         crate::voice::remote::CAPABILITY,
         crate::visual_session::CAPABILITY,
         SECRET_REFERENCES_V1,

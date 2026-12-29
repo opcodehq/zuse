@@ -13,6 +13,7 @@ use crate::popover::Loadable;
 use crate::state::AppState;
 use crate::theme::Theme;
 use zuse_protocol::device_paths::{child_folder as child_path, parent_folder as folder_parent};
+use zuse_viewport::privacy::SensitiveText;
 
 pub(super) struct WorktreeSettingsCard {
     state: Entity<AppState>,
@@ -335,7 +336,7 @@ impl WorktreeSettingsCard {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(entry.name.clone()),
+                                    .child(SensitiveText::new(entry.name.clone())),
                             )
                             .child(
                                 icons::icon(icons::ALT_ARROW_RIGHT)
@@ -434,7 +435,12 @@ impl Render for WorktreeSettingsCard {
         }
         let meta = meta
             .into_iter()
-            .map(|text| div().truncate().child(text).into_any_element())
+            .map(|text| {
+                div()
+                    .truncate()
+                    .child(SensitiveText::new(text))
+                    .into_any_element()
+            })
             .collect();
         let resettable = !overridden
             && (enabled || status.is_some_and(|s| s.settings != WorktreeSettings::default()));

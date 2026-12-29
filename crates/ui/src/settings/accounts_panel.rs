@@ -49,7 +49,7 @@ pub(super) struct AccountsState {
 
 impl AccountsState {
     pub fn new(cx: &mut Context<HarnessesPage>) -> Self {
-        let code = cx.new(|cx| ComposerInput::new("Paste the code here", cx));
+        let code = cx.new(|cx| ComposerInput::new("Paste the code here", cx).with_sensitive_text());
         let label_input = cx.new(|cx| ComposerInput::new("Work, Personal…", cx));
         let subscriptions = vec![
             cx.subscribe(&code, |page: &mut HarnessesPage, _, event, cx| {
@@ -613,7 +613,7 @@ impl HarnessesPage {
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.warning)
-                        .child(SharedString::from(warning)),
+                        .child(SensitiveText::new(warning)),
                 )
             })
             .when_some(accounts::provider_note(harness), |el, note| {
@@ -631,7 +631,7 @@ impl HarnessesPage {
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.danger_muted)
-                        .child(SharedString::from(error)),
+                        .child(SensitiveText::new(error)),
                 )
             })
             .when_some(login_command(harness), |el, command| {
@@ -935,7 +935,7 @@ impl HarnessesPage {
                                     .truncate()
                                     .text_size(px(11.))
                                     .text_color(theme.danger_muted)
-                                    .child(SharedString::from(error)),
+                                    .child(SensitiveText::new(error)),
                             )
                         }),
                 )
@@ -961,7 +961,7 @@ impl HarnessesPage {
                                     .text_size(px(11.5))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(theme.text_strong)
-                                    .child(SharedString::from(label)),
+                                    .child(SensitiveText::new(label)),
                             )
                         })
                         .child(widgets::row_title(theme, title).flex_none())
@@ -975,7 +975,7 @@ impl HarnessesPage {
                                     .truncate()
                                     .text_size(px(11.5))
                                     .text_color(theme.text_muted)
-                                    .child(SharedString::from(detail)),
+                                    .child(SensitiveText::new(detail)),
                             )
                         }),
                 )
@@ -997,8 +997,10 @@ impl HarnessesPage {
                             true => theme.warning,
                             false => theme.text_muted,
                         })
-                        .tooltip(widgets::text_tooltip(tip))
-                        .child(SharedString::from(note)),
+                        .tooltip(widgets::text_tooltip(zuse_viewport::privacy::with_dots(
+                            &tip, cx,
+                        )))
+                        .child(SensitiveText::new(note)),
                 )
             })
             .child(actions)
@@ -1116,7 +1118,7 @@ impl HarnessesPage {
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.danger_muted)
-                        .child(SharedString::from(error)),
+                        .child(SensitiveText::new(error)),
                 )
             })
             .into_any_element()
@@ -1201,7 +1203,7 @@ impl HarnessesPage {
                     } else {
                         theme.text
                     })
-                    .child(SharedString::from(text)),
+                    .child(SensitiveText::new(text)),
             )
             .when(paste, |el| {
                 el.child(

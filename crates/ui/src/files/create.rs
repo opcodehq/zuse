@@ -226,7 +226,7 @@ impl FilesSurface {
                 .max_w(px(120.))
                 .truncate()
                 .text_color(theme.text_faint)
-                .child(SharedString::from(format!("{folder}/")))
+                .child(SensitiveText::new(format!("{folder}/")))
         });
         // The Files search row's field: the same inset, fill, corners and
         // type, with the entry's icon where search has its magnifier.

@@ -151,13 +151,19 @@ fn list_row(
         .text_color(theme.text)
         .hover(|d| d.bg(theme.element_hover))
         .child(icon(glyph).size(px(13.0)).flex_none().text_color(tint))
-        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(title)),
+        )
         .when_some(trailing, |d, t| {
             d.child(
                 div()
                     .text_size(crate::typography::ui_rems(11.0))
                     .text_color(theme.text_faint)
-                    .child(t),
+                    .child(SensitiveText::new(t)),
             )
         })
         .on_click(cx.listener(callback))
@@ -488,7 +494,7 @@ impl ChatSurface {
                             .border_color(theme.border)
                             .text_size(crate::typography::ui_rems(12.5))
                             .text_color(theme.text)
-                            .child(objective),
+                            .child(SensitiveText::new(objective)),
                     ),
             )
             .into_any_element()
@@ -2449,7 +2455,7 @@ impl Shell {
                         .line_height(crate::typography::ui_rems(18.0))
                         .text_color(theme.text_muted)
                         .line_clamp(3)
-                        .child(intern.config.purpose.clone()),
+                        .child(SensitiveText::new(intern.config.purpose.clone())),
                 )
             });
         // Issues and decisions waiting on the user are the Needs you section
@@ -2866,7 +2872,7 @@ impl Shell {
                                     .truncate()
                                     .text_size(crate::typography::ui_rems(13.0))
                                     .text_color(theme.text)
-                                    .child(name),
+                                    .child(SensitiveText::new(name)),
                             )
                             .child(
                                 div()
@@ -2881,7 +2887,7 @@ impl Shell {
                             .pr(px(18.))
                             .text_size(px(11.))
                             .text_color(theme.text_muted)
-                            .child(cost)
+                            .child(SensitiveText::new(cost))
                     }))
                     .child(actions)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -3314,7 +3320,7 @@ impl Shell {
                     } else {
                         theme.text
                     })
-                    .child(row.name.clone()),
+                    .child(SensitiveText::new(row.name.clone())),
             )
             .children(
                 zuse_protocol::presentation::intern_files::reserved_role(&row.path)
@@ -3454,7 +3460,7 @@ impl Shell {
                     .text_size(crate::typography::ui_rems(13.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_strong)
-                    .child(file.path.clone()),
+                    .child(SensitiveText::new(file.path.clone())),
             )
             .children(reserved_role(path).map(|role| {
                 div()
@@ -3555,7 +3561,7 @@ impl Shell {
                             .truncate()
                             .text_size(crate::typography::ui_rems(12.5))
                             .text_color(theme.text)
-                            .child(file.path.clone()),
+                            .child(SensitiveText::new(file.path.clone())),
                     )
                     .child(
                         div()

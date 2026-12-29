@@ -20,6 +20,7 @@ use gpui::{
 
 use zuse_doc::{MessagePart, MessageRole, SessionMessageEntry};
 use zuse_protocol::{TodoItem, TodoStatus, ToolCall};
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::composer::Composer;
 use crate::composer::tray::{TrayPill, TrayTone};
@@ -551,7 +552,7 @@ fn todo_item_row(
                 .text_size(px(TEXT_SIZE))
                 .line_height(px(TEXT_LINE))
                 .text_color(color)
-                .child(SharedString::from(item.text.clone())),
+                .child(SensitiveText::new(item.text.clone())),
         )
         .into_any_element()
 }

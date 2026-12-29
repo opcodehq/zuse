@@ -319,7 +319,7 @@ pub(super) fn hold_banner<T: 'static>(
                             .text_size(px(11.))
                             .line_height(px(16.))
                             .text_color(s::destructive_text())
-                            .child(text),
+                            .child(SensitiveText::new(text)),
                     ),
             )
             .child(controls),
@@ -567,7 +567,7 @@ fn plan_card(
                                 .line_height(px(30.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette::rgb(TEXT))
-                                .child(price.amount),
+                                .child(SensitiveText::value(price.amount)),
                         )
                         .child(s::description_text(price.unit))
                         .when_some(price.was, |v, was| {
@@ -576,7 +576,7 @@ fn plan_card(
                                     .text_size(px(11.))
                                     .line_through()
                                     .text_color(palette::rgb(MUTED))
-                                    .child(was),
+                                    .child(SensitiveText::value(was)),
                             )
                         }),
                 )
@@ -587,7 +587,7 @@ fn plan_card(
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(palette::rgb(TEXT))
-                .child(usage),
+                .child(SensitiveText::new(usage)),
         )
         .child(
             div().flex().flex_col().gap(px(8.)).child(control).child(
@@ -628,7 +628,7 @@ fn plan_card(
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(palette::rgb(TEXT))
-                        .child(line),
+                        .child(SensitiveText::new(line)),
                 ),
         );
     }
@@ -979,7 +979,7 @@ fn compact_card(
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(palette::rgb(color))
-            .child(text)
+            .child(SensitiveText::new(text))
     };
     let header = s::header_bar(
         div()
@@ -1017,7 +1017,7 @@ fn compact_card(
                                 .line_height(px(28.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette::rgb(TEXT))
-                                .child(amount),
+                                .child(SensitiveText::value(amount)),
                         )
                         .child(line(unit.into(), MUTED)),
                 )

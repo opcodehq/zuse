@@ -110,6 +110,9 @@ jobs:
           name: package-definitions
           path: definitions
       - name: Check the cask
+        env:
+          # The audit asks GitHub's API, which refuses busy runners without it.
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
           brew update --quiet
           brew tap-new --no-git opcodehq/tap

@@ -14,6 +14,7 @@ use gpui::{
     SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use zuse_protocol::ListWorkspaceDirectoryRequest;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::{
     composer::{ComposerInput, ComposerInputEvent},
@@ -225,7 +226,12 @@ impl Render for WorkspacePathDragGhost {
                     .size(px(14.0))
                     .flex_none()
             })
-            .child(div().min_w_0().truncate().child(self.payload.title()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(SensitiveText::new(self.payload.title())),
+            )
     }
 }
 
@@ -468,7 +474,7 @@ impl FilesSurface {
                         .text_center()
                         .text_size(px(12.0))
                         .text_color(theme.text_muted)
-                        .child(error),
+                        .child(SensitiveText::new(error)),
                 )
                 .child(
                     div()
@@ -542,7 +548,13 @@ impl FilesSurface {
                         .gap(px(6.0))
                         .text_size(px(10.0))
                         .text_color(theme.warning_muted)
-                        .child(div().min_w_0().flex_1().truncate().child(error))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .child(SensitiveText::new(error)),
+                        )
                         .child(
                             div()
                                 .id("files-watch-refresh-now")
@@ -1518,7 +1530,7 @@ impl FilesSurface {
                     .into()
                 })
                 .tooltip_show_delay(Duration::from_millis(350))
-                .child(location)
+                .child(SensitiveText::new(location))
         });
         let header_button = |id: &'static str, label: &'static str, glyph: &'static str| {
             toolbar_button(id, label)

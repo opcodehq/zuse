@@ -8,6 +8,7 @@ use crate::theme::Theme;
 use gpui::{SharedString, div, prelude::*, px};
 use zuse_i18n::messages as msg;
 use zuse_protocol::ContextUsage;
+use zuse_viewport::privacy::SensitiveText;
 
 /// Usage card geometry: a compact `w-[240px]` card, `px-3 py-2.5` sections
 /// with `gap-2` rows.
@@ -132,8 +133,8 @@ pub(crate) fn value_row(
         .justify_between()
         .gap(px(8.0))
         .text_color(color)
-        .child(div().min_w_0().truncate().child(label.into()))
-        .child(div().flex_none().child(value.into()))
+        .child(div().min_w_0().truncate().child(SensitiveText::new(label)))
+        .child(div().flex_none().child(SensitiveText::new(value)))
 }
 
 /// A section's title row: medium label, muted value.
@@ -152,13 +153,13 @@ pub(crate) fn title_row(
                 .min_w_0()
                 .truncate()
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .child(label.into()),
+                .child(SensitiveText::new(label)),
         )
         .child(
             div()
                 .flex_none()
                 .text_color(theme.text_muted)
-                .child(value.into()),
+                .child(SensitiveText::new(value)),
         )
 }
 

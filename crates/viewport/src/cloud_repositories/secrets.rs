@@ -52,7 +52,7 @@ impl SecretsView {
     pub fn new(window: &mut Window, cx: &mut Context<RepositoryPanel>) -> Self {
         let name = cx.new(|cx| TextInput::new("NAME, such as NPM_TOKEN", window, cx));
         let value = cx.new(|cx| TextInput::password("Value", window, cx));
-        let plain = cx.new(|cx| TextInput::new("Value", window, cx));
+        let plain = cx.new(|cx| TextInput::new("Value", window, cx).with_sensitive_text());
         let paste = cx.new(|cx| {
             TextInput::script(
                 "Paste your .env here\n\nDATABASE_URL=postgres://…\nNPM_TOKEN=npm_…",

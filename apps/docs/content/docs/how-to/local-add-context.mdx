@@ -25,7 +25,7 @@ Use this workflow in the **desktop app**. File references are scoped to the chec
 
 - Select the chat and checkout where the task should run.
 - Confirm that the files you want are inside that checkout or are available on your computer.
-- Keep secrets out of prompts and attachments unless the selected provider is permitted to receive them.
+- Keep secrets out of attachments unless the selected provider is permitted to receive them. For a key the agent needs, see [Give the agent a key](#give-the-agent-a-key).
 
 ## Steps
 
@@ -38,6 +38,17 @@ Use this workflow in the **desktop app**. File references are scoped to the chec
 7. Send the message only after attachment chips have finished uploading.
 
 For a large evidence set, place the material in a repository folder and reference only its entry points, or split it across focused messages.
+
+## Give the agent a key
+
+Paste the key into the message box. It becomes a chip with the key's name, such as `OPENAI_API_KEY`, and the key stays out of the chat. This also works for lines like `NAME=value`, for several keys at once and for a key in the middle of other text.
+
+When you send the message, the computer that runs the chat keeps the key in a private file for 24 hours, and the agent is told where the file is. If the agent prints the key, the chat shows `[redacted]`. The agent can still read the key and use it, so give it only keys you'd let it use.
+
+- To send the key as ordinary text, choose **Paste as text** on its chip (on the desktop, rest the pointer on the chip first), or paste with `Cmd+Shift+V` on macOS or `Ctrl+Shift+V` on Windows and Linux.
+- Zuse keeps a key you haven't sent in memory only. After you restart the app or reload the page, its chip asks you to paste the key again.
+- A new cloud chat has no computer yet. Send the first message without the key, then paste it once the agent works.
+- The phone apps don't recognize pasted keys yet.
 
 ## Verify the context
 

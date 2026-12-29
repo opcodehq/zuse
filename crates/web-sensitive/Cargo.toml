@@ -1,0 +1,14 @@
+[package]
+name = "zuse-web-sensitive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Finds the keys in a paste for the browser client: zuse-sensitive behind wasm-bindgen.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+zuse-sensitive.workspace = true
+wasm-bindgen = "0.2"

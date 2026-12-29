@@ -3,7 +3,9 @@ use crate::cloud_settings::kit;
 use crate::cloud_settings::style::{badge, button, group, note, setting_row};
 use crate::localization::message as tr;
 use crate::{
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     shell::{BORDER, MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
@@ -283,7 +285,7 @@ pub fn hosting<T: 'static>(
                 .text_size(px(11.))
                 .line_height(px(16.))
                 .text_color(s::destructive_text())
-                .child(error.to_owned()),
+                .child(SensitiveText::new(error.to_owned())),
         );
     }
     root = root.child(group("Hosting",Some("Hosting pays for the machines. Agents and GitHub use your own accounts, connected through Zuse or already signed in on your snapshot."),None,body));
@@ -653,7 +655,7 @@ pub(super) fn credits_header<T: 'static>(
             div()
                 .text_size(px(11.))
                 .text_color(palette::rgb(MUTED))
-                .child(credit_balance_line(data)),
+                .child(SensitiveText::new(credit_balance_line(data))),
         )
         .child(
             crate::cloud_settings::style::icon_button(
@@ -780,7 +782,7 @@ pub(crate) fn credit_picker<T: 'static>(
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette::rgb(TEXT))
-                                .child(SharedString::from(price)),
+                                .child(SensitiveText::value(price)),
                         )
                         .when(selected, |v| {
                             v.child(

@@ -9,6 +9,7 @@ use crate::dither::{
     DONUT_COLORS, DitherColor, DitherRaster, LineOpts, RasterImageCache, Rgb, backing_size,
     bar_fill, data_column, donut_fill, hover_column, line_band, paint_bands, paint_raster, stars,
 };
+use crate::privacy::{self, SensitiveText};
 use gpui::{prelude::*, *};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -44,7 +45,7 @@ fn figure(p: &UiBlockPalette, gap: f32, title: &str) -> Div {
                 .text_size(px(14.))
                 .line_height(px(20.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(title.to_string()),
+                .child(SensitiveText::new(title.to_string())),
         )
 }
 
@@ -67,6 +68,20 @@ fn paint_rounded(
         .clamp(1.0, 8192.0) as u32;
     let image = cache.image(raster, (width, height), window, cx);
     let _ = window.paint_image(bounds, Corners::all(radius), image, 0, false);
+}
+
+/// Whether a chart's numbers are amounts. They mostly stand apart from the
+/// unit, so they cannot tell on their own.
+fn counts_money(unit: Option<&str>) -> bool {
+    unit.is_some_and(|unit| unit == "$" || !privacy::find(&format!("1.00 {unit}")).is_empty())
+}
+
+fn number(text: String, unit: Option<&str>) -> SensitiveText {
+    if counts_money(unit) {
+        SensitiveText::value(text)
+    } else {
+        SensitiveText::new(text)
+    }
 }
 
 fn mono_line(
@@ -169,13 +184,13 @@ impl UiBlockView {
                                 div()
                                     .min_w_0()
                                     .text_color(p.muted_foreground)
-                                    .child(point.label.clone()),
+                                    .child(SensitiveText::new(point.label.clone())),
                             )
                             .child(
                                 div()
                                     .flex_none()
                                     .font_features(tabular())
-                                    .child(chart_value(point.value, unit)),
+                                    .child(number(chart_value(point.value, unit), unit)),
                             ),
                     )
                     .child(track)
@@ -252,7 +267,7 @@ impl UiBlockView {
                             .line_height(px(28.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .font_features(tabular())
-                            .child(compact_number(total)),
+                            .child(number(compact_number(total), unit)),
                     )
                     .when_some(unit, |d, unit| {
                         d.child(
@@ -298,7 +313,11 @@ impl UiBlockView {
                                     .rounded(px(4.))
                                     .bg(rgb_color(swatch)),
                             )
-                            .child(div().min_w_0().child(point.label.clone())),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .child(SensitiveText::new(point.label.clone())),
+                            ),
                     )
                     .child(
                         div()
@@ -306,7 +325,7 @@ impl UiBlockView {
                             .flex_none()
                             .text_right()
                             .font_features(tabular())
-                            .child(chart_value(point.value, unit))
+                            .child(number(chart_value(point.value, unit), unit))
                             .child(
                                 div()
                                     .ml(px(12.))
@@ -364,6 +383,7 @@ impl UiBlockView {
         let grid_color = p.border;
         let label_color = p.muted_foreground;
         let mono = p.font_mono.clone();
+        let ticks_hidden = counts_money(unit) && privacy::is_hidden(cx);
         let measured = bounds_cell.clone();
         let plot = canvas(
             move |bounds, _, _| measured.set(bounds),
@@ -433,6 +453,11 @@ impl UiBlockView {
                     let line = mono_line(window, &mono, &js_number(*value), 10.0, label_color);
                     let y = plot.top() + px(y_pixel(*value, domain, height) as f32);
                     let origin = point(plot.left() - px(8.) - line.width, y - px(6.));
+                    if ticks_hidden {
+                        let row = Bounds::new(origin, size(line.width, px(12.)));
+                        privacy::cover(window, row, px(10.));
+                        continue;
+                    }
                     let _ = line.paint(origin, px(12.), TextAlign::Left, None, window, cx);
                 }
                 let step = x_label_step(len, MAX_X_LABELS);
@@ -450,11 +475,11 @@ impl UiBlockView {
         let tooltip = hover.and_then(|hover| {
             let value = *values.get(hover.index)?;
             let heading = labels.get(hover.index)?.clone();
-            let shown = chart_value(value, unit);
+            let shown = number(chart_value(value, unit), unit);
             let mono = p.font_mono.clone();
             let heading_width = mono_line(window, &mono, &heading, 10.0, p.muted_foreground).width;
             let label_width = mono_line(window, &mono, title, 11.0, p.muted_foreground).width;
-            let value_width = mono_line(window, &mono, &shown, 11.0, p.foreground).width;
+            let value_width = mono_line(window, &mono, shown.text(), 11.0, p.foreground).width;
             let content = f32::from(heading_width)
                 .max(8.0 + 6.0 + f32::from(label_width) + 8.0 + f32::from(value_width));
             let width = content.ceil() + 1.0 + 16.0 + 2.0;
@@ -488,7 +513,7 @@ impl UiBlockView {
                             .text_size(px(10.))
                             .line_height(px(15.))
                             .text_color(p.muted_foreground)
-                            .child(heading),
+                            .child(SensitiveText::new(heading)),
                     )
                     .child(
                         div()
@@ -508,7 +533,7 @@ impl UiBlockView {
                             .child(
                                 div()
                                     .text_color(p.muted_foreground)
-                                    .child(title.to_string()),
+                                    .child(SensitiveText::new(title.to_string())),
                             )
                             .child(
                                 div()
@@ -552,5 +577,20 @@ impl UiBlockView {
             .child(plot)
             .children(tooltip);
         figure(&p, 8.0, title).child(area).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::counts_money;
+
+    #[test]
+    fn the_unit_tells_amounts_from_other_numbers() {
+        for unit in ["$", "€", "USD"] {
+            assert!(counts_money(Some(unit)), "{unit}");
+        }
+        for unit in [None, Some("ms"), Some("%"), Some("tokens")] {
+            assert!(!counts_money(unit), "{unit:?}");
+        }
     }
 }

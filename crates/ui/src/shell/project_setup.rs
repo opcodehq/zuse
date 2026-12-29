@@ -1395,7 +1395,7 @@ impl Shell {
                                     .truncate()
                                     .text_size(crate::typography::text_xs())
                                     .text_color(theme.text_muted)
-                                    .child(detail),
+                                    .child(SensitiveText::new(detail)),
                             ),
                     )
                     .into_any_element(),
@@ -1418,7 +1418,7 @@ impl Shell {
                                 .flex_none()
                                 .text_color(theme.danger),
                         )
-                        .child(div().flex_1().min_w_0().child(error))
+                        .child(div().flex_1().min_w_0().child(SensitiveText::new(error)))
                         .into_any_element(),
                 );
             }

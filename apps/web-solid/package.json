@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/native-assets.mjs --check && node scripts/build-mascot-page.mjs --check && node scripts/build-link.mjs && vite build",
-    "build:link": "node scripts/build-link.mjs",
+    "build": "node scripts/native-assets.mjs --check && node scripts/build-mascot-page.mjs --check && node scripts/build-wasm.mjs && vite build",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "build:workers": "bash scripts/cloudflare-build.sh",
     "build:cloudflare": "VITE_ZUSE_HOSTED=1 ZUSE_WEB_BASE=/ ZUSE_WEB_OUT=../../dist/web-solid bun run build && cp cloudflare/_headers ../../dist/web-solid/_headers",
     "preview:cloudflare": "wrangler dev",

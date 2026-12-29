@@ -118,6 +118,7 @@ impl RepositoryPanel {
                             .border_1()
                             .border_color(palette::rgb(BORDER));
                         for (i, (name, value)) in parsed.rows.iter().enumerate() {
+                            let shown = (!secret).then_some(value.as_str());
                             let replaces = if secret {
                                 self.existing_secret_revision(name) > 0
                             } else {
@@ -144,11 +145,12 @@ impl RepositoryPanel {
                                             .truncate()
                                             .child(name.clone()),
                                     )
-                                    .child(div().flex_1().min_w_0().child(form::mono(if secret {
-                                        "••••••••".to_owned()
-                                    } else {
-                                        value.clone()
-                                    })))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(form::mono(value_text(shown))),
+                                    )
                                     .when(replaces, |v| {
                                         v.child(cs::badge("Replaces", true, false))
                                     }),
@@ -278,7 +280,11 @@ impl RepositoryPanel {
                     column()
                         .gap(px(6.))
                         .child(s::description_text("Name"))
-                        .child(value_pill(name.clone(), true).w_full().justify_start()),
+                        .child(
+                            value_pill(SensitiveText::new(name.clone()), true)
+                                .w_full()
+                                .justify_start(),
+                        ),
                 );
                 let edit = Overlay::EditSecret {
                     id: id.clone(),
@@ -300,7 +306,7 @@ impl RepositoryPanel {
                                 .bg(s::frame_bg())
                                 .items_center()
                                 .justify_between()
-                                .child(form::mono("••••••••"))
+                                .child(form::mono(value_text(None)))
                                 .child(
                                     cs::button(
                                         "replace-secret-value",
@@ -373,7 +379,11 @@ impl RepositoryPanel {
                                 column()
                                     .gap(px(6.))
                                     .child(s::description_text("Name"))
-                                    .child(value_pill(name.clone(), true).w_full().justify_start()),
+                                    .child(
+                                        value_pill(SensitiveText::new(name.clone()), true)
+                                            .w_full()
+                                            .justify_start(),
+                                    ),
                             )
                             .child(
                                 column()

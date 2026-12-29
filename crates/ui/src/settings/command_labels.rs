@@ -1,4 +1,4 @@
-//! Localized labels for the new conversation and composer shortcuts.
+//! Localized labels for the shortcuts that have one.
 use super::{ShortcutId, keybindings::Command};
 use gpui::App;
 use zuse_i18n::{Localizer, messages::native};
@@ -17,6 +17,7 @@ impl ShortcutId {
             Command::ComposerDeleteWord => native::shortcut_delete_word,
             Command::ComposerInterrupt => native::shortcut_stop_agent,
             Command::ShowShortcuts => native::shortcut_show_shortcuts,
+            Command::ToggleSensitiveText => native::shortcut_sensitive_text,
             Command::FindInChat => native::shortcut_find_in_chat,
             Command::OpenModelPicker => native::shortcut_model_picker,
             Command::CycleReasoningEffort => native::shortcut_reasoning,
