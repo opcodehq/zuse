@@ -5429,9 +5429,15 @@ impl Transcript {
                 return Line::None;
             }
             let state = self.state.read(cx);
-            return state
-                .sub_transcript(doc_id)
-                .last()
+            let last = state.sub_transcript(doc_id).last();
+            // An Intern's thread on a computer that never started: its task
+            // is a trailing user entry nobody will answer.
+            if last.is_some_and(|last| last.role == MessageRole::User)
+                && let Some(why) = state.start_refused(cx)
+            {
+                return Line::NotStarted(why);
+            }
+            return last
                 .filter(|last| {
                     last.status == Some(MessageStatus::Streaming) || last.role == MessageRole::User
                 })
@@ -10627,6 +10633,17 @@ impl Transcript {
         let (sending, queued, waiting, elapsed_secs, turn, notice) = match self.working_line(cx) {
             Line::None => return None,
             Line::Refused => return Some(self.render_refused_note(cx)),
+            Line::NotStarted(why) => {
+                return Some(
+                    div()
+                        .debug_selector(|| "not-started".into())
+                        .pt(px(Theme::SPACE_LG))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(Theme::of(cx).danger)
+                        .child(SharedString::from(why))
+                        .into_any_element(),
+                );
+            }
             // Past the grace window or rejected by the host: show the reason
             // (when known) and the retry affordance.
             Line::NotDelivered { reason } => {

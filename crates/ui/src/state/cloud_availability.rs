@@ -1,8 +1,9 @@
 //! Whether a cloud computer is up, read one way for every surface: the
 //! conversation's header and tabs, the sidebar's rows and cards, file tabs
 //! waiting on the computer, and the panels that need its tools.
-use gpui::SharedString;
+use gpui::{App, SharedString};
 use serde_json::Value;
+use zuse_protocol::cloud_computers::RefusedStart;
 
 /// A cloud computer's lifecycle as its workspace row reports it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,7 +40,7 @@ impl Lifecycle {
             Some("ready") if row["runtimeState"].as_str() == Some("offline") => Self::Offline,
             Some("ready") => Self::Running,
             Some("failed" | "error" | "blocked") => Self::Failed,
-            _ if zuse_protocol::cloud_computers::RefusedStart::of(row).is_some() => Self::Failed,
+            _ if RefusedStart::of(row).is_some() => Self::Failed,
             Some(_) => Self::Starting,
             None => Self::Unknown,
         }
@@ -55,6 +56,26 @@ impl Lifecycle {
     /// Asleep, archived or on the way there: a wake has to bring it back.
     pub(crate) fn sleeping(self) -> bool {
         matches!(self, Self::Pausing | Self::Asleep | Self::Archived)
+    }
+}
+
+/// The start this row's computer was refused, while it has no computer:
+/// nothing runs there and nothing will until someone asks again, whatever
+/// else the row or a conversation's last message suggests.
+pub(crate) fn refused_start(row: &Value) -> Option<RefusedStart<'_>> {
+    (Lifecycle::of_row(row) == Lifecycle::Failed)
+        .then(|| RefusedStart::of(row))
+        .flatten()
+}
+
+impl super::AppState {
+    /// Why the cloud computer this state reads never started, from the
+    /// account's list (this computer's state holds it).
+    pub(crate) fn start_refused(&self, cx: &App) -> Option<&'static str> {
+        let workspace = self.cloud_target(cx)?.workspace;
+        let this = crate::computers::this_computer_state(cx)?;
+        let row = this.read(cx).cloud_sidebar_workspace(&workspace, cx)?;
+        refused_start(row).map(RefusedStart::title)
     }
 }
 
