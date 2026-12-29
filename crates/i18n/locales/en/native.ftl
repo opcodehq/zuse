@@ -1459,7 +1459,7 @@ native-dictation_checking = Checking the download…
 native-dictation_ready_title = Ready to dictate
 
 # Context: The speech model is ready and the card above the microphone is still open.
-native-dictation_ready = Hold the microphone and talk.
+native-dictation_ready = Press the microphone and talk.
 
 # Context: The card above the microphone when the person had turned dictation off.
 native-dictation_off = Dictation is off
@@ -1498,7 +1498,10 @@ native-dictation_outdated_title = Zuse needs an update
 native-dictation_outdated = Update Zuse on this computer to dictate without an account.
 
 # Context: Settings, Voice: how the microphone in the message box works.
-native-dictation_hold = Hold the microphone in the message box and talk. Release to add the text.
+native-dictation_how = Press the microphone in the message box and talk. Press it again to add the text, or hold it while you talk.
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = Press to start and stop, or hold while you talk.
 
 # Context: Settings, Voice: title above the person's own list of words.
 native-dictation_words = Your words
@@ -1554,14 +1557,14 @@ native-dictation_web_model_size = { $size } on { $computer }
 # Context: Web, Settings, Voice: how the microphone works.
 native-dictation_web_how = Select the microphone in the message box and talk. Select it again to add the text to your message.
 
-# Context: Web: the microphone button at rest.
-native-dictation_web_start = Dictate
+# Context: The microphone button at rest.
+native-dictation_start = Dictate
 
 # Context: Web: the browser opens the microphone.
 native-dictation_web_opening = Opening the microphone…
 
-# Context: Web: the microphone button while listening.
-native-dictation_web_stop = Stop and add the text
+# Context: The microphone button while listening.
+native-dictation_stop = Stop and add the text
 
 # Context: Web: the microphone button while the computer transcribes.
 native-dictation_web_cancel = Transcribing. Select to cancel.

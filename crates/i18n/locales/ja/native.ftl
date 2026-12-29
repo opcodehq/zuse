@@ -1791,7 +1791,7 @@ native-dictation_checking = ダウンロードを確認中…
 native-dictation_ready_title = 音声入力の準備ができました
 
 # Context: The speech model is ready and the card above the microphone is still open.
-native-dictation_ready = マイクを押したまま話してください。
+native-dictation_ready = マイクを押して話してください。
 
 # Context: The card above the microphone when the person had turned dictation off.
 native-dictation_off = 音声入力はオフです
@@ -1830,7 +1830,10 @@ native-dictation_outdated_title = Zuseの更新が必要です
 native-dictation_outdated = アカウントなしで音声入力するには、このコンピューターのZuseを更新してください。
 
 # Context: Settings, Voice: how the microphone in the message box works.
-native-dictation_hold = メッセージ欄のマイクを押したまま話します。離すとテキストが追加されます。
+native-dictation_how = メッセージ欄のマイクを押して話します。もう一度押すとテキストが追加されます。話す間だけ押し続けることもできます。
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = 押すたびに開始と停止。話す間だけ押し続けることもできます。
 
 # Context: Settings, Voice: title above the person's own list of words.
 native-dictation_words = 単語リスト
@@ -1886,14 +1889,14 @@ native-dictation_web_model_size = { $computer }で{ $size }を使用
 # Context: Web, Settings, Voice: how the microphone works.
 native-dictation_web_how = メッセージ欄のマイクを選択して話します。もう一度選択するとテキストがメッセージに追加されます。
 
-# Context: Web: the microphone button at rest.
-native-dictation_web_start = 音声入力
+# Context: The microphone button at rest.
+native-dictation_start = 音声入力
 
 # Context: Web: the browser opens the microphone.
 native-dictation_web_opening = マイクを準備中…
 
-# Context: Web: the microphone button while listening.
-native-dictation_web_stop = 停止してテキストを追加
+# Context: The microphone button while listening.
+native-dictation_stop = 停止してテキストを追加
 
 # Context: Web: the microphone button while the computer transcribes.
 native-dictation_web_cancel = 文字起こし中です。選択するとキャンセルします。

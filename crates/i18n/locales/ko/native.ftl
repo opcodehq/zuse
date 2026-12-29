@@ -1791,7 +1791,7 @@ native-dictation_checking = 다운로드 확인 중…
 native-dictation_ready_title = 받아쓰기 준비 완료
 
 # Context: The speech model is ready and the card above the microphone is still open.
-native-dictation_ready = 마이크를 누른 채 말하세요.
+native-dictation_ready = 마이크를 누르고 말하세요.
 
 # Context: The card above the microphone when the person had turned dictation off.
 native-dictation_off = 받아쓰기가 꺼져 있습니다
@@ -1830,7 +1830,10 @@ native-dictation_outdated_title = Zuse 업데이트가 필요합니다
 native-dictation_outdated = 계정 없이 받아쓰려면 이 컴퓨터의 Zuse를 업데이트하세요.
 
 # Context: Settings, Voice: how the microphone in the message box works.
-native-dictation_hold = 메시지 입력란의 마이크를 누른 채 말하세요. 놓으면 텍스트가 추가됩니다.
+native-dictation_how = 메시지 입력란의 마이크를 누르고 말하세요. 다시 누르면 텍스트가 추가됩니다. 말하는 동안 누르고 있어도 됩니다.
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = 눌러서 시작하고 멈추거나, 말하는 동안 누르고 있으세요.
 
 # Context: Settings, Voice: title above the person's own list of words.
 native-dictation_words = 내 단어
@@ -1886,14 +1889,14 @@ native-dictation_web_model_size = { $computer }에서 { $size } 사용
 # Context: Web, Settings, Voice: how the microphone works.
 native-dictation_web_how = 메시지 입력란의 마이크를 선택하고 말하세요. 다시 선택하면 텍스트가 메시지에 추가됩니다.
 
-# Context: Web: the microphone button at rest.
-native-dictation_web_start = 받아쓰기
+# Context: The microphone button at rest.
+native-dictation_start = 받아쓰기
 
 # Context: Web: the browser opens the microphone.
 native-dictation_web_opening = 마이크 여는 중…
 
-# Context: Web: the microphone button while listening.
-native-dictation_web_stop = 중지하고 텍스트 추가
+# Context: The microphone button while listening.
+native-dictation_stop = 중지하고 텍스트 추가
 
 # Context: Web: the microphone button while the computer transcribes.
 native-dictation_web_cancel = 텍스트로 변환 중입니다. 취소하려면 선택하세요.

@@ -238,8 +238,6 @@ pub(crate) enum Phase {
     Listening,
     Finalizing,
     NoSpeech,
-    /// Released almost immediately: dictation is hold to talk.
-    Tapped,
     Denied(String),
     Unavailable(String),
     Failed(String),
@@ -250,37 +248,33 @@ impl Phase {
         matches!(self, Self::Requesting | Self::Listening | Self::Finalizing)
     }
 
-    /// Button names describe the action, independently of the live status.
-    pub fn action_label(&self) -> &'static str {
-        match self {
-            Self::Idle | Self::Tapped => "Hold to dictate",
-            Self::Requesting | Self::Listening => "Release to transcribe",
-            Self::Finalizing => "Transcribing",
-            Self::NoSpeech | Self::Denied(_) | Self::Unavailable(_) | Self::Failed(_) => {
-                "Hold to retry dictation"
-            }
-        }
-    }
-
     pub fn status(&self) -> Option<(&str, &str)> {
         Some(match self {
             Self::Idle => return None,
             Self::Requesting => ("Getting ready…", "Wait for Listening before speaking."),
-            Self::Listening => ("Listening", "Release when you’re done · Up to 1 minute"),
+            Self::Listening => ("Listening", "Press the microphone when you’re done."),
             Self::Finalizing => ("Transcribing…", "The text goes into your message."),
             Self::NoSpeech => (
                 "No speech detected",
                 "Check your microphone, then try again.",
-            ),
-            Self::Tapped => (
-                "Hold to dictate",
-                "Keep holding the microphone or the shortcut while you speak.",
             ),
             Self::Denied(message) | Self::Unavailable(message) => {
                 ("Dictation unavailable", message)
             }
             Self::Failed(message) => ("Dictation stopped", message),
         })
+    }
+}
+
+/// What pressing the microphone does now, whatever the live status says.
+pub(crate) fn action_label(phase: &Phase, cx: &gpui::App) -> String {
+    use crate::localization::message as tr;
+    use zuse_i18n::messages::native as t;
+    match phase {
+        Phase::Requesting | Phase::Listening => tr(cx, t::dictation_stop),
+        Phase::Finalizing => "Transcribing".into(),
+        _ if sources::set_up(cx) => tr(cx, t::dictation_start),
+        _ => tr(cx, t::set_up_dictation),
     }
 }
 

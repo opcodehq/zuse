@@ -2094,8 +2094,9 @@ struct DictationKey {
     _blur: Subscription,
 }
 
-/// Dictation is hold to talk, from the microphone (pointer or Enter/Space
-/// while it is focused) and from the shortcut. Each releases only its own hold.
+/// Dictation starts from the microphone (pointer or Enter/Space while it is
+/// focused) and from the shortcut: tapped, it listens until the next press;
+/// held, until the release. Each releases only its own hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HoldSource {
     Pointer,
@@ -2106,12 +2107,12 @@ enum HoldSource {
 struct DictationHold {
     source: HoldSource,
     /// When this hold started dictation; `None` when it took over a session
-    /// started another way (assistive Click), which it then only finishes.
+    /// already listening, which it then only finishes.
     started: Option<Instant>,
 }
 
-/// A release sooner than this is a click, not speech: explain hold to talk
-/// instead of transcribing a fraction of a second of audio.
+/// A release sooner than this is a tap: nobody said anything yet, so it goes
+/// on listening.
 const DICTATION_TAP: Duration = Duration::from_millis(300);
 impl EventEmitter<DictationInputEvent> for ComposerInput {}
 
@@ -14263,9 +14264,8 @@ impl Composer {
         cx.notify();
     }
 
-    /// Hold to talk: the microphone or the shortcut going down starts
-    /// dictation. Pressing during a session started by assistive Click takes
-    /// it over, so releasing finishes it.
+    /// The microphone or the shortcut going down starts dictation. Pressing
+    /// while it listens takes the session over, so releasing finishes it.
     fn press_dictation(&mut self, source: HoldSource, cx: &mut Context<Self>) {
         use crate::dictation::Phase;
         let phase = self.input.read(cx).dictation.phase.clone();
@@ -14301,8 +14301,9 @@ impl Composer {
         }
     }
 
-    /// Letting go transcribes what was said. A tap explains hold to talk,
-    /// and a release that only answered the permission prompt records nothing.
+    /// Letting go transcribes what was said, unless it was the tap that
+    /// started it. A release that only answered the permission prompt records
+    /// nothing.
     fn release_dictation(&mut self, source: HoldSource, cx: &mut Context<Self>) {
         use crate::dictation::Phase;
         if self
@@ -14319,14 +14320,9 @@ impl Composer {
             .is_some_and(|started| started.elapsed() < DICTATION_TAP);
         self.input
             .update(cx, |input, cx| match input.dictation.phase {
+                Phase::Requesting | Phase::Listening if tapped => {}
                 Phase::Requesting if crate::dictation::permission_pending() => {
                     input.cancel_dictation();
-                    cx.emit(DictationInputEvent::Changed);
-                    cx.notify();
-                }
-                Phase::Requesting | Phase::Listening if tapped => {
-                    input.cancel_dictation();
-                    input.dictation.phase = Phase::Tapped;
                     cx.emit(DictationInputEvent::Changed);
                     cx.notify();
                 }
@@ -14359,11 +14355,7 @@ impl Composer {
         let theme = Theme::of(cx).clone();
         let phase = self.input.read(cx).dictation.phase.clone();
         let active = phase.active();
-        let label = if crate::dictation::enabled(cx) {
-            phase.action_label().to_owned()
-        } else {
-            tr(cx, msg::native::set_up_dictation)
-        };
+        let label = crate::dictation::action_label(&phase, cx);
         let live = frame.is_some_and(|f| f.mode == Mode::Live);
         let glow = frame.map_or(0.0, |f| f.level * f.level.sqrt());
         // Spinner while the microphone opens or the model transcribes; the
@@ -14601,21 +14593,19 @@ impl Composer {
         cx.notify();
     }
 
-    /// Dictation outcomes that need reading (a tap instead of a hold, no
-    /// speech, errors) appear as a tooltip on top of the microphone, where
+    /// Dictation outcomes that need reading (no speech, errors) appear as a tooltip on top of the microphone, where
     /// the pointer already is. The input returns to idle once shown.
     fn show_dictation_hint(&mut self, cx: &mut Context<Self>) {
         use crate::dictation::Phase;
         let phase = self.input.read(cx).dictation.phase.clone();
         if phase.active() {
-            // A new hold replaces whatever note was showing.
+            // A new recording replaces whatever note was showing.
             self.dictation_hint = None;
             self.dictation_hint_task = None;
             return;
         }
         // Short enough to read at a glance; errors keep their own reason.
         let (text, linger): (SharedString, u64) = match &phase {
-            Phase::Tapped => ("Hold to dictate".into(), 1800),
             Phase::NoSpeech => ("No speech heard".into(), 2200),
             Phase::Denied(message) | Phase::Unavailable(message) | Phase::Failed(message) => {
                 (message.clone().into(), 4000)

@@ -1793,7 +1793,7 @@ native-dictation_checking = Vérification du téléchargement…
 native-dictation_ready_title = Prêt pour la dictée
 
 # Context: The speech model is ready and the card above the microphone is still open.
-native-dictation_ready = Maintenez le micro et parlez.
+native-dictation_ready = Appuyez sur le micro et parlez.
 
 # Context: The card above the microphone when the person had turned dictation off.
 native-dictation_off = La dictée est désactivée
@@ -1832,7 +1832,10 @@ native-dictation_outdated_title = Zuse a besoin d’une mise à jour
 native-dictation_outdated = Mettez à jour Zuse sur cet ordinateur pour dicter sans compte.
 
 # Context: Settings, Voice: how the microphone in the message box works.
-native-dictation_hold = Maintenez le micro dans la zone de message et parlez. Relâchez pour ajouter le texte.
+native-dictation_how = Appuyez sur le micro dans la zone de message et parlez. Appuyez à nouveau pour ajouter le texte, ou maintenez-le pendant que vous parlez.
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = Appuyez pour commencer et arrêter, ou maintenez pendant que vous parlez.
 
 # Context: Settings, Voice: title above the person's own list of words.
 native-dictation_words = Vos mots
@@ -1888,14 +1891,14 @@ native-dictation_web_model_size = { $size } sur { $computer }
 # Context: Web, Settings, Voice: how the microphone works.
 native-dictation_web_how = Sélectionnez le micro dans la zone de message et parlez. Sélectionnez-le à nouveau pour ajouter le texte à votre message.
 
-# Context: Web: the microphone button at rest.
-native-dictation_web_start = Dicter
+# Context: The microphone button at rest.
+native-dictation_start = Dicter
 
 # Context: Web: the browser opens the microphone.
 native-dictation_web_opening = Ouverture du micro…
 
-# Context: Web: the microphone button while listening.
-native-dictation_web_stop = Arrêter et ajouter le texte
+# Context: The microphone button while listening.
+native-dictation_stop = Arrêter et ajouter le texte
 
 # Context: Web: the microphone button while the computer transcribes.
 native-dictation_web_cancel = Transcription en cours. Sélectionnez pour annuler.

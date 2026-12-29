@@ -280,7 +280,7 @@ impl Render for VoiceCard {
                         .child(widgets::row_title(&theme, tr(cx, msg::native::shortcut)))
                         .child(widgets::meta_line(
                             &theme,
-                            vec!["Hold to talk, release to transcribe".into_any_element()],
+                            vec![tr(cx, msg::native::dictation_shortcut).into_any_element()],
                         )),
                 )
                 .child(field)
@@ -322,7 +322,7 @@ impl Render for VoiceCard {
                                             widgets::group(
                                                 &theme,
                                                 tr(cx, msg::native::dictation),
-                                                tr(cx, msg::native::dictation_hold),
+                                                tr(cx, msg::native::dictation_how),
                                             )
                                             .child(
                                                 widgets::section_card(&theme)

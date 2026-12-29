@@ -1791,7 +1791,7 @@ native-dictation_checking = 正在检查下载内容…
 native-dictation_ready_title = 可以开始听写
 
 # Context: The speech model is ready and the card above the microphone is still open.
-native-dictation_ready = 按住麦克风说话。
+native-dictation_ready = 按一下麦克风，然后说话。
 
 # Context: The card above the microphone when the person had turned dictation off.
 native-dictation_off = 听写已关闭
@@ -1830,7 +1830,10 @@ native-dictation_outdated_title = Zuse 需要更新
 native-dictation_outdated = 更新这台电脑上的 Zuse，即可无需账号听写。
 
 # Context: Settings, Voice: how the microphone in the message box works.
-native-dictation_hold = 按住消息框中的麦克风说话。松开后即会添加文字。
+native-dictation_how = 按一下消息框中的麦克风，然后说话。再按一下即可添加文字，也可以按住说话。
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = 按一下开始，再按一下停止，也可以按住说话。
 
 # Context: Settings, Voice: title above the person's own list of words.
 native-dictation_words = 你的词语
@@ -1886,14 +1889,14 @@ native-dictation_web_model_size = 占用{ $computer } { $size }
 # Context: Web, Settings, Voice: how the microphone works.
 native-dictation_web_how = 选择消息框中的麦克风并说话。再次选择即可将文字添加到消息中。
 
-# Context: Web: the microphone button at rest.
-native-dictation_web_start = 听写
+# Context: The microphone button at rest.
+native-dictation_start = 听写
 
 # Context: Web: the browser opens the microphone.
 native-dictation_web_opening = 正在打开麦克风…
 
-# Context: Web: the microphone button while listening.
-native-dictation_web_stop = 停止并添加文字
+# Context: The microphone button while listening.
+native-dictation_stop = 停止并添加文字
 
 # Context: Web: the microphone button while the computer transcribes.
 native-dictation_web_cancel = 正在转写。选择即可取消。

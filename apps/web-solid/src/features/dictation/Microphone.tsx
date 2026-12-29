@@ -40,9 +40,9 @@ export function Microphone(props: { draftKey: string }) {
   const label = () => {
     switch (phase()) {
       case "opening": return t("native-dictation_web_opening", "Opening the microphone…");
-      case "listening": return t("native-dictation_web_stop", "Stop and add the text");
+      case "listening": return t("native-dictation_stop", "Stop and add the text");
       case "transcribing": return t("native-dictation_web_cancel", "Transcribing. Select to cancel.");
-      default: return t("native-dictation_web_start", "Dictate");
+      default: return t("native-dictation_start", "Dictate");
     }
   };
   const press = () => {

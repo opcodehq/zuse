@@ -120,6 +120,12 @@ pub(crate) fn ready(cx: &mut App) -> bool {
     }
 }
 
+/// Whether nothing is left to download or sign in to. It may be turned off.
+pub(crate) fn set_up(cx: &App) -> bool {
+    super::enabled(cx)
+        || pending(cx).is_some_and(|option| option.readiness == DictationReadiness::Ready)
+}
+
 pub(crate) fn change(source: DictationSource, action: DictationModelAction, cx: &mut App) {
     shared(cx).update(cx, |sources, cx| sources.change(source, action, cx));
 }
@@ -136,10 +142,12 @@ pub(crate) fn change_words(
         let Some(engine) = engine else {
             return Err(RpcError::Closed.to_string());
         };
-        let changed = engine
+        engine
             .client()
-            .call(methods::CHANGE_DICTATION_WORDS, params);
-        changed.await.map(drop).map_err(|error| error.to_string())
+            .call(methods::CHANGE_DICTATION_WORDS, params)
+            .await
+            .map(drop)
+            .map_err(|error| error.to_string())
     })
 }
 

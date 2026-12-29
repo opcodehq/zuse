@@ -1793,7 +1793,7 @@ native-dictation_checking = Download wird geprüft…
 native-dictation_ready_title = Bereit zum Diktieren
 
 # Context: The speech model is ready and the card above the microphone is still open.
-native-dictation_ready = Halte das Mikrofon gedrückt und sprich.
+native-dictation_ready = Drücke auf das Mikrofon und sprich.
 
 # Context: The card above the microphone when the person had turned dictation off.
 native-dictation_off = Diktieren ist aus
@@ -1832,7 +1832,10 @@ native-dictation_outdated_title = Zuse braucht ein Update
 native-dictation_outdated = Aktualisiere Zuse auf diesem Computer, um ohne Konto zu diktieren.
 
 # Context: Settings, Voice: how the microphone in the message box works.
-native-dictation_hold = Halte das Mikrofon im Nachrichtenfeld gedrückt und sprich. Lass los, um den Text einzufügen.
+native-dictation_how = Drücke auf das Mikrofon im Nachrichtenfeld und sprich. Drücke noch einmal, um den Text einzufügen, oder halte es beim Sprechen gedrückt.
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = Zum Starten und Stoppen drücken oder beim Sprechen gedrückt halten.
 
 # Context: Settings, Voice: title above the person's own list of words.
 native-dictation_words = Deine Wörter
@@ -1888,14 +1891,14 @@ native-dictation_web_model_size = { $size } auf { $computer }
 # Context: Web, Settings, Voice: how the microphone works.
 native-dictation_web_how = Wähle das Mikrofon im Nachrichtenfeld und sprich. Wähle es erneut, um den Text in deine Nachricht einzufügen.
 
-# Context: Web: the microphone button at rest.
-native-dictation_web_start = Diktieren
+# Context: The microphone button at rest.
+native-dictation_start = Diktieren
 
 # Context: Web: the browser opens the microphone.
 native-dictation_web_opening = Mikrofon wird geöffnet…
 
-# Context: Web: the microphone button while listening.
-native-dictation_web_stop = Stoppen und Text einfügen
+# Context: The microphone button while listening.
+native-dictation_stop = Stoppen und Text einfügen
 
 # Context: Web: the microphone button while the computer transcribes.
 native-dictation_web_cancel = Wird transkribiert. Zum Abbrechen auswählen.

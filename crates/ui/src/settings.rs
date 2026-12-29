@@ -1845,7 +1845,7 @@ impl ShortcutId {
     pub fn label(self) -> &'static str {
         match self {
             ShortcutId::Desktop(command) => command.label(),
-            ShortcutId::ToggleDictation => "Hold to dictate",
+            ShortcutId::ToggleDictation => "Dictate",
             ShortcutId::RandomWallpaper => "Random wallpaper",
             ShortcutId::CaptureAppshot => "Capture Appshot",
             ShortcutId::SaveFile => "Save file",
