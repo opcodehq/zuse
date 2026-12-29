@@ -19,10 +19,15 @@ tokio-util.workspace = true
 tracing.workspace = true
 # Speech recognition on ggml (MIT). Builds from source with CMake alone; the
 # instruction set it targets is pinned in .cargo/config.toml.
-transcribe-cpp = "=0.6.0"
+transcribe-cpp = { version = "=0.6.0", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
+
+# Intel Macs use the processor: their graphics gain little, and compiling the
+# Metal code takes half a minute each time the model loads.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }
 
 [dev-dependencies]
 axum.workspace = true

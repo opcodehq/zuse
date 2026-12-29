@@ -38,7 +38,7 @@ A tapped recording goes on while another window has focus. It ends, and keeps it
 
 ## Building
 
-The speech engine is C++ compiled with CMake by `transcribe-cpp-sys`. `.cargo/config.toml` pins the processor features to AVX2, so a release never depends on the machine that built it; `host::supported_processor` checks for them before any of that code runs. On macOS it uses Metal.
+The speech engine is C++ compiled with CMake by `transcribe-cpp-sys`. `.cargo/config.toml` pins the processor features to AVX2, so a release never depends on the machine that built it; `host::supported_processor` checks for them before any of that code runs. On Apple silicon it uses Metal, everywhere else the processor.
 
 Only `zuse` and `zuse-cli` include it, through the engine's `speech` feature. Cloud programs build without it.
 
