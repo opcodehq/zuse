@@ -15104,11 +15104,14 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "chrono",
  "clap",
  "futures",
  "gethostname",
+ "iana-time-zone",
  "libc",
  "qrcode",
+ "serde",
  "serde_json",
  "tempfile",
  "terminal_size",
@@ -15250,6 +15253,7 @@ dependencies = [
  "zuse-update",
  "zuse-usage",
  "zuse-visual",
+ "zuse-wrapped",
  "zuse-wsl",
 ]
 
@@ -16127,6 +16131,22 @@ version = "0.30.2"
 dependencies = [
  "wasm-bindgen",
  "zuse-sensitive",
+]
+
+[[package]]
+name = "zuse-wrapped"
+version = "0.30.2"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "chrono-tz",
+ "png 0.18.1",
+ "resvg",
+ "rustybuzz",
+ "serde_json",
+ "zuse-i18n",
+ "zuse-protocol",
+ "zuse-usage",
 ]
 
 [[package]]
