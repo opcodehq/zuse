@@ -532,6 +532,10 @@ pub const CLOUD_CHAT_SHARING: &str = "CloudChatSharing";
 pub const CLOUD_CHAT_SHARING_UPDATE: &str = "CloudChatSharingUpdate";
 pub const CLOUD_BILLING_SUMMARY: &str = "CloudBillingSummary";
 pub const USAGE_SUMMARY: &str = "UsageSummary";
+/// What agents did on one computer in a year, for Wrapped.
+pub const WRAPPED_YEAR: &str = "WrappedYear";
+/// Several computers' years told as one story.
+pub const WRAPPED_STORY: &str = "WrappedStory";
 pub const SET_INTERN_REACTION: &str = "SetInternReaction";
 pub const INTERN_USAGE_SUMMARY: &str = "InternUsageSummary";
 pub const CLOUD_AGENT_USAGE: &str = "CloudAgentUsage";

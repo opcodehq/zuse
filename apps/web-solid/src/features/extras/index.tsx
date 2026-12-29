@@ -5,6 +5,7 @@ import { state } from "@/core/store";
 import { navigate, setSidebarVisible, sidebarVisible } from "@/core/view";
 import { newChat, newProject } from "@/features/sidebar/actions";
 import { NEW_THREAD_KEYS } from "@/features/sidebar/SidebarChrome";
+import { WrappedStory } from "@/features/wrapped/Entry";
 import { lazy, Match, onCleanup, onSettled, Switch } from "solid-js";
 import "./extras.css";
 import { watchUncaughtErrors } from "./feedback";
@@ -85,6 +86,7 @@ export function Extras() {
         <Match when={overlay() === "import"}><ImportChat /></Match>
       </Switch>
       <VoiceStage />
+      <WrappedStory />
     </>
   );
 }

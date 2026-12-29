@@ -8,6 +8,7 @@ use tokio::sync::Mutex;
 use zuse_protocol::{
     Space,
     usage::{OVERVIEW, Request, SESSIONS},
+    usage_prices::SetPrice,
 };
 use zuse_rpc::{RpcError, RpcReply};
 use zuse_usage::{
@@ -162,6 +163,9 @@ impl Usage {
         let sources = self.sources.clone();
         let ledger_path = self.ledger.clone();
         let prices = self.pricing.load(force).await;
+        let custom = self.pricing.custom().await.map_err(|error| {
+            RpcError::Failed(format!("Your model prices could not be read: {error}"))
+        })?;
         // Move the owned guard into the worker: disconnecting one caller cannot
         // start a second scan or lose the source cache halfway through a read.
         tokio::task::spawn_blocking(move || {
@@ -177,7 +181,7 @@ impl Usage {
             }
             // The ledger and import cache retain logged costs only, so a later
             // catalogue can reprice history even after its source file is pruned.
-            prices.apply(&mut data);
+            prices.apply(&mut data, custom);
             let data = Arc::new(data);
             cache.data = Some(data.clone());
             cache.refreshed = Some(Instant::now());
@@ -187,6 +191,20 @@ impl Usage {
         .map_err(|_| {
             RpcError::Failed("Local usage history could not be read. Retry to scan again.".into())
         })?
+    }
+    /// Everything recorded on this computer, at most a minute old.
+    pub async fn recorded(&self) -> Result<Arc<Data>, RpcError> {
+        self.data(false, Duration::from_secs(60)).await
+    }
+    /// Sets or removes the user's own price for a model. The next report is
+    /// estimated again, history included.
+    pub async fn set_price(&self, change: SetPrice) -> Result<(), RpcError> {
+        // Held until the saved estimates are gone, so none of them outlives
+        // the price they were made with.
+        let mut cache = self.inner.lock().await;
+        self.pricing.set(change).await.map_err(RpcError::Failed)?;
+        cache.data = None;
+        Ok(())
     }
     pub async fn attributed(
         &self,

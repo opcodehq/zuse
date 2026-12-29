@@ -129,6 +129,10 @@ name = "intern-turn-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]
+name = "wrapped-fixture"
+required-features = ["appshots-fixture"]
+
+[[example]]
 name = "failed-message-fixture"
 required-features = ["appshots-fixture"]
 

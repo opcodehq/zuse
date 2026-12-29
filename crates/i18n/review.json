@@ -1035,6 +1035,30 @@
     "cli-paired_link_file": "720f7209a23ddf2638cd1ce98e58212c4e729dffcff4c6b7167aff65202cf5b3",
     "cli-desktop_missing": "0c4f1e4d0fb41ddfd99e65c2366536bd4b7513d0e267be1086f91ece6f4a9af5",
     "cli-status_remote": "66354a1d3225edbf01146504d06aaea1242dcf50424054c3001fc6fa2ddece0f",
+    "cli-usage_about": "f7bfbd7e16acc91313fbafeb83f87164090ff4b7a9231dc6b9245adf17d029ff",
+    "cli-usage_since": "65a223eacace980b90c4ea85796544af4f388c4ad81db4e807b28c1152448870",
+    "cli-usage_until": "f46bddf3d2d2b11eda370e9310a0c741ee783f013119750fc6acc8786702c705",
+    "cli-usage_json": "34b2359532b5e440e0aad95ed109efb15261cc485cae8a1be7f7e2550cd6a8be",
+    "cli-usage_backwards": "19f3d3ef5003e9569a8cc5eaa682355b5bd9bc492ef62fdd98266f96090ce8fa",
+    "cli-usage_no_engine": "4760d14caf99196375131a214d2ba5d12d2ea45573fe452268f07f4737e85085",
+    "cli-usage_heading": "86de3517ffe18a77419e7ecb5c394d645de3a4e5f191022fe68dafababdc6c9a",
+    "cli-usage_empty": "4e3560f47a7c017c5e3f07d6e1bd2acd8d2c01d6ed874beffc67619b20c1f0c8",
+    "cli-usage_agent": "11b39c93777e8f1f3983bdba7c72b22fe68cfea20c677e9de53e17cb7dbfb19f",
+    "cli-usage_model": "5e2c614c23f02239bc03c6c04fcb681950f9e72bf8fdff6be79c79841cbb10c0",
+    "cli-usage_tokens": "a039dfb9628b53ddaebcfe8ef0793e3fdf19867601295f00d192acef59050869",
+    "cli-usage_input": "36ecb4f8669133ce744c21982ba4abe2ecd7086e1dc2226ccd6f266f3a5005f8",
+    "cli-usage_output": "b2439bcb8dee14b685f137f294b0e0cb62f5aadf45143ce01d79777d435a93b4",
+    "cli-usage_cached": "a251c18205f10e5ce440c6c940270de4b8ca2bfd19ad8d9a15e28590a9fa7a13",
+    "cli-usage_cost": "204a5eb2cd28bcfdf3be9f8c765948e9e831609e3c57048cdbd6b8a94cf49126",
+    "cli-usage_total": "c9b3c38247f744e17dd26fda097d6a9ba9332586b6bdaa038bf8f313a863f2b8",
+    "cli-usage_estimated": "8870b756dd4256a53b5155718df32ea4d02c89154a86fb66c1e595f47a4f1c55",
+    "cli-usage_unpriced": "e59697f662e00d48f930b208ba117b227c083657ef61ec013f7949c4a71afe5e",
+    "cli-usage_limits": "925788cde89d48bb47d9061f2f86a8197f599b2d1336852122997c462ceec541",
+    "cli-usage_window": "674b0ed54bf7667356c19baaf2ec56d4432d485bf0ebc6d687ad6e50e9611880",
+    "cli-usage_left": "58eb9032e3bb83f0e39d644ebc87ca254117b95bf458483bec7379bea0b419d0",
+    "cli-usage_resets": "7816b9affc62a9e9e183bdb1f6ba62b3afdac7636217243dae613b308f09ce01",
+    "cli-usage_checked": "0efd92a335901ac94506bfeaba5a3fbf993dcb9335dd4526ca22389fa8604803",
+    "cli-usage_no_limits": "12b2050259c71359a3d7531f36a5bd69d5e57a73ae6ea9218b78af9accefbd3f",
     "cli-doctor": "f64dfa3cbbaf08e53bbbe290370f55d3f59da6e34d3677e8480b341b5f85e82c",
     "cli-doctor_json": "2af0237dcc8ad5a1ddbc2e1ebb86d8934e10e95de21c1850a525e496d362d822",
     "commands-commands_no_authenticated_agent": "31371338c8f0e3d12ad8a372bceab0899b0a92caa5f29052cac62b9a01ef5c3b",
@@ -4715,7 +4739,132 @@
     "usage-usage_limits_timeout": "746bfd89afafa881bf2ba1725efff2e6c3e7702e4400e43d51a1a28692f98041",
     "usage-usage_limits_invalid_response": "1c1700f3ec8b35b9026e3dd105cd5dcb40c371bd7c87e3ee66074b3cecb0002e",
     "usage-usage_limits_load_failed": "9ea7965ec16d2b726551c1ed71fb54620cf5809988b74caae66cd2f28535f12e",
-    "usage-usage_limits_no_data": "a73a90cd3014728d9c6857af044b17ddeada4ef1400c9e775cd5976e6f4708ba"
+    "usage-usage_limits_no_data": "a73a90cd3014728d9c6857af044b17ddeada4ef1400c9e775cd5976e6f4708ba",
+    "usage-prices_title": "5b42ac954e49a160a7b1bcd65efbae7fb68a680f410f5121f94e4a0d96762a92",
+    "usage-prices_detail": "98c05a5b72507bd6bb477e2c61cd9d2449685d45fba86d61330335d0bc5d8b78",
+    "usage-prices_none": "438bd865063e1c177a872abb6137270ea9efe7f333be99efd278f5cdafed0ba0",
+    "usage-prices_rates": "b5f4be5cf3e6d965ecd778bf360ea194b739e9007793ff0d94b1b77591deea4a",
+    "usage-prices_same_as": "5ca3faae04144a3484fb26ddc850f3f01bbdb7ed135713a67dc0677e5349bd96",
+    "usage-prices_own": "c1aaa3a218e8c2c4d0a8e6b9b1717caa06e21eec4e232262355f7d77865f8f53",
+    "usage-prices_same": "c8bed9914ee85f8d6b42a0abff6f24535d7cd3fb26158f64b0bbd060e0326e78",
+    "usage-prices_input": "36ecb4f8669133ce744c21982ba4abe2ecd7086e1dc2226ccd6f266f3a5005f8",
+    "usage-prices_output": "b2439bcb8dee14b685f137f294b0e0cb62f5aadf45143ce01d79777d435a93b4",
+    "usage-prices_cached": "876a4379087b6181ff5a4d35c58c96e01df2c1bf462459dda56090185803e157",
+    "usage-prices_unit": "e1c1260fc432e31796e887bf79a130ef60c1047b92be69cf295a76d23b1b6708",
+    "usage-prices_other": "a3c3370cc7323c7127109bab88721b47e604949a462c19a5d5c3e38237ccc817",
+    "usage-prices_saving": "23e39291d6135814ed7c936e278974544b0df5fbf0eb0427b6700979b7472a93",
+    "usage-prices_saved": "a40bf3d722e7526e949d42c991800b10b00d3f052ec5510c945cb92e71389a29",
+    "usage-prices_computers": "278e620c73f5925271b597b5a84e8dcf35c9b95fed200c645f2e218ed5b3adcd",
+    "usage-prices_remove": "4b478451f4fce9a362fb984b1033f4f1f0d5d3a2f6a378a6b33305714b5af89d",
+    "usage-prices_set": "a7ecc44b713ba1dd1b35c30303c0b3d50e0d678ef0e148f366308a802543dac4",
+    "usage-prices_edit": "6799e256f21a27fc63a10c4a4c3f0fabf92bf4977b5cd23df36a5273c908cfb8",
+    "usage-prices_yours": "eeb727333473b3ad558e8d9ea4e9ad033b8ec9713f45cdfe3dcdaa2c40462fbb",
+    "usage-prices_outdated": "4157d6e468f4a17f70077a67a771e5ac7536479842f24de970accd51da008948",
+    "usage-prices_some_missing": "e6f26c6c3c88ee5babf237bec87ebc994eb52c0b34462f730fc83e0026229a15",
+    "usage-prices_all_missing": "aeb462e2d693ce200d6970461b60189190bb9172dbb51ed0d8d3b3ac0841a74f",
+    "usage-prices_estimated": "3a22466a03b0275d3bdc03a0d81875ee04e693092537ea34ac2f1b9943128378",
+    "usage-prices_total": "d1c2e2abb54bf9459755a12672d383583bd9eff7b469fc99330036c997b4240d",
+    "wrapped-title": "0d88e61ff322c6a15dc7785cf6c3964ce0b1b5101020d6f707c359bfefaa5738",
+    "wrapped-opening_lead": "b509df398ed8cc8c4622dd7d16a3c61d69ddf6888a812af3d3e44b737bc7e10e",
+    "wrapped-turns_lead": "8871ddc50528bcbbda0ad100e7346966dc208fe2729f31afb9bee0d8de7ac80c",
+    "wrapped-turns_unit": "63b8d7c8154818bee37a6c0b72f5a17e1d504ba315969caf868ceb4e40f14518",
+    "wrapped-turns_detail": "af588d95d63b821ffb73e31f266b62c2cf0f954dae973758ffa60e112048c169",
+    "wrapped-time_of_day_lead": "2abac7e1b0d8d898b10d908e733144d843df0fc2b81dc70be4f1efe65e36bcc2",
+    "wrapped-pull_requests_lead": "49b8b07c6fbc081002848f1544abdac75c2aac9aad2ff0976cd5b8403f660136",
+    "wrapped-pull_requests_unit": "c4cbaeb34a0d691a0895405557ca6afa101df54a6d1d22439dbc22d2fa66c507",
+    "wrapped-pull_requests_detail": "945948c263242cc58c7dfd63a1ed122d5431672ee741d27cd0aa472d207794f0",
+    "wrapped-interns_lead": "8bca97ec9bb92ccc25c03c011cb6eb92fe788eb394a9a91493a5b56b3cfd5923",
+    "wrapped-interns_detail": "967d455b1bb266bb26047645293145b5eb3b57fda5f5fdd9ebff4d8dd43125c7",
+    "wrapped-pass_title": "43bbdcdf6eddc0f77b5998825f88d9899b7ac6ae852def4b5ee3b4f011af95c0",
+    "wrapped-pass_holder": "fd4e4e76274690120df4f6ffd03864c3f3dcbed6087736c73e672e2fe37b66a7",
+    "wrapped-review_title": "2d00e119170a91690da14641f3d73ab888de560fce64fc273b0b87b94cfd61f0",
+    "wrapped-review_subject": "6555edcdb0e6feccbc9c9924b55805785f25d75c045deac240cfaba6700c1023",
+    "wrapped-review_turns": "93ee6f892784d2d9be3bfa643d08a7b1ccd0f01e24216f00c67e74825729a858",
+    "wrapped-review_chats": "ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac",
+    "wrapped-days_worked": "b25c60b1d5671ec889369888edd96f4ef42e4b778a1e5a935b7aee8143527fee",
+    "wrapped-hours_worked": "0710b88de3abd3ffc9b8c6f01a8726ea8ecb46a8205efd0dd1e2ccb08d9fced6",
+    "wrapped-review_exceeds": "9789564af2eb319eb0712feaabf6e48bcb69d371ed7f737c539147aad6e21844",
+    "wrapped-review_day_off": "6b90e14232bbd4ea3911827887b1f991a055bce239fe98d6dc026008261f6848",
+    "wrapped-tokens_lead": "c70ca7c60ad241df528d5ee9e89e33fbda39073f956fac8bee32d6c19807bb83",
+    "wrapped-tokens_unit": "c51e455b41df6c017327e16001dd064b8b6733faeaa69b23d9bd79c8079237d5",
+    "wrapped-novels_lead": "127bdd74baa3019e9bcfb5524f46f1f54125b1abb99cdceab82e27a40e9dca56",
+    "wrapped-novels_unit": "5e547647436f3379898ad5348ac6da93bd33aebfc9996e41f363f58f6909da24",
+    "wrapped-novels_key": "44ef2146fa26b34f6f30cdc2311424bb63d290261ad671770d32e69f0654258a",
+    "wrapped-expenses_title": "28620c5dcfa08a4b103afecfaebf3d5659e49f646dd28eb72ce8b3b32912a9ab",
+    "wrapped-expenses_subject": "ccec0600d9977fef68c2fdaf917e4d165632e60869171d3eff86707ae7d3b403",
+    "wrapped-expenses_rest": "cd6c5f59d15c09f42e1ee255d96ae1f7ed672eeac71f1e352432c96512b5584c",
+    "wrapped-expenses_detail": "4a9ec7bd50f48d188a5f54e1526b1c6b4ce9160afc8a9393008a0cf089ab3463",
+    "wrapped-expenses_unpriced": "a33728f00860204358548e857dc1048af0d642c15c411a15c41633687fbb6d19",
+    "wrapped-dollars": "7a935aeee0365d6205455d5ad2c65ec9dc83858b4a2ef497ddcc2fc3bb32ddcf",
+    "wrapped-time_card": "1ac9cab4a20763814b5a7514754dc6172482743676daeb9e729f1f1a32d31a29",
+    "wrapped-share_of_turns": "e24f17d908bff670949e222609bcbe8e45d70d1252485098f4f1e22840ac3a1f",
+    "wrapped-models_title": "c8b0ab51fec7628e483db9282f0543b698bb36242b56d70c0f9cb360f21f47b3",
+    "wrapped-attendance_title": "4cecc708584fc197b32b39cac65d3e4bf3fe15cf7b0d8bb4d1faa0af363a6d3b",
+    "wrapped-attendance_unit": "0d6f86a926c79023cb1964bd9b522eac3a0e901f12eb989c12b4f46a52804462",
+    "wrapped-attendance_streak": "3842bcfb89e85e27f5b7f120357dfa930dfff70647432185216a5a5b65f16839",
+    "wrapped-attendance_busiest": "347a9ad8c3a0dcb7549880881aa89e4effe84841fd62e2912370b7f97ec49287",
+    "wrapped-pull_requests_stamp": "bd0a06202c440a9ee86f50165aa66886259d89c3d219e2ef47a759cde6a38c00",
+    "wrapped-certificate_lead": "c975891a92d0d8f9f45069cf906d738e9155b891c3197a3e8d3acfcd43e9ef97",
+    "wrapped-receipt_turns": "53cf0c9bbf40a04a708a01db3d115ba0d9738238619b6190c92832e7fb7ec663",
+    "wrapped-receipt_pull_requests": "d9e3f260282517ed3353bdc5fc8b8c6379ee757e1d0286e10e9172080caa60ed",
+    "wrapped-receipt_longest_turn": "9a2f96df343806c12f2bbb3ba81263e93f153b193acb53c85a86e51427e7ef20",
+    "wrapped-style_night": "2baafd59ce649541997d231250ff2b2ed6a8febacb108f495cab31dc16648ece",
+    "wrapped-style_night_reason": "5bdbc8b2bbf65a4b9fbf673218490e1b819eaac9744a0c785ea2ead568be9ab4",
+    "wrapped-style_weekend": "6fce6e9a8e70a2bbfc534f3e320193ec11d55957521484c794cfeff937abecc6",
+    "wrapped-style_weekend_reason": "7fb7321527257ecff866efe7a5cd4a770f11c4246ffc665e3f6a697428f0a119",
+    "wrapped-style_early": "589ae376db546fb4ae71fa72771901ab92f05b0f42d4d8e9bb5f37447d30120f",
+    "wrapped-style_early_reason": "55b87f1c52a2c4c697127f166209629b742a544eee82717bcb9c19a19a1b4c6b",
+    "wrapped-style_delegator": "7da9befb4164fc6dff30812de5e0de708c1676530c2c90bc3f48a87062afe6a8",
+    "wrapped-style_delegator_reason": "dd7084acdfaf9c95f4d671d675ffe53fcd912a35d0143bb4ca646323f7ce450a",
+    "wrapped-style_explorer": "3fc8269a61bac6c18cc2c06631dab9405e036b0ae14acc2f01d4050bb683bffd",
+    "wrapped-style_explorer_reason": "9b06dc71e2379da8a8098cbc7f3f75fe030ec090aa98d396c71a04ad536c553e",
+    "wrapped-style_streak": "7316c1ff94085c2b266d3b0d1ab62160b036fdd49ceaf2c1aa367a5df2e27792",
+    "wrapped-style_streak_reason": "174311dba7f4078e41785c9f8fadc715bb8a05402118ea3cc423fa6018a5b99c",
+    "wrapped-style_marathon": "418d05ae6dc81edb9eb0a8db8974b3455bbf2b92584023a387aa11b6a90cf8eb",
+    "wrapped-style_marathon_reason": "2771d2423e5afa67ebcd8121f185914d1aa60a600bb337ad3834c83f90b43639",
+    "wrapped-style_shipper": "2893224574c685bbc6d762ad461b9648df86e575451545023e7d4de694d79a7b",
+    "wrapped-style_shipper_reason": "8c47e31e3fff57da9bdf01e941327888a7a6c5a34b5b4999dc960c94936228c2",
+    "wrapped-style_loyal": "ed47844769f781419b7375d2aaa14302f38ed9de14e51ba1c3c4aeef8bf283e3",
+    "wrapped-style_loyal_reason": "793d14088c24a5e3250b297c6173288ab1aa6261fce17a58fa71817ca8476a4e",
+    "wrapped-style_all_rounder": "14e6a9deda021f67c83ec6ed10a6802b373d2acd262dd56ab0f18e9134e9f255",
+    "wrapped-style_all_rounder_reason": "90d485af6e0641e54760594a8a4e553ae61e851ad6c2171c903dd0613724f0cb",
+    "wrapped-hours_minutes": "9da0006ede65690f02696b5d71e54138c4c6de0ab3b0a2ff3d60f200f93da7a5",
+    "wrapped-hours": "bc382fdc087a1d0411a6d12b7399a0a6c1a2743949b4baba4060aa6cc9da4ec6",
+    "wrapped-minutes": "b4f6bdc24a5e8ce9f7a107fdaad4f838ac6ebc9638bc3186ec0acdcc416bf5b7",
+    "wrapped-note_start": "91205a430e9f9a67417ad680fa9459942786246b028d920003b4091db1a3a406",
+    "wrapped-note_missing": "8f5d555af5c722f5a4d67a2d09d2a249d654ea510e63e3b7aff2a894cdf6e592",
+    "wrapped-note_cloud": "7af95541ed89007db33718f7caa3deee54fb6916fef6edb19bcf903be0b150b7",
+    "wrapped-note_time": "21bf723b3acd32f642bb5eb676ab2c2046f7b5faecf584bf1efe17883053b126",
+    "wrapped-note_tokens": "a9524353e2084e9adec5aa94971524eaf8e5957926b75adc149e17a2b5f06eed",
+    "wrapped-share_name": "ce78ea702e175995bf0bd35d39926dd2a9f365454ee558af841ba251ca59caad",
+    "wrapped-share_hours": "823ec782544fbedd69f290ca00ba1ceb64d60c2dc93fe8897d955a9e16039807",
+    "wrapped-share_streak": "53f641a369cd7c7747e323b5af1d42df53d6c664e2ba011636609619d355ac44",
+    "wrapped-share_days": "b0ee258921d3cce648c468eec565fa568fda5df499c3e4fa2663a9c26a605c07",
+    "wrapped-share_model": "6384bcc6a962d5699ce896df13555bc5b584ceadb82f580f92bdd179441f1c0d",
+    "wrapped-share_style": "751df1c49c58ecf98d6b15406d877c0ba4888f4c0f92c0026c077f47c57e7208",
+    "wrapped-post": "bfab265e008ab4b16ac25f148bacbacd408c505064c5fde30cdf6e3442ff056d",
+    "wrapped-open": "18e67c8f6371bbeb408ca381ec6b2d8b0bbb183108f5014abb0c63d5997b328c",
+    "wrapped-entry_title": "0d88e61ff322c6a15dc7785cf6c3964ce0b1b5101020d6f707c359bfefaa5738",
+    "wrapped-entry_detail": "84d76bd64735754afb26dfa3b37560cf12954dc04bcccda682037874fc8f9428",
+    "wrapped-share_detail": "d983381dc54f899d86d15572469bcbef96586754ae8a931b9373f6aa7434bdc5",
+    "wrapped-post_on_x": "fc112e0f80bbac35a711f9e304b5bade77802c900581a9109671b5b316d2de82",
+    "wrapped-post_ready": "1efee42b44249687a895795c62a93bfd4e85a2d13648248f98647d1df333a3e3",
+    "wrapped-save_image": "58e909c0f4cc572309c24e35fb82feef99015269838cc3d885bc9f29d4d60b94",
+    "wrapped-copy_image": "3cb27ae0fbca8ae3efdf8fa92493efc9cae666d90b99ae18d2cadf586f5dad32",
+    "wrapped-copied": "8d525e5f158b9afe05f3122af363ac67763bdc4e1395b46597b320c289766ce3",
+    "wrapped-saved": "b5c120b316c237a0deab3140267aebedba61947d3ae268d708a53d5be119e9fb",
+    "wrapped-save_failed": "d08e917097daab5406df6dd72809e5f34e99e6234d2e7970eb871b2a6e3ff420",
+    "wrapped-next": "1ff57a29d7c9d11bdf61c1b80f2b289b44c1ea844824d4b94a0d52b6ba5fc858",
+    "wrapped-back": "76900f1bfd16c8d4dd3d25e6f46638d7165aee23883ccea6bfe071c514421769",
+    "wrapped-close": "7d9eb7acb13e24625c404401d8e88b2350e32162455885f18276cf802f7701ed",
+    "wrapped-loading": "a9711c669b67fd7f37a42996ca5b85e553c1ccda24ca5063217a90bdc8b37d60",
+    "wrapped-private": "8ec1eb0be39693913d84e94bdbf952a7528aa65f5767c8444894a3ac2322d859",
+    "wrapped-how": "0e42eb5a2637d57928b4b1ca42ebdead6558957e6b215d63eda794c20c684a71",
+    "wrapped-empty_title": "753de5f08613de4d5f64e7de70dce9d330c54ba62fe4ecff6a8adb3d76d80864",
+    "wrapped-empty_detail": "6c1885249ce2779384c7058d0af0533281310d85fe196681a1819f92ef617010",
+    "wrapped-failed_title": "59eebe3c2bdfceb17f2258b207c2fcaaffc9bb998d7ad44b206ab9b42433e4a9",
+    "wrapped-retry": "d8b8392e2c542950ca64867168e4ef87d4ad606882d5898f826b51c6d553988f",
+    "wrapped-hide": "94061c66033809b21f5470e3acd5eecdddbf5741d3deb1d8c4e4b5367d72ed14"
   },
   "reviews": {
     "zh-Hans": {
@@ -4818,6 +4967,14 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "wrapped-note_missing": {
+        "status": "needs-review",
+        "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       },
       "doctor-remote_waiting": {
         "status": "needs-review",
@@ -4953,6 +5110,14 @@
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
       },
+      "wrapped-note_missing": {
+        "status": "needs-review",
+        "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
+      },
       "doctor-remote_waiting": {
         "status": "needs-review",
         "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
@@ -5086,6 +5251,14 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "wrapped-note_missing": {
+        "status": "needs-review",
+        "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       },
       "doctor-remote_waiting": {
         "status": "needs-review",
@@ -5221,6 +5394,14 @@
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
       },
+      "wrapped-note_missing": {
+        "status": "needs-review",
+        "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
+      },
       "doctor-remote_waiting": {
         "status": "needs-review",
         "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
@@ -5355,6 +5536,14 @@
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
       },
+      "wrapped-note_missing": {
+        "status": "needs-review",
+        "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
+      },
       "doctor-remote_waiting": {
         "status": "needs-review",
         "sourceHash": "78a5955b23da7975fd40dc44b1235e95a04b4b1f02baebed75c7d6454a9d5b3d"
@@ -5488,6 +5677,14 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "wrapped-note_missing": {
+        "status": "needs-review",
+        "sourceHash": "bc75f222fb2d3bfec6b7dace4f2bebf28480a033b32887c0ba968338615fd5b3"
+      },
+      "wrapped-share_detail": {
+        "status": "needs-review",
+        "sourceHash": "71cedbc0b2668b6a4ae493afcda018fe99a7e95eeef29afc3e8569d53d0f8902"
       },
       "doctor-remote_waiting": {
         "status": "needs-review",

@@ -15,6 +15,7 @@ mod serve;
 mod ssh_proxy;
 mod sync;
 mod update;
+mod usage;
 #[cfg(target_os = "linux")]
 mod wsl_host;
 
@@ -106,6 +107,7 @@ pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result
         }
         Command::Logout => block_on(auth::logout(config::engine_config(port))),
         Command::Sync => block_on(sync::run(port)),
+        Command::Usage(args) => block_on(usage::run(args, port, l10n)),
         Command::Mcp => mcp(),
         Command::Automations(args) => block_on(async {
             let mut config = zuse_mcp::McpConfig::from_env();
