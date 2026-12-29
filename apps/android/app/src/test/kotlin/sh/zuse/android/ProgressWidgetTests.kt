@@ -1,18 +1,21 @@
 package sh.zuse.android
 
 import android.appwidget.AppWidgetManager
+import android.graphics.RectF
 import android.os.Bundle
 import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Chronometer
 import android.widget.FrameLayout
+import android.widget.ImageView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import sh.zuse.core.ProgressChat
 import sh.zuse.core.ProgressPicture
 import sh.zuse.core.ProgressState
@@ -100,9 +103,32 @@ class ProgressWidgetTests {
                     View.MeasureSpec.makeMeasureSpec((width * density).toInt(), View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
                 )
+                // The box of a running clock may stand out a little; its digits do not.
                 assertTrue("$width by $height", widget.measuredHeight <= height * density + 3)
             }
         }
+    }
+
+    /** On a screen where a dp is no whole number of pixels, as on most phones. */
+    @Test
+    @Config(qualifiers = "420dpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun itStaysSharpBetweenPixels() {
+        val density = app.resources.displayMetrics.density
+        val exactly = { dp: Float -> View.MeasureSpec.makeMeasureSpec((dp * density).toInt(), View.MeasureSpec.EXACTLY) }
+        val widget = draw(Shown.Chats(picture, null), 360f, 223f) as ViewGroup
+        widget.measure(exactly(360f), exactly(223f))
+        for (lane in 0 until 3) {
+            val shown = widget.getChildAt(lane).findViewById<ImageView>(R.id.picture)
+            assertEquals(shown.drawable.intrinsicWidth, shown.measuredWidth)
+            assertEquals(shown.drawable.intrinsicHeight, shown.measuredHeight)
+        }
+
+        val box = RectF(0f, 0f, 96f, 32f)
+        val dots = WidgetSheet.picture(app, 96f, 32f) { tile(box, Fill.endless(WidgetSheet.CITRON), radius = 0f) }
+        val colors = IntArray(dots.width * dots.height)
+        dots.getPixels(colors, 0, dots.width, 0, 0, dots.width, dots.height)
+        assertEquals(setOf(WidgetSheet.TILE, WidgetSheet.CITRON), colors.toSet())
     }
 
     @Test

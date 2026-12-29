@@ -14,7 +14,6 @@ import android.util.SizeF
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -119,7 +118,7 @@ class ProgressWidget : AppWidgetProvider() {
     }
 }
 
-internal fun Context.px(dp: Float): Int = (dp * resources.displayMetrics.density).roundToInt()
+internal fun Context.px(dp: Float): Int = (dp * resources.displayMetrics.density).toInt()
 
 /** Every size the Home Screen may show the widget in, upright and turned, in dp. */
 internal fun sizes(options: Bundle): List<SizeF> {

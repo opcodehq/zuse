@@ -53,7 +53,7 @@ private constructor(val color: Int, val done: Float, val next: Float, val endles
 internal class WidgetSheet(private val context: Context, private val canvas: Canvas) {
     private val scale = scale(context)
     private val shape = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val dots = Paint()
+    private val dots = Paint().also { it.isAntiAlias = false }
     /** Where the tile being drawn has text; dots stay away from it. */
     private var texts: MutableList<RectF>? = null
 
@@ -213,17 +213,21 @@ internal class WidgetSheet(private val context: Context, private val canvas: Can
         canvas.drawRect(box, shape)
     }
 
+    /** Squares of whole pixels: others would leave lines between them. */
     private fun dots(box: RectF, fill: Fill, upwards: Boolean) {
         dots.color = fill.color
-        val columns = ceil(box.width() / DOT).toInt()
-        val rows = ceil(box.height() / DOT).toInt()
-        val size = DOT / if (upwards) box.height() else box.width()
+        val density = context.resources.displayMetrics.density
+        fun whole(place: Float) = (place * density).roundToInt() / density
+        val dot = whole(DOT)
+        val columns = ceil(box.width() / dot).toInt()
+        val rows = ceil(box.height() / dot).toInt()
+        val size = dot / if (upwards) box.height() else box.width()
         for (row in 0 until rows) for (column in 0 until columns) {
             val place = if (upwards) 1 - (row + .5f) * size else (column + .5f) * size
             if (fill.density(place, size) <= (PATTERN[row % 4 * 4 + column % 4] + .5f) / 16) continue
-            val x = box.left + column * DOT
-            val y = box.top + row * DOT
-            canvas.drawRect(x, y, x + DOT, y + DOT, dots)
+            val x = whole(box.left) + column * dot
+            val y = whole(box.top) + row * dot
+            canvas.drawRect(x, y, x + dot, y + dot, dots)
         }
     }
 
@@ -255,7 +259,8 @@ internal class WidgetSheet(private val context: Context, private val canvas: Can
             val picture =
                 Bitmap.createBitmap(
                     max(1, (width * metrics.density).roundToInt()),
-                    max(1, (height * metrics.density).roundToInt()),
+                    // Rounded down, so that several below each other still fit.
+                    max(1, (height * metrics.density).toInt()),
                     Bitmap.Config.ARGB_8888,
                 )
             picture.density = metrics.densityDpi
