@@ -190,6 +190,27 @@ def github_api(root, name, runtime):
         raise ValueError("Native GitHub secrets must use API-only private files")
     return True
 
+
+def phone_push(root, name):
+    """Apple's and Google's push keys, for running chats on phones. Either may be missing."""
+    path = root / name / "api.env"
+    settings = read_env(path) if path.exists() else {}
+    files = {"ZUSE_APNS_KEY_FILE": "apple.p8", "ZUSE_FCM_ACCOUNT_FILE": "google-account.json",
+             "ZUSE_FCM_CLIENT_FILE": "google-services.json"}
+    needs = {"ZUSE_APNS_KEY_FILE": ("ZUSE_APNS_KEY_ID", "ZUSE_APNS_TEAM_ID"),
+             "ZUSE_FCM_ACCOUNT_FILE": ("ZUSE_FCM_CLIENT_FILE",), "ZUSE_FCM_CLIENT_FILE": ("ZUSE_FCM_ACCOUNT_FILE",)}
+    named = [key for key in files if settings.get(key, "").strip()]
+    for key in named:
+        if settings[key] != f"/run/zuse/phone-push/{files[key]}":
+            raise ValueError("Use the API-only phone push mount paths")
+        if any(not settings.get(other, "").strip() for other in needs[key]):
+            raise ValueError(f"{key} also needs {' and '.join(needs[key])}")
+        secret = root / name / "phone-push" / files[key]
+        if not secret.is_file() or secret.is_symlink() or not api_secret_is_readable(secret.stat()):
+            raise ValueError("Phone push keys must be UID10001 mode0400 or root:GID10001 mode0440 regular files")
+    return bool(named)
+
+
 def signal_directory_is_private(metadata):
     return metadata.st_uid == 10001 and metadata.st_mode & 0o777 == 0o700
 
@@ -257,6 +278,8 @@ def compose(root, name):
         command += ["--file", str(HERE / "verification-scratch.yaml")]
     if name != "edge" and github_api(root, name, runtime):
         command += ["--file", str(HERE / "github-api.yaml")]
+    if name != "edge" and phone_push(root, name):
+        command += ["--file", str(HERE / "phone-push.yaml")]
     if name != "edge" and account_events(root, name, runtime):
         command += ["--file", str(HERE / "account-events.yaml")]
     if name != "edge" and authority_enabled(runtime):

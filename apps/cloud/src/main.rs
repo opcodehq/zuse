@@ -2311,6 +2311,14 @@ async fn main() -> Result<()> {
                 app
             };
             let mut app = app;
+            let progress_worker = if let Some(progress) =
+                zuse_cloud::phone_progress::PhoneProgress::from_env(state.clone(), db.pool.clone())?
+            {
+                app = app.merge(progress.router());
+                Some(progress.start_worker(wakeups.clone()))
+            } else {
+                None
+            };
             let slack_worker = if let Some(slack_config) = zuse_cloud::slack::Config::from_env()? {
                 // Its worker lock is a session lock on the process's lock
                 // connection, never a shared connection.
@@ -2342,7 +2350,10 @@ async fn main() -> Result<()> {
             if let Some(worker) = pull_request_worker {
                 worker.abort();
             }
-            for worker in [slack_worker, discord_worker].into_iter().flatten() {
+            for worker in [slack_worker, discord_worker, progress_worker]
+                .into_iter()
+                .flatten()
+            {
                 worker.abort();
             }
             served?;

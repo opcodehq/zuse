@@ -1,10 +1,15 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import ZuseCore
+import ZuseProgress
+import ZuseShare
 
 @main struct ZuseApp: App {
   @State private var workspace = WorkspaceModel()
   @AppStorage("native.appearance") private var appearance = "system"
+  #if os(iOS)
+    @UIApplicationDelegateAdaptor private var pushes: Pushes
+  #endif
   init() {
     #if os(iOS)
       HangReports.shared.start()
@@ -48,6 +53,8 @@ import ZuseCore
 struct WorkspaceView: View {
   @Bindable var workspace: WorkspaceModel
   @State private var linkedInvitation: String?
+  /// A chat opened from the lock screen or a widget, until the lists have it.
+  @State private var linkedChat: String?
   @State private var addingToMessage = false
   @State private var choosingModel = false
   @State private var choosingReasoning = false
@@ -183,6 +190,27 @@ struct WorkspaceView: View {
     selection = chat
     chatsColumn = .detail
   }
+  /// Opens the chat a share was picked for.
+  private func openSharedChat(_ chat: Sharing.Chat) { open(chat.place) }
+  private func open(_ place: Sharing.Chat.Place) {
+    switch place {
+    case .computer(let session): openChat(session)
+    case .cloud(let chat):
+      tab = .chats
+      section = .chats
+      workspace.openCloud(chat)
+    }
+  }
+  private func closeSheets() {
+    addingToMessage = false
+    connectionMethod = nil
+    showProject = false
+    showComputers = false
+    showDiff = false
+    chatActions = nil
+    linkedPullRequest = nil
+    NewChatDraft.shared.sheet = nil
+  }
   /// Leaves the chat open in the Chats tab, back to its list.
   private func closeChat() {
     selection = nil
@@ -222,6 +250,11 @@ struct WorkspaceView: View {
         Text(workspace.error ?? "")
       }
       .onOpenURL { url in
+        if url == ShareInbox.link { return workspace.sharing.refresh() }
+        if let chat = ChatLink.chat(in: url) { return linkedChat = chat }
+        #if os(iOS)
+          if let link = workspace.homeWidgets.link(in: url) { return openURL(link) }
+        #endif
         if let invitation = PairingDeepLink.invitation(from: url) { linkedInvitation = invitation }
       }
       .confirmationDialog(
@@ -254,6 +287,12 @@ struct WorkspaceView: View {
   private var presentedWorkspace: some View {
     interactiveWorkspace
       .connectionFlow($connectionMethod, workspace: workspace)
+      .modifier(
+        SharingHost(
+          workspace: workspace, openChat: openSharedChat,
+          openNewChat: { openNewChat(cloud: false, focus: true) },
+          connect: { connectionMethod = .add }, clearScreen: closeSheets)
+      )
       .sheet(isPresented: $showProject) { AddProjectView(workspace: workspace) }
       .sheet(isPresented: $showComputers) { ComputersSheet(workspace: workspace) }
       .sheet(item: $chatActions) { target in
@@ -402,6 +441,10 @@ struct WorkspaceView: View {
         case "account": morePath.append(MoreRoute.account)
         case "workspace": morePath.append(MoreRoute.workspace)
         case "privacy": morePath.append(MoreRoute.privacy)
+        #if os(iOS)
+          case "progress": morePath.append(MoreRoute.progress)
+          case "widgets": morePath.append(MoreRoute.widgets)
+        #endif
         case "help": morePath.append(MoreRoute.help)
         default: break
         }
@@ -415,6 +458,10 @@ struct WorkspaceView: View {
         case "appearance": settingsPage = .appearance
         case "archived": settingsPage = .archived
         case "privacy": settingsPage = .privacy
+        #if os(iOS)
+          case "progress": settingsPage = .progress
+          case "widgets": settingsPage = .widgets
+        #endif
         case "help": settingsPage = .help
         default: section = .settings
         }
@@ -571,18 +618,31 @@ struct WorkspaceView: View {
       .onChange(of: internRoute) { _, route in
         if route == nil, case .intern = section { section = .chats }
       }
-      .onChange(of: scenePhase) { _, phase in workspace.sceneChanged(active: phase == .active) }
+      .onChange(of: scenePhase) { _, phase in
+        workspace.sceneChanged(active: phase == .active)
+        if phase == .active { workspace.sharing.refresh() }
+      }
   }
   // Split from the navigation above: one longer chain is more than the compiler can type-check.
   private var observedWorkspace: some View {
     navigatedWorkspace
+      .task(id: linkedChat) {
+        // By then something else is being done.
+        guard linkedChat != nil, (try? await Task.sleep(for: .seconds(20))) != nil else { return }
+        linkedChat = nil
+      }
+      .onChange(of: linkedChat.flatMap(workspace.linkedChat) != nil) { _, listed in
+        guard listed, let id = linkedChat, let place = workspace.linkedChat(id) else { return }
+        linkedChat = nil
+        closeSheets()
+        open(place)
+      }
       .onChange(of: workspace.account.generation) {
+        #if os(iOS)
+          workspace.progress.refresh()
+        #endif
         if !workspace.account.signedIn && newChat != nil { closeNewChat() }
-        connectionMethod = nil
-        showProject = false
-        showComputers = false
-        showDiff = false
-        chatActions = nil
+        closeSheets()
       }
       .onChange(of: workspace.cloudIdentity) {
         // The open cloud chat stays behind in the workspace it belongs to.
@@ -677,7 +737,7 @@ struct WorkspaceView: View {
       do {
         for file in try await load() {
           guard target == workspace.sessionSelection else { return }
-          await workspace.attach(file.data, name: file.name, mimeType: file.mimeType)
+          await workspace.attach(file)
         }
       } catch {
         if target == workspace.sessionSelection { workspace.error = error.localizedDescription }
@@ -696,7 +756,8 @@ struct WorkspaceView: View {
           do {
             let image = try await ComposerPastedImage.load(provider)
             guard target == workspace.sessionSelection else { return }
-            await workspace.attach(image.data, name: image.name, mimeType: image.mimeType)
+            await workspace.attach(
+              ComposerFile(name: image.name, mimeType: image.mimeType, data: image.data))
           } catch {
             guard target == workspace.sessionSelection else { return }
             workspace.error = error.localizedDescription
@@ -968,6 +1029,12 @@ struct WorkspaceView: View {
         case .appearance: AppearanceSettingsView()
         case .archived: ArchivedChatsView(workspace: workspace, open: openChat)
         case .privacy: PrivacySettingsView()
+        #if os(iOS)
+          case .progress:
+            LiveProgressSettingsView(
+              progress: workspace.progress, signedIn: workspace.account.signedIn)
+          case .widgets: HomeWidgetsView(widgets: workspace.homeWidgets)
+        #endif
         case .help: HelpSettingsView { morePath.append(MoreRoute.computers) }
         }
       }
@@ -1304,6 +1371,9 @@ struct WorkspaceView: View {
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
       #endif
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
+      #if os(iOS)
+        .environment(workspace.homeWidgets)
+      #endif
       .environment(\.settleMessage, settle)
       .environment(\.chatAgent, session.providerId)
       // With no rows yet the list has no width of its own.
@@ -1459,7 +1529,8 @@ struct WorkspaceView: View {
   }
   /// The composer rests on one line and opens while you write.
   private var composerExpanded: Bool {
-    composerFocused || typingPaused || !workspace.attachments.isEmpty || dictation.active
+    composerFocused || typingPaused || !workspace.attachments.isEmpty
+      || !workspace.sharing.here.isEmpty || dictation.active
       || (dictation.reviewing && !workspace.draft.isEmpty)
   }
   private func pauseTyping() { typingPaused = composerFocused }
@@ -1518,6 +1589,7 @@ struct WorkspaceView: View {
             }.padding(.horizontal, 12).padding(.top, 10)
           }.scrollIndicators(.hidden)
         }
+        WaitingFiles(workspace: workspace)
         composerInput
           .padding(.leading, composerExpanded ? 14 : 46)
           .padding(.trailing, composerExpanded ? 14 : 186)

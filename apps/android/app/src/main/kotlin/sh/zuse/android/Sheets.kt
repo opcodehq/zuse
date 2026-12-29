@@ -169,6 +169,8 @@ internal fun settingsTitle(page: String): String =
         "tailscale" -> "Built-in Tailscale"
         "usage" -> "Usage"
         "privacy" -> "Privacy"
+        "progress" -> "Live progress"
+        "widgets" -> "Widgets"
         "delete-account" -> "Delete account"
         else -> "Help"
     }
@@ -189,6 +191,8 @@ internal fun SettingsPage(
         "tailscale" -> TailscaleSettingsPage(openUri)
         "usage" -> UsagePage(workspace)
         "privacy" -> PrivacyPage(workspace, openUri) { deleteAccount("privacy") }
+        "progress" -> ProgressPage(workspace.progress, workspace.signedIn)
+        "widgets" -> WidgetsPage(workspace.homeWidgets)
         "delete-account" -> DeleteAccountPage(workspace)
         else -> HelpPage(openUri, onComputers)
     }

@@ -1,6 +1,8 @@
 import { MachineProposalRow } from "@/features/plugins-cloud/cloud/MachineSetupPanel";
 import { specProposals } from "@/features/plugins-cloud/cloud/proposal-model";
 import { parseConnectCard } from "./connect-card";
+import { PhoneWidgetCard } from "./PhoneWidgetCard";
+import { parsePhoneWidget } from "./phone-widget";
 import { PluginConnectCard } from "./PluginConnectCard";
 // Small transcript rows: notices, attachments, generated images, UI blocks, the working trailer.
 import type { MessagePart } from "@/core/protocol";
@@ -14,7 +16,7 @@ import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { Dialog } from "@/ui/primitives";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { copyText } from "./clipboard";
 import { FileIcon } from "@/features/workspace/parts";
 import { agentBrand, agentLabel, answersWithFiles, fileBadgeName, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
@@ -239,10 +241,15 @@ export function GeneratedImage(props: { part: Part<"image">; device: string | nu
   );
 }
 
-/** Connection cards work on the web; other blocks retain their readable source fallback. */
+/** Zuse's own cards work on the web; other blocks retain their readable source fallback. */
 export function UiBlockNotice(props: { part: Part<"uiBlock"> }) {
-  const draft = () => specProposals(props.part.spec)[0];
-  return <Show when={parseConnectCard(props.part.spec)} fallback={<Show when={draft()} fallback={<UiBlockSource part={props.part} />}>{id => <MachineProposalRow proposal={id()} />}</Show>}>{card => <PluginConnectCard card={card()} />}</Show>;
+  return (
+    <Switch fallback={<UiBlockSource part={props.part} />}>
+      <Match when={parseConnectCard(props.part.spec)}>{card => <PluginConnectCard card={card()} />}</Match>
+      <Match when={parsePhoneWidget(props.part.spec)}>{widget => <PhoneWidgetCard widget={widget()} />}</Match>
+      <Match when={specProposals(props.part.spec)[0]}>{id => <MachineProposalRow proposal={id()} />}</Match>
+    </Switch>
+  );
 }
 
 function UiBlockSource(props: { part: Part<"uiBlock"> }) {

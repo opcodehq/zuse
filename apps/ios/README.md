@@ -8,8 +8,10 @@ SwiftUI app for iPhone, iPad and Mac. It pairs with a computer running Zuse
 | Path | What it is |
 | --- | --- |
 | `App/` | SwiftUI app shared by the `Zuse` (iOS) and `ZuseMac` targets |
+| `ShareExtension/` | Zuse on the iPhone and iPad share sheet: keeps what is shared and opens the app |
 | `Sources/ZuseCore/` | Protocol, transport and presentation logic (Swift package) |
-| `Tests/ZuseCoreTests/` | `ZuseCore` unit tests |
+| `Sources/ZuseShare/` | The inbox the app and the share extension share, with nothing else linked in |
+| `Tests/` | Unit tests of both libraries |
 | `UITests/`, `MacUITests/` | UI tests against the RPC fixture |
 | `config/deployment-profiles.json` | Cloud API URL and WorkOS client ID written into `Info.plist` |
 | `Native/ZusePairing.xcframework` | Rust encrypted pairing channel (built locally, ignored by Git) |
@@ -47,7 +49,7 @@ Output is deterministic: rerunning it without source changes leaves
 | `bash apps/ios/scripts/check.sh` | swift-format lint, project consistency, `ZuseCore` tests, Mac and iOS Simulator builds |
 | `bash apps/ios/scripts/test-simulator.sh [destination]` | iOS UI tests (defaults to iPhone 17 Pro) |
 | `bash apps/ios/scripts/validate-apple.sh` | Everything above plus Mac, iPhone and iPad UI tests, with logs under `.context/native-apple-validation/` |
-| `bash apps/ios/scripts/test-portable.sh` | `ZuseCore` tests that also run on Linux |
+| `bash apps/ios/scripts/test-portable.sh` | `ZuseCore` and `ZuseShare` tests that also run on Linux |
 
 On Linux, `check.sh` runs the lint, project check, syntax parsing and portable tests.
 
@@ -55,8 +57,14 @@ Pull requests run portable core tests and project consistency / Mac and iOS synt
 checks in parallel on Linux, each with a four-minute job limit. Full Apple SDK builds
 and core/RPC integration tests run only through the **Native client core**
 workflow's manual trigger. PR syntax checks do not
-type-check the app against Apple SDKs. CI doesn't run the simulator UI tests; run
-them from Xcode before changing the composer, attachments or file previews.
+type-check the app against Apple SDKs. CI runs the simulator UI tests only when asked:
+start the workflow with `pictures` set to a test class, like `ShareTests`, and it
+keeps the screenshots as an artifact. Run the others from Xcode before changing the
+composer, attachments or file previews.
+
+The app and its share extension reach the same folder through the app group
+`group.com.zuse.sh`. Both identifiers, `com.zuse.sh` and `com.zuse.sh.share`, need the
+App Groups capability with that group in the Apple developer account.
 
 Automated checks don't cover a live account or device, visual comparison,
 accessibility or rendering performance. Check those by hand before a release.

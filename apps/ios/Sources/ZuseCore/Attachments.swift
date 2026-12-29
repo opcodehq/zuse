@@ -7,37 +7,20 @@ import Foundation
 #endif
 
 public enum Attachments {
+  /// The most a computer that isn't on the current engine takes.
   public static let maximumBytes = 100 * 1024 * 1024
   public static let chunkBytes = 2 * 1024 * 1024
+  /// One frame's worth for the current engine. The relay carries frames up to 1 MiB, and this
+  /// divides by three, so no chunk but the last ends in padding.
+  static let engineChunkBytes = 510_000
+  /// Sends a file to a chat's computer. `progress` hears how much of it is there, up to 1.
   public static func upload(
-    _ data: Data, name: String, mimeType: String, sessionID: String, rpc: RPCClient
+    _ data: Data, name: String, mimeType: String, sessionID: String, rpc: RPCClient,
+    progress: @Sendable (Double) async -> Void = { _ in }
   ) async throws -> JSONValue {
     if await rpc.canonical {
-      guard data.count <= 32 * 1024 * 1024 else {
-        throw ClientError("The host supports attachments up to 32 MB.")
-      }
-      let uploadID = UUID().uuidString
-      let bytes = 45 * 1024
-      for sequence in 0..<max(1, (data.count + bytes - 1) / bytes) {
-        try Task.checkCancellation()
-        let start = sequence * bytes
-        let end = min(start + bytes, data.count)
-        _ = try await rpc.call(
-          "UploadChunk",
-          [
-            "uploadId": .string(uploadID), "seq": .number(Double(sequence)),
-            "data": .string(data.subdata(in: start..<end).base64EncodedString()),
-          ])
-      }
-      let result = try await rpc.call(
-        "UploadCommit", ["uploadId": .string(uploadID), "fileName": .string(name)])
-      guard let path = result["path"].string else {
-        throw ClientError("Missing host attachment path.")
-      }
-      return .object([
-        "id": .string(path), "path": .string(path), "uploadId": .string(uploadID),
-        "mimeType": .string(mimeType), "originalName": .string(name),
-      ])
+      return try await uploadToEngine(
+        data, name: name, mimeType: mimeType, rpc: rpc, progress: progress)
     }
     guard data.count <= maximumBytes else {
       throw ClientError("Attachments must be 100 MB or smaller.")
@@ -64,12 +47,49 @@ public enum Attachments {
         guard (end == data.count) == (result != .null) else {
           throw ClientError("The upload did not complete. Please attach the file again.")
         }
+        await progress(Double(end) / Double(data.count))
       }
     }
     guard let id = result["id"].string, let mime = result["mimeType"].string else {
       throw ClientError("Invalid attachment response.")
     }
     return .object(["id": .string(id), "mimeType": .string(mime), "originalName": .string(name)])
+  }
+  /// Files of any size, a chunk at a time.
+  private static func uploadToEngine(
+    _ data: Data, name: String, mimeType: String, rpc: RPCClient,
+    progress: @Sendable (Double) async -> Void
+  ) async throws -> JSONValue {
+    let uploadID = UUID().uuidString
+    let size = engineChunkBytes
+    do {
+      for sequence in 0..<max(1, (data.count + size - 1) / size) {
+        try Task.checkCancellation()
+        let start = sequence * size
+        let end = min(start + size, data.count)
+        _ = try await rpc.call(
+          "UploadChunk",
+          [
+            "uploadId": .string(uploadID), "seq": .number(Double(sequence)),
+            "data": .string(data.subdata(in: start..<end).base64EncodedString()),
+          ], timeout: .seconds(90))
+        await progress(Double(end) / Double(max(1, data.count)))
+      }
+      let result = try await rpc.call(
+        "UploadCommit", ["uploadId": .string(uploadID), "fileName": .string(name)],
+        timeout: .seconds(150))
+      guard let path = result["path"].string else {
+        throw ClientError("Missing host attachment path.")
+      }
+      return .object([
+        "id": .string(path), "path": .string(path), "uploadId": .string(uploadID),
+        "mimeType": .string(mimeType), "originalName": .string(name),
+      ])
+    } catch {
+      // What engines from before files of any size say.
+      guard error.localizedDescription.contains("Upload too large") else { throw error }
+      throw ClientError("Update Zuse on the computer to send it files over 32 MB.")
+    }
   }
   public static func read(_ id: String, sessionID: String, rpc: RPCClient) async throws -> (
     Data, String, String
@@ -84,9 +104,11 @@ public enum Attachments {
           "ReadAttachmentChunk", ["path": .string(id), "offset": .number(Double(offset))])
         guard let encoded = metadata["data"].string, encoded.utf8.count <= 128 * 1024,
           let chunk = Data(base64Encoded: encoded), let next = metadata["nextOffset"].int,
-          next == offset + chunk.count, next <= 32 * 1024 * 1024,
-          next > offset || metadata["done"].bool
+          next == offset + chunk.count, next > offset || metadata["done"].bool
         else { throw ClientError("Invalid attachment chunk.") }
+        guard next <= maximumBytes else {
+          throw ClientError("This file is too large to open here. It is on the chat’s computer.")
+        }
         data.append(chunk)
         offset = next
       } while !metadata["done"].bool

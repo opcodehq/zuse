@@ -881,6 +881,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 post(task_commands::background_work).layer(DefaultBodyLimit::max(4096)),
             )
             .route(
+                "/v1/cloud/workspaces/{id}/runtime/run-progress",
+                post(task_commands::run_progress).layer(DefaultBodyLimit::max(128 * 1024)),
+            )
+            .route(
                 "/v1/cloud/workspaces/{id}/runtime/agent-models",
                 post(task_commands::advertised_models).layer(DefaultBodyLimit::max(64 * 1024)),
             )

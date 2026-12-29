@@ -318,6 +318,19 @@ pub(super) async fn background_work(
     ))
 }
 
+pub(super) async fn run_progress(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(report): Json<zuse_protocol::phone_progress::CloudRuns>,
+) -> Result<Json<Value>, ApiError> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let followed = runtime(&state)?
+        .runs_came_further(&id, runtime_bearer(&headers)?, &report, now)
+        .await?;
+    Ok(Json(json!({"followed": followed})))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ResumeUsage {

@@ -69,6 +69,7 @@ mod list_watch;
 pub(crate) mod mcp_access;
 mod mcp_apps;
 mod message_search;
+mod phone_widgets;
 pub(crate) mod port_tunnels;
 mod running;
 mod simulators;
@@ -838,6 +839,8 @@ pub struct EngineRpc {
     mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
+    phone_progress: Option<crate::phone_progress::PhoneProgress>,
+    phone_widgets: Option<crate::phone_widgets::PhoneWidgets>,
     model_connections: Option<crate::model_connections::ModelConnections>,
     model_api_keys: Option<crate::harness_vendors::ApiKeys>,
     custom_endpoints: Option<crate::harness_endpoints::CustomEndpoints>,
@@ -936,6 +939,8 @@ impl EngineRpc {
             mcp_access: None,
             slack_links: None,
             pull_request_links: None,
+            phone_progress: None,
+            phone_widgets: None,
             model_connections: None,
             model_api_keys: None,
             custom_endpoints: None,
@@ -1268,6 +1273,16 @@ impl EngineRpc {
     /// Attach the release checker (UpdateStatus stream + ApplyUpdate).
     pub fn with_updater(mut self, updater: zuse_update::Updater) -> Self {
         self.updater = Some(updater);
+        self
+    }
+
+    pub fn with_phone_widgets(mut self, widgets: crate::phone_widgets::PhoneWidgets) -> Self {
+        self.phone_widgets = Some(widgets);
+        self
+    }
+
+    pub fn with_phone_progress(mut self, progress: crate::phone_progress::PhoneProgress) -> Self {
+        self.phone_progress = Some(progress);
         self
     }
 
@@ -3735,6 +3750,23 @@ impl EngineRpc {
                 .await
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
             return RpcReply::value(&value);
+        }
+        if method == methods::FOLLOW_PHONE_PROGRESS {
+            let progress = self.phone_progress.as_ref().ok_or_else(|| {
+                RpcError::Failed("Progress on phones is unavailable here.".into())
+            })?;
+            let request = serde_json::from_value(params)
+                .map_err(|_| RpcError::Failed("Invalid phone.".into()))?;
+            progress
+                .follow(request)
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            return RpcReply::value(&serde_json::json!({}));
+        }
+        if matches!(
+            method,
+            methods::SAVE_PHONE_WIDGET | methods::DELETE_PHONE_WIDGET | methods::LIST_PHONE_WIDGETS
+        ) {
+            return self.phone_widget(method, params);
         }
         if crate::source_control::pull_request_review::handles(method) {
             let value = self

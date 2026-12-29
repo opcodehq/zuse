@@ -550,6 +550,19 @@ pub(crate) static CATALOGUE: &[ComponentDef] = &[
         )],
     },
     ComponentDef {
+        name: "PhoneWidget",
+        description: "A widget an agent made for a phone's Home Screen.",
+        advertised: false,
+        field: false,
+        params: &[req(
+            "widget",
+            Ty::Str {
+                min: 1,
+                max: Some(16 * 1024),
+            },
+        )],
+    },
+    ComponentDef {
         name: "ConnectedPlugins",
         description: "The reader's Zuse plugins, listed live.",
         advertised: false,

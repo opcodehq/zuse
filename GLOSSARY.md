@@ -59,6 +59,10 @@ _Avoid_: Zapper, Zot
 
 **Resume hint**: A fingerprint of the chat window a viewer already has, so the computer sends only what is missing.
 
+**Live progress**: What a person's running chats are doing, shown on their phones while Zuse is closed there. A computer reports its chats to the account's server, which adds cloud chats and pushes the result, the **picture**, to each phone.
+
+**Phone widget**: A small layout an agent describes for a phone's Home Screen: text, numbers, gauges, lists and buttons, never code. The computer whose agent saved it keeps it, the chat shows it as a card, and phones copy it.
+
 **Connection owner**: The one module that decides when a phone opens, checks and replaces its connection to a computer. Everything else only reports what happened.
 
 **Standby socket**: A second connection a paired link opens when the current one goes quiet, so the session can move over without waiting for a timeout.

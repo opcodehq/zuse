@@ -295,7 +295,6 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                 val next = requireNotNull(metadata.long("nextOffset"))
                 require(
                     next == offset + bytes.size &&
-                        next <= 32L * 1024 * 1024 &&
                         (next > offset || metadata.flag("done"))
                 ) {
                     "Invalid attachment chunk."
@@ -306,42 +305,68 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
             metadata
         }
 
-    suspend fun upload(file: java.io.File, name: String, mime: String): JsonElement =
+    /** Sends a file of any size, a piece at a time. [progress] hears how much of it is there. */
+    suspend fun upload(
+        file: java.io.File,
+        name: String,
+        mime: String,
+        progress: (Float) -> Unit = {},
+    ): JsonElement =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            require(file.length() <= 32L * 1024 * 1024) {
-                "The host supports attachments up to 32 MB."
-            }
             val id = java.util.UUID.randomUUID().toString()
-            file.inputStream().use { input ->
-                val buffer = ByteArray(45 * 1024)
-                var sequence = 0L
-                do {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    val size = input.read(buffer)
-                    if (size < 0 && sequence > 0) break
+            val total = file.length()
+            try {
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(UPLOAD_CHUNK_BYTES)
+                    var sequence = 0L
+                    var sent = 0L
+                    do {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val size = input.readFully(buffer)
+                        rpc.call(
+                            "UploadChunk",
+                            obj(
+                                "uploadId" to id.json(),
+                                "seq" to sequence.json(),
+                                "data" to
+                                    java.util.Base64.getEncoder().encodeToString(buffer.copyOf(size)).json(),
+                            ),
+                            timeoutMillis = 90_000,
+                        )
+                        sequence++
+                        sent += size
+                        if (total > 0) progress(sent.toFloat() / total)
+                    } while (size == buffer.size)
+                }
+                val result =
                     rpc.call(
-                        "UploadChunk",
-                        obj(
-                            "uploadId" to id.json(),
-                            "seq" to sequence.json(),
-                            "data" to
-                                java.util.Base64.getEncoder()
-                                    .encodeToString(buffer.copyOf(size.coerceAtLeast(0)))
-                                    .json(),
-                        ),
+                        "UploadCommit",
+                        obj("uploadId" to id.json(), "fileName" to name.json()),
+                        // The computer puts a large file together before it answers.
+                        timeoutMillis = 150_000,
                     )
-                    sequence++
-                } while (size >= 0)
+                obj(
+                    "id" to id.json(),
+                    "path" to requireNotNull(result.text("path")).json(),
+                    "originalName" to name.json(),
+                    "mimeType" to mime.json(),
+                )
+            } catch (failure: RpcRequestFailure) {
+                if (failure.message?.contains("Upload too large") != true) throw failure
+                throw ClientException("Update Zuse on the computer to send it files over 32 MB.")
             }
-            val result =
-                rpc.call("UploadCommit", obj("uploadId" to id.json(), "fileName" to name.json()))
-            obj(
-                "id" to id.json(),
-                "path" to requireNotNull(result.text("path")).json(),
-                "originalName" to name.json(),
-                "mimeType" to mime.json(),
-            )
         }
+
+    /** Fills [buffer] unless the file ends first; how much it holds. */
+    private fun java.io.InputStream.readFully(buffer: ByteArray): Int {
+        var size = 0
+        while (size < buffer.size) {
+            val read = read(buffer, size, buffer.size - size)
+            if (read < 0) break
+            size += read
+        }
+        return size
+    }
 
     suspend fun send(item: PendingMessage): JsonElement = queue(item.sessionId, runCommand(item))
 
@@ -418,6 +443,12 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
 
     companion object {
         const val PROJECTLESS = "__projectless__"
+
+        /**
+         * A multiple of three, so every piece but the last encodes without padding. With its
+         * envelope it stays inside a relay's 1 MiB frame, as the desktop's do.
+         */
+        private const val UPLOAD_CHUNK_BYTES = 510_000
 
         val interruptCommand: JsonObject = obj("kind" to "interrupt".json())
 

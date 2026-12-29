@@ -1654,6 +1654,7 @@ impl Tools {
             all.extend(crate::publications::definitions());
         }
         all.extend(crate::pull_requests::definitions());
+        all.push(crate::phone_widgets::definition());
         all.extend(crate::machine_setup::definitions());
         let machine_setup = in_chat && self.machine_setup;
         all.into_iter()
@@ -1683,6 +1684,7 @@ impl Tools {
                     || (tool.name != "request_secret"
                         && tool.name != SHOW_VISUAL
                         && tool.name != SHOW_UI
+                        && tool.name != crate::phone_widgets::NAME
                         && !tool.name.starts_with("plugins_")
                         && !tool.name.starts_with("device_")))
                     && (!self.zuse.is_coordinator() || coordinator_tool(tool.name))
@@ -1848,6 +1850,7 @@ impl Tools {
             "archive_chat" => self.archive_chat(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_UI => self.show_ui(parse(args)?).await,
+            crate::phone_widgets::NAME => crate::phone_widgets::call(&self.zuse, args).await,
             other if crate::pull_requests::NAMES.contains(&other) => {
                 crate::pull_requests::call(&self.zuse, other, args).await
             }

@@ -76,14 +76,17 @@ class CanonicalUploadTests {
             val client = RpcClient(server.url("/api/rpc").toString().replace("http:", "ws:"))
             val file = java.io.File.createTempFile("zuse-upload", ".bin")
             try {
-                val bytes = ByteArray(130_001) { (it % 251).toByte() }
+                val bytes = ByteArray(1_100_001) { (it % 251).toByte() }
                 file.writeBytes(bytes)
                 client.connect()
+                val progress = mutableListOf<Float>()
                 val ref =
                     CanonicalWorkspace(client)
-                        .upload(file, "sample.bin", "application/octet-stream")
+                        .upload(file, "sample.bin", "application/octet-stream", progress::add)
                 assertContentEquals(bytes, received.toByteArray())
                 assertTrue(sequence > 1)
+                assertEquals(1f, progress.last())
+                assertEquals(progress.sorted(), progress)
                 assertEquals("/host/uploads/sample.bin", ref.text("path"))
                 assertEquals("sample.bin", ref.text("originalName"))
                 val downloaded = java.io.ByteArrayOutputStream()
