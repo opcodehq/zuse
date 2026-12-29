@@ -769,13 +769,6 @@ impl CloudBillingPage {
                 }
                 this.portal_task = None;
                 match result {
-                    Ok(Ok(value))
-                        if bound(&value, &owner) && value["data"]["trialConverted"] == true =>
-                    {
-                        this.checkout_request = None;
-                        this.notice = Some("Cloud started. Your trial has ended.".into());
-                        this.load(false, cx);
-                    }
                     Ok(Ok(value)) if bound(&value, &owner) => {
                         if let Some(url) = value["data"][if subscribed {
                             "portalUrl"

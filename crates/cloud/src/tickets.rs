@@ -379,6 +379,40 @@ impl TicketSigner {
         Ok(decoded.claims)
     }
 
+    /// The link to the page where a person confirms paying for the plan before
+    /// their first week is over. It names the account and works for an hour.
+    pub fn plan_start(&self, owner: &str, now: i64) -> Result<String, ApiError> {
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.typ = Some("plan-start+jwt".into());
+        jsonwebtoken::encode(&header, &json!({"iss":self.issuer(),"aud":"zuse-plan-start","sub":owner,"iat":now/1000,"exp":now/1000+3600}), &self.key)
+            .map_err(|_| ApiError::unavailable("checkout_ticket_sign_failed"))
+    }
+    /// The account a [`plan_start`](Self::plan_start) ticket names.
+    pub fn verify_plan_start(&self, token: &str, now: i64) -> Result<String, ApiError> {
+        let invalid = || ApiError::unauthorized("invalid_checkout_ticket");
+        if token.len() > 16384 {
+            return Err(invalid());
+        }
+        let mut validation = jsonwebtoken::Validation::new(Algorithm::EdDSA);
+        validation.set_issuer(&[self.issuer()]);
+        validation.set_audience(&["zuse-plan-start"]);
+        validation.validate_exp = false;
+        let decoded = jsonwebtoken::decode::<Value>(token, &self.verify, &validation)
+            .map_err(|_| invalid())?;
+        let claims = decoded.claims;
+        if decoded.header.typ.as_deref() != Some("plan-start+jwt")
+            || claims["exp"].as_i64().is_none_or(|v| v <= now / 1000)
+            || claims["iat"].as_i64().is_none_or(|v| v > now / 1000)
+        {
+            return Err(invalid());
+        }
+        claims["sub"]
+            .as_str()
+            .filter(|owner| !owner.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(invalid)
+    }
+
     pub fn issuer(&self) -> String {
         self.issuer.origin().ascii_serialization()
     }

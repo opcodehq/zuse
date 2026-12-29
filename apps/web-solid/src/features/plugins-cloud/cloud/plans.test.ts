@@ -29,7 +29,7 @@ test("higher Max subscriptions are distinct and never offered a lower Max tier a
   }
 });
 
-test("paid tier changes use the portal, but first purchases and immediate Cloud trial conversion use checkout", () => {
+test("paid tier changes use the portal, but first purchases and paying during the first week use checkout", () => {
   for (const { offerId } of readCatalog(null).plans) {
     assert.equal(planRoute(true, false, offerId), "portal");
     assert.equal(planRoute(false, false, offerId), "checkout");
@@ -44,7 +44,8 @@ test("existing period still displays the allowance returned by billing", () => {
 
 test("usage and overage amounts convert from machine minutes only for display", () => {
   assert.equal(meterLine({ usedMachineMinutes: 30, includedMachineMinutes: 9600, remainingMachineMinutes: 9570 }), "0.5 of 160 vCPU-hours used · 159.5 left");
-  assert.equal(trialLine({ remainingMachineMinutes: 240, includedMachineMinutes: 480, trialEndsAt: null }), "Trial · 4 of 8 vCPU-hours left");
+  assert.equal(trialLine({ remainingMachineMinutes: 240, includedMachineMinutes: 480, trialEndsAt: null, usageHold: false }), "Paid. Your first week is on · 4 of 8 vCPU-hours left");
+  assert.equal(trialLine({ remainingMachineMinutes: 0, includedMachineMinutes: 480, trialEndsAt: null, usageHold: true }), "First week · 0 of 8 vCPU-hours left");
   assert.equal(extraLine({ extraMachineMinutes: 2880, extraChargeMicros: 6_000_000, payAsYouGo: true, overageCapMicros: 25_000_000 }), "48 vCPU-hours extra this month ($6) · cap $25");
   for (const minutes of [59.9, 60, 60.1]) assert.equal(vcpuHoursLabel(minutes), "1 vCPU-hour");
   assert.equal(vcpuHoursLabel(60.6), "1.01 vCPU-hours");

@@ -162,6 +162,15 @@ fn signatures_bind_exact_bytes_timestamps_and_polar_delivery_id() {
 struct Fixture {
     subscriptions: Mutex<HashMap<String, Value>>,
     reads: AtomicUsize,
+    ended: AtomicUsize,
+}
+/// Ends a subscription the way Stripe does: at once, its period unchanged.
+async fn end_subscription(State(f): State<Arc<Fixture>>, Path(id): Path<String>) -> Json<Value> {
+    f.ended.fetch_add(1, Ordering::SeqCst);
+    let mut all = f.subscriptions.lock().unwrap();
+    let sub = all.get_mut(&id).unwrap();
+    sub["status"] = json!("canceled");
+    Json(sub.clone())
 }
 async fn subscription(
     State(f): State<Arc<Fixture>>,
@@ -280,6 +289,7 @@ async fn signed_provider_delivery_preserves_subscriptions_periods_and_money() {
             stripe_subscription("sub-preserved", "active", start, end),
         )])),
         reads: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
@@ -287,7 +297,10 @@ async fn signed_provider_delivery_preserves_subscriptions_periods_and_money() {
         axum::serve(
             listener,
             Router::new()
-                .route("/subscriptions/{id}", get(subscription))
+                .route(
+                    "/subscriptions/{id}",
+                    get(subscription).delete(end_subscription),
+                )
                 .with_state(fixture.clone()),
         )
         .into_future(),
@@ -484,6 +497,36 @@ async fn signed_provider_delivery_preserves_subscriptions_periods_and_money() {
     .await
     .unwrap();
     assert_eq!(new_ent, 0);
+    // 2026-12-24: a first month was declined, the customer cancelled, and
+    // Stripe collected it a day later. Cancelling now ends it at once, and the
+    // month nobody paid for is over, also when the end is announced again.
+    let first = now - 5000;
+    let mut unpaid = stripe_subscription("sub-unpaid", "past_due", first, first + 30 * 86400000);
+    unpaid["trial_end"] = json!(first / 1000 - 1);
+    let put = |value: &Value| {
+        fixture
+            .subscriptions
+            .lock()
+            .unwrap()
+            .insert("sub-unpaid".into(), value.clone())
+    };
+    put(&unpaid);
+    let (status, answer) = deliver(&app, "stripe", event("declined", "sub-unpaid"), now).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(fixture.ended.load(Ordering::SeqCst), 0);
+    unpaid["cancel_at_period_end"] = json!(true);
+    put(&unpaid);
+    for id in ["cancelled", "ended", "ended-again"] {
+        assert_eq!(
+            deliver(&app, "stripe", event(id, "sub-unpaid"), now)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
+        let paid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_entitlements WHERE provider_subscription_id='sub-unpaid' AND (status<>'ended' OR paid_through>$1)) OR EXISTS(SELECT 1 FROM api_cloud_billing_periods WHERE provider_subscription_id='sub-unpaid' AND (status<>'ended' OR period_end>$1))").bind(now).fetch_one(&pool).await.unwrap();
+        assert!(!paid, "{id} left a month nobody paid for");
+    }
     // Lost ownership cannot consume a delivery or rewrite the retained subscription.
     sqlx::query(
         "UPDATE zuse_rust_control_owners SET backend='legacy' WHERE resource_id='user-alice'",

@@ -3,12 +3,14 @@ use super::BillingControl;
 mod checkout;
 mod credits;
 mod meter;
+mod plan_start;
 pub use credits::{CreditDispute, CreditEvent, CreditPurchase};
 pub mod events;
 use crate::{error::ApiError, store::Store};
 use async_trait::async_trait;
-pub use checkout::{CheckoutOutcome, CheckoutSummary, CustomerPage};
+pub use checkout::{CheckoutSummary, CustomerPage};
 pub use events::{PaymentEvent, Subscription};
+pub use plan_start::{PlanStart, PlanStartOffer};
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -135,8 +137,18 @@ pub trait PortalProvider: Send + Sync {
     ) -> Result<usize, ApiError> {
         Err(unavailable())
     }
-    /// End a subscription's trial now so the plan starts and is charged.
-    async fn end_trial(&self, _id: &str) -> Result<(), ApiError> {
+    /// The plan's monthly price in the subscription's currency, before tax.
+    async fn plan_price(&self, _id: &str) -> Result<(i64, String), ApiError> {
+        Err(unavailable())
+    }
+    /// Charges the plan's first month now and ends the first week, only if the
+    /// payment goes through. `key` makes a repeated press one payment.
+    async fn start_plan(&self, _id: &str, _key: &str) -> Result<PlanStart, ApiError> {
+        Err(unavailable())
+    }
+    /// The customer cancelled before the plan's first payment went through:
+    /// stops the provider from collecting it later.
+    async fn drop_unpaid_start(&self, _sub: &Subscription) -> Result<(), ApiError> {
         Err(unavailable())
     }
 }
@@ -510,15 +522,55 @@ impl PortalProvider for StripePortal {
         }
         Ok(unpaid)
     }
-    async fn end_trial(&self, id: &str) -> Result<(), ApiError> {
-        // Ends the trial immediately: Stripe invoices the first $20 period now.
-        ProviderHttp::json(
+    async fn plan_price(&self, id: &str) -> Result<(i64, String), ApiError> {
+        let value = ProviderHttp::json(
             self.http
-                .request(reqwest::Method::POST, &["subscriptions", id])?
-                .header("Idempotency-Key", format!("zuse-end-trial:{id}"))
-                .form(&[("trial_end", "now"), ("proration_behavior", "none")]),
+                .request(reqwest::Method::GET, &["subscriptions", id])?
+                .query(&[("expand[]", "items.data.price.currency_options")]),
         )
         .await?;
+        self.events
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .stripe_plan_price(&value)
+    }
+    async fn start_plan(&self, id: &str, key: &str) -> Result<PlanStart, ApiError> {
+        // `pending_if_incomplete`: a declined payment leaves the first week as
+        // it was, and Stripe drops the invoice when it isn't paid within a day.
+        let value = ProviderHttp::json(
+            self.http
+                .request(reqwest::Method::POST, &["subscriptions", id])?
+                .header("Idempotency-Key", key)
+                .form(&[
+                    ("trial_end", "now"),
+                    ("proration_behavior", "none"),
+                    ("payment_behavior", "pending_if_incomplete"),
+                    ("expand[]", "latest_invoice"),
+                ]),
+        )
+        .await?;
+        PlanStart::stripe(&value)
+    }
+    async fn drop_unpaid_start(&self, sub: &Subscription) -> Result<(), ApiError> {
+        if sub.trialing {
+            // Setting the week's end again voids the invoice of an early
+            // start that was declined. The week itself stays as it was.
+            let end = (sub.paid_through / 1000).to_string();
+            ProviderHttp::json(
+                self.http
+                    .request(reqwest::Method::POST, &["subscriptions", &sub.id])?
+                    .form(&[("trial_end", end.as_str()), ("proration_behavior", "none")]),
+            )
+            .await?;
+        } else {
+            // Ending it now stops Stripe's retries of the open invoice.
+            ProviderHttp::json(
+                self.http
+                    .request(reqwest::Method::DELETE, &["subscriptions", &sub.id])?
+                    .form(&[("invoice_now", "false"), ("prorate", "false")]),
+            )
+            .await?;
+        }
         Ok(())
     }
     async fn verify_customer(&self, owner: &str, id: &str) -> Result<(), ApiError> {

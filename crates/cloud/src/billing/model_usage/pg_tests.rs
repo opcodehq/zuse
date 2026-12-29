@@ -61,6 +61,7 @@ async fn subscribe(control: &BillingControl, owner: &str, start: i64) {
         trialing: false,
         card_fingerprint: Some(format!("fp-{owner}")),
         canceling: false,
+        unpaid_start: false,
     };
     let mut tx = control.pool.begin().await.unwrap();
     control

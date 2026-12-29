@@ -976,17 +976,6 @@ pub fn billing<T: 'static>(
     } else if let (Some(true), Some(summary)) = (data.subscribed, data.summary) {
         actions = actions.child(caption(format!("Renews {}", date(summary.period_end))).mr(px(4.)));
     }
-    if plan.is_some_and(|p| p.trial) {
-        actions = actions.child(
-            button("start-cloud-plan", "Start Cloud now", true, busy, busy).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    if !busy {
-                        act(this, Action::Checkout(plan_math::CLOUD_OFFER), window, cx)
-                    }
-                },
-            )),
-        );
-    }
     if data.subscribed.is_none() && !data.pending.loading {
         actions = actions.child(
             button("retry-cloud-subscription", "Retry", false, false, false).on_click(
@@ -1043,8 +1032,8 @@ pub fn billing<T: 'static>(
             } else if p.trial {
                 card = card.child(setting_row(
                     false,
-                    "No pay as you go during the trial",
-                    "Cloud computers pause when the trial minutes are used up. Start Cloud now to keep going with a monthly allowance.",
+                    "No pay as you go in the first week",
+                    "Cloud computers pause if its minutes run out. Cloud then starts on its date, or sooner if you pay for it.",
                     None,
                 ));
             }
