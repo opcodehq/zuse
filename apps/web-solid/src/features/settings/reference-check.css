@@ -1,0 +1,10 @@
+.reference-check { display: flex; align-items: center; gap: 12px; }
+.reference-check-text { flex: 1; min-width: 0; font-size: var(--text-xs); line-height: 16px; color: var(--text-muted); overflow-wrap: anywhere; }
+.reference-check-text[data-state="found"] { color: var(--success); }
+.reference-check-text[data-state="problem"] { color: var(--danger); }
+.reference-check-button {
+  flex: none; padding: 0; border: 0; border-radius: 4px; background: transparent;
+  color: var(--text); font-size: var(--text-xs); font-weight: 500; line-height: 16px; cursor: pointer;
+}
+.reference-check-button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
+.reference-check-button:disabled { opacity: 0.5; cursor: default; }

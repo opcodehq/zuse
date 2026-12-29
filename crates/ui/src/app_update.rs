@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use gpui_tokio::Tokio;
-use zuse_update::{InstallKind, ReleaseChannel, UpdateBlocker, UpdateStatus, Updater};
+use zuse_update::{
+    InstallKind, PackageManager, ReleaseChannel, UpdateBlocker, UpdateStatus, Updater,
+};
 
 /// Download/install lifecycle of the newest release in this process.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,7 +132,7 @@ pub enum StripAction {
     None,
     Download,
     Restart,
-    /// Explain why this install can't update itself (dialog).
+    /// Explain what updates this install, or why it can't (dialog).
     Explain,
     /// Advisory installs: open the releases page (unmanaged) and dismiss.
     Advise {
@@ -144,6 +146,7 @@ pub struct AppUpdate {
     control_retry: Option<Task<()>>,
     install: InstallKind,
     blocker: Option<UpdateBlocker>,
+    package_manager: Option<PackageManager>,
     /// Background download + install on quit (`ZUSE_AUTO_UPDATE` unset or on).
     automatic: bool,
     edge_url: String,
@@ -265,6 +268,7 @@ impl AppUpdate {
             control_retry: None,
             install,
             blocker,
+            package_manager: PackageManager::detect(),
             automatic: zuse_update::desktop_auto_update_enabled(),
             edge_url,
             data_dir,
@@ -396,6 +400,38 @@ impl AppUpdate {
 
     pub fn blocker(&self) -> Option<&UpdateBlocker> {
         self.blocker.as_ref()
+    }
+
+    pub fn package_manager(&self) -> Option<PackageManager> {
+        self.package_manager
+    }
+
+    /// The package manager that installs the offered release, and its command.
+    pub fn package_command(&self) -> Option<(PackageManager, &'static str)> {
+        let manager = self.package_manager?;
+        Some((manager, manager.update_command(self.available()?)?))
+    }
+
+    /// Stand in for a copy that `manager` installed and `latest` replaces.
+    #[cfg(any(test, feature = "browser-fixture"))]
+    pub fn fixture_package(manager: PackageManager, latest: &str, cx: &mut App) -> Entity<Self> {
+        let data_dir = std::env::temp_dir().join("zuse-package-fixture");
+        Self::init(String::new(), data_dir, cx);
+        let update = Self::global(cx).expect("just initialized");
+        update.update(cx, |update, cx| {
+            // Ignore the real checker's results.
+            update.channel_generation += 1;
+            update.package_manager = Some(manager);
+            update.status = Some(UpdateStatus {
+                current_version: zuse_update::current_version().to_owned(),
+                latest_version: Some(latest.to_owned()),
+                update_available: true,
+                checked_at: None,
+                error: None,
+            });
+            cx.notify();
+        });
+        update
     }
 
     pub fn flow(&self) -> &Flow {
@@ -750,6 +786,12 @@ impl AppUpdate {
         if self.dismissed.as_deref() == Some(latest) {
             return None;
         }
+        if let Some((_, command)) = self.package_command() {
+            return Some((
+                format!("Update available — v{latest} · run `{command}`").into(),
+                StripAction::Explain,
+            ));
+        }
         Some(strip_for(
             &self.install,
             self.blocker.is_some(),
@@ -855,6 +897,25 @@ mod tests {
             version: version.into(),
             staged: PathBuf::from(format!("/stage/{version}")),
         }
+    }
+
+    #[gpui::test]
+    fn a_packaged_copy_names_its_package_managers_command(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_tokio::init(cx);
+            let update = AppUpdate::fixture_package(PackageManager::Winget, "9.9.9", cx);
+            let (label, action) = update.read(cx).strip().unwrap();
+            assert!(label.contains("winget upgrade OpcodeHQ.Zuse"), "{label}");
+            assert_eq!(action, StripAction::Explain);
+
+            // Package managers carry no previews; those stay a download.
+            let update = AppUpdate::fixture_package(PackageManager::Winget, "9.9.9-preview.1", cx);
+            assert_eq!(update.read(cx).package_command(), None);
+
+            // The Homebrew cask leaves updating to the app.
+            let update = AppUpdate::fixture_package(PackageManager::Homebrew, "9.9.9", cx);
+            assert_eq!(update.read(cx).package_command(), None);
+        });
     }
 
     #[test]

@@ -15320,6 +15320,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "uuid",
+ "zeroize",
  "zuse-protocol",
 ]
 

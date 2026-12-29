@@ -44,6 +44,7 @@
 
 pub mod catalog;
 mod discovery;
+mod login;
 mod mcp;
 mod normalize;
 mod shell;

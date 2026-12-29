@@ -23,7 +23,7 @@ import { copyText, now } from "./util";
 export type Entry =
   | { kind: "item"; label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; /** Show `checked` as a switch instead of a check mark. */ toggle?: boolean; keepOpen?: boolean; onSelect: () => void }
   | { kind: "sub"; label: string; icon?: string; /** The current choice, shown before the arrow. */ value?: string; entries: () => Entry[] }
-  | { kind: "custom"; label: string; icon?: string; meta?: string; visible?: boolean; content: () => JSX.Element }
+  | { kind: "custom"; label: string; icon?: string; meta?: string; /** `meta` couldn't be brought up to date. */ metaOld?: boolean; visible?: boolean; content: () => JSX.Element }
   | { kind: "separator" }
   | { kind: "heading"; label: string };
 
@@ -95,7 +95,7 @@ export function MenuEntries(props: { entries: Entry[] }) {
                 <DropdownMenu.SubTrigger class="menu-item">
                   <Show when={custom().icon}>{(name) => <Icon name={name()} size={14} />}</Show>
                   <span style={{ flex: 1, "min-width": 0 }}>{custom().label}</span>
-                  <Show when={custom().meta}>{(meta) => <span class="sb-usage-meta">{meta()}</span>}</Show>
+                  <Show when={custom().meta}>{(meta) => <span class="sb-usage-meta" style={{ opacity: custom().metaOld ? 0.6 : undefined }}>{meta()}</span>}</Show>
                   <span class="sb-menu-sub"><Icon name="alt-arrow-right" size={14} /></span>
                 </DropdownMenu.SubTrigger>
                 <DropdownMenu.Portal>

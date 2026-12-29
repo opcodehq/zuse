@@ -69,10 +69,13 @@
 //! (persisted to `agent-accounts/usage-cache.json`, so it survives restarts)
 //! with its fetch time; only `force_usage` hits the network, probing all
 //! accounts concurrently. The UI paints from a plain list, then forces one to
-//! update in place. A failed probe keeps the last good windows, records why
-//! (shown instead of "Usage unavailable"), and backs off — honouring
-//! `Retry-After` — before that account is probed again. Only 401/403 counts
-//! as a rejected token (and only then is a saved Claude slot refreshed).
+//! update in place. A failed probe keeps the last good windows until they
+//! reset, records why, and backs off before that account is probed again. A
+//! click on Refresh (`manual`) cuts a backoff short, except a rate limit's.
+//! Probes ask with the newest tokens an account has on this computer, and
+//! have expired ones renewed by whoever owns them (see [`tokens`]). A chat
+//! that runs into a Claude limit fills that window at once
+//! ([`AgentAccounts::note_usage_limit`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -104,7 +107,12 @@ mod provider_tests;
 pub(crate) mod selection;
 pub use connection::{ClaudeConnections, SetClaudeConnection, claude_chat_config};
 mod stores;
+mod tokens;
 mod usage;
+#[cfg(test)]
+mod usage_tests;
+
+use tokens::{CurrentLogin, claude_access_token, claude_account_key, claude_signed_out};
 
 // Claude Code's public OAuth client (the one the CLI itself uses for the manual
 // "paste the code" flow — no secret involved, PKCE carries the proof).
@@ -143,9 +151,15 @@ const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
 /// than this — the page's paint-then-refresh pair and Refresh mashing must
 /// not multiply provider calls (Anthropic's usage endpoint 429s eagerly).
 const FORCED_MIN_INTERVAL: Duration = Duration::from_secs(30);
+/// The same floor for a click on Refresh: short enough that a click right
+/// after opening the page still asks.
+const MANUAL_MIN_INTERVAL: Duration = Duration::from_secs(5);
 /// `agy usage --json` unpacks a large self-extracting bundle on every run, so
-/// forced refreshes re-probe Antigravity at most once every 5 minutes.
+/// background refreshes re-probe Antigravity at most once every 5 minutes.
 const ANTIGRAVITY_FORCED_MIN_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const MANUAL_ANTIGRAVITY_MIN_INTERVAL: Duration = Duration::from_secs(10);
+/// A cached window is dropped this long after its reset time (clock skew).
+const WINDOW_RESET_GRACE_MS: i64 = 60_000;
 /// How long a live Claude credential read is reused (see
 /// [`AgentAccounts::read_claude_credentials_cached`]).
 const CLAUDE_CREDENTIALS_TTL: Duration = Duration::from_secs(10);
@@ -184,6 +198,10 @@ pub struct AgentAccountsConfig {
     /// to use `.credentials.json` only (tests — a temp config must never
     /// read or write the real login). See [`claude_keychain_service`].
     pub claude_keychain_service: Option<String>,
+    /// Whether an expired login Claude Code owns is renewed by running it
+    /// (see [`tokens`]). Off in tests: the installed CLI would act on the
+    /// real login.
+    pub renew_claude_with_cli: bool,
     /// Antigravity's `GEMINI_HOME` (`None`: unresolvable — no Antigravity row).
     pub antigravity_home: Option<PathBuf>,
     /// Whether Antigravity's system keyring token counts (macOS and Linux); tests
@@ -222,6 +240,7 @@ impl AgentAccountsConfig {
             data_dir: data_dir.to_path_buf(),
             claude_keychain_service: cfg!(target_os = "macos")
                 .then(|| claude_keychain_service(claude_dir.as_deref())),
+            renew_claude_with_cli: true,
             claude_config_dir: claude_dir.unwrap_or_else(|| home_dir().join(".claude")),
             claude_config_file,
             codex_home: env_dir("CODEX_HOME").unwrap_or_else(|| home_dir().join(".codex")),
@@ -249,6 +268,7 @@ impl AgentAccountsConfig {
             codex_home: root.join("codex"),
             cursor_sdk_auth_file: root.join("cursor-sdk").join("auth.json"),
             claude_keychain_service: None,
+            renew_claude_with_cli: false,
             antigravity_home: Some(root.join("gemini")),
             antigravity_keychain: false,
             grok_home: root.join("grok"),
@@ -532,6 +552,8 @@ enum NoCredentials {
     ApiKey,
     /// The slot has no access token / key at all.
     Missing,
+    /// Claude Code couldn't renew this login and cleared its tokens.
+    SignedOut,
     /// Cursor's minted key is past its expiry.
     KeyExpired,
     /// The provider behind this login has no usage view zuse can read
@@ -616,36 +638,75 @@ struct UsageEntry {
     /// Fingerprint of the credentials the last failure was against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credentials: Option<String>,
+    /// The last probe used tokens a CLI runs on, which it renews itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cli_owned: bool,
+}
+
+/// What a forced list is about to do for one account.
+struct ProbePlan<'a> {
+    /// Fingerprint of the tokens it would send.
+    credentials: &'a str,
+    /// Someone clicked Refresh.
+    manual: bool,
+    /// The least time between two probes.
+    min_interval: Duration,
 }
 
 impl UsageEntry {
     /// Whether a forced list should probe this account now.
-    fn probe_due(&self, credentials: &str, now: i64) -> bool {
-        self.probe_due_with_interval(credentials, now, FORCED_MIN_INTERVAL)
-    }
-
-    fn probe_due_with_interval(&self, credentials: &str, now: i64, min_interval: Duration) -> bool {
-        if now - self.checked_at < min_interval.as_millis() as i64 {
+    fn probe_due(&self, plan: &ProbePlan, now: i64) -> bool {
+        let since = now - self.checked_at;
+        if since < 0 {
+            // The clock was set back: none of these times mean anything.
+            return true;
+        }
+        if since < plan.min_interval.as_millis() as i64 {
             return false;
         }
-        match (self.retry_at, &self.error) {
-            (Some(at), Some(error)) if now < at => {
-                // A token rejection (or a credential-less slot) is about THAT
-                // credential: new credentials deserve a probe right away. A
-                // rate limit or outage is not, so it holds regardless.
-                matches!(
-                    error,
-                    ProbeError::Unauthorized { .. }
-                        | ProbeError::NoCredentials { .. }
-                        | ProbeError::UntrustedEndpoint
-                ) && self.credentials.as_deref() != Some(credentials)
-            }
-            _ => true,
+        let Some(error) = self.error.as_ref().filter(|_| self.retry_at > Some(now)) else {
+            return true;
+        };
+        let new_tokens = self.credentials.as_deref() != Some(plan.credentials);
+        match error {
+            // Asking again with the same tokens only prolongs the limit,
+            // whoever asks: the account's row says how long is left.
+            ProbeError::RateLimited { .. } => new_tokens,
+            ProbeError::Unauthorized { .. }
+            | ProbeError::NoCredentials { .. }
+            | ProbeError::UntrustedEndpoint => new_tokens || plan.manual,
+            _ => plan.manual,
         }
     }
 
-    fn record(&mut self, result: Result<UsageSnapshot, ProbeError>, credentials: String, now: i64) {
+    /// The cached windows that still say something: one that has reset since
+    /// it was fetched is a new, unknown one.
+    fn live_windows(&self, now: i64) -> Vec<AgentUsageWindow> {
+        let has_reset = |window: &AgentUsageWindow| {
+            window.resets_at.is_some_and(|at| {
+                let at = at.timestamp_millis();
+                // Providers may report a past reset for an unused window.
+                self.fetched_at.is_some_and(|fetched| fetched < at)
+                    && now > at.saturating_add(WINDOW_RESET_GRACE_MS)
+            })
+        };
+        self.usage
+            .iter()
+            .flat_map(|usage| &usage.windows)
+            .filter(|window| !has_reset(window))
+            .cloned()
+            .collect()
+    }
+
+    fn record(
+        &mut self,
+        result: Result<UsageSnapshot, ProbeError>,
+        credentials: String,
+        cli_owned: bool,
+        now: i64,
+    ) {
         self.checked_at = now;
+        self.cli_owned = cli_owned;
         match result {
             Ok(usage) => {
                 self.usage = Some(usage);
@@ -975,12 +1036,38 @@ impl AgentAccounts {
     /// accounts concurrently — skipping any still inside a Retry-After /
     /// backoff window or probed in the last [`FORCED_MIN_INTERVAL`].
     pub async fn list(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
-        let _ops = self.inner.ops.lock().await;
-        self.list_locked(force_usage).await
+        self.list_with_options(force_usage, false).await
+    }
+
+    /// [`Self::list`]; `manual` when someone clicked Refresh, which probes
+    /// accounts a background refresh would leave alone for now (see
+    /// [`UsageEntry::probe_due`]).
+    pub async fn list_with_options(
+        &self,
+        force_usage: bool,
+        manual: bool,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
+        if !force_usage {
+            let _ops = self.inner.ops.lock().await;
+            return self.list_locked(false, false).await;
+        }
+        // A task of its own: the request asking is dropped when its client
+        // goes away, and a login cut off halfway through renewing is lost.
+        let accounts = self.clone();
+        tokio::spawn(async move {
+            let _ops = accounts.inner.ops.lock().await;
+            accounts.list_locked(true, manual).await
+        })
+        .await
+        .map_err(|error| EngineError::Other(format!("usage refresh stopped: {error}")))?
     }
 
     /// Caller holds [`Inner::ops`].
-    async fn list_locked(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
+    async fn list_locked(
+        &self,
+        force_usage: bool,
+        manual: bool,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
         let mut warnings: Vec<AgentAccountWarning> = Vec::new();
         // Per agent, the live logins' account keys — one for single-login
         // agents, one per model provider for OpenCode / Pi.
@@ -1005,7 +1092,14 @@ impl AgentAccounts {
         }
         if let Some(detected) = claude {
             live(HarnessId::ClaudeCode, &detected);
-            if detected.credentials.is_some() {
+            // A login the CLI had to sign out has nothing to save. Its slot
+            // stays as it is: copying the blank tokens over it would sign out
+            // the account's chats, which may have working ones.
+            if detected
+                .credentials
+                .as_ref()
+                .is_some_and(|live| !claude_signed_out(live))
+            {
                 self.snapshot_detected(HarnessId::ClaudeCode, &detected)?;
             } else {
                 unreadable.push((HarnessId::ClaudeCode, detected));
@@ -1084,7 +1178,8 @@ impl AgentAccounts {
                     })
                 })
                 .collect();
-            self.refresh_usage(&targets, antigravity.as_ref()).await;
+            self.refresh_usage(&targets, antigravity.as_ref(), manual)
+                .await;
             // A probe can teach a slot who it is (Devin's key file names no
             // one): show that in this very list.
             for (harness, slots) in providers.iter_mut() {
@@ -1114,15 +1209,15 @@ impl AgentAccounts {
                         .and_then(|usage| usage.plan_label.clone())
                         .or_else(|| slot.profile.plan.clone()),
                     active,
-                    usage_windows: snapshot
-                        .map(|usage| usage.windows.clone())
+                    usage_windows: entry
+                        .map(|entry| entry.live_windows(now))
                         .unwrap_or_default(),
                     usage_fetched_at: entry.and_then(|entry| entry.fetched_at),
                     usage_error: entry.and_then(|entry| {
                         usage_error_message(
                             harness,
                             slot.store_key.as_deref(),
-                            active,
+                            active || entry.cli_owned,
                             entry.error.as_ref()?,
                             entry,
                             now,
@@ -1198,8 +1293,8 @@ impl AgentAccounts {
         // The pre-swap snapshot must hold the CURRENT tokens (the CLI may have
         // rotated its refresh token seconds ago) — never a cached read.
         *lock(&self.inner.claude_credentials) = None;
-        self.list_locked(false).await?;
-        let slot = self
+        self.list_locked(false, false).await?;
+        let mut slot = self
             .read_slots(harness)
             .into_iter()
             .find(|s| s.id == account_id)
@@ -1208,6 +1303,9 @@ impl AgentAccounts {
                     "That saved login no longer exists — refresh and try again.".into(),
                 )
             })?;
+        // Chats on this account may have renewed its tokens since it was
+        // saved, which leaves the saved ones dead.
+        slot.credentials = self.current_login(harness, &slot, false).await.credentials;
         match harness {
             HarnessId::ClaudeCode => self.activate_claude(&slot).await?,
             HarnessId::Codex => self.activate_codex(&slot)?,
@@ -1229,7 +1327,7 @@ impl AgentAccounts {
             }
         }
         *lock(&self.inner.claude_credentials) = None;
-        self.list_locked(false).await
+        self.list_locked(false, false).await
     }
 
     async fn activate_claude(&self, slot: &Slot) -> Result<(), EngineError> {
@@ -1304,11 +1402,9 @@ impl AgentAccounts {
         store_key: Option<&str>,
     ) -> Option<String> {
         match harness {
-            HarnessId::ClaudeCode => {
-                let cfg = read_json(&self.inner.config.claude_config_file)?;
-                let oauth = cfg.get("oauthAccount")?;
-                str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
-            }
+            HarnessId::ClaudeCode => claude_account_key(
+                read_json(&self.inner.config.claude_config_file)?.get("oauthAccount")?,
+            ),
             HarnessId::Codex => self.detect_codex().map(|d| d.account_key),
             HarnessId::Cursor => self.detect_cursor().map(|d| d.account_key),
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
@@ -1501,7 +1597,7 @@ impl AgentAccounts {
             ));
         }
         let _ops = self.inner.ops.lock().await;
-        let snapshot = self.list_locked(false).await?;
+        let snapshot = self.list_locked(false, false).await?;
         let row = snapshot
             .accounts
             .iter()
@@ -1534,13 +1630,7 @@ impl AgentAccounts {
         if file.exists() {
             std::fs::remove_file(&file)?;
         }
-        let home = self
-            .inner
-            .config
-            .root_dir()
-            .join("chat-homes")
-            .join(harness_slug(harness))
-            .join(account_id);
+        let home = self.chat_home(harness, account_id);
         #[cfg(target_os = "macos")]
         if harness == HarnessId::ClaudeCode {
             let service = claude_keychain_service(Some(&home));
@@ -1551,7 +1641,7 @@ impl AgentAccounts {
         if home.exists() {
             std::fs::remove_dir_all(home)?;
         }
-        self.list_locked(false).await
+        self.list_locked(false, false).await
     }
 
     // ── add-account OAuth flows ─────────────────────────────────────────────
@@ -2727,6 +2817,85 @@ impl AgentAccounts {
 
     // ── remaining usage ─────────────────────────────────────────────────────
 
+    /// A chat ran into a Claude plan limit: fill that window right away. The
+    /// next probe may be minutes off, or refused. Other agents don't name the
+    /// window they hit, so theirs waits for that probe.
+    pub(crate) fn note_usage_limit(
+        &self,
+        harness: HarnessId,
+        request: &zuse_protocol::RunRequest,
+        window: Option<&str>,
+        resets_at: Option<i64>,
+    ) {
+        // A proxy signs in as whoever it likes.
+        if harness != HarnessId::ClaudeCode || connection::proxied(request) {
+            return;
+        }
+        let label = match window {
+            Some("five_hour") => "Session",
+            Some("seven_day" | "seven_day_overage_included") => "Week",
+            // One model's own limit, or paid extra usage: no window shows it.
+            _ => return,
+        };
+        let now = now_ms();
+        // Without its reset the window would stay full forever.
+        let Some(resets_at) = resets_at
+            .filter(|at| *at > now)
+            .and_then(DateTime::<Utc>::from_timestamp_millis)
+        else {
+            return;
+        };
+        let selected = request
+            .model_options
+            .get(zuse_providers::credentials::ACCOUNT_OPTION)
+            .and_then(serde_json::Value::as_str);
+        let account = match selected {
+            Some(id) => self
+                .read_slots(harness)
+                .into_iter()
+                .find(|slot| slot.id == id)
+                .map(|slot| slot.account_key),
+            None => read_json(&self.inner.config.claude_config_file)
+                .and_then(|config| claude_account_key(config.get("oauthAccount")?)),
+        };
+        let Some(account) = account else {
+            return;
+        };
+        let mut usage = lock(&self.inner.usage);
+        let entry = usage.entry(usage_key(harness, &account)).or_default();
+        // The other windows stay as old as they are.
+        entry.fetched_at.get_or_insert(now);
+        let full = AgentUsageWindow {
+            label: label.to_string(),
+            used_fraction: 1.0,
+            resets_at: Some(resets_at),
+        };
+        let windows = &mut entry.usage.get_or_insert_default().windows;
+        match windows.iter_mut().find(|window| window.label == label) {
+            Some(window) => *window = full,
+            None if label == "Session" => windows.insert(0, full),
+            None => windows.push(full),
+        }
+        self.persist_usage(&usage);
+    }
+
+    /// Write the usage cache. Callers hold its lock: two of them must not
+    /// interleave writes of the same file.
+    fn persist_usage(&self, usage: &HashMap<String, UsageEntry>) {
+        let file = UsageCacheFile {
+            entries: usage.clone(),
+        };
+        let persisted = serde_json::to_vec_pretty(&file)
+            .map_err(|e| EngineError::Other(e.to_string()))
+            .and_then(|json| {
+                self.inner.config.private_root()?;
+                write_file_atomic(&self.inner.config.usage_cache_file(), &json, true)
+            });
+        if let Err(err) = persisted {
+            tracing::warn!(error = %err, "agent usage cache write failed");
+        }
+    }
+
     /// Probe every due account concurrently and fold the outcomes into the
     /// usage cache (then disk). Accounts inside a backoff window, probed a
     /// moment ago, or already being probed by an overlapping list are left
@@ -2735,7 +2904,13 @@ impl AgentAccounts {
         &self,
         targets: &[(HarnessId, &Slot, bool)],
         antigravity: Option<&AntigravityLogin>,
+        manual: bool,
     ) {
+        // Before taking the usage lock: these read files and the Keychain.
+        let mut logins = Vec::with_capacity(targets.len());
+        for &(harness, slot, active) in targets {
+            logins.push(self.current_login(harness, slot, active).await);
+        }
         let now = now_ms();
         let mut probes = Vec::new();
         let mut claimed = Vec::new();
@@ -2743,16 +2918,24 @@ impl AgentAccounts {
         {
             let usage = lock(&self.inner.usage);
             let mut inflight = lock(&self.inner.inflight_probes);
-            for &(harness, slot, active) in targets {
+            for (&(harness, slot, active), mut login) in targets.iter().zip(logins) {
                 let key = usage_key(harness, &slot.account_key);
-                let credentials = credentials_fingerprint(&slot.credentials);
+                let plan = ProbePlan {
+                    credentials: &credentials_fingerprint(&login.credentials),
+                    manual,
+                    min_interval: match manual {
+                        true => MANUAL_MIN_INTERVAL,
+                        false => FORCED_MIN_INTERVAL,
+                    },
+                };
                 if let Some(entry) = usage.get(&key)
-                    && !entry.probe_due(&credentials, now)
+                    && !entry.probe_due(&plan, now)
                 {
                     tracing::debug!(
                         provider = harness_slug(harness),
                         slot = %slot.id,
                         retry_at = ?entry.retry_at,
+                        manual,
                         "usage probe skipped (backoff or fresh)"
                     );
                     continue;
@@ -2762,24 +2945,31 @@ impl AgentAccounts {
                 }
                 claimed.push(key.clone());
                 probes.push(async move {
-                    let result = self.probe_usage(harness, slot, active).await;
-                    (key, credentials, result)
+                    let result = self.probe_usage(harness, slot, &mut login, active).await;
+                    // Of the tokens it ended up asking with.
+                    let fingerprint = credentials_fingerprint(&login.credentials);
+                    (key, fingerprint, login.cli_owned(), result)
                 });
             }
             if let Some(login) = antigravity {
                 let credentials = self.antigravity_usage_fingerprint(&login.method);
                 let key = antigravity_usage_key(&login.method, &credentials);
-                let due = usage.get(&key).is_none_or(|entry| {
-                    entry.probe_due_with_interval(
-                        &credentials,
-                        now,
-                        ANTIGRAVITY_FORCED_MIN_INTERVAL,
-                    )
-                });
+                let plan = ProbePlan {
+                    credentials: &credentials,
+                    manual,
+                    min_interval: match manual {
+                        true => MANUAL_ANTIGRAVITY_MIN_INTERVAL,
+                        false => ANTIGRAVITY_FORCED_MIN_INTERVAL,
+                    },
+                };
+                let due = usage
+                    .get(&key)
+                    .is_none_or(|entry| entry.probe_due(&plan, now));
                 if !due {
                     tracing::debug!(
                         provider = "antigravity",
                         retry_at = ?usage.get(&key).and_then(|e| e.retry_at),
+                        manual,
                         "usage probe skipped (backoff or fresh)"
                     );
                 } else if inflight.insert(key.clone()) {
@@ -2812,7 +3002,7 @@ impl AgentAccounts {
                     }
                     let credentials = self.antigravity_usage_fingerprint(&method);
                     let key = antigravity_usage_key(&method, &credentials);
-                    Some((key, credentials, result))
+                    Some((key, credentials, true, result))
                 } else {
                     None
                 }
@@ -2823,11 +3013,11 @@ impl AgentAccounts {
         }
         let now = now_ms();
         let mut usage = lock(&self.inner.usage);
-        for (key, credentials, result) in results {
+        for (key, credentials, cli_owned, result) in results {
             usage
                 .entry(key)
                 .or_default()
-                .record(result, credentials, now);
+                .record(result, credentials, cli_owned, now);
         }
         // Drop entries for accounts that no longer have a slot (forgotten).
         let mut live: std::collections::HashSet<String> = targets
@@ -2838,20 +3028,7 @@ impl AgentAccounts {
             live.insert(self.antigravity_usage_key(&login.method));
         }
         usage.retain(|key, _| live.contains(key));
-        // Persist under the lock: overlapping lists must not interleave
-        // writes of the same file.
-        let file = UsageCacheFile {
-            entries: usage.clone(),
-        };
-        let persisted = serde_json::to_vec_pretty(&file)
-            .map_err(|e| EngineError::Other(e.to_string()))
-            .and_then(|json| {
-                self.inner.config.private_root()?;
-                write_file_atomic(&self.inner.config.usage_cache_file(), &json, true)
-            });
-        if let Err(err) = persisted {
-            tracing::warn!(error = %err, "agent usage cache write failed");
-        }
+        self.persist_usage(&usage);
     }
 
     fn antigravity_usage_key(&self, method: &str) -> String {
@@ -2889,11 +3066,12 @@ impl AgentAccounts {
         &self,
         harness: HarnessId,
         slot: &Slot,
+        login: &mut CurrentLogin,
         is_active: bool,
     ) -> Result<UsageSnapshot, ProbeError> {
         let result = match harness {
-            HarnessId::ClaudeCode => self.claude_usage(slot, is_active).await,
-            HarnessId::Codex => self.codex_usage(slot).await,
+            HarnessId::ClaudeCode => self.claude_usage(slot, login).await,
+            HarnessId::Codex => self.codex_usage(&login.credentials).await,
             HarnessId::Cursor => self.cursor_usage(slot).await,
             HarnessId::Grok => self.grok_usage(slot, is_active).await,
             HarnessId::Devin => self.devin_usage(slot).await,
@@ -2911,6 +3089,7 @@ impl AgentAccounts {
                     provider = harness_slug(harness),
                     slot = %slot.id,
                     active = is_active,
+                    cli_owned = login.cli_owned(),
                     class = error.class(),
                     status = ?error.status(),
                     backoff_s = error.backoff().as_secs(),
@@ -2921,39 +3100,27 @@ impl AgentAccounts {
         result
     }
 
+    /// Ask with the account's current tokens, renewing them at most once.
+    /// `login` ends up holding the ones last asked with.
     async fn claude_usage(
         &self,
         slot: &Slot,
-        is_active: bool,
+        login: &mut CurrentLogin,
     ) -> Result<UsageSnapshot, ProbeError> {
-        let missing = ProbeError::NoCredentials {
-            why: NoCredentials::Missing,
-        };
-        let oauth = slot
-            .credentials
-            .get("claudeAiOauth")
-            .ok_or(missing.clone())?;
-        let access_token = str_field(oauth, "accessToken").ok_or(missing)?;
-        match self.claude_usage_request(&access_token).await {
-            // The stored expiry metadata can lie (a Claude Code regression
-            // wrote `expiresAt: 0` for fresh logins), so probe with the
-            // stored token first and rotate the slot-owned pair only after
-            // the endpoint actually REJECTED it (401/403) — a 429 or 5xx says
-            // nothing about the token, and a refresh there would burn a
-            // single-use refresh token for nothing. The active login is never
-            // rotated: the running CLI may hold its single-use refresh token.
-            Err(ProbeError::Unauthorized { status })
-                if !is_active && self.inner.endpoints.allow_slot_refresh =>
-            {
-                match self.refresh_claude_slot(slot).await? {
-                    Some(fresh) => self.claude_usage_request(&fresh).await,
-                    // Refresh in flight elsewhere (single-flight) — report
-                    // the original rejection; the next probe sees the result.
-                    None => Err(ProbeError::Unauthorized { status }),
-                }
-            }
-            result => result,
+        let access_token = claude_access_token(&login.credentials)?;
+        let result = self.claude_usage_request(&access_token).await;
+        // The stored expiry can lie (a Claude Code regression wrote
+        // `expiresAt: 0` for fresh logins), so only the endpoint REJECTING
+        // the token (401/403) counts. A 429 or 5xx says nothing about it, and
+        // would spend a single-use refresh token for nothing. No answer means
+        // the new tokens might not get here either.
+        if !matches!(result, Err(ProbeError::Unauthorized { .. }))
+            || !self.renew_claude(slot, login).await?
+        {
+            return result;
         }
+        let access_token = claude_access_token(&login.credentials)?;
+        self.claude_usage_request(&access_token).await
     }
 
     /// One usage probe: GET the endpoint and parse windows.
@@ -3055,11 +3222,14 @@ impl AgentAccounts {
         Ok((token, account))
     }
 
-    async fn codex_usage(&self, slot: &Slot) -> Result<UsageSnapshot, ProbeError> {
+    async fn codex_usage(
+        &self,
+        credentials: &serde_json::Value,
+    ) -> Result<UsageSnapshot, ProbeError> {
         // api-key mode has no ChatGPT rate windows.
-        let Some(tokens) = slot.credentials.get("tokens") else {
+        let Some(tokens) = credentials.get("tokens") else {
             return Err(ProbeError::NoCredentials {
-                why: if str_field(&slot.credentials, "OPENAI_API_KEY").is_some() {
+                why: if str_field(credentials, "OPENAI_API_KEY").is_some() {
                     NoCredentials::ApiKey
                 } else {
                     NoCredentials::Missing
@@ -3133,11 +3303,15 @@ impl AgentAccounts {
     }
 
     /// Refresh a saved Claude slot's expired access token so its usage stays
-    /// queryable. NEVER called for the active login. Single-flight per slot:
+    /// queryable, and return the new credentials. NEVER called for tokens a
+    /// CLI runs on ([`Self::renew_claude`]). Single-flight per slot:
     /// OAuth refresh tokens are commonly single-use, and a concurrent second
     /// POST of the same one would revoke the family and brick the slot.
     /// `Ok(None)` = another refresh of this slot is already in flight.
-    async fn refresh_claude_slot(&self, slot: &Slot) -> Result<Option<String>, ProbeError> {
+    async fn refresh_claude_slot(
+        &self,
+        slot: &Slot,
+    ) -> Result<Option<serde_json::Value>, ProbeError> {
         if !lock(&self.inner.inflight_refreshes).insert(slot.id.clone()) {
             return Ok(None);
         }
@@ -3148,7 +3322,7 @@ impl AgentAccounts {
         self.refresh_claude_slot_once(slot).await.map(Some)
     }
 
-    async fn refresh_claude_slot_once(&self, slot: &Slot) -> Result<String, ProbeError> {
+    async fn refresh_claude_slot_once(&self, slot: &Slot) -> Result<serde_json::Value, ProbeError> {
         let missing = ProbeError::NoCredentials {
             why: NoCredentials::Missing,
         };
@@ -3204,7 +3378,7 @@ impl AgentAccounts {
         if let Err(err) = self.write_slot(&refreshed) {
             tracing::warn!(slot = %slot.id, error = %err, "refreshed slot write failed");
         }
-        Ok(access_token)
+        Ok(refreshed.credentials)
     }
 }
 
@@ -3355,7 +3529,7 @@ impl AntigravityLogin {
                 .and_then(|u| u.plan_label.clone())
                 .or_else(|| plan.map(str::to_string)),
             active: true,
-            usage_windows: snapshot.map(|u| u.windows.clone()).unwrap_or_default(),
+            usage_windows: entry.map(|e| e.live_windows(now)).unwrap_or_default(),
             usage_fetched_at: entry.and_then(|e| e.fetched_at),
             usage_error: entry.and_then(|entry| {
                 usage_error_message(
@@ -3802,11 +3976,14 @@ fn antigravity_usage_key(method: &str, fingerprint: &str) -> String {
     usage_key(HarnessId::Antigravity, &format!("{method}:{short}"))
 }
 
-/// A short digest of a slot's credential blob — tells "same token that was
+/// A short digest of a login's tokens — tells "same token that was
 /// rejected" from "the CLI refreshed / the user re-logged in". Never the
 /// secret itself: this lands in the usage cache file.
 fn credentials_fingerprint(credentials: &serde_json::Value) -> String {
-    crate::repos::hex(&Sha256::digest(credentials.to_string().as_bytes()))[..16].to_string()
+    // Claude Code keeps MCP and plugin tokens, which change on their own,
+    // next to the login.
+    let login = credentials.get("claudeAiOauth").unwrap_or(credentials);
+    crate::repos::hex(&Sha256::digest(login.to_string().as_bytes()))[..16].to_string()
 }
 
 /// Send one probe request and decode its JSON body, classifying every
@@ -3909,7 +4086,7 @@ fn schema_error(provider: &'static str, body: &serde_json::Value) -> ProbeError 
 fn usage_error_message(
     harness: HarnessId,
     store_key: Option<&str>,
-    active: bool,
+    cli_owned: bool,
     error: &ProbeError,
     entry: &UsageEntry,
     now: i64,
@@ -3936,8 +4113,8 @@ fn usage_error_message(
         ProbeError::Unauthorized { .. } if harness == HarnessId::Devin => {
             "Signed out — sign in again".to_string()
         }
-        ProbeError::Unauthorized { .. } if active => {
-            // The CLI owns (and refreshes) the live token; it just hasn't yet.
+        ProbeError::Unauthorized { .. } if cli_owned => {
+            // The CLI refreshes the tokens it runs on; it just hasn't yet.
             format!(
                 "Session expired — it refreshes the next time {} runs",
                 stores::cli_name(harness)
@@ -3971,6 +4148,9 @@ fn usage_error_message(
         ProbeError::NoCredentials {
             why: NoCredentials::KeyExpired,
         } => "API key expired — connect again".to_string(),
+        ProbeError::NoCredentials {
+            why: NoCredentials::SignedOut,
+        } => "Signed out — sign in again".to_string(),
         ProbeError::NoCredentials {
             why: NoCredentials::Missing,
         } => return None,

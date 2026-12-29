@@ -1068,6 +1068,7 @@ impl Normalizer {
                             .rate_limit_info
                             .resets_at
                             .and_then(|seconds| seconds.checked_mul(1000)),
+                        window: f.rate_limit_info.rate_limit_type.clone(),
                     },
                     AgentEvent::Error {
                         // No reset time here: this computer's time zone may
@@ -1398,8 +1399,9 @@ mod tests {
         assert!(matches!(
             events.first(),
             Some(AgentEvent::UsageLimit {
-                resets_at: Some(1_800_000_000_000)
-            })
+                resets_at: Some(1_800_000_000_000),
+                window: Some(window),
+            }) if window == "five_hour"
         ));
     }
 

@@ -772,6 +772,7 @@ pub(crate) mod jsonrpc;
 pub mod mock;
 mod model_context;
 pub mod muse;
+pub mod onepassword;
 pub mod opencode;
 pub mod pi;
 pub mod process;

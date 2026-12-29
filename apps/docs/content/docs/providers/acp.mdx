@@ -59,7 +59,7 @@ Choose **Your own command** (or **Set up your own agent**) and tell Zuse how to 
 - **Name**: shown in the agent list and the composer.
 - **Command**: a program on your PATH, or a full path.
 - **Arguments**: separated by spaces, with shell-style quoting, for example `--acp --model "my model"`.
-- **Environment**: `KEY=value` pairs separated by spaces.
+- **Environment**: `KEY=value` pairs separated by spaces. A value can be a [1Password reference](/how-to/local-use-1password/).
 
 Zuse launches the command directly, without shell expansion. Environment values are stored encrypted, and afterward Zuse shows only the saved variable names. Choose **Save and check** to save the agent and test its connection.
 

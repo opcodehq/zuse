@@ -2131,7 +2131,7 @@ async fn run_session(session: Session) {
                             let text = message.to_lowercase();
                             ["usage limit", "rate limit", "limit reached", "hit your limit", "quota"].iter().any(|s| text.contains(s))
                         }) {
-                            if !send(&event_tx, AgentEvent::UsageLimit { resets_at: usage_limit_reset }).await { break 'main; }
+                            if !send(&event_tx, AgentEvent::UsageLimit { resets_at: usage_limit_reset, window: None }).await { break 'main; }
                         }
                         let status = if interrupted || stopping {
                             DoneStatus::Interrupted
