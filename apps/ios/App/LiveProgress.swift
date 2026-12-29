@@ -286,7 +286,7 @@ extension WorkspaceModel {
         Section {
           ProgressCard(.sample(at: .now, names: progress.showsNames), asOf: nil, key: nil)
             .padding(.vertical, 6)
-            .disabled(true)
+            .allowsHitTesting(false)
             .opacity(progress.on && available ? 1 : 0.45)
             .accessibilityHidden(true)
         }

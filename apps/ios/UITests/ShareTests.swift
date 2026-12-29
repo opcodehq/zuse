@@ -70,7 +70,10 @@ final class ShareTests: XCTestCase {
     let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
     safari.launch()
     safari.open(URL(string: "https://example.com")!)
-    XCTAssertTrue(safari.staticTexts["Example Domain"].firstMatch.waitForExistence(timeout: 30))
+    XCTAssertTrue(safari.staticTexts["Learn more"].firstMatch.waitForExistence(timeout: 30))
+    // A tip from iOS covers the menu the first time.
+    let tip = safari.buttons["xmark.circle.fill"]
+    if tip.waitForExistence(timeout: 5) { tip.tap() }
     let share = safari.buttons["ShareButton"]
     if !share.waitForExistence(timeout: 5) { safari.buttons["MoreMenuButton"].firstMatch.tap() }
     safari.buttons.matching(NSPredicate(format: "label == 'Share'")).firstMatch.tap()

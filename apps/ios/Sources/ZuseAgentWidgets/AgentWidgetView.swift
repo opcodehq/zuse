@@ -69,6 +69,9 @@
     }
   }
 
+  /// Behind a button and the empty part of a gauge.
+  private let quietFill = Color.primary.opacity(0.09)
+
   private struct ItemView: View {
     let item: AgentWidget.Item
     let destination: (URL?) -> URL?
@@ -99,7 +102,7 @@
             Text(text).monospacedDigit().foregroundStyle(.secondary).fixedSize()
           }
           .font(.caption)
-          Capsule().fill(.quaternary).frame(height: 6)
+          Capsule().fill(quietFill).frame(height: 6)
             .overlay(alignment: .leading) {
               GeometryReader { bar in
                 Capsule().fill(tone.color(accent)).frame(width: bar.size.width * value)
@@ -111,7 +114,7 @@
       case .button(let label, let link):
         let title = Text(label).font(.footnote.weight(.medium)).lineLimit(1)
           .frame(maxWidth: .infinity).padding(.vertical, 9).padding(.horizontal, 12)
-          .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+          .background(quietFill, in: RoundedRectangle(cornerRadius: 12))
         if let url = destination(link) {
           Link(destination: url) { title }.foregroundStyle(.primary)
         } else {

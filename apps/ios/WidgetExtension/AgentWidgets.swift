@@ -81,8 +81,15 @@ struct AgentWidgetEntryView: View {
     if let widget = entry.widget {
       let small = family == .systemSmall
       let chat = ChatLink.url(chat: widget.chatID)
-      AgentWidgetView(widget, saved: small ? nil : saved(widget), buttons: !small) { link in
-        link.map { AgentWidgetLink.url($0, on: widget) } ?? chat
+      // Spread out when everything still fits.
+      ViewThatFits(in: .vertical) {
+        ForEach([14, 8], id: \.self) { (spacing: CGFloat) in
+          AgentWidgetView(
+            widget, saved: small ? nil : saved(widget), spacing: spacing, buttons: !small
+          ) { link in
+            link.map { AgentWidgetLink.url($0, on: widget) } ?? chat
+          }
+        }
       }
       .frame(maxHeight: .infinity, alignment: .top)
       .privacySensitive()

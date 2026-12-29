@@ -93,7 +93,7 @@ struct ProgressWidgetView: View {
         if let first = picture.chats.first {
           VStack(alignment: .leading, spacing: 4) {
             HStack {
-              Image(systemName: first.state.symbol).font(.title3).foregroundStyle(first.state.tint)
+              ProgressMark(first.state, size: 20)
                 .accessibilityHidden(true)
               Spacer()
               Image("brand-mark").resizable().scaledToFit().frame(width: 18, height: 18)

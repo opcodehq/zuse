@@ -186,6 +186,7 @@ struct AgentWidgetTile<Actions: View>: View {
         }
       }
       .presentationDetents([.medium, .large])
+      .presentationBackground(AppTheme.surface)
     }
   }
 

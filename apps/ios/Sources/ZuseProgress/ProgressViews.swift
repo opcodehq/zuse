@@ -17,13 +17,39 @@
       case .done: "checkmark.circle.fill"
       }
     }
-    public var tint: Color {
+    fileprivate var tint: Color {
       switch self {
       case .waiting: .orange
       case .failed: .red
-      case .working: .secondary
-      case .done: Color(red: 140 / 255, green: 201 / 255, blue: 33 / 255)
+      // The app's lime.
+      case .working, .done: Color(red: 140 / 255, green: 201 / 255, blue: 33 / 255)
       }
+    }
+  }
+
+  /// A chat's state in color: an open ring while it works, a symbol otherwise.
+  public struct ProgressMark: View {
+    let state: ProgressState
+    let size: CGFloat
+
+    public init(_ state: ProgressState, size: CGFloat = 14) {
+      self.state = state
+      self.size = size
+    }
+    public var body: some View {
+      Group {
+        if state == .working {
+          Circle().stroke(Color.primary.opacity(0.15), lineWidth: size / 7)
+            .overlay {
+              Circle().trim(from: 0, to: 0.3).rotation(.degrees(-90))
+                .stroke(state.tint, style: StrokeStyle(lineWidth: size / 7, lineCap: .round))
+            }
+            .padding(size / 14)
+        } else {
+          Image(systemName: state.symbol).resizable().scaledToFit().foregroundStyle(state.tint)
+        }
+      }
+      .frame(width: size, height: size)
     }
   }
 
@@ -71,8 +97,7 @@
     }
     public var body: some View {
       HStack(spacing: 8) {
-        Image(systemName: chat.state.symbol).foregroundStyle(chat.state.tint)
-          .frame(width: 18).accessibilityHidden(true)
+        ProgressMark(chat.state).frame(width: 18).accessibilityHidden(true)
         Text(chat.name(key)).lineLimit(1).privacySensitive()
         Spacer(minLength: 8)
         ProgressDetail(chat, asOf: asOf).foregroundStyle(.secondary)
@@ -87,20 +112,23 @@
     public func name(_ key: ProgressKey?) -> String { title ?? key?.title(of: self) ?? "Chat" }
   }
 
-  /// The chats with a line that sums them up: on the lock screen, in the medium widget and in
-  /// Settings.
+  /// The chats with a line that sums them up: on the lock screen, in the Dynamic Island, in the
+  /// medium widget and in Settings.
   public struct ProgressCard: View {
     let picture: ProgressPicture
     let asOf: Date?
     let key: ProgressKey?
+    /// The Dynamic Island has less room than the lock screen.
+    let spacing: CGFloat
 
-    public init(_ picture: ProgressPicture, asOf: Date?, key: ProgressKey?) {
+    public init(_ picture: ProgressPicture, asOf: Date?, key: ProgressKey?, spacing: CGFloat = 11) {
       self.picture = picture
       self.asOf = asOf
       self.key = key
+      self.spacing = spacing
     }
     public var body: some View {
-      VStack(alignment: .leading, spacing: 11) {
+      VStack(alignment: .leading, spacing: spacing) {
         HStack(spacing: 8) {
           Image("brand-mark").resizable().scaledToFit().frame(width: 18, height: 18)
             .accessibilityLabel("Zuse")
