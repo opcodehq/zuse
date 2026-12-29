@@ -74,6 +74,12 @@ public struct TimelineUser: Equatable, Sendable {
   public let messages: [ChatMessage]
   /// Who sent it, when that was an Intern, its thread or another chat.
   public var sender: String? = nil
+  /// The sender's own chat.
+  public var senderChatID: String? = nil
+  /// Set when it came from GitHub or Slack.
+  public var origin: MessageOrigin? = nil
+  /// What it carries for the agent beside its words.
+  public var badges: [MessageBadge] = []
   /// Set for an activity notice: the one line that shows instead of the message.
   public var report: String? = nil
   /// The names of its files while the server has it and the transcript doesn't.
@@ -818,15 +824,21 @@ public enum ChatTimeline {
       return nil
     }
     let written = texts.filter { !$0.isEmpty }.joined(separator: "\n\n")
-    let sent = SentMessage(written)
-    let text = sent?.text ?? written
-    guard !text.isEmpty || !attachments.isEmpty || sent?.report != nil else { return nil }
+    let origin = MessageOrigin(group[0].content["_source"])
+    let (words, badges) = MessageBadge.split(origin?.text ?? written)
+    let task = SentMessage.withoutDelegation(words)
+    let sent = SentMessage(task)
+    let text = sent?.text ?? task
+    guard !text.isEmpty || !attachments.isEmpty || !badges.isEmpty || sent?.report != nil else {
+      return nil
+    }
     if attachments.isEmpty, isImageNote(text) { return nil }
     var seen = Set<String>()
     return TimelineUser(
       id: group[0].id, text: text,
       attachments: attachments.filter { seen.insert($0.id).inserted }, messages: group,
-      sender: sent?.name, report: sent?.report)
+      sender: sent?.label, senderChatID: sent?.chatID, origin: origin, badges: badges,
+      report: sent?.report)
   }
 
   /// Maps both vocabularies onto one set of parts and pairs legacy tool output with its call.

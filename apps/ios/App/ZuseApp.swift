@@ -457,6 +457,13 @@ struct WorkspaceView: View {
         tab = .more
         section = .settings
       }
+      .onReceive(NotificationCenter.default.publisher(for: .nativeOpenChat)) { note in
+        if let session = workspace.sessions.first(where: { $0.id == note.object as? String }) {
+          openChat(session)
+        } else {
+          workspace.error = "That chat isn’t on this computer."
+        }
+      }
       .onReceive(NotificationCenter.default.publisher(for: .nativeOpenPullRequest)) { note in
         if let url = note.object as? String { openPullRequestLink(url) }
       }

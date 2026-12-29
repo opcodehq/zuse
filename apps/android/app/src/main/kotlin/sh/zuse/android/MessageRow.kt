@@ -412,19 +412,6 @@ private fun Monospace(text: String) {
     }
 }
 
-/** Above the bubble of a message an Intern, its thread or another chat sent: who that was. */
-@Composable
-fun SenderName(name: String) {
-    Text(
-        name,
-        Modifier.padding(end = 4.dp, bottom = 2.dp),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
-}
-
 /** An activity notice: one quiet line instead of a message. */
 @Composable
 fun ReportLine(text: String) {
@@ -451,7 +438,7 @@ private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        user.sender?.let { SenderName(it) }
+        MessageBadgeRow(user)
         if (user.attachments.isNotEmpty())
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),

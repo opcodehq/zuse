@@ -7,6 +7,43 @@
   enum PreviewConversation {
     static let screenshotPath = "/preview/uploads/0f3a9c1e-composer.png"
 
+    /// Messages from elsewhere and what they carry, for `--badges-preview`.
+    static func badgeEntries() -> [JSONValue] {
+      let start = Int(Date().timeIntervalSince1970 * 1000) - 600_000
+      let conflicts =
+        "<context label=\"PR #370 · Merge conflicts\">\nPull request: https://github.com/northwind/atlas/pull/370\nBase: `main`\n\n- `src/preview.rs` was changed on both sides\n</context>\n\nRepair merge conflicts for PR #370 and run the relevant checks."
+      let comments =
+        "Please fix these.\n\nComments on the diff (each cites the file and line it belongs to; L = line number in the original file, R = in the changed file):\n- src/preview.rs:42 (R): Name this after what it returns.\n- src/preview.rs:57 (L): Why was this removed?"
+      return [
+        entry(
+          "badge-1", "user", at: start,
+          [
+            text(
+              "b1",
+              "[Message from Zuse chat Release notes (b3c91f89). Reply to it with the Zuse `send_message` tool, chat b3c91f89-2267-4861-ad07-a014cddb7c8f.]\n\nThe preview fix is in. Can you check the notes before we ship?"
+            )
+          ]),
+        entry("badge-2", "user", at: start + 60_000, [text("b2", conflicts)]),
+        entry("badge-3", "user", at: start + 120_000, [text("b3", comments)]),
+        entry(
+          "badge-4", "user", at: start + 180_000,
+          [
+            part(
+              "s4", "messageSource",
+              [
+                "source": .object([
+                  "_tag": .string("github"),
+                  "text": .string("It has merge conflicts with its base branch."),
+                  "repository": .string("northwind/atlas"), "number": .number(370),
+                  "url": .string("https://github.com/northwind/atlas/pull/370"),
+                  "event": .string("conflict"),
+                ])
+              ]),
+            text("b4", "Activity on pull request northwind/atlas#370: …"),
+          ]),
+      ]
+    }
+
     /// Entries as `WatchDocMessages` sends them. `running` adds a turn still in progress.
     /// `streamed` grows the running reply's text, to simulate a turn streaming in.
     static func entries(now: Date = Date(), running: Bool, streamed: String? = nil) -> [JSONValue] {

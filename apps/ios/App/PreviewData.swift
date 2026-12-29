@@ -206,7 +206,9 @@
         try fold.apply(
           .object([
             "reset": .array(
-              selected?.threadId == nil
+              arguments.contains("--badges-preview")
+                ? PreviewConversation.badgeEntries()
+                : selected?.threadId == nil
                 ? PreviewConversation.entries(running: running)
                 : session.id == "preview-session"
                   ? PreviewConversation.cloudEntries(finished: true) : [])

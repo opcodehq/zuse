@@ -115,9 +115,7 @@ private struct UserMessageView: View {
   }
   private var message: some View {
     VStack(alignment: .trailing, spacing: 6) {
-      if let sender = user.sender {
-        Text(sender).font(.system(size: TextSize.small)).foregroundStyle(.secondary).lineLimit(1)
-      }
+      if MessageBadgeRow.shows(user) { MessageBadgeRow(user: user) }
       if !user.attachments.isEmpty {
         AttachmentRow(
           attachments: user.attachments, sessionID: user.sessionID, rpc: rpc, alignment: .trailing)
@@ -243,7 +241,7 @@ private struct AttachmentRow: View {
 }
 
 /// A flow layout: children left to right (or right to left), wrapping at the edge.
-private struct WrappingRow: Layout {
+struct WrappingRow: Layout {
   var spacing: CGFloat
   var trailing: Bool
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
