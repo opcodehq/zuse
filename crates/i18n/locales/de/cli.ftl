@@ -181,3 +181,7 @@ cli-paired_link_file = Private Datei mit einem Kopplungslink für die Verbindung
 cli-desktop_missing = Die Zuse-Desktop-App ist hier nicht installiert, daher kann kein Fenster geöffnet werden. Verwende stattdessen einen dieser Befehle.
 
 cli-status_remote = Fernzugriff
+
+cli-doctor = Diese Installation prüfen und sagen, wie sich Fehler beheben lassen
+
+cli-doctor_json = Den Bericht als JSON für Skripte ausgeben

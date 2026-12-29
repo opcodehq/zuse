@@ -1,0 +1,68 @@
+---
+title: Traces and metrics
+icon: Activity
+navTitle: "Traces and metrics"
+description: Send how long turns take, what they cost and which tools they call to your own OpenTelemetry collector.
+section: reference
+order: 95
+platforms: [desktop]
+providers: [claude, codex, grok, cursor, opencode, kiro, pi]
+prerequisites: []
+related: [/reference/diagnostics, /serve/command-reference]
+next: /reference/settings
+lastVerified: "2026-12-28"
+---
+
+
+Zuse can send its own traces and metrics to a collector that you run, over OTLP/HTTP. It is off until you turn it on, and it is separate from **Share usage analytics**: neither switches the other.
+
+## Turn it on
+
+Open **Settings → Diagnostics** on the computer that runs your agents, find **Traces and metrics**, enter the collector's address, such as `http://localhost:4318`, and turn on **Send to a collector**. **Test** sends an empty batch and says whether the collector takes it.
+
+If the collector needs a key, enter it under **Headers** as `name=value`, for example `Authorization=Bearer abc`. Headers stay on that computer. Zuse forgets them when you change the address.
+
+Each computer has its own setting.
+
+## Use environment variables
+
+The standard variables also turn it on, for example for `zuse serve`. They win over the settings.
+
+| Variable | What it does |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | The collector's address. Zuse adds `/v1/traces` and `/v1/metrics`. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | The full address for one of the two. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers as `name=value`, with commas between them. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` (the default) or `http/json`. gRPC is not supported. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_COMPRESSION` | Milliseconds to wait for an answer, and `gzip`. |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | Your own name and labels for this computer. |
+| `OTEL_TRACES_EXPORTER=none`, `OTEL_METRICS_EXPORTER=none` | Turns one of the two off. |
+| `OTEL_SDK_DISABLED=true` | Turns both off, whatever the settings say. |
+
+Headers, protocol, timeout and compression also have a version for one of the two, such as `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
+
+## What is sent
+
+Names follow OpenTelemetry's conventions for generative AI. Names that start with `zuse.` are for what those conventions don't cover.
+
+A turn is a trace. Its first span is `invoke_agent`, with the agent, the model, the chat's id, how long the message waited, how long the model worked and why a failed turn failed. Every tool call is an `execute_tool` span below it, and a sub-agent's calls are below the call that started the sub-agent.
+
+| Metric | What it measures |
+| --- | --- |
+| `gen_ai.invoke_agent.duration` | How long a turn took |
+| `gen_ai.invoke_agent.tool_calls` | Tool calls in a turn |
+| `gen_ai.execute_tool.duration` | How long a tool call took |
+| `zuse.turn.model.duration` | Time in a turn with no tool running and no question open |
+| `zuse.turn.queue.duration` | Time between sending a message and the start of its turn |
+| `gen_ai.client.inference.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | Tokens |
+| `zuse.usage.cost` | What the tokens cost at the provider's list prices, in US dollars |
+
+Tokens and cost come from the same history as the Usage page, a few seconds after a turn ends. Agents whose usage Zuse can't read there, such as Cursor, have traces and times but no tokens.
+
+## What is never sent
+
+Prompts, replies, reasoning, commands, tool results, file contents, file names, project names, error texts, keys and the computer's name are never sent. A failed turn carries a class such as `model_capacity` in place of its error text. A tool that gives a title where others give a name is sent as `other`.
+
+## When the collector is slow or gone
+
+Agents don't wait for it. Zuse keeps a limited number of finished spans in memory and drops the ones that don't fit. Settings → Diagnostics says when the last batch went out, or what went wrong.

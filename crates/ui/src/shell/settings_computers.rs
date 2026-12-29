@@ -144,6 +144,7 @@ impl Shell {
                 | SettingsSection::Agents
                 | SettingsSection::Archived
                 | SettingsSection::Storage
+                | SettingsSection::Diagnostics
         )
     }
 
@@ -350,16 +351,36 @@ impl Shell {
         page.into_any_element()
     }
 
-    /// What Zuse keeps on the picked computer's disk.
-    pub(super) fn computer_storage_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The computer picked in "Settings for", by its key and its state.
+    fn picked_computer(&self, cx: &App) -> Option<(String, Entity<AppState>)> {
         let (shown, _) = self.settings_states(cx);
         let state = if shown == LOCAL {
             self.state.clone()
         } else {
-            let Some(state) = self.computer_state(&shown) else {
-                return Empty.into_any_element();
-            };
-            state
+            self.computer_state(&shown)?
+        };
+        Some((shown, state))
+    }
+
+    /// What Zuse runs on the picked computer.
+    pub(super) fn computer_diagnostics_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((shown, state)) = self.picked_computer(cx) else {
+            return Empty.into_any_element();
+        };
+        // A computer that was removed and added again has a new connection.
+        self.diagnostics_pages
+            .retain(|key, page| *key != shown || page.read(cx).shows(&state));
+        self.diagnostics_pages
+            .entry(shown)
+            .or_insert_with(|| cx.new(|cx| settings::diagnostics::DiagnosticsPage::new(state, cx)))
+            .clone()
+            .into_any_element()
+    }
+
+    /// What Zuse keeps on the picked computer's disk.
+    pub(super) fn computer_storage_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((shown, state)) = self.picked_computer(cx) else {
+            return Empty.into_any_element();
         };
         // A computer that was removed and added again has a new connection.
         self.storage_pages
@@ -437,7 +458,11 @@ impl Shell {
         .on_select(move |this, index, _, cx| {
             if let Some(target) = targets.get(index) {
                 this.settings_target = target.clone();
-                if let Some(page) = this.storage_pages.get(&this.settings_states(cx).0) {
+                let shown = this.settings_states(cx).0;
+                if let Some(page) = this.storage_pages.get(&shown) {
+                    page.update(cx, |page, cx| page.on_visit(cx));
+                }
+                if let Some(page) = this.diagnostics_pages.get(&shown) {
                     page.update(cx, |page, cx| page.on_visit(cx));
                 }
                 cx.notify();
@@ -605,6 +630,7 @@ mod tests {
             SettingsSection::Agents,
             SettingsSection::Archived,
             SettingsSection::Storage,
+            SettingsSection::Diagnostics,
         ] {
             assert!(Shell::settings_live_on_computer(section), "{section:?}");
         }

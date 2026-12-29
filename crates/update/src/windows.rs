@@ -176,11 +176,8 @@ fn session_is_ending() -> bool {
 
 /// Whether `zuse daemon install` was run for this account.
 fn service_installed() -> bool {
-    std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
-        Path::new(&local)
-            .join(r"Zuse\service\service.json")
-            .exists()
-    })
+    super::service::windows::Folder::of_this_user()
+        .is_ok_and(|folder| !matches!(folder.definition(), Ok(None)))
 }
 
 #[derive(serde::Deserialize)]

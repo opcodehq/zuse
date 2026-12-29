@@ -17,3 +17,22 @@ pub fn manual_command(id: HarnessId) -> Option<&'static str> {
         Zuse | Kiro | Antigravity | ClaudeProxy | Mock | CustomAcp(_) => return None,
     })
 }
+
+/// What signs an agent in from a terminal.
+pub fn login_command(harness: HarnessId) -> Option<&'static str> {
+    Some(match harness {
+        HarnessId::ClaudeCode => "claude /login",
+        HarnessId::Codex => "codex login",
+        HarnessId::Cursor => "cursor-agent login",
+        HarnessId::Gemini => "gemini /auth",
+        HarnessId::Grok => "grok login",
+        HarnessId::Devin => "devin auth login",
+        HarnessId::Opencode => "opencode auth login",
+        HarnessId::Pi => "pi",
+        HarnessId::OhMyPi => "omp login",
+        HarnessId::Hermes => "hermes auth add",
+        HarnessId::Kiro => "kiro-cli login",
+        HarnessId::Muse => "muse login",
+        _ => return None,
+    })
+}

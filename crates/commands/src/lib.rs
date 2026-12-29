@@ -6,6 +6,7 @@ mod auth;
 mod cli;
 pub mod config;
 mod daemon;
+mod doctor;
 pub mod legacy;
 mod logging;
 pub mod paths;
@@ -99,6 +100,7 @@ pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result
             }
             Ok(())
         }
+        Command::Doctor { json } => doctor::main(global.ipc_port, json, l10n),
         Command::Login { no_browser } => {
             block_on(auth::login(config::engine_config(port), no_browser))
         }
