@@ -355,7 +355,7 @@ impl PullRequestDetailPage {
                             .font_family(theme.font_mono.clone())
                             .text_size(px(11.0))
                             .text_color(theme.text_faint)
-                            .child(place),
+                            .child(SensitiveText::new(place)),
                     )
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.close_review(None, cx);
