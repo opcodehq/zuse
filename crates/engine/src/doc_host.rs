@@ -4055,6 +4055,11 @@ impl DocHost {
     pub fn purge_chat(&self, chat_id: &str) {
         let removed = lock(&self.inner.handles).remove(chat_id);
         drop(removed);
+        if let Some(uploads) = self.inner.uploads.get()
+            && let Err(err) = crate::mcp_apps::Store::new(uploads.dir(), chat_id).remove_all()
+        {
+            tracing::warn!(chat = %chat_id, error = %err, "the chat's views were not removed");
+        }
         if let Err(err) = self.inner.store.delete_snapshot(chat_id) {
             tracing::warn!(chat = %chat_id, error = %err, "snapshot delete failed");
         }

@@ -399,7 +399,7 @@ impl HostedBrowser {
                 header::HeaderName::from_static("cross-origin-opener-policy"),
                 HeaderValue::from_static("same-origin"),
             ))
-            .layer(SetResponseHeaderLayer::overriding(
+            .layer(SetResponseHeaderLayer::if_not_present(
                 header::HeaderName::from_static("cross-origin-embedder-policy"),
                 HeaderValue::from_static("require-corp"),
             )))

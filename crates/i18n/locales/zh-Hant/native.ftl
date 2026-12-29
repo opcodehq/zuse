@@ -1498,3 +1498,51 @@ native-keep_awake_on_battery = 有聊天正在工作，但這台電腦正在使�
 native-keep_awake_no_login_session = 此處無法使用。Linux 只在登入工作階段中提供此功能，而 Zuse 在沒有工作階段的情況下執行。
 
 native-keep_awake_unsupported = 此處無法使用。這台電腦的系統不提供此功能。
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = 允許
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = 在此一律允許
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = 不允許
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = 允許此檢視在 { $server } 上執行「{ $tool }」嗎？
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = 開啟此連結？
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = 將來自 { $server } 的這則訊息傳送到聊天？
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = 儲存此檔案？
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = 全螢幕
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = 結束全螢幕
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = 未連線
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = 代理程式的工作階段已結束。這是最後的結果。
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = 正在載入檢視…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = 正在等待連線…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = 無法顯示此檢視。
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = 無法顯示此檢視。以下是工具的結果。
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = 重試

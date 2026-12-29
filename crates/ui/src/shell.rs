@@ -17577,7 +17577,7 @@ impl Render for Shell {
             self.chat(cx)
                 .transcript()
                 .clone()
-                .update(cx, |transcript, _| transcript.release_html_visuals());
+                .update(cx, |transcript, _| transcript.release_embedded_pages());
         }
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)
