@@ -115,6 +115,19 @@ fn dictation_goes_on_after_a_tap_and_ends_with_a_hold(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dictated_words_stay_apart_from_the_draft(cx: &mut TestAppContext) {
+    let input = cx.new(|cx| ComposerInput::new("Draft", cx));
+    input.update(cx, |input, cx| {
+        input.set_text("Fix it.Thanks", cx);
+        input.dictation.begin("Fix it.Thanks", 7..7);
+        for text in ["Then", "Then test it."] {
+            input.dictation.replace(&mut input.content, text);
+        }
+        assert_eq!(input.content, "Fix it. Then test it. Thanks");
+    });
+}
+
+#[gpui::test]
 fn dictation_releasing_input_releases_microphone(cx: &mut TestAppContext) {
     let input = cx.new(|cx| ComposerInput::new("Draft", cx));
     let fake = input.update(cx, |input, cx| start(input, cx));

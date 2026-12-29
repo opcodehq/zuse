@@ -339,8 +339,15 @@ impl Dictation {
         if transcript.trim().is_empty() {
             return None;
         }
-        content.replace_range(self.range.clone(), transcript);
-        self.range.end = self.range.start + transcript.len();
+        let mut words = transcript.to_owned();
+        if zuse_voice::need_space(&content[..self.range.start], transcript) {
+            words.insert(0, ' ');
+        }
+        if zuse_voice::need_space(transcript, &content[self.range.end..]) {
+            words.push(' ');
+        }
+        content.replace_range(self.range.clone(), &words);
+        self.range.end = self.range.start + words.len();
         if let Some(waiting) = &mut self.finish_started {
             *waiting = Instant::now();
         }

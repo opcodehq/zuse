@@ -65,17 +65,18 @@ export function wav(samples: Float32Array): Uint8Array {
   return bytes;
 }
 
-/** Scripts that write no spaces between words. */
+/** Scripts that write no spaces between words. The desktop's rule is in crates/voice/src/spacing.rs. */
 const UNSPACED = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}`;
-const ENDS_WORD = new RegExp(String.raw`(?![${UNSPACED}])[\p{L}\p{M}\p{N}.,;:!?)\]"'،؛؟]$`, "u");
-const STARTS_WORD = new RegExp(String.raw`^(?![${UNSPACED}])[\p{L}\p{N}(]`, "u");
+const ENDS_WORD = new RegExp(String.raw`(?![${UNSPACED}])[\p{L}\p{M}\p{N}.,;:!?)\]،؛؟]$`, "u");
+const STARTS_WORD = new RegExp(String.raw`^(?![${UNSPACED}])[\p{L}\p{N}(\[“¿¡]`, "u");
 
 /** Puts words at the caret, with a space where two words would touch. */
 export function insert(text: string, at: number, words: string): { text: string; caret: number } {
   const before = text.slice(0, at);
   const after = text.slice(at);
-  const lead = ENDS_WORD.test(before) ? " " : "";
-  const trail = STARTS_WORD.test(after) ? " " : "";
+  const between = (one: string, next: string) => (ENDS_WORD.test(one) && STARTS_WORD.test(next) ? " " : "");
+  const lead = between(before, words);
+  const trail = between(words, after);
   const placed = lead + words + trail;
   return { text: before + placed + after, caret: at + placed.length };
 }

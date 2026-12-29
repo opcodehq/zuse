@@ -9,6 +9,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod resample;
+mod spacing;
+
+pub use spacing::need_space;
 
 pub const MAX_SECONDS: usize = 150;
 /// A pause this long ends a phrase; shorter gaps fall between words.
@@ -367,7 +370,7 @@ impl Delivery {
             if text.is_empty() {
                 continue;
             }
-            if !self.text.is_empty() {
+            if need_space(&self.text, text) {
                 self.text.push(' ');
             }
             self.text.push_str(text);

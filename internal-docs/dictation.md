@@ -21,9 +21,15 @@ A recording goes in, its words go into the message box, and nothing is kept.
 
 The desktop always asks the engine on its own computer, also when the open chat runs on another one: the microphone is here. The web client asks the computer it is connected to, and says so by name.
 
+## Starting and stopping
+
+On the desktop a release within 300 ms is a tap, and the recording goes on until the next press. A longer hold ends on release, also when the window loses focus, because the release then goes elsewhere. The web client only taps.
+
+A tapped recording goes on while another window has focus. It ends, and keeps its words, when the person moves on inside Zuse, where the microphone's controls may be out of sight, and after 150 seconds. Opening another chat or pressing Escape drops it.
+
 ## `crates/speech`
 
-`Speech` is the whole interface: `watch`, `download`, `cancel`, `remove`, `warm`, `transcribe`, `change_words`, `spell`. Behind it:
+`Speech::shared` gives every open workspace the same service for a data folder. `Speech` is the whole interface: `watch`, `download`, `cancel`, `remove`, `warm`, `transcribe`, `change_words`, `spell`. Behind it:
 
 - **The recognizer is its own process.** The program starts itself again with `--zuse-speech-host`. Audio goes in over stdin, text comes back over stdout, and stderr is dropped because the libraries may print. A crash costs one phrase, cancelling ends the process, and after a minute without use the process ends and takes the model's memory with it. `main` must call `speech_host::requested()` before anything reads the arguments.
 - **Models** are pinned in `catalog.rs` by revision, size and SHA-256. A download continues where it stopped, is checked, and only then gets its real name.
