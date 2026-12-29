@@ -155,7 +155,7 @@ export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean;
           onOpenChange={(open) => open && loadUsage(false)}
           trigger={(p) => (
             <button type="button" {...p} class="sb-fbtn" title="Usage limits" disabled={!available()} onPointerEnter={() => loadUsage(false)}>
-              <Icon name="analytics" size={16} />
+              <Icon name="analytics" size={14} />
             </button>
           )}
         />

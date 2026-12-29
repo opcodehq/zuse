@@ -1582,6 +1582,15 @@ native-keep_awake_no_login_session = ここでは使えません。Linux では�
 
 native-keep_awake_unsupported = ここでは使えません。このコンピューターのシステムは対応していません。
 
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = このチャット
+
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = 常に許可
+
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = 「このチャット」と「常に許可」の対象
+
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = 許可
 

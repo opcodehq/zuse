@@ -1,5 +1,6 @@
 //! Profile-scoped, stale-while-refresh catalogue loading. Only public rate data is fetched.
-use super::Catalogue;
+use super::{Catalogue, custom::Custom};
+use crate::{CustomPrices, SetPrice};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -23,6 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Pricing {
     fallback: Arc<Catalogue>,
     remote: Option<Arc<Remote>>,
+    custom: Custom,
 }
 struct Remote {
     path: PathBuf,
@@ -42,6 +44,7 @@ impl Pricing {
         Self {
             fallback: table,
             remote: None,
+            custom: Custom::default(),
         }
     }
     pub fn bundled() -> Self {
@@ -54,6 +57,7 @@ impl Pricing {
         let fallback = Catalogue::bundled();
         Self {
             fallback: fallback.clone(),
+            custom: Custom::kept_in(directory),
             remote: Some(Arc::new(Remote {
                 path: directory.join("model-prices.json"),
                 url: url.into(),
@@ -69,6 +73,15 @@ impl Pricing {
                 }),
             })),
         }
+    }
+    /// The prices the user set.
+    pub async fn custom(&self) -> std::io::Result<CustomPrices> {
+        self.custom.all().await
+    }
+    /// Sets or removes the user's own price for a model.
+    pub async fn set(&self, change: SetPrice) -> Result<(), String> {
+        let table = self.load(false).await;
+        self.custom.set(&table, change).await
     }
     /// Normal opens return an available snapshot; forced reports wait for a stale refresh.
     /// Fresh prices still have a 24-hour lifetime, independent of the report's one-minute cache.
@@ -166,11 +179,11 @@ impl Remote {
         .ok()?
         .ok()?;
         // A storage failure must not discard a successfully downloaded catalogue.
-        let _ = write_cache(&self.path, &bytes).await;
+        let _ = write(&self.path, &bytes).await;
         Some(table)
     }
 }
-async fn write_cache(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) async fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let directory = path.parent().expect("pricing cache has a directory");
     tokio::fs::create_dir_all(directory).await?;

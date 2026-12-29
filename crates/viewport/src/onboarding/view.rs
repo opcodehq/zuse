@@ -1224,7 +1224,7 @@ impl Onboarding {
                     "Run agents on your own computer",
                     Some(
                         row_button("onboarding-desktop", "Download")
-                            .on_click(|_, _, cx| cx.open_url("https://www.zuse.sh"))
+                            .on_click(|_, _, cx| cx.open_url(zuse_protocol::presentation::WEBSITE))
                             .into_any_element(),
                     ),
                 )

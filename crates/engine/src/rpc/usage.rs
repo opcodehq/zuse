@@ -181,6 +181,6 @@ impl EngineRpc {
     }
 }
 
-fn usage_error(error: impl std::fmt::Display) -> RpcError {
+pub(super) fn usage_error(error: impl std::fmt::Display) -> RpcError {
     RpcError::Failed(error.to_string())
 }

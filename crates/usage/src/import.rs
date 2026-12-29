@@ -1,6 +1,7 @@
 //! Source importers inspect usage metadata without launching a provider or writing its files.
 use crate::{
     Data, FundingWindow, Record, ServiceTierWindow, SessionLink, SourceStatus, TokenCounts,
+    turns::{OpenedPullRequest, Turn, TurnReader},
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags};
@@ -56,6 +57,8 @@ struct Parsed {
     session_links: Vec<SessionLink>,
     funding_windows: Vec<FundingWindow>,
     service_tier_windows: Vec<ServiceTierWindow>,
+    turns: Vec<Turn>,
+    pull_requests: Vec<OpenedPullRequest>,
     skipped: usize,
 }
 #[derive(Default)]
@@ -90,6 +93,8 @@ impl Importer {
                         result
                             .service_tier_windows
                             .extend(parsed.service_tier_windows);
+                        result.turns.extend(parsed.turns);
+                        result.pull_requests.extend(parsed.pull_requests);
                         skipped += parsed.skipped;
                     }
                     Err(_) => failures += 1,
@@ -235,6 +240,8 @@ impl Importer {
             session_links: Vec::new(),
             funding_windows: Vec::new(),
             service_tier_windows: Vec::new(),
+            turns: Vec::new(),
+            pull_requests: Vec::new(),
             skipped: 0,
         };
         if database {
@@ -671,8 +678,12 @@ fn read_native(lines: impl Iterator<Item = Value>, path: &Path, source: &Source,
     let mut codex_session = None;
     let mut funded_turn = None;
     let mut tier_turn: Option<(DateTime<Utc>, bool)> = None;
+    let mut turns = TurnReader::new(file_session(path).unwrap_or_default());
     for v in lines {
         let e = &v["event"];
+        if let Some(at) = timestamp(&v["at"]) {
+            turns.read(at, e);
+        }
         if e["type"] == "sessionStarted" {
             model = text(&e["model"]).unwrap_or(model);
             cwd = text(&e["cwd"]).or(cwd);
@@ -778,6 +789,9 @@ fn read_native(lines: impl Iterator<Item = Value>, path: &Path, source: &Source,
             fast,
         });
     }
+    turns.finish();
+    out.turns = turns.turns;
+    out.pull_requests = turns.pull_requests;
 }
 fn read_database(
     path: &Path,

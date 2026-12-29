@@ -181,7 +181,7 @@ fn main() -> anyhow::Result<()> {
                 pause(cx,400).await;capture(window.into(),cx,&output,"appshots-transcript-dark-1100")?;
                 state.update(cx,|s,cx|{s.queue=queue;cx.notify();});
                 let evidence_shots=shots.clone();
-                let composer=window.update(cx,|s,_,_|s.fixture_appshots_composer())?;
+                let composer=window.update(cx,|s,_,cx|s.fixture_appshots_composer(cx))?;
                 composer.update(cx,|c,cx| {for mut shot in shots {
                     shot.app_icon=appshots::presentation_icon(&appshots::AppshotPresentation {app_name:shot.app_name.clone(),window_title:shot.window_title.clone(),bundle_identifier:shot.bundle_identifier.clone()});
                     c.stage_appshot(shot,cx);

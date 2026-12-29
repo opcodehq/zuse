@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentAccount } from "../data";
 import { mergeAccounts, mergeOverviews, mergeSessions } from "./merge";
+import { parsePrice, priceChoices } from "./custom-prices";
 import type { Overview, UsageGroup } from "./state";
 
 const group = (key: string, label: string, tokens: number, costUsd: number | null): UsageGroup => ({
@@ -29,6 +30,24 @@ test("computers add up by day and project", () => {
   assert.equal(all.byProject.filter((p) => p.label === "web").length, 3);
   assert.equal(mergeOverviews([{ id: "laptop", report: laptop }]), laptop);
   assert.equal(mergeOverviews([]), null);
+});
+
+test("prices people set are kept together and show up as choices", () => {
+  const model = (key: string, tokens: number, cost: number | null) => group(key, key, tokens, cost);
+  const base = report(group("", "", 1, null), [], [], "2026-12-03T10:00:00Z");
+  const laptop = { ...base, byModel: [model("small", 1, null), model("priced", 9, 2), model("big", 5, null), model("known", 3, 1)], customPrices: { priced: { kind: "rates", input: 1, output: 2 } as const } };
+  const studio = { ...base, customPrices: { priced: { kind: "rates", input: 7, output: 7 } as const, gone: { kind: "sameAs", model: "known" } as const } };
+  const both = mergeOverviews([{ id: "laptop", report: laptop }, { id: "studio", report: studio }, { id: "old", report: base }])!;
+  assert.deepEqual(both.customPrices, { priced: laptop.customPrices.priced, gone: studio.customPrices.gone });
+  const choices = priceChoices(both);
+  assert.deepEqual(choices.models.map(({ model, price }) => [model, price?.kind]), [["big", undefined], ["small", undefined], ["gone", "sameAs"], ["priced", "rates"]]);
+  assert.deepEqual(choices.known, ["priced", "known"]);
+  assert.equal(mergeOverviews([{ id: "a", report: base }, { id: "b", report: base }])!.customPrices, null);
+});
+
+test("prices are read the way people type them", () => {
+  for (const [text, price] of [["3", 3], [" $0.25 ", 0.25], ["1,5", 1.5], ["0", 0], [".5", 0.5]] as const) assert.equal(parsePrice(text), price, text);
+  for (const text of ["", "-1", "free", "1e3", "NaN", "1,000.50", "$"]) assert.equal(parsePrice(text), null, text);
 });
 
 test("sessions of several computers are one sorted list", () => {

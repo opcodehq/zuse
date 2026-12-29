@@ -1237,6 +1237,15 @@ native-keep_awake_no_login_session = Not available here. Linux offers it only in
 # Context: Settings: under "Keep this computer awake".
 native-keep_awake_unsupported = Not available here. This computer's system doesn't offer it.
 
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = This chat
+
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = Always
+
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = What “This chat” and “Always” allow
+
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = Allow
 

@@ -131,8 +131,8 @@
   outline-offset: 2px;
 }
 .zp-requests .t-question[tabindex="-1"]:focus { outline: none; border-color: color-mix(in srgb, var(--text) 13%, transparent); }
-.zp-requests .t-permission-actions .t-ghost:disabled { display: none; }
-.zp-requests .t-permission-actions { justify-content: flex-start; gap: 7px; margin-top: 14px; }
+.zp-requests .t-permission-actions { gap: 7px; margin-top: 14px; }
+.zp-requests .t-permission-deny { margin-left: 0; }
 .zp-requests .t-permission-detail { background: none; padding: 0; font-size: 13px; color: var(--text-muted); line-height: 1.5; }
 .zp-requests .t-primary, .zp-requests .t-ghost:not(.t-icon), .zp-decision .btn {
   margin: 0;

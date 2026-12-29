@@ -28,6 +28,8 @@ impl ProcessNotifier for Notices {
 struct Callbacks {
     allow: AtomicBool,
     approvals: AtomicUsize,
+    /// Whether the last request said that it reaches keys.
+    sensitive: AtomicBool,
     plans: Mutex<Vec<Vec<PlanStep>>>,
     images: Mutex<std::collections::BTreeMap<String, Image>>,
     files: Mutex<std::collections::BTreeMap<String, Image>>,
@@ -49,7 +51,8 @@ impl NativeCallbacks for Callbacks {
     fn plans(&self) -> bool {
         true
     }
-    async fn approve(&self, _: ApprovalRequest, _: ToolContext) -> Result<bool, Error> {
+    async fn approve(&self, request: ApprovalRequest, _: ToolContext) -> Result<bool, Error> {
+        self.sensitive.store(request.sensitive, Ordering::SeqCst);
         self.approvals.fetch_add(1, Ordering::SeqCst);
         Ok(self.allow.load(Ordering::Acquire))
     }
@@ -667,6 +670,27 @@ async fn external_tools_cannot_bypass_plan_or_runtime_permissions() {
     fixture.mode.store(0, Ordering::Release);
     fixture.call("mcp_call", args("write")).await.unwrap();
     assert_eq!(extensions.0.load(Ordering::SeqCst), 2);
+}
+
+/// The host answers Full access itself unless it hears that keys are involved,
+/// and a patch carries no path it could check.
+#[tokio::test]
+async fn a_patch_that_reaches_keys_says_so_when_it_asks() {
+    let callbacks = Arc::new(Callbacks::default());
+    let fixture = Fixture::new(Some(callbacks.clone())).await;
+    fixture.mode.store(2, Ordering::Release);
+    for (file, sensitive) in [("a.txt", false), (".env", true)] {
+        let patch = format!("*** Begin Patch\n*** Add File: {file}\n+A=1\n*** End Patch");
+        let applied = fixture.call("apply_patch", json!({"patch": patch})).await;
+        assert!(applied.is_err());
+        assert_eq!(
+            callbacks.sensitive.load(Ordering::SeqCst),
+            sensitive,
+            "{file}"
+        );
+    }
+    assert_eq!(callbacks.approvals.load(Ordering::SeqCst), 2);
+    fixture.tools.close().await;
 }
 
 #[tokio::test]
