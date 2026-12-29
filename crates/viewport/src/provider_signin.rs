@@ -7,6 +7,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use zuse_i18n::messages as msg;
 use zuse_protocol::HarnessId;
+pub use zuse_protocol::provider_setup::login_command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoginOption {
@@ -44,23 +45,6 @@ pub fn login_options(harness: HarnessId) -> Vec<LoginOption> {
             }]
         }
     }
-}
-pub fn login_command(harness: HarnessId) -> Option<&'static str> {
-    Some(match harness {
-        HarnessId::ClaudeCode => "claude /login",
-        HarnessId::Codex => "codex login",
-        HarnessId::Cursor => "cursor-agent login",
-        HarnessId::Gemini => "gemini /auth",
-        HarnessId::Grok => "grok login",
-        HarnessId::Devin => "devin auth login",
-        HarnessId::Opencode => "opencode auth login",
-        HarnessId::Pi => "pi",
-        HarnessId::OhMyPi => "omp login",
-        HarnessId::Hermes => "hermes auth add",
-        HarnessId::Kiro => "kiro-cli login",
-        HarnessId::Muse => "muse login",
-        _ => return None,
-    })
 }
 /// Setup guidance for agents whose CLI owns sign-in entirely.
 pub fn login_hint(harness: HarnessId, cx: &App) -> Option<String> {

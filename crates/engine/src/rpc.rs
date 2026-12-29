@@ -71,9 +71,11 @@ mod mcp_apps;
 mod message_search;
 mod phone_widgets;
 pub(crate) mod port_tunnels;
+mod running;
 mod simulators;
 mod storage;
 mod t3_import;
+mod telemetry;
 #[cfg(unix)]
 pub mod to_cloud;
 mod transcript_window;
@@ -819,6 +821,7 @@ enum MutateParams {
 pub struct EngineRpc {
     website_connector: std::sync::Arc<dyn crate::website::Connector>,
     analytics: Option<zuse_analytics::Analytics>,
+    telemetry: Option<zuse_telemetry::Exporter>,
     archives: crate::archives::Archives,
     keep_awake: Option<crate::keep_awake::KeepAwake>,
     code_reviews: crate::code_reviews::CodeReviews,
@@ -916,6 +919,7 @@ impl EngineRpc {
         Self {
             website_connector: std::sync::Arc::new(crate::website::PublicHttps),
             analytics: None,
+            telemetry: None,
             archives,
             keep_awake: None,
             code_reviews,
@@ -991,6 +995,11 @@ impl EngineRpc {
 
     pub fn with_analytics(mut self, analytics: zuse_analytics::Analytics) -> Self {
         self.analytics = Some(analytics);
+        self
+    }
+
+    pub fn with_telemetry(mut self, telemetry: zuse_telemetry::Exporter) -> Self {
+        self.telemetry = Some(telemetry);
         self
     }
 
@@ -3994,7 +4003,9 @@ impl EngineRpc {
                             .map_err(failed)?;
                     }
                 }
-                RpcReply::value(&rules.snapshot(&project, chat).map_err(failed)?)
+                let mut snapshot = rules.snapshot(&project, chat).map_err(failed)?;
+                snapshot.running_access = self.sessions.running_access(chat);
+                RpcReply::value(&snapshot)
             }
 
             zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT => {
@@ -7047,6 +7058,13 @@ impl EngineRpc {
             methods::CLEAR_ARCHIVE_FILES => {
                 RpcReply::value(&self.clear_archive_files(parse_params(params)?).await?)
             }
+            methods::RUNNING_NOW => self.running_now().await,
+            methods::STOP_RUNNING => self.stop_running(parse_params(params)?).await,
+            methods::RECENT_ERRORS => self.recent_errors().await,
+            methods::GET_TELEMETRY_SETTINGS => self.telemetry_settings(),
+            methods::SET_TELEMETRY_SETTINGS => self.set_telemetry(parse_params(params)?),
+            methods::TEST_TELEMETRY => self.test_telemetry(parse_params(params)?).await,
+            methods::EXAMINE => self.examine(params).await,
             zuse_protocol::project_creation::GITHUB_STATUS => {
                 RpcReply::value(&self.github.project_auth_status().await)
             }

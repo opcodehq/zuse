@@ -1502,6 +1502,15 @@ native-keep_awake_no_login_session = 此处不可用。Linux 仅在登录会话�
 
 native-keep_awake_unsupported = 此处不可用。这台电脑的系统不提供此功能。
 
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = 此聊天
+
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = 始终允许
+
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = “此聊天”和“始终允许”的范围
+
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = 允许
 

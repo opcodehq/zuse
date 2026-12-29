@@ -183,3 +183,7 @@ cli-paired_link_file = Private file holding a pairing link to connect with
 cli-desktop_missing = The Zuse desktop app is not installed here, so there is no window to open. Use one of these commands instead.
 
 cli-status_remote = Remote access
+
+cli-doctor = Check this installation and say how to fix what is wrong
+
+cli-doctor_json = Print the report as JSON, for scripts

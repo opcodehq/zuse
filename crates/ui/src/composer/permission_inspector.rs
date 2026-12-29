@@ -754,6 +754,14 @@ impl Composer {
             cx.notify();
         }
     }
+    pub fn fixture_open_permission_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let question = self.wizard.as_ref().and_then(|wizard| wizard.current());
+        if let Some(id) = question.map(|question| question.id.clone()) {
+            self.permission_menu.open((id, 0));
+            window.focus(&self.permission_focus, cx);
+            cx.notify();
+        }
+    }
     pub fn fixture_allow_project(&mut self, cx: &mut Context<Self>) {
         self.answer_permission(permission::ALLOW_PROJECT, cx);
     }

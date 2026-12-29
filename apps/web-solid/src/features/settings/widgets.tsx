@@ -4,6 +4,7 @@ import { omit } from "solid-js";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
+import { startFocus } from "@/ui/primitives";
 import { Dialog as KDialog } from "@kobalte/core/dialog";
 import { Select as KSelect } from "@kobalte/core/select";
 import { type JSX } from "@solidjs/web";
@@ -287,7 +288,7 @@ export function SettingsDialog(props: {
     <KDialog open={props.open} onOpenChange={(open) => !open && props.onClose()}>
       <KDialog.Portal>
         <KDialog.Overlay class="dialog-overlay" />
-        <KDialog.Content class={`dialog ${props.wide ? "st-wide-dialog" : ""}`}>
+        <KDialog.Content class={`dialog ${props.wide ? "st-wide-dialog" : ""}`} onOpenAutoFocus={startFocus}>
           <KDialog.Title class="dialog-title">{props.title}</KDialog.Title>
           <Show when={props.description}>
             <KDialog.Description class="dialog-description">{props.description}</KDialog.Description>

@@ -95,7 +95,9 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
     }
 }
 
-/// The persisted shape of `harness-prefs.json`.
+const PREFS_FILE: &str = "harness-prefs.json";
+
+/// The persisted shape of [`PREFS_FILE`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct HarnessPrefsFile {
@@ -397,7 +399,7 @@ impl HarnessRegistry {
         let _ = self
             .model_prefs
             .set(crate::model_prefs::ModelPrefs::open(data_dir));
-        let path = data_dir.join("harness-prefs.json");
+        let path = data_dir.join(PREFS_FILE);
         let loaded = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<HarnessPrefsFile>(&text).ok())
@@ -409,6 +411,16 @@ impl HarnessRegistry {
             .unwrap_or_else(PoisonError::into_inner) = Some(path);
         self.load_custom_acp(data_dir);
         self.migrate_legacy_prefs();
+    }
+
+    /// The agents turned off in the settings saved under `data_dir`. Only
+    /// reads, so it works beside the engine that owns the folder.
+    pub(crate) fn turned_off(data_dir: &Path) -> Vec<HarnessId> {
+        std::fs::read_to_string(data_dir.join(PREFS_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str::<HarnessPrefsFile>(&text).ok())
+            .map(|prefs| prefs.disabled)
+            .unwrap_or_default()
     }
 
     /// Fold a legacy allow-list into the opt-out shape: a registered harness

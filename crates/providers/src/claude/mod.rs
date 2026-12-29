@@ -1906,11 +1906,14 @@ mod tests {
             ],
         );
         let updated = updated_input_with_answers(&input, &asked, &answers);
-        let said = |question: &str| updated["answers"][question].as_str().unwrap().to_owned();
-        assert!(said("Which layout?").starts_with("Like this\n"));
-        assert!(said("Which layout?").ends_with("- /up/sketch.png"));
-        assert!(said("Which parts?").starts_with("Head"));
-        assert!(said("Which parts?").ends_with("- /up/notes.txt"));
+        let layout = updated["answers"]["Which layout?"].as_str().unwrap();
+        assert!(layout.starts_with("Like this\n"));
+        assert!(layout.ends_with("- /up/sketch.png"));
+        // Several can be picked, so the files are one more entry.
+        let parts = updated["answers"]["Which parts?"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], "Head");
+        assert!(parts[1].as_str().unwrap().ends_with("- /up/notes.txt"));
     }
 }
 
