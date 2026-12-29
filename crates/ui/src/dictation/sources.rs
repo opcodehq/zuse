@@ -1,8 +1,8 @@
 //! Who can listen on this computer, as its engine reports it, and who the
 //! person chose.
 use crate::settings;
-use crate::state::EngineHandle;
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use crate::state::Controller;
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task, WeakEntity};
 use std::time::Duration;
 use zuse_protocol::dictation::{
     ChangeDictationModel, ChangeDictationWords, DictationModelAction, DictationOption,
@@ -26,7 +26,7 @@ pub(crate) struct Sources {
     pub offer: Offer,
     /// Why the last change to a model didn't go through.
     pub error: Option<String>,
-    engine: Option<EngineHandle>,
+    engine: Option<Controller>,
     watching: Option<Task<()>>,
 }
 
@@ -45,8 +45,9 @@ pub(crate) fn shared(cx: &mut App) -> Entity<Sources> {
 /// Follows this computer's engine. The microphone is here, so its audio stays
 /// here whichever computer the chat runs on.
 pub(crate) fn refresh(cx: &mut App) {
-    let engine = crate::computers::local_engine(cx);
-    shared(cx).update(cx, |sources, cx| sources.follow(engine, cx));
+    if let Some(engine) = crate::computers::local_controller(cx) {
+        shared(cx).update(cx, |sources, cx| sources.follow(engine, cx));
+    }
 }
 
 /// Who listens: the person's choice, or this computer when they made none.
@@ -143,53 +144,66 @@ pub(crate) fn change_words(
 }
 
 impl Sources {
-    fn follow(&mut self, engine: Option<EngineHandle>, cx: &mut Context<Self>) {
-        let same = match (&self.engine, &engine) {
-            (Some(current), Some(engine)) => current.same_connection(engine),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
+    fn follow(&mut self, engine: Controller, cx: &mut Context<Self>) {
+        if self
+            .engine
+            .as_ref()
+            .is_some_and(|current| current.same(&engine))
+        {
             return;
         }
-        self.engine.clone_from(&engine);
+        self.engine = Some(engine.clone());
         self.offer = Offer::Asking;
-        self.watching = engine.map(|engine| {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    let subscribed = engine
-                        .client()
-                        .subscribe_checked(methods::WATCH_DICTATION, serde_json::json!({}))
-                        .await;
-                    match subscribed {
-                        Ok(mut stream) => {
-                            while let Some(value) = stream.recv().await {
-                                let Ok(options) = serde_json::from_value(value) else {
-                                    continue;
-                                };
-                                let shown = this.update(cx, |sources, cx| {
-                                    sources.offer = Offer::Options(options);
-                                    cx.notify();
-                                });
-                                if shown.is_err() {
-                                    return;
-                                }
-                            }
-                        }
-                        Err(RpcError::UnknownMethod(_)) => {
-                            this.update(cx, |sources, cx| {
-                                sources.offer = Offer::Outdated;
-                                cx.notify();
-                            })
-                            .ok();
-                            return;
-                        }
-                        Err(_) => {}
-                    }
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
+        self.watching = Some(cx.spawn(async move |this, cx| {
+            let mut replaced = engine.changes();
+            loop {
+                replaced.mark_unchanged();
+                let open = tokio::select! {
+                    open = Self::listen(&engine, &this, cx) => open,
+                    // A workspace switch or a reconnect: ask the new one.
+                    _ = replaced.changed() => Ok(()),
+                };
+                if open.is_err() {
+                    return;
                 }
+            }
+        }));
+    }
+
+    /// Shows what one connection reports until it ends. Fails once nobody is
+    /// left to show it to.
+    async fn listen(
+        engine: &Controller,
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        let client = engine.client();
+        let show = |offer: Offer, cx: &mut AsyncApp| {
+            this.update(cx, |sources, cx| {
+                sources.offer = offer;
+                cx.notify();
             })
-        });
+        };
+        match client
+            .subscribe_checked(methods::WATCH_DICTATION, serde_json::json!({}))
+            .await
+        {
+            Ok(mut stream) => {
+                while let Some(value) = stream.recv().await {
+                    if let Ok(options) = serde_json::from_value(value) {
+                        show(Offer::Options(options), cx)?;
+                    }
+                }
+            }
+            Err(RpcError::UnknownMethod(_)) => {
+                show(Offer::Outdated, cx)?;
+                // Only another engine can answer differently.
+                std::future::pending::<()>().await;
+            }
+            Err(_) => {}
+        }
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        Ok(())
     }
 
     fn change(
