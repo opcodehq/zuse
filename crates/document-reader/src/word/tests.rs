@@ -18,6 +18,10 @@ const STYLES: &str = r#"<w:styles>
         <w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
     <w:style w:type="paragraph" w:styleId="ListNumber3"><w:name w:val="List Number 3"/>
         <w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>
+    <w:style w:type="paragraph" w:styleId="ListNumber2"><w:name w:val="List Number 2"/>
+        <w:basedOn w:val="ListNumber3"/></w:style>
+    <w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/>
+        <w:basedOn w:val="ListNumber2"/></w:style>
     <w:style w:type="paragraph" w:styleId="Remark"><w:name w:val="Remark"/>
         <w:basedOn w:val="ListBullet2"/></w:style>
     <w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/>
@@ -281,6 +285,8 @@ fn list_styles_nest_by_their_name() {
         styled("ListBullet2", "deeper"),
         styled("Remark", "based on it"),
         styled("ListNumber3", "deepest"),
+        styled("ListNumber2", "based on a deeper one"),
+        styled("ListNumber", "based on both"),
         styled("ListBullet", "two"),
         paragraph("", "between"),
         styled("ListBullet2", "nothing above it"),
@@ -292,6 +298,8 @@ fn list_styles_nest_by_their_name() {
             "  - deeper",
             "  - based on it",
             "    1. deepest",
+            "  2. based on a deeper one",
+            "3. based on both",
             "- two",
             "between",
             "- nothing above it",

@@ -430,7 +430,7 @@ fn is_badge(image: &MediaImage) -> bool {
 /// The box gets both sides explicitly: a percentage width with an aspect
 /// ratio measured the row at the picture's natural height, leaving a gap.
 fn drawn_size(image: &InlineImage, loaded: Option<&MediaImage>, column: f32) -> Option<(f32, f32)> {
-    let ratio = loaded.map(|loaded| loaded.width / loaded.height.max(1.0));
+    let ratio = loaded.map(MediaImage::ratio);
     let side = |side: u32| side as f32;
     let (width, height) = match (image.width.map(side), image.height.map(side)) {
         (Some(width), Some(height)) => ratio.map_or((width, height), |ratio| {
@@ -451,30 +451,52 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    /// The size of a picture in a column of 300 pixels.
+    fn drawn(loaded: &MediaImage, width: Option<u32>, height: Option<u32>) -> Option<(f32, f32)> {
+        let image = InlineImage {
+            source: "chart".into(),
+            alt: String::new(),
+            title: String::new(),
+            link: None,
+            width,
+            height,
+            dark_source: None,
+        };
+        drawn_size(&image, Some(loaded), 300.0)
+    }
+
     #[test]
     fn a_picture_keeps_its_shape_in_the_size_it_is_given() {
         let mut png = Cursor::new(Vec::new());
         image::RgbImage::new(300, 100)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        let loaded = decode_image("image/png", png.into_inner()).unwrap();
-        let drawn = |width, height, column| {
-            let image = InlineImage {
-                source: "chart.png".into(),
-                alt: String::new(),
-                title: String::new(),
-                link: None,
-                width,
-                height,
-                dark_source: None,
-            };
-            drawn_size(&image, Some(&loaded), column)
-        };
+        let chart = decode_image("image/png", png.into_inner()).unwrap();
         // Word rounds sizes, and gives the size of the part it shows.
-        assert_eq!(drawn(Some(192), Some(60), 800.0), Some((180.0, 60.0)));
-        assert_eq!(drawn(Some(60), Some(192), 800.0), Some((60.0, 20.0)));
-        assert_eq!(drawn(Some(600), Some(200), 300.0), Some((300.0, 100.0)));
-        assert_eq!(drawn(None, Some(50), 800.0), Some((150.0, 50.0)));
-        assert_eq!(drawn(None, None, 800.0), None);
+        assert_eq!(drawn(&chart, Some(192), Some(60)), Some((180.0, 60.0)));
+        assert_eq!(drawn(&chart, Some(60), Some(192)), Some((60.0, 20.0)));
+        assert_eq!(drawn(&chart, Some(600), Some(200)), Some((300.0, 100.0)));
+        assert_eq!(drawn(&chart, None, Some(50)), Some((150.0, 50.0)));
+        assert_eq!(drawn(&chart, None, None), None);
+    }
+
+    #[test]
+    fn an_svg_keeps_its_shape_whatever_size_it_gives_itself() {
+        let svg = |width, height| {
+            let source = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>"#
+            );
+            decode_image("image/svg+xml", source.into_bytes()).unwrap()
+        };
+        let dot = svg("0.5", "0.5");
+        assert_eq!(drawn(&dot, Some(100), Some(100)), Some((100.0, 100.0)));
+        let dash = svg("0.5", "0.25");
+        assert_eq!(drawn(&dash, Some(100), None), Some((100.0, 50.0)));
+        // The shapes of these can't be written as a number.
+        let thread = svg("1e-30", "1e30");
+        assert_eq!(drawn(&thread, Some(1), None), Some((1.0, 4096.0)));
+        let horizon = svg("3e38", "1e-30");
+        let height = 300.0 / 4096.0;
+        assert_eq!(drawn(&horizon, None, Some(1)), Some((300.0, height)));
     }
 }

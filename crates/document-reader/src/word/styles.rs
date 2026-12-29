@@ -40,7 +40,7 @@ pub(super) struct ListPlace {
     pub list: Option<String>,
     pub level: Option<usize>,
     /// How deep the style's name puts the item, whatever its level.
-    pub depth: usize,
+    pub depth: Option<usize>,
 }
 
 /// What a style, or a paragraph's own properties, say about a paragraph.
@@ -74,7 +74,7 @@ impl ParagraphStyle {
                 level: list
                     .and_then(|list| value(list, "ilvl"))
                     .and_then(|level| level.parse().ok()),
-                depth: 0,
+                depth: None,
             },
             centered: value(properties, "jc").map(|align| align == "center"),
         }
@@ -87,7 +87,7 @@ impl ParagraphStyle {
             list: ListPlace {
                 list: self.list.list.or(base.list.list),
                 level: self.list.level.or(base.list.level),
-                depth: self.list.depth.max(base.list.depth),
+                depth: self.list.depth.or(base.list.depth),
             },
             centered: self.centered.or(base.centered),
         }
@@ -194,10 +194,11 @@ fn heading_level(name: &str) -> Option<u8> {
 /// Word's own styles for lists within lists run from "List Bullet 2" to "List
 /// Number 5". Each one is a list by itself, and only looks nested because it
 /// is indented further.
-fn list_depth(name: &str) -> usize {
-    name.strip_prefix("list bullet ")
-        .or_else(|| name.strip_prefix("list number "))
-        .and_then(|number| number.parse().ok())
-        .filter(|number| (2..=5).contains(number))
-        .map_or(0, |number: usize| number - 1)
+fn list_depth(name: &str) -> Option<usize> {
+    let number = name
+        .strip_prefix("list bullet")
+        .or_else(|| name.strip_prefix("list number"))?;
+    ["", " 2", " 3", " 4", " 5"]
+        .iter()
+        .position(|known| *known == number)
 }
