@@ -235,16 +235,23 @@ impl Speech {
                 let part = download::partial(&speech.0.folder.join(&model.file));
                 let _ = tokio::fs::remove_file(part).await;
             }
-            let mut downloads = speech.downloads();
-            downloads.remove(&source);
-            speech.set(
-                source,
-                match outcome {
-                    None => Readiness::NeedsDownload,
-                    Some(Ok(())) => Readiness::Ready,
-                    Some(Err(problem)) => Readiness::Failed { problem },
-                },
-            );
+            {
+                let mut downloads = speech.downloads();
+                downloads.remove(&source);
+                speech.set(
+                    source,
+                    match outcome {
+                        None => Readiness::NeedsDownload,
+                        Some(Ok(())) => Readiness::Ready,
+                        Some(Err(problem)) => Readiness::Failed { problem },
+                    },
+                );
+            }
+            // A Mac compiles the graphics code the first time, for many
+            // seconds. Better now than during the first phrase.
+            if outcome == Some(Ok(())) {
+                let _ = speech.warm(source).await;
+            }
         });
         Ok(())
     }

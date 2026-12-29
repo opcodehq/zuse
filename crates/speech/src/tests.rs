@@ -166,12 +166,14 @@ async fn a_file_that_is_not_the_pinned_one_is_deleted() {
 #[tokio::test(start_paused = true)]
 async fn a_server_that_refuses_reads_as_a_connection_problem() {
     let fixture = Fixture::new(Server::Refuses).await;
+    let mut options = fixture.speech.watch();
     fixture.speech.download(Source::Local).unwrap();
-    fixture
-        .until(Readiness::Failed {
-            problem: DownloadProblem::Connection,
-        })
-        .await;
+    // No time limit: the paused clock runs ahead of the real connection.
+    let failed = Readiness::Failed {
+        problem: DownloadProblem::Connection,
+    };
+    let seen = options.wait_for(|seen| seen.options[0].readiness == failed);
+    seen.await.unwrap();
 }
 
 #[tokio::test]
@@ -295,6 +297,8 @@ done
     #[tokio::test]
     async fn phrases_share_one_recognizer_that_leaves_when_idle() {
         let fixture = ready().await;
+        // The download gets it ready.
+        assert!(fixture.speech.0.worker.lock().await.is_some());
         fixture.speech.warm(Source::Local).await.unwrap();
         let (first, second) = tokio::join!(hear(&fixture, 2), hear(&fixture, 4));
         assert_eq!(first.unwrap(), "heard 2");
