@@ -33,17 +33,25 @@ pub(super) fn thread_side(diff_side: &str) -> FindingSide {
     }
 }
 
-/// Where a review thread sits: under the line numbered `line` on `side` of `path`.
+/// What sits under a line of the diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Card {
+    /// Index into the pull request's review threads.
+    Thread(usize),
+    /// Index into the comments being written.
+    Draft(usize),
+}
+
+/// Where a card sits: under the line numbered `line` on `side` of `path`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ThreadAnchor {
+pub(super) struct Anchor {
     pub path: String,
     pub side: FindingSide,
     pub line: u32,
-    /// Index into the pull request's review threads.
-    pub thread: usize,
+    pub card: Card,
 }
 
-impl ThreadAnchor {
+impl Anchor {
     pub(super) fn sits_on(&self, path: &str, line: LineNumbers) -> bool {
         self.path == path && line.on(self.side) == Some(self.line)
     }
@@ -52,32 +60,32 @@ impl ThreadAnchor {
 /// Threads with a current line to sit under. Outdated threads (their line is
 /// gone from this diff), threads without a line, and threads without comments
 /// are left out.
-pub(super) fn thread_anchors(threads: &[ChangeRequestReviewThread]) -> Vec<ThreadAnchor> {
+pub(super) fn thread_anchors(threads: &[ChangeRequestReviewThread]) -> Vec<Anchor> {
     threads
         .iter()
         .enumerate()
         .filter(|(_, t)| !t.comments.is_empty() && !t.is_outdated)
         .filter_map(|(thread, t)| {
-            Some(ThreadAnchor {
+            Some(Anchor {
                 path: t.path.clone(),
                 side: thread_side(&t.diff_side),
                 line: u32::try_from(t.line?).ok()?,
-                thread,
+                card: Card::Thread(thread),
             })
         })
         .collect()
 }
 
-/// The threads under one diff line of `path`, in thread order.
-pub(super) fn threads_on<'a>(
-    anchors: &'a [ThreadAnchor],
+/// The cards under one diff line of `path`, in the order given.
+pub(super) fn cards_on<'a>(
+    anchors: &'a [Anchor],
     path: &'a str,
     line: LineNumbers,
-) -> impl Iterator<Item = usize> + 'a {
+) -> impl Iterator<Item = Card> + 'a {
     anchors
         .iter()
         .filter(move |anchor| anchor.sits_on(path, line))
-        .map(|anchor| anchor.thread)
+        .map(|anchor| anchor.card)
 }
 
 /// The first and last line a thread was left on, for labels: its current
