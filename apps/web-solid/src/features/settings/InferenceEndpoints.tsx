@@ -2,6 +2,7 @@
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { holdsReference } from "@/core/secretReference";
+import { startFocus } from "@/ui/primitives";
 import { Dialog as KDialog } from "@kobalte/core/dialog";
 import { createSignal, For, Show } from "solid-js";
 import { message } from "./data";
@@ -294,7 +295,7 @@ export function InferenceEndpoints() {
       <KDialog open={open()} onOpenChange={(next) => !next && !busy() && setOpen(false)}>
         <KDialog.Portal>
           <KDialog.Overlay class="dialog-overlay" />
-          <KDialog.Content class="dialog ie-dialog">
+          <KDialog.Content class="dialog ie-dialog" onOpenAutoFocus={startFocus}>
             <div class="ie-head">
               <div>
                 <KDialog.Title as="h2">

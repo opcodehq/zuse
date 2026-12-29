@@ -6,8 +6,8 @@
 //! page needs the overlay plane, which takes every click away from the page.
 use crate::{frost, motion, popover, theme::Theme};
 use gpui::{
-    AnyElement, App, DispatchPhase, MouseExitEvent, MouseMoveEvent, SharedString, Window, canvas,
-    div, prelude::*, px,
+    AnyElement, App, Bounds, Canvas, Context, DispatchPhase, MouseExitEvent, MouseMoveEvent,
+    Pixels, SharedString, Window, canvas, div, prelude::*, px,
 };
 
 /// Distance between a capsule and the edge of the preview.
@@ -67,6 +67,28 @@ pub(super) fn button(
         .size(px(BUTTON))
         .rounded_full()
         .when(!enabled, |el| el.opacity(0.3).cursor_default())
+}
+
+/// Keeps `bounds` up to date for a preview that chooses what to draw by its
+/// size. The size is only known while a frame is drawn. Notifying then doesn't
+/// lead to another frame, so that waits until this one is done.
+pub(super) fn measure<V: 'static>(
+    cx: &Context<V>,
+    bounds: fn(&mut V) -> &mut Bounds<Pixels>,
+) -> Canvas<()> {
+    let view = cx.weak_entity();
+    canvas(
+        move |drawn, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                if std::mem::replace(bounds(view), drawn) != drawn {
+                    cx.defer_in(window, |_, _, cx| cx.notify());
+                }
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// Tracks the pointer over the whole preview for [`motion::hover_t`]. The

@@ -10,7 +10,8 @@ use zuse_markdown::Block;
 const FORMATS: [Format; 3] = [Format::Word, Format::Excel, Format::Epub];
 
 const SHEET: &str = r#"<worksheet><cols><col min="1" max="2" width="9"/></cols><sheetData>
-    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1"><v>45351.5</v></c></row></sheetData></worksheet>"#;
+    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1"><v>45351.5</v></c></row></sheetData>
+    <mergeCells><mergeCell ref="A1:B1"/></mergeCells></worksheet>"#;
 
 /// The parts of a small but complete file of each kind.
 fn sample(format: Format) -> Vec<(&'static str, String)> {

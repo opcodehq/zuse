@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 
-use super::folder::{Definition, Folder, State, wait_until};
 use super::{CREATE_NO_WINDOW, DRAIN, NOT_INSTALLED};
+use zuse_update::service::windows::{Definition, Folder, State, wait_until};
 
 /// The log moves aside past this size when the engine starts.
 const LOG_LIMIT: u64 = 10 * 1024 * 1024;

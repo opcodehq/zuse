@@ -72,6 +72,13 @@ fn svg_retained_bytes(svg: &str, raster: (u32, u32)) -> usize {
 }
 
 impl MediaImage {
+    /// Its width for each pixel of its height. An SVG can give itself any
+    /// size, so this stays within the shapes that a raster of it can have.
+    pub(crate) fn ratio(&self) -> f32 {
+        let longest = MAX_RASTER_SIDE as f32;
+        (self.width / self.height).clamp(1.0 / longest, longest)
+    }
+
     /// Preserve the sanitized vector source; only the outer raster viewport changes.
     pub(crate) fn for_view(&self, viewport: (f32, f32), dpi: f32, pixels: usize) -> Self {
         let Some(svg) = &self.svg else {
@@ -197,7 +204,7 @@ impl gpui::RenderOnce for MediaPreview {
             .when(loaded.on_paper, |el| el.bg(gpui::white()))
             .when(fill, |el| el.size_full())
             .when(!fill, |el| {
-                let ratio = loaded.width / loaded.height;
+                let ratio = loaded.ratio();
                 el.w_full()
                     // The height follows from the width. With a limit of its
                     // own it would follow from the column's width instead,

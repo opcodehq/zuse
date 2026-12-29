@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 
 use zuse_protocol::HarnessId;
 
-use super::{AgentAccounts, lock};
+use super::{
+    AgentAccounts, AgentAccountsConfig, cursor_key_usable, detect_antigravity_login, harness_slug,
+    lock, parse_codex_auth, read_json, stores, str_field,
+};
 
 /// How long a list's view of live logins answers `ListHarnesses`. Every
 /// switch, removal and sign-in relists, so this only bounds outside changes
@@ -36,8 +39,71 @@ fn requirement(harness: HarnessId) -> Option<&'static [&'static str]> {
     })
 }
 
+/// Whether the environment alone lets `harness` run.
+fn key_in_environment(harness: HarnessId, keys: &[&str]) -> bool {
+    keys.iter().any(|key| env_set(key))
+        || (harness == HarnessId::ClaudeCode
+            && zuse_providers::claude::API_SWITCHES
+                .iter()
+                .any(|key| env_set(key)))
+}
+
 fn env_set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty())
+}
+
+impl AgentAccountsConfig {
+    /// Whether `harness` can run signed in, `None` for one that needs no
+    /// login. Only looks at the login files: unlike [`AgentAccounts`] it
+    /// saves no copy, asks no keychain for a secret and never goes online.
+    pub(crate) async fn signed_in(&self, harness: HarnessId) -> Option<bool> {
+        let keys = requirement(harness)?;
+        let saved = match harness {
+            HarnessId::ClaudeCode => {
+                let live = read_json(&self.claude_config_file)
+                    .and_then(|config| str_field(config.get("oauthAccount")?, "emailAddress"))
+                    .is_some();
+                live || self.has_saved_account(harness)
+            }
+            HarnessId::Codex => read_json(&self.codex_auth_file())
+                .and_then(parse_codex_auth)
+                .is_some(),
+            HarnessId::Cursor => {
+                read_json(&self.cursor_sdk_auth_file).is_some_and(|auth| cursor_key_usable(&auth))
+            }
+            HarnessId::Grok => read_json(&self.grok_home.join("auth.json"))
+                .and_then(stores::parse_grok_auth)
+                .is_some(),
+            HarnessId::Devin => std::fs::read_to_string(&self.devin_credentials_file)
+                .ok()
+                .and_then(|text| stores::parse_devin_toml(&text))
+                .and_then(stores::parse_devin_credentials)
+                .is_some(),
+            HarnessId::Antigravity => match &self.antigravity_home {
+                Some(home) => detect_antigravity_login(home, self.antigravity_keychain)
+                    .await
+                    .is_some(),
+                None => false,
+            },
+            HarnessId::Hermes => read_json(&self.hermes_home.join("auth.json"))
+                .and_then(|auth| {
+                    let provider = str_field(&auth, "active_provider")?;
+                    let logins = auth.get("credential_pool")?.get(provider)?.as_array()?;
+                    Some(!logins.is_empty())
+                })
+                .unwrap_or(false),
+            _ => false,
+        };
+        Some(saved || key_in_environment(harness, keys))
+    }
+
+    fn has_saved_account(&self, harness: HarnessId) -> bool {
+        std::fs::read_dir(self.root_dir().join(harness_slug(harness))).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        })
+    }
 }
 
 #[derive(Default)]
@@ -80,12 +146,7 @@ impl AgentAccounts {
         all.into_iter()
             .filter_map(|harness| {
                 let keys = requirement(harness)?;
-                let usable = signed_in.contains(&harness)
-                    || keys.iter().any(|k| env_set(k))
-                    || (harness == HarnessId::ClaudeCode
-                        && zuse_providers::claude::API_SWITCHES
-                            .iter()
-                            .any(|k| env_set(k)));
+                let usable = signed_in.contains(&harness) || key_in_environment(harness, keys);
                 Some((harness, usable))
             })
             .collect()
