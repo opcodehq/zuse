@@ -28,6 +28,7 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
 #ask button:hover { background: var(--color-background-tertiary); }
 #ask button.allow { border-color: transparent; background: var(--color-background-inverse); color: var(--color-text-inverse); }
 #ask button.allow:hover { opacity: .9; }
+#ask.early button { opacity: .5; pointer-events: none; }
 #ask button:focus-visible { outline: 2px solid var(--color-ring-primary); outline-offset: 2px; }
 </style>
 </head>
@@ -45,8 +46,10 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
   const MAX_PENDING = 16;
   const START_TIMEOUT = 30_000;
   const CLOSE_TIMEOUT = 1_000;
-  // A click already on its way when a question appears must not answer it.
-  const ASK_DELAY = 400;
+  const MAX_WHEEL = 1000;
+  // Someone clicking away in the page must not answer a question that came up under the pointer. It takes an answer
+  // once nobody has clicked on it for this long, and nothing the page says moves it while it is open.
+  const ASK_DELAY = 1_000;
   // For as long as the click that said no counts as one, nothing is asked. After that it takes a new click.
   const QUIET_AFTER_NO = 6_000;
 
@@ -63,6 +66,7 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
   let app;             // What the client opened: page, policy, arguments, result, labels.
   let context = {};    // Host context as last sent to the page.
   let view;            // The untrusted frame.
+  let height;          // What the page last asked for.
   let initialized = false;
   let loads = 0;
   let nextId = 1;
@@ -89,10 +93,16 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     tell({ type: "failed" });
   };
 
+  const question = () => document.getElementById("ask");
   const resize = () => {
     if (document.body.dataset.mode === "fullscreen") return;
-    const ask = document.getElementById("ask");
-    tell({ type: "size", height: Math.ceil(view.offsetHeight + (ask?.offsetHeight ?? 0)) });
+    tell({ type: "size", height: Math.ceil(view.offsetHeight + (question()?.offsetHeight ?? 0)) });
+  };
+  /** Give the page its height. An open question stays where it is: the page gets it after the answer. */
+  const fit = () => {
+    if (question()) return;
+    view.style.height = `${height}px`;
+    resize();
   };
 
   const applyContext = (next) => {
@@ -143,13 +153,20 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
         pre.textContent = detail;
         box.append(pre);
       }
-      const shown = performance.now();
+      let settled;
+      const early = () => box.classList.contains("early");
+      const settle = () => {
+        box.classList.add("early");
+        clearTimeout(settled);
+        settled = setTimeout(() => box.classList.remove("early"), ASK_DELAY);
+      };
+      box.addEventListener("pointerdown", () => { if (early()) settle(); });
       const answer = (agreed, remember) => {
-        if (performance.now() - shown < ASK_DELAY) return;
+        if (early()) return settle();
         declinedAt = agreed ? -Infinity : performance.now();
         if (remember) allowed.add(always);
         box.remove();
-        if (view) resize();
+        if (view) fit();
         resolve(agreed);
       };
       const buttons = document.createElement("div");
@@ -165,6 +182,7 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
         buttons.append(button);
       }
       box.append(buttons);
+      settle();
       document.body.append(box);
       resize();
     }));
@@ -191,9 +209,23 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     } catch { return undefined; }
   };
 
-  const messageText = (content) => (Array.isArray(content) ? content : [content])
+  /**
+   * `text` without the characters nobody can see, so that what the person reads is all there is. The ones that join an
+   * emoji or shape a word stay.
+   */
+  const visible = (text) => {
+    const chars = [...text];
+    const joins = (char = "") => /[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u0620-\u0DFF]/u.test(char);
+    return chars.filter((char, i) => {
+      if (char === "\u200C" || char === "\u200D") return joins(chars[i - 1]) && joins(chars[i + 1]);
+      if (char === "\uFE0F") return /[\p{Extended_Pictographic}0-9#*]/u.test(chars[i - 1] ?? "");
+      return char === "\n" || char === "\t" || !/[\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/u.test(char);
+    }).join("");
+  };
+
+  const messageText = (content) => visible((Array.isArray(content) ? content : [content])
     .filter((block) => block?.type === "text" && typeof block.text === "string")
-    .map((block) => block.text).join("\n\n").trim();
+    .map((block) => block.text).join("\n\n")).trim();
 
   const files = (contents) => (Array.isArray(contents) ? contents : []).flatMap((item) => {
     const file = item?.type === "resource" && item.resource;
@@ -256,7 +288,7 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     },
     "ui/request-display-mode": async (params) => {
       const mode = params?.mode;
-      if (context.availableDisplayModes?.includes(mode) && (mode === "inline" || clicked())) {
+      if (!question() && context.availableDisplayModes?.includes(mode) && (mode === "inline" || clicked())) {
         tell({ type: "display", mode });
         return { mode };
       }
@@ -274,16 +306,18 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
       tell({ type: "started" });
     },
     "ui/notifications/size-changed": (params) => {
-      const height = params?.height;
-      if (typeof height !== "number" || !Number.isFinite(height)) return;
-      view.style.height = `${Math.min(MAX_HEIGHT, Math.max(1, Math.ceil(height)))}px`;
-      resize();
+      if (!Number.isFinite(params?.height)) return;
+      height = Math.min(MAX_HEIGHT, Math.max(1, Math.ceil(params.height)));
+      fit();
     },
   };
 
   const heard = async (message) => {
-    if (app.relayWheel && typeof message?.wheel === "number") { if (context.displayMode === "inline") tell({ type: "wheel", delta: message.wheel }); return; }
-    if (message === "escape") { if (context.displayMode === "fullscreen") tell({ type: "display", mode: "inline" }); return; }
+    if (app.relayWheel && Number.isFinite(message?.wheel)) {
+      if (!question() && context.displayMode === "inline") tell({ type: "wheel", delta: Math.min(MAX_WHEEL, Math.max(-MAX_WHEEL, message.wheel)) });
+      return;
+    }
+    if (message === "escape") { if (!question() && context.displayMode === "fullscreen") tell({ type: "display", mode: "inline" }); return; }
     if (message?.jsonrpc !== "2.0") return;
     if (message.id !== undefined && message.id === closing) { finishClosing(); return; }
     if (typeof message.method !== "string") return;
@@ -317,7 +351,8 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     // No allow-same-origin: the page gets an origin of its own that matches nothing.
     view.setAttribute("sandbox", "allow-scripts allow-forms");
     view.referrerPolicy = "no-referrer";
-    view.style.height = `${app.height}px`;
+    height = app.height;
+    view.style.height = `${height}px`;
     view.style.colorScheme = context.theme;
     // A policy can't stop WebRTC, so it isn't there. Keys pressed in the page stay in it, so it passes Escape on.
     // The doctype stays first.

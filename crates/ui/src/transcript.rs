@@ -17241,10 +17241,13 @@ mod tests {
             folds_turn(&settled_entry, false),
             &mut parse,
         );
-        assert_eq!(visible_kinds(&live), ["tools", "uiBlock", "visual", "text"]);
+        assert_eq!(
+            visible_kinds(&live),
+            ["tools", "uiBlock", "visual", "tools", "mcpApp", "text"]
+        );
         assert_eq!(
             visible_kinds(&settled),
-            ["tools", "uiBlock", "visual", "text"]
+            ["tools", "uiBlock", "visual", "mcpApp", "text"]
         );
     }
 
