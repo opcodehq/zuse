@@ -796,8 +796,8 @@ pub fn plans_group<T: 'static>(
 #[cfg(test)]
 mod split_tests {
     use super::{HoldButton, allowance_line, dollars, hold, plan_title, split_line, usd};
-    use zuse_protocol::cloud_billing::PlanUsage;
-    use zuse_protocol::cloud_billing::plans::{HoldReason, PlanId};
+    use zuse_protocol::cloud_billing::plans::PlanId;
+    use zuse_protocol::cloud_billing::{HoldReason, PlanUsage};
     #[test]
     fn the_first_week_reads_as_paid_and_the_early_payment_names_its_price() {
         let mut p = usage();
