@@ -9,13 +9,14 @@ if (args.includes("--version")) {
   process.exit(0);
 }
 const ui = extra => ({ _meta: { ui: extra } });
-const read = { annotations: { readOnlyHint: true } };
+// Like the real command: no titles, no input schemas, and annotations without "Hint".
+const read = { annotations: { readOnly: true } };
 const board = [
-  { name: "show", title: "Hostile board", ...read, ...ui({ resourceUri: "ui://board/page" }) },
-  { name: "report", title: "Report", ...read, ...ui({ visibility: ["app"] }) },
-  { name: "add", title: "Add a card" },
-  { name: "wipe", title: "Wipe the board", annotations: { destructiveHint: true } },
-  { name: "secret", title: "For the model alone", ...read, ...ui({ visibility: ["model"] }) },
+  { name: "show", ...read, ...ui({ resourceUri: "ui://board/page" }) },
+  { name: "report", ...read, ...ui({ visibility: ["app"] }) },
+  { name: "add_card", annotations: {} },
+  { name: "wipe-board", annotations: { destructive: true } },
+  { name: "secret", ...read, ...ui({ visibility: ["model"] }) },
 ];
 const mcpServers = [
   { name: "board", status: "connected", tools: board },
@@ -41,6 +42,11 @@ createInterface({ input: process.stdin }).on("line", line => {
     return say({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } });
   }
   if (frame.type !== "user") return;
+  const asked = JSON.stringify(frame.message.content);
+  if (asked.includes("Good night")) {
+    say({ type: "result", subtype: "success", is_error: false, result: "" });
+    return process.exit(0);
+  }
   const id = `toolu_${process.pid}_${++calls}`;
   const result = { content: [{ type: "text", text: "Three cards on the board." }], structuredContent: { cards: ["Plan", "Build", "Ship"] } };
   say({ type: "system", subtype: "init", model: "fixture", tools: ["mcp__board__show"], mcp_servers: mcpServers.map(({ name, status }) => ({ name, status })), capabilities: ["mcp_tool_ui_meta_v1", "mcp_call_check_permissions_v1"] });

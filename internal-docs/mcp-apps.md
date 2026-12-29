@@ -41,6 +41,14 @@ A page that loads a second time has gone somewhere else, so it is removed. Camer
 
 Known gap: in Chromium, a frame the page puts inside itself can still create a peer connection and send a STUN packet. It can't read anything of the app's, and other traffic stays blocked. Blocking it with the header crashes the tab in Chromium 153.
 
+### What the shell adds to a page
+
+- Chromium starts no module worker from a `blob:` address in a page without an origin. The shell starts it from a `data:` address instead, which keeps the page's rules.
+- Browsers put white behind a page that doesn't say it can be dark. The shell says it, unless the page decides itself.
+- Agents don't always report a tool the way the standard has it, and a page's SDK refuses to start over one wrong field. `tool::standard` and `result::standard` put that right.
+
+Known gap: a page can't see a web address of its own, only `about:srcdoc`. Libraries that compare addresses with it can fail. The globe in the standard's `map` example stays empty for that reason. Giving the page an address would mean it no longer inherits the shell's policy.
+
 ### What the page can do
 
 The engine takes only the part's id, so a caller can't name a server. `act` then decides:

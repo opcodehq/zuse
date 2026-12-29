@@ -20,7 +20,8 @@ export function guardFocus(frame: HTMLIFrameElement, clicked: () => Promise<bool
   };
 
   document.addEventListener("keydown", event => {
-    key = { name: event.key, at: performance.now() };
+    // Escape leaves full screen, and a click in the page may follow at once.
+    if (event.key !== "Escape") key = { name: event.key, at: performance.now() };
     if (event.key === "Tab") wake();
   }, options);
   document.addEventListener("focusout", event => {

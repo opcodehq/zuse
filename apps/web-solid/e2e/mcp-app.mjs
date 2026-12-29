@@ -58,7 +58,7 @@ try {
       if (Date.now() > end) throw new Error(`The page didn't finish.\n${JSON.stringify(ran())}\n${engine.log()}`);
     }
     await says("Ready");
-    await app.locator(".mcp-app-title", { hasText: "Hostile board" }).waitFor();
+    await app.locator(".mcp-app-title", { hasText: "Show" }).waitFor();
     assert.equal(await app.locator(".mcp-app-ended").count(), 0);
     await shot("view");
   });
@@ -82,19 +82,19 @@ try {
 
   await step("a change, a message, a link and a file wait for the person", async () => {
     await view.locator("#add").click();
-    await shell.getByText("Let this view run “Add a card” on board?").waitFor();
+    await shell.getByText("Let this view run “Add card” on board?").waitFor();
     await shot("approval");
-    assert(!calls().includes("mcp__board__add"));
+    assert(!calls().includes("mcp__board__add_card"));
     await answer("Always allow here");
-    await says("ran mcp__board__add");
+    await says("ran mcp__board__add_card");
     await view.locator("#add").click();
-    while (calls().filter(name => name === "mcp__board__add").length < 2) await page.waitForTimeout(50);
+    while (calls().filter(name => name === "mcp__board__add_card").length < 2) await page.waitForTimeout(50);
 
     await view.locator("#wipe").click();
-    await shell.getByText("Wipe the board").waitFor();
+    await shell.getByText("Wipe board").waitFor();
     assert.equal(await shell.getByRole("button", { name: "Always allow here" }).count(), 0);
     await answer("Allow");
-    await says("ran mcp__board__wipe");
+    await says("ran mcp__board__wipe-board");
 
     await view.locator("#file").click();
     await shell.getByText("bashrc", { exact: true }).waitFor();
@@ -172,6 +172,15 @@ try {
     await page.keyboard.type("my password is swordfish", { delay: 60 });
     const trapped = await page2.locator("#trap").inputValue();
     assert(trapped.length <= 1, `the page read "${trapped}"`);
+  });
+
+  await step("it sleeps with its agent and wakes with the next message", async () => {
+    const asleep = page.locator(".mcp-app-ended");
+    await engine.rpc("QueueMessage", { chatId: "chat", text: "Good night" });
+    await asleep.first().waitFor();
+    await engine.rpc("QueueMessage", { chatId: "chat", text: "Good morning" });
+    await page.locator(".mcp-app").nth(2).waitFor();
+    for (const end = Date.now() + 10_000; await asleep.count(); await page.waitForTimeout(100)) assert(Date.now() < end);
   });
 
   await step("the caller can't name another view or server", async () => {
