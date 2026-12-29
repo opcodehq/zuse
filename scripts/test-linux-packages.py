@@ -18,9 +18,13 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.request
 
 import distribution
 import package
+
+# Licence texts come from a developer's cargo folder and don't matter here.
+package.copy_legal = lambda legal: None
 
 INSTALLED = Path('/opt/zuse')
 ACCOUNT = 'zuse-check'
@@ -40,6 +44,14 @@ def wait(what, ready, seconds=60):
     raise AssertionError(f'Waited {seconds} seconds for {what}')
 
 
+def page(address):
+    try:
+        with urllib.request.urlopen(address, timeout=5) as response:
+            return response.read().decode()
+    except OSError:
+        return None
+
+
 class Releases:
     """Packages of one program under several versions, and a feed offering one."""
 
@@ -51,7 +63,8 @@ class Releases:
         self.assets.mkdir()
         (self.assets / 'app.wasm').write_bytes(b'\0asm\1\0\0\0')
         self.feed = root / 'feed'
-        (self.feed / 'preview').mkdir(parents=True)
+        self.releases = self.feed / 'releases'
+        (self.releases / 'preview').mkdir(parents=True)
 
     def version(self, number):
         return f'{self.base}-preview.{number}'
@@ -61,7 +74,8 @@ class Releases:
         folder = self.root / name
         if not folder.exists():
             (self.assets / 'index.html').write_text(f'page {number}')
-            package.assemble(folder, [self.program] * 3, self.assets, 'linux', self.arch,
+            # Nothing here runs the relay.
+            package.assemble(folder, [self.program, self.program, Path('/usr/bin/true')], self.assets, 'linux', self.arch,
                              self.version(number), {'inputs': 'test'})
         return folder
 
@@ -73,12 +87,12 @@ class Releases:
 
     def offer(self, number):
         folder = self.assemble(number)
-        archive = self.feed / f'{folder.name}.tar.gz'
+        archive = self.releases / f'{folder.name}.tar.gz'
         with tarfile.open(archive, 'w:gz', compresslevel=1) as bundle:
             bundle.add(folder, arcname=folder.name)
         with archive.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        (self.feed / 'preview/manifest.json').write_text(json.dumps(
+        (self.releases / 'preview/manifest.json').write_text(json.dumps(
             {'version': self.version(number), 'files': {archive.name: {'sha256': digest}}}))
 
     @contextlib.contextmanager
@@ -97,7 +111,7 @@ class Computer:
         self.home = Path(f'~{ACCOUNT}').expanduser()
         self.updates = self.home / '.local/share/zuse/system'
         self.environment = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8',
-                            'ZUSE_RELEASES_URL': feed, 'ZUSE_IPC_PORT': str(PORT)}
+                            'ZUSE_EDGE_URL': feed, 'ZUSE_IPC_PORT': str(PORT)}
 
     def install(self, installer):
         tool = 'apt-get' if self.kind == 'deb' else 'dnf'
@@ -147,6 +161,15 @@ def check(releases, computer):
     assert 'ExecStart=/opt/zuse/libexec/zuse ' in unit, unit
     computer.start('zuse', 'daemon', 'uninstall', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait()
 
+    step('the old server command serves the new page')
+    address = f'127.0.0.1:{PORT + 1}'
+    server = computer.start('zuse-server', '--listen', address)
+    try:
+        wait('the page', lambda: page(f'http://{address}/') == 'page 2')
+    finally:
+        server.kill()
+        server.wait()
+
     step("root doesn't run another account's update")
     root = subprocess.check_output(['zuse', '--version'], env=computer.environment, text=True)
     assert root.split()[1] == version(1), root
@@ -154,8 +177,9 @@ def check(releases, computer):
     step('a running copy stays until it ends')
     engine = computer.start('zuse', 'headless', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        program = computer.updates / version(2) / 'libexec/zuse'
-        wait('the engine', lambda: Path(f'/proc/{engine.pid}/exe').resolve() == program)
+        # A container's root may not look at another account's process.
+        program = str(computer.updates / version(2) / 'libexec/zuse')
+        wait('the engine', lambda: program in computer.run('readlink', f'/proc/{engine.pid}/exe'))
         releases.offer(3)
         computer.run('zuse', 'update')
         assert computer.version() == version(3) and computer.copies() == [version(2), version(3)]
