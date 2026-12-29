@@ -101,8 +101,9 @@ impl ReviewDesk {
         target: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hint = tr(cx, msg::summary_hint);
         let input = cx.new(|cx| {
-            ComposerInput::new("", cx)
+            ComposerInput::new(hint, cx)
                 .with_text_metrics(13.0, 20.0)
                 .with_viewport_height(96.0)
                 .with_enter_newline()
@@ -129,7 +130,6 @@ impl ReviewDesk {
             watch: None,
             state_changes,
         };
-        desk.ask(cx);
         desk.connect(cx);
         desk
     }
@@ -211,7 +211,6 @@ impl ReviewDesk {
             self.verdict = ReviewVerdict::Comment;
             cx.emit(ReviewPosted);
         }
-        self.ask(cx);
         cx.notify();
     }
 
@@ -307,21 +306,8 @@ impl ReviewDesk {
     pub(crate) fn pick(&mut self, verdict: ReviewVerdict, cx: &mut Context<Self>) {
         if !self.is_busy() {
             self.verdict = verdict;
-            self.ask(cx);
             cx.notify();
         }
-    }
-
-    /// The empty summary asks for what its verdict needs.
-    fn ask(&self, cx: &mut Context<Self>) {
-        let verdict = self.verdict();
-        let hint = tr(cx, |l| match verdict {
-            ReviewVerdict::Comment => msg::hint_comment(l),
-            ReviewVerdict::Approve => msg::hint_approve(l),
-            ReviewVerdict::RequestChanges => msg::hint_request_changes(l),
-        });
-        let summary = &self.summary.input;
-        summary.update(cx, |input, cx| input.set_placeholder(hint, cx));
     }
 
     pub(crate) fn summary(&self) -> &Entity<ComposerInput> {

@@ -1,5 +1,5 @@
-# Context: Heading of the review panel.
-review-title = Your review
+# Context: Heading of the sheet a review is sent from.
+review-title = Finish your review
 
 # Context: Review panel. $login (string): the GitHub account comments are posted as.
 review-posts_as = Posts to GitHub as { $login }
@@ -19,17 +19,17 @@ review-comment_on_line = Comment on this line
 # Context: Review verdict: feedback without approving or asking for changes.
 review-verdict_comment = Comment
 
-# Context: Review verdict, and the button that sends it.
+# Context: Review verdict.
 review-verdict_approve = Approve
 
-# Context: Review verdict, and the button that sends it.
+# Context: Review verdict.
 review-verdict_request_changes = Request changes
 
-# Context: Button that sends a review with the verdict Comment.
-review-send = Send review
+# Context: Button that sends a review.
+review-send = Submit review
 
-# Context: Review panel, where the comments that go with the review are listed, when nothing is written yet.
-review-nothing_yet = Write a summary, or point at a line and press + to comment on it.
+# Context: Beside the button that sends a review, while there is nothing to send.
+review-nothing_yet = Nothing written yet
 
 # Context: Badge of a comment nobody else can see yet.
 review-draft = Draft
@@ -193,14 +193,17 @@ review-done_approve = Approved
 # Context: Button that opens the review, after requesting changes.
 review-done_request_changes = Changes requested
 
-# Context: Placeholder of the summary, with the verdict Comment.
-review-hint_comment = What do you think of it?
+# Context: Placeholder of the summary of a review.
+review-summary_hint = Leave a comment
 
-# Context: Placeholder of the summary, with the verdict Approve.
-review-hint_approve = Say what you liked (optional)
+# Context: What the verdict Comment does.
+review-detail_comment = Submit general feedback without explicit approval.
 
-# Context: Placeholder of the summary, with the verdict Request changes.
-review-hint_request_changes = What has to change first?
+# Context: What the verdict Approve does.
+review-detail_approve = Submit feedback and approve merging these changes.
+
+# Context: What the verdict Request changes does.
+review-detail_request_changes = Submit feedback that must be addressed before merging.
 
 # Context: What looks like a text field under a review thread. A press starts a reply.
 review-reply_field = Reply…

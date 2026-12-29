@@ -7,7 +7,7 @@ import { Popover } from "@kobalte/core/popover";
 import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { Banner } from "./parts";
 import { threadCards, type DiffThread } from "./placement";
-import { blockText, doneText, placeText, sentText, SUMMARY_HINTS, VERDICTS, type SentReview, type Verdict } from "./pull-request-review";
+import { blockText, doneText, placeText, sentText, VERDICTS, type SentReview, type Verdict } from "./pull-request-review";
 import type { ReviewDesk } from "./review-desk";
 import type { ReviewActions } from "./ReviewCards";
 import { basename, copyText, plural, timeAgo } from "./util";
@@ -77,7 +77,7 @@ export function ReviewBar(props: BarProps) {
               <Show when={finished(desk())} fallback="Finish review">{(sent) => <><Icon name={iconOf(sent().verdict)} size={15} />{doneText(sent().verdict)}</>}</Show>
             </Popover.Trigger>
             <Popover.Portal>
-              <Popover.Content class="ws-review-panel" aria-label="Your review"><ReviewSheet desk={props.desk} post={props.post} files={props.files} threads={props.threads} onShow={props.onShow} /></Popover.Content>
+              <Popover.Content class="ws-review-panel" aria-label="Finish your review"><ReviewSheet desk={props.desk} post={props.post} files={props.files} threads={props.threads} onShow={props.onShow} onClose={() => props.onOpenChange(false)} /></Popover.Content>
             </Popover.Portal>
           </Popover>
         </Show>
@@ -95,7 +95,9 @@ export function ReviewNotice(props: Pick<ReviewActions, "desk">) {
   );
 }
 
-function ReviewSheet(props: Pick<BarProps, "desk" | "post" | "files" | "threads" | "onShow">) {
+type SheetProps = Pick<BarProps, "desk" | "post" | "files" | "threads" | "onShow"> & { onClose: () => void };
+
+function ReviewSheet(props: SheetProps) {
   const desk = () => props.desk();
   const review = () => desk().review;
   const blocked = () => review()?.access?.blocked;
@@ -103,20 +105,25 @@ function ReviewSheet(props: Pick<BarProps, "desk" | "post" | "files" | "threads"
   const sent = () => (again() ? null : finished(desk()));
   return (
     <Show when={!sent()} fallback={<SentCard sent={sent()!} onAgain={() => setAgain(true)} />}>
-      <h3 class="ws-review-title">Your review</h3>
-      <ReviewNotice desk={props.desk} />
-      <Show when={blocked()}>{(block) => <Banner tone="warning">{blockText(block())}</Banner>}</Show>
-      <Show when={review()?.startedOnGithub}>
-        {(count) => (
-          <Banner tone="warning">
-            You started a review on GitHub with {plural(count(), "comment")}. GitHub takes only one at a time.
-            <div><Button size="sm" onClick={() => desk().continueFromGithub()}>Continue it here</Button></div>
-          </Banner>
-        )}
-      </Show>
-      <Show when={!blocked()}><ReviewForm {...props} /></Show>
-      <Show when={desk().misplaced.length}><Misplaced desk={desk()} /></Show>
-      <Show when={!blocked()}><SendButton {...props} /></Show>
+      <header class="ws-review-head">
+        <h3 class="ws-review-title">Finish your review</h3>
+        <IconButton icon="close" label="Close" size="sm" onClick={() => props.onClose()} />
+      </header>
+      <div class="ws-review-body">
+        <ReviewNotice desk={props.desk} />
+        <Show when={blocked()}>{(block) => <Banner tone="warning">{blockText(block())}</Banner>}</Show>
+        <Show when={review()?.startedOnGithub}>
+          {(count) => (
+            <Banner tone="warning">
+              You started a review on GitHub with {plural(count(), "comment")}. GitHub takes only one at a time.
+              <div><Button size="sm" onClick={() => desk().continueFromGithub()}>Continue it here</Button></div>
+            </Banner>
+          )}
+        </Show>
+        <Show when={!blocked()}><ReviewForm {...props} /></Show>
+        <Show when={desk().misplaced.length}><Misplaced desk={desk()} /></Show>
+      </div>
+      <Show when={!blocked()}><SheetFoot {...props} /></Show>
     </Show>
   );
 }
@@ -129,19 +136,7 @@ function ReviewForm(props: Pick<BarProps, "desk" | "files" | "threads" | "onShow
   const verdictBlocked = () => desk().review?.access?.verdictBlocked;
   return (
     <>
-      <div role="radiogroup" aria-label="Verdict" class="ws-review-verdicts">
-        <For each={VERDICTS}>
-          {(choice) => (
-            <label>
-              <input type="radio" name="review-verdict" value={choice.value} checked={verdictOf(desk()) === choice.value} disabled={desk().busy || (!!verdictBlocked() && choice.value !== "comment")} onChange={() => desk().pick(choice.value)} />
-              <Icon name={choice.icon} size={20} />
-              {choice.label}
-            </label>
-          )}
-        </For>
-      </div>
-      <Show when={verdictBlocked()}>{(block) => <p class="ws-review-why">{blockText(block())}</p>}</Show>
-      <textarea class="ws-review-write" rows={3} aria-label="Summary" placeholder={SUMMARY_HINTS[verdictOf(desk())]} value={desk().summary} disabled={desk().isSending(null)} onInput={(event) => desk().summarize(event.currentTarget.value)} />
+      <textarea class="ws-review-write" rows={4} aria-label="Summary" placeholder="Leave a comment" value={desk().summary} disabled={desk().isSending(null)} onInput={(event) => desk().summarize(event.currentTarget.value)} />
       <Show when={desk().ready.length}>
         <div class="ws-review-list">
           <For each={inOrder(desk(), props)}>
@@ -157,12 +152,24 @@ function ReviewForm(props: Pick<BarProps, "desk" | "files" | "threads" | "onShow
           </For>
         </div>
       </Show>
+      <div role="radiogroup" aria-label="Verdict" class="ws-review-verdicts">
+        <For each={VERDICTS}>
+          {(choice) => (
+            <label>
+              <input type="radio" name="review-verdict" value={choice.value} aria-describedby={`review-verdict-${choice.value}`} checked={verdictOf(desk()) === choice.value} disabled={desk().busy || (!!verdictBlocked() && choice.value !== "comment")} onChange={() => desk().pick(choice.value)} />
+              <span>{choice.label}</span>
+              <small id={`review-verdict-${choice.value}`}>{choice.detail}</small>
+            </label>
+          )}
+        </For>
+        <Show when={verdictBlocked()}>{(block) => <p class="ws-review-why">{blockText(block())}</p>}</Show>
+      </div>
     </>
   );
 }
 
-/** The one button that sends the review, and under it where that goes, or what is still missing. */
-function SendButton(props: ReviewActions) {
+/** The one button that sends the review, and beside it where that goes, or what is still missing. */
+function SheetFoot(props: SheetProps) {
   const desk = () => props.desk();
   const review = () => desk().review;
   const sendable = () => verdictOf(desk()) === "approve" || !!desk().summary.trim() || desk().ready.length > 0;
@@ -170,16 +177,16 @@ function SendButton(props: ReviewActions) {
     if (verdictOf(desk()) !== desk().verdict) desk().pick(verdictOf(desk()));
     props.post(null);
   };
-  const label = () => (verdictOf(desk()) === "comment" ? "Send review" : VERDICTS.find((choice) => choice.value === verdictOf(desk()))!.label);
   return (
     <footer class="ws-review-foot">
-      <Button variant={sendable() ? "primary" : "default"} disabled={!sendable() || desk().busy || !!review()?.startedOnGithub} onClick={send}>
-        <Show when={desk().isSending(null)} fallback={label()}><TerminalSpinner size={13} label="Posting" />Posting…</Show>
-      </Button>
       <Switch fallback={<span>Posts to GitHub as {review()?.access?.login}</span>}>
-        <Match when={!review()?.access}>Checking your access…</Match>
-        <Match when={!sendable()}>Write a summary, or point at a line and press + to comment on it.</Match>
+        <Match when={!review()?.access}><span>Checking your access…</span></Match>
+        <Match when={!sendable()}><span>Nothing written yet</span></Match>
       </Switch>
+      <Button onClick={() => props.onClose()}>Cancel</Button>
+      <Button variant="primary" disabled={!sendable() || desk().busy || !!review()?.startedOnGithub} onClick={send}>
+        <Show when={desk().isSending(null)} fallback="Submit review"><TerminalSpinner size={13} label="Posting" />Posting…</Show>
+      </Button>
     </footer>
   );
 }

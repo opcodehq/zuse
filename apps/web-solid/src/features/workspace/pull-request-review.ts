@@ -72,18 +72,11 @@ export type ReviewEdit =
   | { kind: "moveToSummary"; id: string }
   | { kind: "summary"; body: string };
 
-export const VERDICTS: { value: Verdict; label: string; icon: string }[] = [
-  { value: "comment", label: "Comment", icon: "chat-round-line" },
-  { value: "approve", label: "Approve", icon: "check-circle" },
-  { value: "requestChanges", label: "Request changes", icon: "pen-new-square" },
+export const VERDICTS: { value: Verdict; label: string; detail: string; icon: string }[] = [
+  { value: "comment", label: "Comment", detail: "Submit general feedback without explicit approval.", icon: "chat-round-line" },
+  { value: "approve", label: "Approve", detail: "Submit feedback and approve merging these changes.", icon: "check-circle" },
+  { value: "requestChanges", label: "Request changes", detail: "Submit feedback that must be addressed before merging.", icon: "pen-new-square" },
 ];
-
-/** What the summary asks for. */
-export const SUMMARY_HINTS: Record<Verdict, string> = {
-  comment: "What do you think of it?",
-  approve: "Say what you liked (optional)",
-  requestChanges: "What has to change first?",
-};
 
 const BLOCKS: Record<Block, string> = {
   ownPullRequest: "GitHub doesn’t let you approve or request changes on your own pull request.",

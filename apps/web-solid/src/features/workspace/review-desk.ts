@@ -38,6 +38,8 @@ interface Field {
   text: string;
   saved: string;
   saving: boolean;
+  /** Why the engine wouldn't take the text, until it is tried again. */
+  refused?: string;
 }
 
 export interface DeskHost {
@@ -376,6 +378,7 @@ export class ReviewDesk {
     if (going) return going;
     if (!this.editFor(field)) return Promise.resolve();
     field.saving = true;
+    field.refused = undefined;
     const task = this.saveUntilDone(field).finally(() => {
       field.saving = false;
       this.saves.delete(field);
@@ -396,16 +399,19 @@ export class ReviewDesk {
       try {
         const reply = await this.edit(edit);
         this.revision = Math.max(this.revision, reply?.revision ?? 0);
-        this.notice = null;
+        // Another field may still be refused.
+        this.notice = [...this.fields, this.summaryField].find((known) => known.refused)?.refused ?? null;
         field.saved = text;
         wait = SAVE_AFTER;
       } catch (error) {
         // Without its field, the text goes on in another one.
         if (!this.known(field)) return;
-        this.notice = this.host.unanswered(error) ? DISCONNECTED : message(error);
+        const unanswered = this.host.unanswered(error);
+        this.notice = unanswered ? DISCONNECTED : message(error);
+        if (!unanswered) field.refused = this.notice;
         this.host.changed();
         // The same text would be refused again, and a press must not wait for a lost computer.
-        if (!this.host.unanswered(error) || this.hurry) return;
+        if (!unanswered || this.hurry) return;
         wait = SAVE_AGAIN;
       }
     }

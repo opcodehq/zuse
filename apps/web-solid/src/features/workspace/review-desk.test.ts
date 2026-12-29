@@ -227,6 +227,18 @@ describe("posting", () => {
     expect(methods()).toEqual(["EditPullRequestReview", "EditPullRequestReview", "SendPullRequestReview"]);
   });
 
+  test("why one text was refused still shows after another one was saved", async () => {
+    const { desk, answers, methods } = setUp({ live: true });
+    const refused = desk.commentOn(LINES);
+    desk.type(refused, "Round this");
+    const saved = desk.commentOn({ ...LINES, startLine: 1, line: 1 });
+    desk.type(saved, "And this");
+    answers.push(() => Promise.reject(new Error("The disk is full.")));
+    await desk.post(null, "head");
+    expect(desk.problem).toBe("The disk is full.");
+    expect(methods()).toEqual(["EditPullRequestReview", "EditPullRequestReview"]);
+  });
+
   test("new commits that weren't on screen are read when nothing was sent because of them", async () => {
     const { desk, answers, posted } = setUp();
     desk.pick("approve");

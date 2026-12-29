@@ -1,4 +1,4 @@
-review-title = 你的审查
+review-title = 完成审查
 
 review-posts_as = 以 { $login } 的身份发布到 GitHub
 
@@ -16,9 +16,9 @@ review-verdict_approve = 批准
 
 review-verdict_request_changes = 请求更改
 
-review-send = 发送审查
+review-send = 提交审查
 
-review-nothing_yet = 写一段摘要，或将鼠标移到某一行并按 + 进行评论。
+review-nothing_yet = 尚未填写内容
 
 review-draft = 草稿
 
@@ -129,11 +129,13 @@ review-done_approve = 已批准
 
 review-done_request_changes = 已请求更改
 
-review-hint_comment = 你觉得怎么样？
+review-summary_hint = 留下评论
 
-review-hint_approve = 说说你喜欢的地方（可选）
+review-detail_comment = 提交一般反馈，不明确批准。
 
-review-hint_request_changes = 首先需要改什么？
+review-detail_approve = 提交反馈并批准合并这些更改。
+
+review-detail_request_changes = 提交合并前必须处理的反馈。
 
 review-reply_field = 回复…
 

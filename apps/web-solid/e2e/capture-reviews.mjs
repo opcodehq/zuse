@@ -115,7 +115,7 @@ try {
   await shot("checking-access");
   github.reviews.hold = null;
   answer();
-  await says("Write a summary, or point at a line", PANEL);
+  await says("Nothing written yet", PANEL);
   await shot("nothing-written");
   assert.equal(await page.eval(`document.querySelector('.ws-review-progress').innerText.trim()`), "1 of 3 viewed");
   await closeReview();
@@ -179,7 +179,7 @@ try {
   // A rate limit posts nothing and keeps everything.
   await pressText("Request changes", `${PANEL} .ws-review-verdicts`);
   github.reviews.limited = true;
-  await pressText("Request changes", `${PANEL} .ws-review-foot`);
+  await pressText("Submit review", `${PANEL} .ws-review-foot`);
   await page.waitFor(`!!document.querySelector('${PANEL} .ws-banner, ${PANEL} [data-tone="danger"]')`, 30_000);
   await shot("rate-limit");
   assert.equal(others.reviews?.length ?? 0, 0, "nothing reached GitHub");
@@ -187,8 +187,8 @@ try {
 
   // GitHub takes the review, but its answer is lost. Pressing twice doesn't post twice either.
   github.reviews.loseNext = "after";
-  await page.waitFor(`[...document.querySelectorAll('${PANEL} .ws-review-foot button')].some(e => !e.disabled)`, 90_000);
-  await page.eval(`(() => { const send = document.querySelector('${PANEL} .ws-review-foot button'); send.click(); send.click(); })()`);
+  await page.waitFor(`!document.querySelector('${PANEL} .ws-review-foot [data-variant="primary"]').disabled`, 90_000);
+  await page.eval(`(() => { const send = document.querySelector('${PANEL} .ws-review-foot [data-variant="primary"]'); send.click(); send.click(); })()`);
   await page.waitFor(`!!document.querySelector('${PANEL} .ws-review-sent')`, 60_000);
   await wait(1000);
   assert.deepEqual(world.writes, ["review #52 REQUEST_CHANGES"]);

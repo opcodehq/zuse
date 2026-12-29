@@ -1,4 +1,4 @@
-review-title = あなたのレビュー
+review-title = レビューを完了
 
 review-posts_as = { $login } として GitHub に投稿
 
@@ -18,7 +18,7 @@ review-verdict_request_changes = 変更を依頼
 
 review-send = レビューを送信
 
-review-nothing_yet = 概要を書くか、行にカーソルを合わせて + を押すとコメントできます。
+review-nothing_yet = まだ何も書かれていません
 
 review-draft = 下書き
 
@@ -129,11 +129,13 @@ review-done_approve = 承認済み
 
 review-done_request_changes = 変更を依頼済み
 
-review-hint_comment = どう思いましたか？
+review-summary_hint = コメントを残す
 
-review-hint_approve = よかった点を書く（任意）
+review-detail_comment = 明示的に承認せずに、全般的なフィードバックを送信します。
 
-review-hint_request_changes = 先に何を変えるべきですか？
+review-detail_approve = フィードバックを送信し、これらの変更のマージを承認します。
+
+review-detail_request_changes = マージ前に対応が必要なフィードバックを送信します。
 
 review-reply_field = 返信…
 

@@ -1,4 +1,4 @@
-review-title = Votre revue
+review-title = Terminer votre revue
 
 review-posts_as = Publié sur GitHub en tant que { $login }
 
@@ -18,7 +18,7 @@ review-verdict_request_changes = Demander des modifications
 
 review-send = Envoyer la revue
 
-review-nothing_yet = Écrivez un résumé, ou survolez une ligne et cliquez sur + pour la commenter.
+review-nothing_yet = Rien d’écrit pour l’instant
 
 review-draft = Brouillon
 
@@ -132,11 +132,13 @@ review-done_approve = Approuvé
 
 review-done_request_changes = Modifications demandées
 
-review-hint_comment = Qu’en pensez-vous ?
+review-summary_hint = Laisser un commentaire
 
-review-hint_approve = Dites ce qui vous a plu (facultatif)
+review-detail_comment = Envoyer un avis général sans approbation explicite.
 
-review-hint_request_changes = Que faut-il changer d’abord ?
+review-detail_approve = Envoyer un avis et approuver la fusion de ces modifications.
+
+review-detail_request_changes = Envoyer des remarques à traiter avant la fusion.
 
 review-reply_field = Répondre…
 

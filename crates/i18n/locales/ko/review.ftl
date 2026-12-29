@@ -1,4 +1,4 @@
-review-title = 내 리뷰
+review-title = 리뷰 완료
 
 review-posts_as = GitHub에 { $login }(으)로 게시
 
@@ -16,9 +16,9 @@ review-verdict_approve = 승인
 
 review-verdict_request_changes = 변경 요청
 
-review-send = 리뷰 보내기
+review-send = 리뷰 제출
 
-review-nothing_yet = 요약을 쓰거나, 줄 위에 마우스를 올리고 +를 눌러 댓글을 다세요.
+review-nothing_yet = 아직 작성한 내용이 없습니다
 
 review-draft = 초안
 
@@ -129,11 +129,13 @@ review-done_approve = 승인함
 
 review-done_request_changes = 변경 요청함
 
-review-hint_comment = 어떻게 생각하세요?
+review-summary_hint = 댓글 남기기
 
-review-hint_approve = 좋았던 점을 적어 주세요 (선택 사항)
+review-detail_comment = 명시적으로 승인하지 않고 일반적인 피드백을 제출합니다.
 
-review-hint_request_changes = 먼저 무엇을 바꿔야 하나요?
+review-detail_approve = 피드백을 제출하고 이 변경 사항의 병합을 승인합니다.
+
+review-detail_request_changes = 병합하기 전에 반영해야 하는 피드백을 제출합니다.
 
 review-reply_field = 답글…
 

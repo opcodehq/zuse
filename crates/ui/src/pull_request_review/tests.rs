@@ -467,6 +467,35 @@ fn every_refused_text_is_tried_again_when_the_review_is_sent(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn why_one_text_was_refused_still_shows_after_another_was_saved(cx: &mut TestAppContext) {
+    let runtime = fixture::runtime();
+    let _guard = runtime.enter();
+    fixture::init(cx);
+    let host = Host::new();
+    let (desk, cx) = cx.add_window_view(|_, cx| Holder(Some(desk(&host, cx))));
+    let desk = desk.read_with(cx, |holder, _| holder.0.clone().unwrap());
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |d, _| d.can_comment())
+    });
+    *host.refuse.lock().unwrap() = Some("The disk is full.".into());
+    write(&desk, 4, "Round this", cx);
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, _| desk.notice().is_some())
+    });
+
+    *host.refuse.lock().unwrap() = None;
+    write(&desk, 8, "And this", cx);
+    until(cx, &runtime, |_| host.review().drafts.len() == 1);
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, cx| desk.is_saved(cx) == Some(false))
+    });
+    assert_eq!(
+        desk.read_with(cx, |desk, _| desk.notice()),
+        Some(ReviewNotice::Said("The disk is full.".into()))
+    );
+}
+
+#[gpui::test]
 fn words_nobody_here_has_read_are_not_posted(cx: &mut TestAppContext) {
     let runtime = fixture::runtime();
     let _guard = runtime.enter();

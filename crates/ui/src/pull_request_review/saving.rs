@@ -50,6 +50,8 @@ pub(super) struct Typing {
     pub(super) input: Entity<ComposerInput>,
     pub(super) saved: String,
     pub(super) task: Option<Task<()>>,
+    /// Why the engine wouldn't take the text, until it is tried again.
+    refused: Option<ReviewNotice>,
     _events: Subscription,
 }
 
@@ -88,6 +90,7 @@ impl ReviewDesk {
             input,
             saved,
             task: None,
+            refused: None,
             _events: events,
         }
     }
@@ -181,6 +184,7 @@ impl ReviewDesk {
         });
         if let Some(typing) = self.typing_of(id) {
             typing.task = Some(task);
+            typing.refused = None;
         }
     }
 
@@ -209,7 +213,8 @@ impl ReviewDesk {
         match result {
             Ok(_) => {
                 typing.saved = text;
-                self.notice = None;
+                // Another field may still be refused.
+                self.notice = self.refusal();
                 Some(SAVE_AFTER)
             }
             Err(notice) => {
@@ -217,11 +222,19 @@ impl ReviewDesk {
                 if refused {
                     // The same text would be refused again.
                     typing.task = None;
+                    typing.refused = Some(notice.clone());
                 }
                 self.notice = Some(notice);
                 (!refused).then_some(SAVE_AGAIN)
             }
         }
+    }
+
+    /// The first refusal nobody has tried to get past yet.
+    fn refusal(&self) -> Option<ReviewNotice> {
+        let editors = self.editors.iter().map(|editor| &editor.typing);
+        let mut fields = editors.chain([&self.summary]);
+        fields.find_map(|typing| typing.refused.clone())
     }
 
     fn unsaved(&mut self, id: &str, cx: &App) -> Option<(ReviewEdit, String)> {
