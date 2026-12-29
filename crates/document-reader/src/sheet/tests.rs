@@ -196,6 +196,20 @@ fn titles_run_on_instead_of_widening_their_column() {
 }
 
 #[test]
+fn a_header_over_merged_columns_fits_them() {
+    let sheet = sheet(
+        r#"<cols><col min="4" max="4" width="5"/></cols><sheetData>
+        <row><c t="str"><v>Paid in the second half</v></c><c r="C1" t="str"><v>Left</v></c>
+            <c r="D1" t="str"><v>Checked and signed by</v></c></row></sheetData>
+        <mergeCells><mergeCell ref="A1:B1"/><mergeCell ref="D1:E1"/></mergeCells>"#,
+    );
+    let widths: Vec<f32> = sheet.columns.iter().map(|column| column.width).collect();
+    let header = "Paid in the second half".len() as f32;
+    // The last one has a width, which stays as it is.
+    assert_eq!(widths, [header - 8.43, 8.43, 8.43, 5.0]);
+}
+
+#[test]
 fn a_large_sheet_shows_its_beginning() {
     let row = |number: usize| format!(r#"<row r="{number}"><c><v>{number}</v></c></row>"#);
     let long = |rows: usize| {

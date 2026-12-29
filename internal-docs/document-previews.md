@@ -37,8 +37,8 @@ as `iv.` or `2.1`. The Markdown parser produces neither.
 `files/sheet_grid.rs` draws a sheet. It lays out only the rows and columns in
 view. Text runs on over empty cells as in a spreadsheet. A number never does:
 its column is made wide enough, because part of a number reads as another one.
-A title, which stands alone in its row or in merged cells, only widens its
-column when the columns after it have too little room for it.
+A title, which stands alone in its row or in merged cells, widens its column
+only by what doesn't fit over the columns it can run on over.
 
 `files/document_preview.rs` holds the open file, the chapter or sheet on show
 and the place in it. The place survives a file that changes on disk and a pane
