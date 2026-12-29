@@ -34,7 +34,9 @@ use zuse_doc::{
     evaluate_command, join_continuation_entries,
 };
 use zuse_protocol::chat_queue::{self, QueueDeliveryGate, QueueError};
-use zuse_protocol::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
+use zuse_protocol::{
+    ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion, answer_files,
+};
 use zuse_sync::DocsStore;
 
 use crate::execution_progress::{FailureClass, Outcome};
@@ -4055,6 +4057,11 @@ impl DocHost {
     pub fn purge_chat(&self, chat_id: &str) {
         let removed = lock(&self.inner.handles).remove(chat_id);
         drop(removed);
+        if let Some(uploads) = self.inner.uploads.get()
+            && let Err(err) = crate::mcp_apps::Store::new(uploads.dir(), chat_id).remove_all()
+        {
+            tracing::warn!(chat = %chat_id, error = %err, "the chat's views were not removed");
+        }
         if let Err(err) = self.inner.store.delete_snapshot(chat_id) {
             tracing::warn!(chat = %chat_id, error = %err, "snapshot delete failed");
         }
@@ -7217,12 +7224,13 @@ impl DocHost {
                         "no pending input request and no prior run config",
                     ));
                 };
-                request.prompt = respond_input_prompt(&questions, answers);
+                let answers = answer_files::accepted(&questions, answers.clone());
+                request.prompt = respond_input_prompt(&questions, &answers);
                 request.resume = None; // dispatch re-derives the harness session
-                request.attachments = Vec::new();
+                request.attachments = answer_files::files(&answers);
                 if let Err(err) = handle.doc.resolve_input(
                     request_id,
-                    &zuse_protocol::UserInputAnswer::for_transcript(answers),
+                    &zuse_protocol::UserInputAnswer::for_transcript(&answers),
                 ) {
                     tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                         "orphaned input resolve failed");
@@ -7274,18 +7282,20 @@ impl DocHost {
                 })?
                 .then_some(Outcome::Applied));
         }
-        let answer = respond_input_prompt(&questions, answers);
-        let Some(carried) = sessions.take_carried_question(chat_id, request_id, answer, answers)?
+        let answers = answer_files::accepted(&questions, answers.to_vec());
+        let said = respond_input_prompt(&questions, &answers);
+        let given = answer_files::for_agent(&questions, &answers);
+        let Some(carried) = sessions.take_carried_question(chat_id, request_id, said, &given)?
         else {
             return Ok(None);
         };
         let mut request = carried.request;
         request.prompt = carried.answered.join("\n\n");
         request.resume = None; // dispatch re-derives the harness session
-        request.attachments = Vec::new();
+        request.attachments = answer_files::files(&carried.answers);
         if let Err(err) = handle.doc.resolve_input(
             request_id,
-            &zuse_protocol::UserInputAnswer::for_transcript(answers),
+            &zuse_protocol::UserInputAnswer::for_transcript(&answers),
         ) {
             tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                 "carried input resolve failed");
@@ -7982,7 +7992,7 @@ pub fn respond_input_prompt(
     answers: &[UserInputAnswer],
 ) -> String {
     let mut lines = vec!["Answering your earlier question:".to_string()];
-    for answer in answers {
+    for answer in &answer_files::for_agent(questions, answers) {
         let picked = answer.labels.join(", ");
         let question = questions
             .iter()

@@ -354,7 +354,10 @@ data class CloudSettings(
         fun parse(value: JsonElement): CloudSettings? =
             value.long("revision")?.let { revision ->
                 CloudSettings(
-                    value.field("settings") as? JsonObject,
+                    // Listed apart, for apps that don't know it; here it is one of the settings.
+                    (value.field("settings") as? JsonObject)?.let { settings ->
+                        value.text("account")?.let { settings.settingAccount(it) as JsonObject } ?: settings
+                    },
                     revision,
                     value.array("fixed").mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
                 )

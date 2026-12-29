@@ -553,10 +553,7 @@ impl Render for Shared {
                 .into_any_element();
         }
         zuse_viewport::palette::set_light(crate::theme::Theme::of(cx).appearance.is_light());
-        gpui::div()
-            .size_full()
-            .child(self.view.clone())
-            .into_any_element()
+        crate::sensitive_text::cover_window(self.view.clone(), cx).into_any_element()
     }
 }
 

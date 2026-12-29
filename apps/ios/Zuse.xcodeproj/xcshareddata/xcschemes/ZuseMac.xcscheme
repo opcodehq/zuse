@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "F548D095D8F0427DEDD5EBB5D1491458"
+               BlueprintIdentifier = "A9AED21900DD36A7170D53FD7134E7DE"
                BuildableName = "Zuse Native.app"
                BlueprintName = "ZuseMac"
                ReferencedContainer = "container:Zuse.xcodeproj">
@@ -30,7 +30,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "F548D095D8F0427DEDD5EBB5D1491458"
+            BlueprintIdentifier = "A9AED21900DD36A7170D53FD7134E7DE"
             BuildableName = "Zuse Native.app"
             BlueprintName = "ZuseMac"
             ReferencedContainer = "container:Zuse.xcodeproj">
@@ -73,7 +73,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "F548D095D8F0427DEDD5EBB5D1491458"
+            BlueprintIdentifier = "A9AED21900DD36A7170D53FD7134E7DE"
             BuildableName = "Zuse Native.app"
             BlueprintName = "ZuseMac"
             ReferencedContainer = "container:Zuse.xcodeproj">
@@ -90,7 +90,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "F548D095D8F0427DEDD5EBB5D1491458"
+            BlueprintIdentifier = "A9AED21900DD36A7170D53FD7134E7DE"
             BuildableName = "Zuse Native.app"
             BlueprintName = "ZuseMac"
             ReferencedContainer = "container:Zuse.xcodeproj">

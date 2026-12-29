@@ -137,8 +137,13 @@ public struct CanonicalTranscript: Sendable {
       let stamp = entry["createdAt"].int.map {
         Date(timeIntervalSince1970: Double($0) / 1000).formatted(.iso8601)
       }
+      let source =
+        entry["role"].string == "user"
+        ? entry["parts"].array.first { $0["kind"].string == "messageSource" }?["source"] : nil
       return entry["parts"].array.compactMap { part -> ChatMessage? in
-        guard let kind = part["kind"].string, !["input", "messageSource"].contains(kind),
+        // An MCP server's own view needs the desktop or web app; its tool call shows the plain result.
+        guard let kind = part["kind"].string,
+          !["input", "messageSource", "mcpApp"].contains(kind),
           let entryID = entry["id"].string, let partID = part["id"].string,
           case .object(var content) = part
         else { return nil }
@@ -149,6 +154,7 @@ public struct CanonicalTranscript: Sendable {
         content["_entryStatus"] = entry["status"]
         content["_durationMs"] = entry["durationMs"]
         content["_createdAt"] = entry["createdAt"]
+        if let source { content["_source"] = source }
         if kind == "tool" {
           content.merge(Self.toolContent(part)) { $1 }
           content["_agent"] = agent.map(JSONValue.string)

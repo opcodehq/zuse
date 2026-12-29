@@ -308,6 +308,10 @@ pub const READ_ATTACHMENT_CHUNK: &str = "ReadAttachmentChunk";
 pub const OPEN_VISUAL: &str = "OpenVisual";
 pub const CONTROL_VISUAL: &str = "ControlVisual";
 pub const DRAW_VISUAL: &str = "DrawVisual";
+/// An MCP tool's interactive view: its page, then whether its server answers.
+pub const OPEN_MCP_APP: &str = "OpenMcpApp";
+/// A call an open view makes to its own server.
+pub const CALL_MCP_APP: &str = "CallMcpApp";
 /// Store an agent's sandboxed visual in its live turn (`show_visual`).
 /// Local only: the calling agent runs on this device.
 pub const PUBLISH_VISUAL: &str = "PublishVisual";

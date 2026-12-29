@@ -240,6 +240,14 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         setConfig(chat, config(chat.field("config"), harness, model))
     }
 
+    /** Changes the account a computer's chat runs on, from its next message. A cloud chat's is picked with [CloudChatChoices]. */
+    suspend fun setAccount(chatId: String, account: String) {
+        val chat =
+            snapshot("WatchChats").firstOrNull { it.text("id") == chatId }
+                ?: throw ClientException("This chat no longer exists.")
+        setConfig(chat, chat.field("config").settingAccount(account))
+    }
+
     /** The chat's live config (model, sandbox, plan…) from the host's chat list. */
     suspend fun chatConfig(chatId: String, addedTo: String? = null): JsonElement =
         row(chatId, addedTo)?.field("config") ?: throw ClientException("This chat no longer exists.")
@@ -511,6 +519,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                 activityAt = chat.text("lastMessageAt") ?: chat.text("createdAt"),
                 branch = chat.text("branch")?.takeIf { it.isNotBlank() },
                 threadId = chat.text("threadId")?.takeIf { it.isNotBlank() },
+                account = config.account,
             )
         }
 

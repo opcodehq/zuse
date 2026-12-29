@@ -39,6 +39,7 @@ struct TimelineItemView: View {
   let item: TimelineItem
   /// Draws only the end of a long reply.
   var tail: Int?
+  let sessionID: String
   let rpc: RPCClient?
   var respond: ((ChatMessage, String) async throws -> Void)?
   var resize: RowResize?
@@ -56,6 +57,7 @@ struct TimelineItemView: View {
       // Cells are hosted outside the window's SwiftUI tree, so they route PR links themselves.
       .pullRequestLinks()
       .environment(\.openChatFile, openFile)
+      .environment(\.chatFiles, ChatFiles(sessionID: sessionID, rpc: rpc, resize: resize))
   }
   @ViewBuilder private var content: some View {
     switch item {
@@ -68,6 +70,7 @@ struct TimelineItemView: View {
     case .images(_, let attachments, let sessionID):
       AttachmentRow(attachments: attachments, sessionID: sessionID, rpc: rpc, alignment: .leading)
         .padding(.vertical, 6)
+    case .visual(let visual): VisualMessageView(visual: visual).id(visual.id)
     case .detail(let message):
       MessageDetails(
         message: message,
@@ -115,9 +118,7 @@ private struct UserMessageView: View {
   }
   private var message: some View {
     VStack(alignment: .trailing, spacing: 6) {
-      if let sender = user.sender {
-        Text(sender).font(.system(size: TextSize.small)).foregroundStyle(.secondary).lineLimit(1)
-      }
+      if MessageBadgeRow.shows(user) { MessageBadgeRow(user: user) }
       if !user.attachments.isEmpty {
         AttachmentRow(
           attachments: user.attachments, sessionID: user.sessionID, rpc: rpc, alignment: .trailing)
@@ -243,7 +244,7 @@ private struct AttachmentRow: View {
 }
 
 /// A flow layout: children left to right (or right to left), wrapping at the edge.
-private struct WrappingRow: Layout {
+struct WrappingRow: Layout {
   var spacing: CGFloat
   var trailing: Bool
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

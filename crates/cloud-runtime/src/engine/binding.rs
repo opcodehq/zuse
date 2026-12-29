@@ -7,7 +7,8 @@ use crate::mailbox::{reject, require};
 use std::path::{Component, Path};
 use tokio::sync::watch;
 use zuse_protocol::{
-    cloud::CloudRuntimeBootstrap, cloud_commands::CloudSessionCommand, cloud_task_commands as wire,
+    UserInputAnswer, answer_files, cloud::CloudRuntimeBootstrap, cloud_assets::Asset,
+    cloud_commands::CloudSessionCommand, cloud_task_commands as wire,
     session_commands::SessionCommandPayload,
 };
 #[derive(Clone)]
@@ -197,10 +198,16 @@ impl EngineExecutor {
             "cloud_command_checkout_fenced",
         )?;
         let SessionCommandPayload::Run { request, .. } = &payload.payload else {
+            let answers = match &payload.payload {
+                SessionCommandPayload::RespondInput { answers, .. } => answers.as_slice(),
+                _ => &[],
+            };
             require(
-                binding.attachments.is_empty() && binding.session.is_none(),
+                (binding.attachments.is_empty() || !answers.is_empty())
+                    && binding.session.is_none(),
                 "cloud_control_runtime_binding_invalid",
             )?;
+            self.check_answer_files(answers, &binding.attachments)?;
             return Ok(Some(Checked {
                 boot,
                 cwd,
@@ -244,20 +251,7 @@ impl EngineExecutor {
         // must be one of its own uploads. Together with files bound by the
         // server they stay within the per-message limit.
         message_files_fit(request.attachments.len(), &binding.attachments)?;
-        let mut uploads = Vec::with_capacity(request.attachments.len());
-        if !request.attachments.is_empty() {
-            let dir = std::fs::canonicalize(self.core.uploads.dir())
-                .map_err(|_| reject("cloud_command_upload_missing"))?;
-            for path in &request.attachments {
-                let file = std::fs::canonicalize(path)
-                    .map_err(|_| reject("cloud_command_upload_missing"))?;
-                require(
-                    file.starts_with(&dir) && file.is_file(),
-                    "cloud_command_upload_outside_uploads",
-                )?;
-                uploads.push(file.to_string_lossy().into_owned());
-            }
-        }
+        let uploads = self.own_uploads(&request.attachments)?;
         Ok(Some(Checked {
             boot,
             cwd,
@@ -269,6 +263,36 @@ impl EngineExecutor {
             }),
         }))
     }
+    /// `paths` as this computer resolves them; each must be one of its uploads.
+    fn own_uploads(&self, paths: &[String]) -> Result<Vec<String>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let missing = || reject("cloud_command_upload_missing");
+        let dir = std::fs::canonicalize(self.core.uploads.dir()).map_err(|_| missing())?;
+        let own = |path: &String| {
+            let file = std::fs::canonicalize(path).map_err(|_| missing())?;
+            require(
+                file.starts_with(&dir) && file.is_file(),
+                "cloud_command_upload_outside_uploads",
+            )?;
+            Ok(file.to_string_lossy().into_owned())
+        };
+        paths.iter().map(own).collect()
+    }
+    /// The files of `answers` are uploads of this computer or `held` by the
+    /// server, within what a message may carry.
+    fn check_answer_files(&self, answers: &[UserInputAnswer], held: &[Asset]) -> Result<()> {
+        let (stored, own): (Vec<_>, Vec<_>) = answer_files::files(answers)
+            .into_iter()
+            .partition(|file| stored_asset(file, held).is_some());
+        require(
+            stored.len() == held.len(),
+            "cloud_control_runtime_binding_invalid",
+        )?;
+        message_files_fit(own.len(), held)?;
+        self.own_uploads(&own).map(|_| ())
+    }
     /// Applies a checked binding. From here on a failure may follow a write,
     /// so it stays uncertain.
     pub(super) async fn bind_task(
@@ -277,6 +301,21 @@ impl EngineExecutor {
         checked: Option<Checked>,
     ) -> Result<CloudSessionCommand> {
         let mut resolved = payload.clone();
+        if let SessionCommandPayload::RespondInput { answers, .. } = &mut resolved.payload
+            && let (Some(checked), Some(binding), Some(context)) =
+                (&checked, &payload.runtime_binding, &self.task_context)
+            && !binding.attachments.is_empty()
+        {
+            let paths = self
+                .fetch_assets(context, &checked.boot, &binding.attachments)
+                .await?;
+            for file in answers.iter_mut().flat_map(|a| &mut a.attachments) {
+                if let Some(at) = stored_asset(file, &binding.attachments) {
+                    file.clone_from(&paths[at]);
+                }
+            }
+            return Ok(resolved);
+        }
         let (
             Some(Checked {
                 boot,
@@ -320,27 +359,59 @@ impl EngineExecutor {
             context.report_advertised_models(run.selected, harness);
         }
         let mut paths = run.uploads;
-        // Every file at once: each fetch mostly waits on object storage.
-        let fetched = futures::future::try_join_all(
-            binding
-                .attachments
-                .iter()
-                .map(|asset| context.authority.asset(&boot, asset)),
-        )
-        .await?;
-        for (verified, bytes) in &fetched {
-            paths.push(self.core.uploads.import_cloud_asset(verified, bytes)?);
-        }
+        paths.extend(
+            self.fetch_assets(context, &boot, &binding.attachments)
+                .await?,
+        );
         request.prompt =
             zuse_protocol::message_attachments::with_attachments(&request.prompt, &paths);
         request.attachments = paths;
         request.cwd = cwd.to_string_lossy().into_owned();
         Ok(resolved)
     }
+    /// Files the server holds, brought to this computer's uploads.
+    async fn fetch_assets(
+        &self,
+        context: &TaskContext,
+        boot: &CloudRuntimeBootstrap,
+        assets: &[Asset],
+    ) -> Result<Vec<String>> {
+        // Every file at once: each fetch mostly waits on object storage.
+        let fetches = assets
+            .iter()
+            .map(|asset| context.authority.asset(boot, asset));
+        let fetched = futures::future::try_join_all(fetches).await?;
+        let mut paths = Vec::with_capacity(fetched.len());
+        for (verified, bytes) in &fetched {
+            paths.push(self.core.uploads.import_cloud_asset(verified, bytes)?);
+        }
+        Ok(paths)
+    }
+}
+/// Which of the files the server holds an answer's `file` names.
+fn stored_asset(file: &str, held: &[Asset]) -> Option<usize> {
+    let named = zuse_engine::cloud::task_commands::parse_asset_ref(file).ok()?;
+    held.iter()
+        .position(|asset| asset.asset_id == named.asset_id)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_answers_file_is_matched_to_the_stored_one_it_names() {
+        let asset = |id: &str| Asset {
+            asset_id: id.into(),
+            mime_type: "image/png".into(),
+            original_name: "shot.png".into(),
+            size_bytes: 1,
+            sha256: "digest".into(),
+        };
+        let held = [asset("one"), asset("two")];
+        let named = |id| zuse_engine::cloud::task_commands::asset_ref(&asset(id)).unwrap();
+        assert_eq!(stored_asset(&named("two"), &held), Some(1));
+        assert_eq!(stored_asset(&named("three"), &held), None);
+        assert_eq!(stored_asset("/data/uploads/shot.png", &held), None);
+    }
     #[test]
     fn task_cwd_never_accepts_a_sender_absolute_or_parent_path() {
         for path in [
@@ -361,7 +432,7 @@ mod tests {
 /// to this computer plus the server-held `held`, at most
 /// [`zuse_protocol::cloud_assets::MAX_ASSETS`] files, and the held ones at
 /// most [`zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES`] together.
-fn message_files_fit(uploads: usize, held: &[zuse_protocol::cloud_assets::Asset]) -> Result<()> {
+fn message_files_fit(uploads: usize, held: &[Asset]) -> Result<()> {
     require(
         uploads + held.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
         "cloud_command_assets_too_many",

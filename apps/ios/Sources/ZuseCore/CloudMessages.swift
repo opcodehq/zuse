@@ -323,7 +323,14 @@ public struct CloudSettings: Equatable, Sendable {
   public init?(_ value: JSONValue) {
     guard let revision = value["revision"].int else { return nil }
     self.revision = revision
-    if case .object = value["settings"] { settings = value["settings"] } else { settings = nil }
+    if case .object = value["settings"] {
+      // Listed apart, for apps that don't know it; here it is one of the settings.
+      settings =
+        value["account"].string.map { value["settings"].settingAccount(to: $0) }
+        ?? value["settings"]
+    } else {
+      settings = nil
+    }
     fixed = value["fixed"].array.compactMap(\.string)
   }
 }
@@ -459,10 +466,13 @@ extension CloudClient {
     return error.status == 404 && error.reason == "conversation-unavailable"
   }
   /// What a chat can run, whether or not its computer is awake; asking doesn't wake it.
-  public func models(workspaceID: String) async throws -> [ModelProvider] {
+  public func models(workspaceID: String) async throws -> (
+    agents: [ModelProvider], logins: [AgentLogin]
+  ) {
     let answer = try await request(
       "/v1/cloud/workspaces/\(CloudMessages.segment(workspaceID))/model-catalog")
-    return ModelProvider.cloud(try answer.decode(CloudChatModels.self).listed)
+    let models = try answer.decode(CloudChatModels.self)
+    return (ModelProvider.cloud(models.listed), models.logins)
   }
   /// One read of a chat's records, for `CloudConversation.merge`.
   public func records(workspaceID: String, sessionID: String, since: Int?) async throws

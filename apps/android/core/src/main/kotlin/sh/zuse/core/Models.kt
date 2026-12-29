@@ -58,6 +58,8 @@ data class Session(
     val status: String? = null,
     /** The chat this session was added to, for a further session of a chat. */
     val threadId: String? = null,
+    /** The account it runs on, when it names one ([AgentLogin.OPTION]). */
+    val account: String? = null,
 )
 
 @Serializable

@@ -75,6 +75,9 @@ pub struct Asset {
     #[serde(default)]
     pub sha256: String,
 }
+/// How a stored file is named where a computer's own would be by its path:
+/// this, the [`Asset`] itself, and its name.
+pub const REF_PREFIX: &str = "cloud-asset://";
 /// Version of [`PendingAsset`] launches a server accepts (its context's
 /// `launchAttachmentHoldVersion`).
 pub const LAUNCH_ATTACHMENT_HOLD_VERSION: u32 = 1;

@@ -45,6 +45,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Every chat's panes, saved between launches. */
     val panes = ChatPaneStore(application, viewModelScope) { paneClient }
+    val visuals = VisualStore(viewModelScope)
 
     private val vault
         get() = app.vault
@@ -1097,7 +1098,14 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun chatRows(): List<ChatRow> {
         val rows = mutableListOf<ChatRow>()
-        fun add(target: Source, projects: List<Project>, chats: List<Session>, archived: Boolean = false) {
+        /** What a chat was doing means nothing once its computer is out of reach, so [live] gates it. */
+        fun add(
+            target: Source,
+            projects: List<Project>,
+            chats: List<Session>,
+            archived: Boolean = false,
+            live: Boolean = false,
+        ) {
             val key = placeKey(target)
             val label = placeLabel(target)
             // Intern conversations and their threads live under the Intern, not in a project.
@@ -1116,7 +1124,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         project?.name,
                         chat.title,
                         chat.preview,
-                        ChatStatus.from(chat.status),
+                        if (live) ChatStatus.from(chat.status) else ChatStatus.Idle,
                         chat.branch,
                         ChatList.parseTime(chat.activityAt),
                         archived,
@@ -1126,16 +1134,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         computerInboxes.values.forEach {
-            add(it.target, it.projects, it.chats)
+            add(it.target, it.projects, it.chats, live = it.reachable == true)
             add(it.target, it.projects, it.archived, archived = true)
         }
         val current = source
         if (current != null && current !is Source.Cloud && computerInboxes.values.none { it.target == current }) {
-            add(current, projects, sessions)
+            add(current, projects, sessions, live = connected)
             add(current, projects, archivedSessions, archived = true)
         }
         if (current == null && BuildConfig.DEBUG && status.startsWith("Preview"))
-            add(Source.Device(SavedDevice("preview", "Demo computer", "", "")), projects, sessions)
+            add(Source.Device(SavedDevice("preview", "Demo computer", "", "")), projects, sessions, live = true)
         cloudChats.forEach { chat ->
             val pendingAction = pendingCloudActions[chat.workspaceId]
             rows +=
@@ -1762,8 +1770,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 val open = selectedSession
                 if (source?.let(::placeKey) == key && open != null)
                     connection.chats
-                        .firstOrNull { it.id == open.id && it.title != open.title }
-                        ?.let { selectedSession = open.copy(title = it.title) }
+                        .firstOrNull { it.id == open.id && (it.title != open.title || it.account != open.account) }
+                        ?.let { selectedSession = open.copy(title = it.title, account = it.account) }
                 if (connection.connected) saveCatalog(connection)
             }
 
@@ -1859,8 +1867,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val config = conversation?.settings?.settings ?: row.field("config")
         updateCloudChoices { it.settle(open.id, config) }
         val saved = withCloudChoice(CanonicalWorkspace.session(row.setting("config", config)))
-        if (saved.title.isNotEmpty() && (saved.title != open.title || saved.providerId != open.providerId || saved.model != open.model))
-            selectedSession = open.copy(title = saved.title, providerId = saved.providerId, model = saved.model)
+        if (saved.title.isNotEmpty() && (saved.title != open.title || saved.providerId != open.providerId || saved.model != open.model || saved.account != open.account))
+            selectedSession =
+                open.copy(title = saved.title, providerId = saved.providerId, model = saved.model, account = saved.account)
     }
 
     fun connect(target: Source, initialSession: Session? = null, wake: Boolean = true) {
@@ -1900,6 +1909,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         sessions.clear()
         selectedProject = null
         selectedSession = initialSession
+        logins = null
         forgetConversation()
         inputsReady = false
         canType = false
@@ -2044,6 +2054,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                             loadSessions()
                         }
                         loadModels()
+                        if (source !is Source.Cloud) {
+                            modelsJob?.cancel()
+                            modelsJob = viewModelScope.launch { loadLogins() }
+                        }
                         readyAt = System.nanoTime()
                         throw client.awaitDisconnect()
                     } catch (cancelled: CancellationException) {
@@ -2429,6 +2443,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** The canonical connection panes beside a chat read through, while it is up. */
     val paneClient: RpcClient?
         get() = rpc?.takeIf { it.canonical && connected }
+
+    /** The connection pictures are read over, which older computers have too. */
+    val pictureClient: RpcClient?
+        get() = rpc?.takeIf { connected }
 
     fun selectSession(chosen: Session) {
         if (chosen.threadId == null || chosen.id == openCloudChat?.sessionId) threadChat = chosen
@@ -2994,6 +3012,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val queued = pending.any { !it.attempted && it.rejected == null }
         if (!AIConsent.allowsFlush(retry = retryId != null, queued = queued)) return@action
         if (retryId != null) requestedRetries.add(retryId)
+        // A message runs with the model and account picked before it was sent.
+        modelChange?.join()
         if (sending) {
             flushRequested = true
             return@action
@@ -3156,6 +3176,24 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         selectedSession = session.copy(providerId = agent, model = model)
     }
 
+    /** Moves the open chat to another account; its next message runs on it. */
+    fun changeAccount(login: AgentLogin) {
+        val session = selectedSession ?: return
+        if (source is Source.Cloud) {
+            updateCloudChoices { it.pick(login.id, login.agent, session.id, conversation?.settings?.settings) }
+            selectedSession = session.copy(account = login.id)
+            return
+        }
+        val last = modelChange
+        modelChange = action {
+            last?.join()
+            val client = rpc?.takeIf { it.canonical && connected } ?: return@action
+            val current = sessionGeneration
+            CanonicalWorkspace(client).setAccount(session.id, login.id)
+            if (current == sessionGeneration) selectedSession = selectedSession?.copy(account = login.id)
+        }
+    }
+
     private suspend fun changeModelNow(agent: String, model: String) {
         val session = selectedSession ?: return
         val current = sessionGeneration
@@ -3164,7 +3202,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (client.canonical) {
             CanonicalWorkspace(client).changeModel(session.id, agent, model)
             if (current == sessionGeneration)
-                selectedSession = selectedSession?.copy(providerId = agent, model = model)
+                selectedSession =
+                    selectedSession?.let {
+                        // Another agent starts on its own account.
+                        it.copy(providerId = agent, model = model, account = it.account.takeIf { _ -> it.providerId == agent })
+                    }
             return
         }
         val method = if (agent == session.providerId) "session.setModel" else "session.setProvider"
@@ -3193,7 +3235,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun withCloudChoice(session: Session): Session {
         if (source !is Source.Cloud) return session
         val (agent, model) = cloudChoices.agent(session.id, session.providerId, session.model)
-        return session.copy(providerId = agent, model = model)
+        return session.copy(providerId = agent, model = model, account = cloudChoices.account(session.id) ?: session.account)
     }
 
     /** The current access level of a chat, or null when its computer has no per-chat access. */
@@ -3341,7 +3383,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val next = cloudChoices.applied(config, chat)
         val open = selectedSession?.takeIf { it.id == chat } ?: return
         val shown =
-            open.copy(providerId = next.text("harness") ?: open.providerId, model = next.text("model") ?: open.model)
+            open.copy(
+                providerId = next.text("harness") ?: open.providerId,
+                model = next.text("model") ?: open.model,
+                account = next.account,
+            )
         if (shown != open) selectedSession = shown
     }
 
@@ -3358,6 +3404,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             modelsJob = null
             catalogOf = null
             catalog.clear()
+            logins = null
             models.clear()
             modelsProblem = null
         }
@@ -3553,20 +3600,31 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 else -> null
             }
 
-    /** Reads the open cloud chat's models again: an agent may have been connected since. */
+    /** The accounts the agents of [catalog] can run on; null until the computer or the cloud said. */
+    var logins by mutableStateOf<List<AgentLogin>?>(null)
+        private set
+
+    /** Reads the open cloud chat's models again, or a computer's accounts: one may have been added since. */
     fun refreshModels() {
-        if (source !is Source.Cloud || modelsJob?.isActive == true) return
-        modelsJob = viewModelScope.launch { loadModels() }
+        if (modelsJob?.isActive == true) return
+        modelsJob = viewModelScope.launch { if (source is Source.Cloud) loadModels() else loadLogins() }
+    }
+
+    private suspend fun loadLogins() {
+        val epoch = generation
+        val listed = rpc?.let { AgentLogin.load(it) } ?: return
+        if (epoch == generation) logins = listed
     }
 
     private suspend fun loadModels() {
         val epoch = generation
         val chat = (source as? Source.Cloud)?.chat?.workspaceId
+        var connected: List<AgentLogin>? = null
         val providers =
             if (chat != null)
                 try {
                     // One list, awake or asleep: the server holds each message to it.
-                    cloud.models(chat)
+                    cloud.models(chat).also { connected = it.logins() }.listed().modelProviders()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -3582,6 +3640,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         modelsProblem = null
         this.catalog.clear()
         this.catalog.addAll(providers)
+        logins = connected
         models.clear()
         models.addAll(
             providers.flatMap { provider ->
@@ -3628,6 +3687,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val options: Map<String, String> = emptyMap(),
         val access: String = AccessLevel.ASK,
         val plan: Boolean = false,
+        /** The account to run on, when one was picked. */
+        val account: String? = null,
     )
 
     fun createChat(
@@ -3702,8 +3763,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 "permissionMode" to (if (setup.plan) "plan" else "default").json(),
                 "attachments" to if (files.isEmpty()) null else JsonArray(files),
                 "modelOptions" to
-                    if (setup.options.isEmpty()) null
-                    else JsonObject(setup.options.mapValues { it.value.json() }),
+                    (setup.options + setup.account?.let { mapOf(AgentLogin.OPTION to it) }.orEmpty())
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { chosen -> JsonObject(chosen.mapValues { it.value.json() }) },
                 "workspacePolicy" to obj("_tag" to (if (fresh) "fresh" else "main").json()),
             )
         // An earlier attempt may have reached the host before the connection dropped. When this
@@ -3948,7 +4010,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                 result =
                                     CanonicalWorkspace(client)
                                         .download(
-                                            reference.text("path")
+                                            // A file sent from here is known by its path alone.
+                                            (reference.text("path") ?: reference.text("id"))
                                                 ?: throw ClientException(
                                                     "Missing host attachment path."
                                                 ),
@@ -4029,10 +4092,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun attach(uri: Uri) = action {
-        attaching { chat ->
-            val (name, mime) = describe(uri)
-            onThisPhone(uri) { upload(it, name, mime, chat) {} }
+    /** Adds files to the open chat's message, one after another. */
+    fun attach(uris: List<Uri>) = action {
+        val current = sessionGeneration
+        for (uri in uris) {
+            if (current != sessionGeneration) return@action
+            attaching { chat ->
+                val (name, mime) = describe(uri)
+                onThisPhone(uri) { upload(it, name, mime, chat) {} }
+            }
         }
     }
 

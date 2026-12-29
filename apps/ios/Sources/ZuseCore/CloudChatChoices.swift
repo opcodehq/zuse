@@ -17,6 +17,15 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
   /// Reasoning picks, kept apart: a level only means something for the model it was picked for, so
   /// each stands until the chat's saved agent, model or level changes.
   private var levels: [String: Pick]?
+  /// Account picks, each for the agent it signs in: with another agent's model it waits.
+  private var accounts: [String: AccountPick]?
+  private struct AccountPick: Codable, Equatable {
+    /// The chat's account when this was picked; nil while that wasn't known. The server says it, a
+    /// computer's own list may not.
+    let over: String?
+    let value: String
+    let agent: String
+  }
   public init() {}
 
   /// What the next message uses, given the chat's saved setting.
@@ -55,11 +64,38 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
   }
   /// The level picked in a chat.
   public func reasoning(chat: String) -> String? { levels?[chat]?.value }
+  /// Picks the account the next message runs on. `config` is the chat's saved one, when it is
+  /// known, and `agent` the one the account signs in.
+  public mutating func pick(account: String, of agent: String, chat: String, config: JSONValue?) {
+    var accounts = accounts ?? [:]
+    accounts[chat] =
+      config.map { $0.account == account && Self.payer($0) == agent } == true
+      ? nil : AccountPick(over: config?.account, value: account, agent: agent)
+    self.accounts = accounts.isEmpty ? nil : accounts
+  }
+  /// The account picked in a chat.
+  public func account(chat: String) -> String? { accounts?[chat]?.value }
+  private static func payer(_ config: JSONValue) -> String? {
+    AgentLogin.payer(agent: config["harness"].string ?? "", model: config["model"].string ?? "")
+  }
+  /// `config` on another agent or model. The cloud refuses settings the model doesn't have; the
+  /// account stays while the same agent's pays.
+  private static func moved(_ config: JSONValue, harness: String?, model: String?) -> JSONValue {
+    let next = config.setting("harness", to: harness.map(JSONValue.string) ?? .null)
+      .setting("model", to: model.map(JSONValue.string) ?? .null)
+      .setting("reasoning", to: .null).setting("modelOptions", to: .object([:]))
+    guard let account = config.account, payer(next) == payer(config) else { return next }
+    return next.settingAccount(to: account)
+  }
   /// What is picked in a chat, for a message sent before the chat's saved config is known; nil
   /// when nothing is.
   public func picked(chat: String) -> JSONValue? {
     var chosen = (picks[chat] ?? [:]).mapValues { JSONValue.string($0.value) }
     if let level = levels?[chat] { chosen["reasoning"] = .string(level.value) }
+    if let account = accounts?[chat] {
+      chosen["account"] = .string(account.value)
+      chosen["accountAgent"] = .string(account.agent)
+    }
     return chosen.isEmpty ? nil : .object(chosen)
   }
   /// The chat's saved `config` with what was `picked` for one message, whatever the chat runs
@@ -70,10 +106,10 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
     let harness = picked["harness"].string ?? config["harness"].string
     let model = picked["model"].string ?? config["model"].string
     if harness != config["harness"].string || model != config["model"].string {
-      // The cloud refuses settings the model doesn't have.
-      next = next.setting("harness", to: harness.map(JSONValue.string) ?? .null)
-        .setting("model", to: model.map(JSONValue.string) ?? .null)
-        .setting("reasoning", to: .null).setting("modelOptions", to: .object([:]))
+      next = moved(next, harness: harness, model: model)
+    }
+    if let account = picked["account"].string, picked["accountAgent"].string == payer(next) {
+      next = next.settingAccount(to: account)
     }
     if picked["reasoning"].string != nil {
       next = next.setting("reasoning", to: picked["reasoning"])
@@ -84,6 +120,7 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
   public mutating func forget(chat: String) {
     picks[chat] = nil
     levels?[chat] = nil
+    accounts?[chat] = nil
   }
   /// The chat kept its own settings when a message named `sent`: what was picked for that message
   /// goes, so the chat shows what it runs with. False when another agent or model was picked since.
@@ -99,6 +136,7 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
   public mutating func inherit(from chat: String, to session: String) {
     if let chosen = picks[chat] { picks[session] = chosen }
     if let level = levels?[chat] { levels?[session] = level }
+    if let account = accounts?[chat] { accounts?[session] = account }
   }
   /// A chat's saved config with its picks.
   public func applied(to config: JSONValue, chat: String) -> JSONValue {
@@ -106,6 +144,7 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
       harness: config["harness"].string ?? "", model: config["model"].string ?? "",
       sandbox: config["sandbox"].string ?? ""
     )
+    let account = config.account
     var config = config
     let sandbox = value(.sandbox, chat: chat, saved: saved.sandbox)
     if sandbox != saved.sandbox { config = config.setting("sandbox", to: .string(sandbox)) }
@@ -113,10 +152,12 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
     let level = levels?[chat].flatMap { $0.over ?? key == key ? $0.value : nil }
     let agent = agent(chat: chat, harness: saved.harness, model: saved.model)
     if agent != (saved.harness, saved.model) {
-      // The cloud refuses settings the model doesn't have.
-      config = config.setting("harness", to: .string(agent.harness))
-        .setting("model", to: .string(agent.model))
-        .setting("reasoning", to: .null).setting("modelOptions", to: .object([:]))
+      config = Self.moved(config, harness: agent.harness, model: agent.model)
+    }
+    if let picked = accounts?[chat], picked.over == nil || account == nil || picked.over == account,
+      picked.agent == Self.payer(config)
+    {
+      config = config.settingAccount(to: picked.value)
     }
     return level.map { config.setting("reasoning", to: .string($0)) } ?? config
   }
@@ -126,6 +167,13 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
     if let level = levels?[chat], level.over != Self.reasoningKey(config) {
       // Picked before the saved config was known, it stands over what that turns out to be.
       pick(reasoning: level.over == nil ? level.value : nil, chat: chat, config: config)
+    }
+    if let picked = accounts?[chat], let account = config.account, picked.over != account {
+      if picked.over == nil {
+        pick(account: picked.value, of: picked.agent, chat: chat, config: config)
+      } else {
+        accounts?[chat] = nil
+      }
     }
     guard let before = picks[chat] else { return }
     var chosen = before

@@ -87,6 +87,14 @@ struct LiveListTests {
     transcript.messages(sessionID: "chat").map(\.id)
   }
 
+  @Test func anMCPServersViewLeavesItsToolCallAndNoEmptyRow() throws {
+    var chat = CanonicalTranscript()
+    try chat.apply(
+      json(
+        #"{"reset":[{"id":"a","role":"assistant","parts":[{"id":"t","kind":"tool","call":{"kind":"mcp"}},{"id":"v","kind":"mcpApp","toolId":"t"}]}]}"#
+      ))
+    #expect(ids(chat) == ["a:t"])
+  }
   @Test func aHostThatCannotResumeStartsAfreshAndUnaskedDeltasAreRefused() throws {
     var chat = CanonicalTranscript()
     _ = chat.watch("chat")

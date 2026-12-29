@@ -103,7 +103,17 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
     BackHandler(navigator.canNavigateBack()) { back() }
 
     // Pull request links tapped outside a chat's panes open over the app.
-    CompositionLocalProvider(LocalPullRequestOpener provides { workspace.pullRequests.linked = it }) {
+    CompositionLocalProvider(
+        LocalPullRequestOpener provides { workspace.pullRequests.linked = it },
+        LocalChatOpener provides { id ->
+            val session = workspace.sessions.firstOrNull { it.id == id }
+            if (session == null) workspace.error = "That chat isn’t on this computer."
+            else {
+                workspace.openListedElsewhere(session)
+                scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, id) }
+            }
+        },
+    ) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
@@ -764,8 +774,6 @@ private fun ProjectHeader(title: String, place: String?, folded: Boolean, toggle
     }
 }
 
-private val warning = Color(0xFFC98A1B)
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatListRow(
@@ -775,12 +783,7 @@ internal fun ChatListRow(
     onClick: () -> Unit,
 ) {
     val label =
-        row.note ?: when (row.status) {
-            ChatStatus.Working -> "Working…"
-            ChatStatus.NeedsInput -> "Needs input"
-            ChatStatus.Failed -> "Failed"
-            else -> ChatList.relativeTime(row.activityAt)
-        }
+        row.note ?: ChatList.relativeTime(row.activityAt)
     Row(
         Modifier.fillMaxWidth()
             .padding(horizontal = 8.dp)
@@ -816,21 +819,6 @@ internal fun ChatListRow(
             fontSize = 15.5.sp,
         )
         Spacer(Modifier.width(8.dp))
-        if (row.status == ChatStatus.Working)
-            CircularProgressIndicator(
-                Modifier.size(10.dp),
-                strokeWidth = 1.5.dp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        else if (row.status == ChatStatus.NeedsInput || row.status == ChatStatus.Failed)
-            Box(
-                Modifier.size(6.dp)
-                    .background(
-                        if (row.status == ChatStatus.Failed) MaterialTheme.colorScheme.error
-                        else warning,
-                        CircleShape,
-                    )
-            )
         Icon(
             if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE) ZuseIcons.Cloud
             else ZuseIcons.Monitor,
@@ -839,7 +827,8 @@ internal fun ChatListRow(
             Modifier.padding(horizontal = 6.dp).size(14.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f),
         )
-        if (label.isNotEmpty())
+        if (row.note == null && row.status != ChatStatus.Idle) ChatRunMark(row.status)
+        else if (label.isNotEmpty())
             Text(
                 label,
                 fontSize = 12.5.sp,
@@ -1274,7 +1263,8 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
         }
     }
     val surface = MaterialTheme.colorScheme.surface
-    Column(Modifier.fillMaxSize()) {
+    val takesFiles = workspace.inputsReady && !workspace.uploading && workspace.openCloudChat?.viewOnlyNote == null
+    Column(Modifier.fillMaxSize().composerDrop(takesFiles, workspace::attach)) {
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,
@@ -2032,21 +2022,25 @@ fun accessIcon(level: String): androidx.compose.ui.graphics.vector.ImageVector =
 /** A new cloud chat's first message, sent with the request that started it. */
 @Composable
 private fun LaunchMessage(text: String) {
-    val sent = remember(text) { SentMessage.of(text) }
-    sent?.report?.let {
+    val user = remember(text) { TranscriptTimeline.userText(text) }
+    user.report?.let {
         ReportLine(it)
         return
     }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        sent?.let { SenderName(it.name) }
-        Surface(
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        MessageBadgeRow(user)
+        if (user.text.isNotEmpty()) Surface(
             shape = RoundedCornerShape(18.dp),
             color = userMessageFill,
             contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.widthIn(max = 520.dp),
         ) {
             Text(
-                sent?.text ?: text,
+                user.text,
                 Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )

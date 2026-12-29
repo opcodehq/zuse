@@ -552,7 +552,14 @@ class ComputerConnection(
         val published =
             publish(
                 CanonicalWorkspace.projects(spaces),
-                active.map { CanonicalWorkspace.session(it).copy(status = live[it.text("id")]) },
+                active.map { row ->
+                    val id = row.text("id")
+                    // A session added to a chat works inside it, so the chat shows as working.
+                    val states =
+                        added.filter { it.threadId == id }.mapNotNull { live[it.id] } + listOfNotNull(live[id])
+                    val status = listOf("awaitingInput", "working", "errored").firstOrNull { it in states }
+                    CanonicalWorkspace.session(row).copy(status = status ?: live[id])
+                },
                 stored.map(CanonicalWorkspace::session),
             )
         if (!published && changed) listener.changed(this)

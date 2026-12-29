@@ -1472,6 +1472,9 @@ native-hide_sensitive_text_detail = 在共享或录制屏幕时遮住密钥、�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 显示敏感文本
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 隐藏敏感文本期间，此窗口会被遮住。
+
 native-keep_awake_group = 睡眠
 
 native-keep_awake = 让这台电脑保持唤醒
@@ -1498,3 +1501,117 @@ native-keep_awake_on_battery = 有聊天正在工作，但这台电脑正在使�
 native-keep_awake_no_login_session = 此处不可用。Linux 仅在登录会话中提供此功能，而 Zuse 在没有会话的情况下运行。
 
 native-keep_awake_unsupported = 此处不可用。这台电脑的系统不提供此功能。
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = 允许
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = 在此始终允许
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = 不允许
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = 允许此视图在 { $server } 上运行“{ $tool }”吗？
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = 打开此链接？
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = 将来自 { $server } 的这条消息发送到聊天？
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = 保存此文件？
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = 全屏
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = 退出全屏
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = 未连接
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = 代理的会话已结束。这是最后的结果。
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = 正在加载视图…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = 正在等待连接…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = 无法显示此视图。
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = 无法显示此视图。以下是工具的结果。
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = 重试
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = 未连接，你的回答未发送。
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = 该链接中没有提示词。
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = 该链接的提示词超过 8,000 个字符。
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = 该链接的提示词没有可见文本。
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = 无法读取该链接中的仓库。
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = 无法为该链接打开新聊天。
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = 复制提示词链接
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = 已复制提示词链接
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = 已复制链接，不含附件和备注
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = 超过 8,000 个字符，无法放入链接。
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = 没有可放入链接的文本。
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = 请先查看此提示词
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = 它来自一个链接。在你发送之前，不会发送任何内容。
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = 你有一份未发送的草稿
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = 将此链接的提示词添加到下方，或替换其文本。
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 已移除 1 个不可见字符。
+       *[other] 已移除 { $count } 个不可见字符。
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = 消息框会缩短网址。这里显示完整网址。
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = 添加到草稿
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = 替换文本
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = 使用提示词
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } 不可用，使用默认设置

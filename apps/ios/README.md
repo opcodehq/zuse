@@ -76,6 +76,9 @@ These files in `App/` are committed snapshots that nothing in this repository re
 - `UIParser.js`: generative UI spec parser, run in JavaScriptCore by `UISpecView`.
 - `Mermaid.js` and `Mermaid-LICENSE.txt`: Mermaid 11.15.0 for `Diagram.html`.
 
+`visualization.css` and `visualization-charts.js` come from `crates/markdown/src`, which the computer
+apps read too.
+
 They came from the original TypeScript workspace (see
 `internal-docs/mobile-import.md`).
 

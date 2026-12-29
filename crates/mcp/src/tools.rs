@@ -2993,6 +2993,7 @@ impl Tools {
             .map(|a| UserInputAnswer {
                 question_id: a.question_id,
                 labels: a.labels,
+                attachments: Vec::new(),
             })
             .collect();
         let command_id = self

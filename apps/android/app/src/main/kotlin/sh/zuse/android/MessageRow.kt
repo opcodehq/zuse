@@ -67,6 +67,10 @@ internal fun Markdown(text: String, reply: Boolean = false, tail: Int? = null) {
             when {
                 block.diagram -> DiagramView(block.content)
                 block.citation -> FileCitation(block.content)
+                block.page -> AgentPage(block.content)
+                block.picture != null ->
+                    if (block.isRemote) RemotePicture(block.content, block.picture.orEmpty())
+                    else InlinePicture(ChatPicture(block.content, attached = false), block.picture.orEmpty())
                 language != null -> CodeBlock(block.content, language)
                 else ->
                     Box(Modifier.padding(top = if (block.startsWithHeading && index > 0) 8.dp else 0.dp)) {
@@ -412,19 +416,6 @@ private fun Monospace(text: String) {
     }
 }
 
-/** Above the bubble of a message an Intern, its thread or another chat sent: who that was. */
-@Composable
-fun SenderName(name: String) {
-    Text(
-        name,
-        Modifier.padding(end = 4.dp, bottom = 2.dp),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
-}
-
 /** An activity notice: one quiet line instead of a message. */
 @Composable
 fun ReportLine(text: String) {
@@ -451,13 +442,15 @@ private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        user.sender?.let { SenderName(it) }
+        MessageBadgeRow(user)
         if (user.attachments.isNotEmpty())
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                user.attachments.forEach { attachment ->
+                val pictures = user.attachments.filter { it.isImage }
+                pictures.forEach { AttachedPicture(it, message.sessionId, alone = pictures.size == 1) }
+                (user.attachments - pictures.toSet()).forEach { attachment ->
                     AssistChip(
                         onClick = { onAttachment(attachment.reference) },
                         label = {
@@ -468,14 +461,7 @@ private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
                                 modifier = Modifier.widthIn(max = 180.dp),
                             )
                         },
-                        leadingIcon = {
-                            Icon(
-                                if (attachment.isImage) ZuseIcons.Gallery
-                                else ZuseIcons.Document,
-                                null,
-                                Modifier.size(16.dp),
-                            )
-                        },
+                        leadingIcon = { Icon(ZuseIcons.Document, null, Modifier.size(16.dp)) },
                     )
                 }
             }
@@ -565,23 +551,10 @@ fun MessageRow(
                     "Context handed off",
                 )
             message.kind == "fork" -> NoticeDivider("Forked from", content.text("sourceTitle"))
-            message.kind == "visual" ->
-                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(ZuseIcons.MagicStick3, null, tint = muted)
-                        Column {
-                            Text(content.text("title") ?: "Visual", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                "Open this chat on your computer to see the visual.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = muted,
-                            )
-                        }
-                    }
+            message.kind == "visual" -> VisualMessage(message)
+            message.kind == "image" ->
+                TimelineAttachment.of(message)?.let {
+                    InlinePicture(ChatPicture(it.id, attached = true, message.sessionId), it.name)
                 }
             message.kind == "subagent_summary" ->
                 Disclosure(message.id, {

@@ -1472,6 +1472,9 @@ native-hide_sensitive_text_detail = 画面を共有または録画している�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 機密テキストを表示
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 機密テキストを隠している間、このウィンドウは覆われます。
+
 native-keep_awake_group = スリープ
 
 native-keep_awake = このコンピューターをスリープさせない
@@ -1498,3 +1501,117 @@ native-keep_awake_on_battery = チャットが作業中ですが、このコン�
 native-keep_awake_no_login_session = ここでは使えません。Linux ではログインセッション内でのみ使えますが、Zuse はセッションなしで動作しています。
 
 native-keep_awake_unsupported = ここでは使えません。このコンピューターのシステムは対応していません。
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = 許可
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = ここでは常に許可
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = 許可しない
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = このビューが { $server } の「{ $tool }」を実行することを許可しますか？
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = このリンクを開きますか？
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = { $server } からのこのメッセージをチャットに送信しますか？
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = このファイルを保存しますか？
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = 全画面表示
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = 全画面表示を終了
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = オフライン
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = エージェントのセッションは終了しました。これは最後の結果です。
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = ビューを読み込み中…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = 接続を待っています…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = このビューを表示できませんでした。
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = このビューを表示できませんでした。ツールの結果を表示します。
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = 再試行
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = 接続されていないため、回答は送信されませんでした。
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = このリンクにはプロンプトがありません。
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = リンクのプロンプトが 8,000 文字を超えています。
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = リンクのプロンプトに見える文字がありません。
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = リンクのリポジトリを読み取れません。
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = リンク用の新しいチャットを開けませんでした。
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = プロンプトのリンクをコピー
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = プロンプトのリンクをコピーしました
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = ファイルとメモを除いてリンクをコピーしました
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = 8,000 文字を超えるためリンクにできません。
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = リンクにするテキストがありません。
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = 先にこのプロンプトを確認してください
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = リンクから届いたものです。あなたが送信するまで何も送られません。
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = 未送信の下書きがあります
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = このリンクのプロンプトを下に追加するか、文章を置き換えます。
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 見えない文字を 1 個削除しました。
+       *[other] 見えない文字を { $count } 個削除しました。
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = メッセージ欄では Web アドレスが短く表示されます。ここではすべて表示しています。
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = 下書きに追加
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = 文章を置き換える
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = プロンプトを使う
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } は使えないため既定を使います

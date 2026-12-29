@@ -67,6 +67,8 @@ mod find;
 pub(crate) use find::MessageTarget;
 mod image_generation;
 mod inline_images;
+mod mcp_apps;
+mod prompt_link;
 mod row_model;
 #[cfg(test)]
 pub(crate) mod shown_form;
@@ -1273,6 +1275,8 @@ pub enum RowKind {
     UiBlock {
         spec: Arc<str>,
     },
+    /// The interactive view an MCP server's tool brought.
+    McpApp(crate::mcp_app::Part),
     User {
         agent_reaction: Option<&'static str>,
         sender: Option<zuse_protocol::presentation::intern_message::InternSender>,
@@ -2404,6 +2408,7 @@ pub fn rows_for_entry(
                             },
                         });
                     }
+                    MessagePart::McpApp { .. } => rows.extend(mcp_apps::row(entry, part)),
                     MessagePart::Input {
                         id: part_id,
                         request_id,
@@ -2435,6 +2440,10 @@ pub fn rows_for_entry(
                             for field in [&item.question, &item.answer] {
                                 version_bytes.push(0);
                                 version_bytes.extend_from_slice(field.as_bytes());
+                            }
+                            for file in &item.files {
+                                version_bytes.push(1);
+                                version_bytes.extend_from_slice(file.path.as_bytes());
                             }
                         }
                         rows.push(Row {
@@ -2909,7 +2918,10 @@ pub fn top_gap_for(prev: Option<&Row>, row: &Row) -> f32 {
     } else if prev.is_some_and(|p| fold_header(&p.kind)) && row.compact_fold.is_none() {
         // The fold header reads as the reply's caption.
         Theme::SPACE_XS
-    } else if matches!(row.kind, RowKind::UiBlock { .. } | RowKind::Visual { .. }) {
+    } else if matches!(
+        row.kind,
+        RowKind::UiBlock { .. } | RowKind::Visual { .. } | RowKind::McpApp(_)
+    ) {
         Theme::SPACE_MD
     } else if matches!(row.kind, RowKind::ToolGroup { .. })
         || prev.is_some_and(|row| matches!(row.kind, RowKind::ToolGroup { .. }))
@@ -4726,6 +4738,7 @@ pub struct Transcript {
     /// Inline `show_visual` visuals, keyed by row id.
     visuals: HashMap<SharedString, Entity<crate::visuals::VisualFrame>>,
     html_visuals: HashMap<SharedString, Entity<crate::html_visual::HtmlVisual>>,
+    mcp_apps: mcp_apps::McpApps,
     /// Inline `show_ui` blocks, keyed by row id.
     ui_blocks: HashMap<SharedString, Entity<zuse_viewport::ui_block::UiBlockView>>,
     /// Follows the app's plugins once a block shows live plugin cards.
@@ -5127,8 +5140,10 @@ impl Transcript {
         transcript
     }
 
-    pub(crate) fn release_html_visuals(&mut self) {
+    /// Let go of the embedded pages: the chat is off screen.
+    pub(crate) fn release_embedded_pages(&mut self) {
         self.html_visuals.clear();
+        self.mcp_apps.clear();
     }
 
     /// A read-only transcript over one SUBAGENT doc (right-pane tab). The
@@ -5172,11 +5187,9 @@ impl Transcript {
         };
         let list = ListState::new(0, alignment, px(OVERDRAW_PX));
         let weak = cx.weak_entity();
-        list.set_scroll_handler(move |event: &ListScrollEvent, _window, cx| {
-            weak.update(cx, |this: &mut Transcript, cx| {
-                this.handle_scroll(event, cx)
-            })
-            .ok();
+        list.set_scroll_handler(move |_: &ListScrollEvent, _window, cx| {
+            weak.update(cx, |this: &mut Transcript, cx| this.handle_scroll(cx))
+                .ok();
         });
         let observe = cx.observe(&state, |this: &mut Self, state, cx| {
             // Files waiting for the computer load once it attaches.
@@ -5339,6 +5352,7 @@ impl Transcript {
             engine_attached: false,
             visuals: HashMap::new(),
             html_visuals: HashMap::new(),
+            mcp_apps: Default::default(),
             ui_blocks: HashMap::new(),
             plugin_watch: None,
             machine_setup_watch: None,
@@ -5830,7 +5844,7 @@ impl Transcript {
         distance <= STICK_THRESHOLD_PX && distance < previous_distance
     }
 
-    fn handle_scroll(&mut self, _event: &ListScrollEvent, cx: &mut Context<Self>) {
+    fn handle_scroll(&mut self, cx: &mut Context<Self>) {
         // Cancel synchronously, before a queued animation frame can undo the
         // wheel/touch input. Neither operation reads the borrowed ListState.
         self.user_collapse_scroll = None;
@@ -6833,7 +6847,7 @@ impl Transcript {
             }
             self.dismiss_selection_annotation(cx);
             crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
-            self.html_visuals.clear();
+            self.release_embedded_pages();
             self.clear_strip_images(cx);
             self.chat_id = selected;
             self.leave_search_result(cx);
@@ -7517,6 +7531,14 @@ impl Transcript {
         let devices = self.attachment_device_ids(cx);
         let mut keys = std::collections::HashSet::new();
         for row in self.row_model.rows() {
+            if let RowKind::InputChip { answered, .. } = &row.kind {
+                for file in answered.iter().flat_map(|item| &item.files) {
+                    let here = crate::attachments::SENT_HERE;
+                    for dev in devices.iter().map(String::as_str).chain([here]) {
+                        keys.insert((dev.to_owned(), file.path.clone()));
+                    }
+                }
+            }
             // Generated images use bounded LRU retention, not history-wide protection.
             if let RowKind::User {
                 attachments,
@@ -9909,6 +9931,9 @@ impl Transcript {
         sent: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.mcp_apps.message_sent(row_id, sent, cx) {
+            return;
+        }
         let Some(view) = self.ui_blocks.get(row_id).cloned() else {
             return;
         };
@@ -9969,7 +9994,7 @@ impl Transcript {
         None
     }
 
-    /// The right-aligned thumbnail strip above a user bubble.
+    /// The thumbnails of a message above its bubble, or of an answer.
     fn render_user_attachments(
         &mut self,
         row_id: &SharedString,
@@ -9977,21 +10002,11 @@ impl Transcript {
         files: &[SharedString],
         _window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
         use crate::attachments::AttachmentSnapshot;
         let glyph = Theme::of(cx).glyph;
         let device_ids = self.attachment_device_ids(cx);
-        let mut strip = div()
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .justify_end()
-            .items_center()
-            .gap(px(6.0))
-            .pb(px(6.0));
+        let mut strip = crate::attachments::tile_row();
         for (fix, path) in files.iter().enumerate() {
             let name = path.rsplit('/').next().unwrap_or(path.as_ref());
             strip = strip.child(
@@ -10400,7 +10415,7 @@ impl Transcript {
             }
             strip = strip.child(tile);
         }
-        strip.into_any_element()
+        strip
     }
 
     // ---- rendering ----
@@ -10963,10 +10978,14 @@ impl Transcript {
                             ))
                         });
                 }
+                let prompt_link = (!coordinator)
+                    .then(|| self.prompt_link_button(row, theme, cx))
+                    .flatten();
                 let metadata = metadata
                     .child(timestamp)
                     .children(actions)
                     .children(copy)
+                    .children(prompt_link)
                     .children(fork);
                 div()
                     .h(px(Theme::SPACE_SM + Theme::SPACE_MD * 2.0))
@@ -11303,13 +11322,11 @@ impl Transcript {
                         );
                     }
                     if !attachments.is_empty() || !files.is_empty() {
-                        column = column.child(self.render_user_attachments(
-                            &row.id,
-                            &attachments,
-                            &files,
-                            window,
-                            cx,
-                        ));
+                        column = column.child(
+                            self.render_user_attachments(&row.id, &attachments, &files, window, cx)
+                                .justify_end()
+                                .pb(px(6.0)),
+                        );
                     }
                     if !text.is_empty() {
                         // `min_w_0` is load-bearing: gpui text answers min/max-content
@@ -11665,7 +11682,11 @@ impl Transcript {
                 } else if answered.is_empty() {
                     input_chip(header.clone(), *resolved, &theme)
                 } else {
-                    answered_card(answered, &theme)
+                    let mut tiles = |ix: usize, item: &AnsweredQuestion| {
+                        let id = SharedString::from(format!("{}#answer{ix}", row.id));
+                        self.render_user_attachments(&id, &item.files, &[], window, cx)
+                    };
+                    answered_card(answered, &mut tiles, &theme)
                 }
             }
             RowKind::GeneratedImage {
@@ -11678,6 +11699,7 @@ impl Transcript {
                 self.render_visual(&row.id, owner, path, title, cx)
             }
             RowKind::UiBlock { spec } => self.render_ui_block(&row.id, &row.entry_id, spec, cx),
+            RowKind::McpApp(part) => self.render_mcp_app(&row.id, part, cx),
             RowKind::AgentSwitch { from, to } => {
                 zuse_viewport::activity::agent_switch_notice(from, to, theme.text_muted)
                     .into_any_element()
@@ -14407,7 +14429,7 @@ fn detail_body(
 }
 
 /// The counted-tail row under a truncated Output/Thought detail.
-fn more_lines_row(truncated_by: usize, theme: &Theme) -> gpui::Div {
+pub(crate) fn more_lines_row(truncated_by: usize, theme: &Theme) -> gpui::Div {
     div()
         .h(px(OUTPUT_LINE_HEIGHT))
         .flex()
@@ -15710,6 +15732,12 @@ fn entry_fingerprint(entry: &SessionMessageEntry, pending: bool) -> u64 {
             acc.extend_from_slice(spec.as_bytes());
             acc.push(0);
         }
+        if let MessagePart::McpApp { title, server, .. } = part {
+            for field in [title, server] {
+                acc.extend_from_slice(field.as_bytes());
+                acc.push(0);
+            }
+        }
         if let MessagePart::Input {
             resolved, answers, ..
         } = part
@@ -15769,6 +15797,7 @@ impl Render for Transcript {
         // Release embedded browser pages once their rows leave the viewport.
         self.html_visuals
             .retain(|id, _| self.rendered_rows.contains(id));
+        self.mcp_apps.retain(&self.rendered_rows, cx);
         self.rendered_rows.clear();
         // The working line rides in the last row, whose height the list
         // caches: a different line remeasures it.
@@ -16062,6 +16091,7 @@ impl Render for Transcript {
         let root = root.children(self.render_selection_annotation(cx));
         let root = root.children(self.render_find_bar(cx));
         let root = root.children(self.render_image_menu(cx));
+        let root = root.children(self.mcp_apps.render_full_screen(window, cx));
         // Full-size viewer for a clicked user-bubble thumbnail
         // (AttachmentPreviewDialog: bare lightbox, click closes).
         if !self.attachment_gallery.is_empty() {
@@ -17211,6 +17241,13 @@ mod tests {
                 path: "/tmp/chart.luau".into(),
                 title: "Chart".into(),
             },
+            tool_part("t2", "map"),
+            MessagePart::McpApp {
+                id: "t2:view".into(),
+                tool_id: "t2".into(),
+                title: "Map".into(),
+                server: "places".into(),
+            },
             text_part("reply", "Here is the summary."),
         ];
         let mut parse = |_: &str, text: &str| Arc::new(parse_full(text));
@@ -17224,6 +17261,7 @@ mod tests {
                     RowKind::ToolGroup { .. } => "tools",
                     RowKind::UiBlock { .. } => "uiBlock",
                     RowKind::Visual { .. } => "visual",
+                    RowKind::McpApp(_) => "mcpApp",
                     RowKind::LiveMarkdown { .. } | RowKind::Markdown { .. } => "text",
                     _ => "other",
                 })
@@ -17242,10 +17280,13 @@ mod tests {
             folds_turn(&settled_entry, false),
             &mut parse,
         );
-        assert_eq!(visible_kinds(&live), ["tools", "uiBlock", "visual", "text"]);
+        assert_eq!(
+            visible_kinds(&live),
+            ["tools", "uiBlock", "visual", "tools", "mcpApp", "text"]
+        );
         assert_eq!(
             visible_kinds(&settled),
-            ["tools", "uiBlock", "visual", "text"]
+            ["tools", "uiBlock", "visual", "mcpApp", "text"]
         );
     }
 

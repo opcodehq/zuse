@@ -728,6 +728,25 @@ import ZuseCore
     XCTAssertEqual(sent.map { $0["reasoning"].string }, ["low", "high", nil])
     XCTAssertNil(model.error)
   }
+  func testTheAccountPickedIsTheNextMessages() async throws {
+    cloud.offered =
+      #"{"offers":{"offers":[{"id":"claude-code:connection_1","agent":"claude-code","name":"Claude Code","payer":{"kind":"connection","connectionId":"connection_1","label":"Personal"},"models":[{"id":"opus","label":"Opus"},{"id":"haiku","label":"Haiku"}]},{"id":"claude-code:connection_2","agent":"claude-code","name":"Claude Code","payer":{"kind":"connection","connectionId":"connection_2","label":"Work"},"models":[{"id":"opus","label":"Opus"},{"id":"haiku","label":"Haiku"}]}]}}"#
+    cloud.settings(
+      #"{"harness":"claude-code","model":"opus","sandbox":"workspace-write","plan":false,"modelOptions":{"zuseAgentAccount":"connection_1"}}"#
+    )
+    try await open(model)
+    try await until("lists the accounts") { model.chatLogins.map(\.name) == ["Personal", "Work"] }
+    try await until("knows the chat's own") { model.chatAccount == "connection_1" }
+    model.setAccount(model.chatLogins[1])
+    // At once, and with another model of the same agent.
+    model.setModel("haiku", agent: "claude-code", levels: [])
+    try await send("On the work account")
+    try await until("sends it") { cloud.accepted.count == 1 }
+    XCTAssertEqual(try ranWith(0).account, "connection_2")
+    XCTAssertEqual(try ranWith(0)["model"].string, "haiku")
+    XCTAssertEqual(model.chatAccount, "connection_2")
+    XCTAssertNil(model.error)
+  }
   func testModelsThatCannotBeListedSaySoAndAreAskedForAgain() async throws {
     try await open(model)
     try await until("says so") { model.chatModelsProblem != nil }

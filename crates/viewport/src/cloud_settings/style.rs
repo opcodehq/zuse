@@ -48,7 +48,7 @@ fn badge_base(warning: bool, outline: bool) -> Div {
         .text_color(text)
 }
 pub(crate) fn badge(label: impl Into<SharedString>, warning: bool, outline: bool) -> Div {
-    badge_base(warning, outline).child(div().flex_none().child(label.into()))
+    badge_base(warning, outline).child(div().flex_none().child(SensitiveText::new(label)))
 }
 /// A titled section: the shared settings double card, help behind an info
 /// glyph next to the title.

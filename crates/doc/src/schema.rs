@@ -67,6 +67,11 @@ struct DocPartJson {
     /// same reason as `reasoning`: old readers show an empty part, not code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spec: Option<String>,
+    /// The call and server behind `kind: "mcpApp"` (additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     call: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,6 +175,19 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             id: id.clone(),
             kind: "uiBlock".into(),
             spec: Some(spec.clone()),
+            ..Default::default()
+        },
+        MessagePart::McpApp {
+            id,
+            tool_id,
+            title,
+            server,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "mcpApp".into(),
+            name: Some(title.clone()),
+            tool_id: Some(tool_id.clone()),
+            server: Some(server.clone()),
             ..Default::default()
         },
         MessagePart::Text { id, text } => DocPartJson {
@@ -313,6 +331,12 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                 id: p.id,
                 message: "UI block unavailable".into(),
             },
+        },
+        "mcpApp" => MessagePart::McpApp {
+            id: p.id,
+            tool_id: p.tool_id.unwrap_or_default(),
+            title: p.name.unwrap_or_default(),
+            server: p.server.unwrap_or_default(),
         },
         "tool" => match p.call.and_then(|c| serde_json::from_value(c).ok()) {
             Some(call) => MessagePart::Tool {
@@ -936,6 +960,49 @@ impl SessionDoc {
         Ok(false)
     }
 
+    /// Put `part` right after the tool part `tool_id`, in the newest entry
+    /// holding that call: a tool's view can be ready after its reply finished.
+    /// Returns `false` when no entry has the call or the part is there already.
+    pub fn insert_after_tool(&self, tool_id: &str, part: &MessagePart) -> Result<bool, DocError> {
+        let writing = self.writing();
+        let messages = self.doc.get_list("messages");
+        for i in (0..messages.len()).rev() {
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
+                messages.get(i)
+            else {
+                continue;
+            };
+            let Some(loro::ValueOrContainer::Container(loro::Container::List(parts))) =
+                entry.get("parts")
+            else {
+                continue;
+            };
+            let ids: Vec<Option<String>> = (0..parts.len())
+                .map(|j| match parts.get(j) {
+                    Some(loro::ValueOrContainer::Container(loro::Container::Map(part))) => {
+                        match part.get("id") {
+                            Some(loro::ValueOrContainer::Value(LoroValue::String(id))) => {
+                                Some(id.to_string())
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
+            let Some(tool) = ids.iter().position(|id| id.as_deref() == Some(tool_id)) else {
+                continue;
+            };
+            if ids.iter().any(|id| id.as_deref() == Some(part.id())) {
+                return Ok(false);
+            }
+            insert_part(&parts, tool + 1, part)?;
+            self.commit(writing);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Mark the input part carrying `request_id` resolved, wherever it lives
     /// (input parts store the request id as their part id). The live-run path
     /// resolves through the entry fold; this direct write is for answers to a
@@ -1176,7 +1243,11 @@ fn status_str(status: MessageStatus) -> &'static str {
 
 /// Append one part map to a parts list; text bodies become LoroText containers.
 fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
-    let map = parts.push_container(LoroMap::new())?;
+    insert_part(parts, parts.len(), part)
+}
+
+fn insert_part(parts: &LoroList, index: usize, part: &MessagePart) -> Result<(), DocError> {
+    let map = parts.insert_container(index, LoroMap::new())?;
     let doc_part = to_doc_part(part)?;
     map.insert("id", doc_part.id.as_str())?;
     map.insert("kind", doc_part.kind.as_str())?;
@@ -1239,6 +1310,8 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("sourceChatId", &doc_part.source_chat_id),
         ("sourceTitle", &doc_part.source_title),
         ("destination", &doc_part.destination),
+        ("toolId", &doc_part.tool_id),
+        ("server", &doc_part.server),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -1605,6 +1678,15 @@ impl<'a> SegmentWriter<'a> {
                     dirty = true;
                 }
                 Some(prev) if prev == part => {}
+                // A tool's view comes in after its call, ahead of what the
+                // agent has said since.
+                Some(prev)
+                    if matches!(part, MessagePart::McpApp { .. }) && prev.id() != part.id() =>
+                {
+                    insert_part(&parts, i, part)?;
+                    self.written.insert(i, part.clone());
+                    dirty = true;
+                }
                 Some(prev) => {
                     // Trailing growth of a text-bodied part appends into its
                     // LoroText container instead of rewriting the map value.
@@ -1860,10 +1942,12 @@ mod tests {
             multi_select: false,
             prefill: None,
             multiline: false,
+            takes_files: false,
         };
         let answer = vec![zuse_protocol::UserInputAnswer {
             question_id: "q".into(),
             labels: vec!["B".into()],
+            attachments: Vec::new(),
         }];
         let entry = |parts| SessionMessageEntry {
             id: "a".into(),
@@ -1948,6 +2032,46 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_tools_view_is_written_under_its_call_during_and_after_the_reply() {
+        let doc = SessionDoc::init("chat-1").unwrap();
+        let mut writer = SegmentWriter::begin(&doc, "a1", "dev-a", 5).unwrap();
+        let call = |id: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            call: ToolCall::Exec {
+                command: "ls".into(),
+            },
+        };
+        let view = |tool: &str| AgentEvent::McpApp {
+            id: format!("{tool}:view"),
+            tool_id: tool.into(),
+            title: "Board".into(),
+            server: "my board".into(),
+        };
+        let text = |text: &str| AgentEvent::TextDelta { text: text.into() };
+        let mut folded = Vec::new();
+        for event in [
+            call("t1"),
+            text("Here "),
+            view("t1"),
+            text("it is."),
+            call("t2"),
+        ] {
+            fold_event_into_parts(&mut folded, &event);
+            writer.sync(&folded).unwrap();
+        }
+        writer.finish(&folded, MessageStatus::Complete).unwrap();
+        assert_eq!(doc.read_entries().unwrap()[0].parts, folded);
+
+        // This one's page came in after the reply had finished.
+        let late = MessagePart::mcp_app(&view("t2")).unwrap();
+        assert!(doc.insert_after_tool("t2", &late).unwrap());
+        assert!(!doc.insert_after_tool("t2", &late).unwrap());
+        assert!(!doc.insert_after_tool("t9", &late).unwrap());
+        folded.push(late);
+        assert_eq!(doc.read_entries().unwrap()[0].parts, folded);
     }
 
     #[test]

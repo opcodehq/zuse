@@ -5,6 +5,8 @@
 //! WebSockets and the timer and reports what happens to them; each call hands
 //! back the effects to carry out. Pairing secrets never leave this module
 //! except through [`export_link`], which the page keeps in its own storage.
+mod prompt_links;
+
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use zuse_remote::{

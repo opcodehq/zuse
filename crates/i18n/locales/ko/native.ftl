@@ -1472,6 +1472,9 @@ native-hide_sensitive_text_detail = 화면을 공유하거나 녹화하는 동�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 민감한 텍스트 표시
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 민감한 텍스트를 숨기는 동안 이 창은 가려집니다.
+
 native-keep_awake_group = 절전
 
 native-keep_awake = 이 컴퓨터를 절전 모드로 전환하지 않기
@@ -1498,3 +1501,117 @@ native-keep_awake_on_battery = 채팅이 작업 중이지만 이 컴퓨터는 �
 native-keep_awake_no_login_session = 여기서는 사용할 수 없습니다. Linux는 로그인 세션에서만 이 기능을 제공하며 Zuse는 세션 없이 실행 중입니다.
 
 native-keep_awake_unsupported = 여기서는 사용할 수 없습니다. 이 컴퓨터의 시스템이 이 기능을 제공하지 않습니다.
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = 허용
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = 여기서 항상 허용
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = 허용 안 함
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = 이 보기가 { $server }에서 “{ $tool }”을(를) 실행하도록 허용할까요?
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = 이 링크를 열까요?
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = { $server }의 이 메시지를 채팅에 보낼까요?
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = 이 파일을 저장할까요?
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = 전체 화면
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = 전체 화면 종료
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = 연결 안 됨
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = 에이전트 세션이 종료되었습니다. 마지막 결과입니다.
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = 보기를 불러오는 중…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = 연결을 기다리는 중…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = 이 보기를 표시할 수 없습니다.
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = 이 보기를 표시할 수 없습니다. 도구의 결과를 보여 드립니다.
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = 다시 시도
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = 연결되어 있지 않아 답변을 보내지 못했습니다.
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = 이 링크에는 프롬프트가 없습니다.
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = 링크의 프롬프트가 8,000자를 넘습니다.
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = 링크의 프롬프트에 보이는 텍스트가 없습니다.
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = 링크의 저장소를 읽을 수 없습니다.
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = 링크의 새 채팅을 열지 못했습니다.
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = 프롬프트 링크 복사
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = 프롬프트 링크를 복사했습니다
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = 파일과 메모를 빼고 링크를 복사했습니다
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = 8,000자를 넘어 링크로 만들 수 없습니다.
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = 링크에 넣을 텍스트가 없습니다.
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = 먼저 이 프롬프트를 확인하세요
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = 링크에서 온 프롬프트입니다. 직접 보내기 전에는 아무것도 전송되지 않습니다.
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = 보내지 않은 초안이 있습니다
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = 이 링크의 프롬프트를 아래에 추가하거나 텍스트를 바꾸세요.
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 보이지 않는 문자 1개를 제거했습니다.
+       *[other] 보이지 않는 문자 { $count }개를 제거했습니다.
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = 메시지 입력란은 웹 주소를 줄여 보여 줍니다. 여기에는 전체가 표시됩니다.
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = 초안에 추가
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = 텍스트 바꾸기
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = 프롬프트 사용
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } 사용 불가, 기본값 사용

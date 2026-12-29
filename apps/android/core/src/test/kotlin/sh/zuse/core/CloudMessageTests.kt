@@ -137,7 +137,10 @@ class CloudMessageTests {
             assertEquals(sent.long("revision"), page.revision, name)
             assertEquals(sent.flag("more"), page.more, name)
             assertEquals(sent.field("settings").long("revision"), page.settings?.revision, name)
-            assertEquals(sent.field("settings").field("settings").takeIf { it != JsonNull }, page.settings?.settings, name)
+            // The account the server lists beside the settings is one of them here.
+            val account = sent.field("settings").text("account")
+            val settings = sent.field("settings").field("settings").takeIf { it != JsonNull }
+            assertEquals(settings?.let { kept -> account?.let(kept::settingAccount) ?: kept }, page.settings?.settings, name)
             assertEquals(sent.array("records").size, page.records.size, name)
             for ((wire, record) in sent.array("records").zip(page.records)) {
                 assertEquals(wire.text("messageId"), record.messageId, name)
