@@ -1,6 +1,7 @@
 //! Shared server removal prompt. The host validates and executes the selected removal.
 use crate::localization::message as tr;
 use crate::plugin_setup::SetupColors;
+use crate::privacy::SensitiveText;
 use gpui::{prelude::*, *};
 use zuse_i18n::messages as msg;
 
@@ -143,7 +144,7 @@ impl Render for ServerRemoval {
                                 .text_size(px(12.))
                                 .line_height(px(20.))
                                 .text_color(c.danger)
-                                .child(error),
+                                .child(SensitiveText::new(error)),
                         )
                     }),
             )

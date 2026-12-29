@@ -9,6 +9,7 @@ use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use zuse_i18n::messages as msg;
 use zuse_protocol::{HarnessId, methods};
+use zuse_viewport::privacy::SensitiveText;
 
 gpui::actions!(desktop_import, [OpenDesktopImport]);
 pub struct Applied {
@@ -728,7 +729,12 @@ impl Render for Onboarding {
                 }
             }
             if let Some(error) = &self.error {
-                card = card.child(div().mt_3().text_color(theme.text).child(error.clone()));
+                card = card.child(
+                    div()
+                        .mt_3()
+                        .text_color(theme.text)
+                        .child(SensitiveText::new(error.clone())),
+                );
             }
             let mut buttons = popover::dialog_footer(&theme)
                 .child(

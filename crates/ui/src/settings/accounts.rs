@@ -26,6 +26,7 @@ use zuse_protocol::{
     AgentLoginStatus, HarnessId,
 };
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::composer::{ComposerInput, ComposerInputEvent};
 use crate::popover::{self, Loadable};
@@ -588,7 +589,8 @@ impl AccountsPage {
             }
             cx.notify();
         });
-        let code_input = cx.new(|cx| ComposerInput::new("Paste the authorization code", cx));
+        let code_input = cx
+            .new(|cx| ComposerInput::new("Paste the authorization code", cx).with_sensitive_text());
         let code_events = cx.subscribe(&code_input, |this: &mut Self, _, event, cx| {
             if matches!(event, ComposerInputEvent::Submitted) {
                 this.submit_code(cx);
@@ -1237,7 +1239,7 @@ impl AccountsPage {
         } else {
             "Usage unavailable".to_string()
         };
-        Some(div().child(SharedString::from(note)).into_any_element())
+        Some(div().child(SensitiveText::new(note)).into_any_element())
     }
 
     /// Trailing mark on an expanded provider's "Accounts" label: the app's
@@ -1301,7 +1303,7 @@ impl AccountsPage {
         let mut meta: Vec<AnyElement> = [account.plan_label.clone(), organization]
             .into_iter()
             .flatten()
-            .map(|fragment| div().child(SharedString::from(fragment)).into_any_element())
+            .map(|fragment| div().child(SensitiveText::new(fragment)).into_any_element())
             .collect();
         if account.active {
             meta.push(
@@ -1324,7 +1326,7 @@ impl AccountsPage {
             meta.extend(account.usage_error.clone().map(|reason| {
                 div()
                     .text_color(theme.warning)
-                    .child(SharedString::from(reason))
+                    .child(SensitiveText::new(reason))
                     .into_any_element()
             }));
             let resets = usage_resets(&account.usage_windows, now);

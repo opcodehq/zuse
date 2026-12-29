@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Solid web client for Cloudflare Workers Builds, whose image has bun and node but no Rust.
-# Installs what scripts/build-link.mjs needs to compile crates/web-link to WebAssembly, then builds
+# Installs what scripts/build-wasm.mjs needs to compile the client's Rust parts to WebAssembly, then builds
 # dist/web-solid and fails if the paired transport is missing from it.
 set -euo pipefail
 

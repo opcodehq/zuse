@@ -3,6 +3,7 @@ use crate::localization::message as tr;
 use crate::{
     assets::icon,
     palette::rgb,
+    privacy::SensitiveText,
     settings_style as s,
     shell::{MUTED, TEXT},
 };
@@ -104,7 +105,7 @@ pub fn card<C: 'static>(
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(TEXT))
-                        .child(title.clone()),
+                        .child(SensitiveText::new(title.clone())),
                 )
                 .child(
                     div()
@@ -125,7 +126,7 @@ pub fn card<C: 'static>(
                                 .truncate()
                                 .text_size(px(11.))
                                 .text_color(rgb(MUTED))
-                                .child(thread.summary()),
+                                .child(SensitiveText::new(thread.summary())),
                         )
                     },
                 ),

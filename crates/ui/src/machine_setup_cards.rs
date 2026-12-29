@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::machine_setup::ProposalView;
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 use zuse_viewport::ui_block::{MachineSetupAction, MachineSetupDirectory, ProposalCard};
 
 /// How often an active build is reread while the account feed is down.
@@ -435,7 +436,7 @@ fn build_card(
                 div()
                     .text_size(px(12.))
                     .text_color(theme.danger)
-                    .child(error),
+                    .child(SensitiveText::new(error)),
             )
             .child(
                 div()
@@ -461,7 +462,7 @@ fn build_card(
                     .text_size(px(11.))
                     .line_height(px(15.))
                     .text_color(theme.text_muted)
-                    .child(log_tail(log, 40)),
+                    .child(SensitiveText::new(log_tail(log, 40))),
             );
         }
         let message = fix_message(step, error, log.as_deref());

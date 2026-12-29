@@ -19,6 +19,7 @@ import { typedText } from "@/features/interns/messages";
 import { contentOf, queuePlace, referenceOf } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
+import { besides, storeKeysFirst } from "./pastedKeys";
 import { addAttachment, attachmentsFor, removeAttachment, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
 
 export const MAX_ATTACHMENT = 32 * 1024 * 1024;
@@ -181,6 +182,7 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
     return;
   }
   if (attachmentsFor(key).some((a) => a.error && !a.expired)) return fail(key, "Remove the attachments that failed to upload before sending.");
+  if (storeKeysFirst(key, () => void submit(options))) return;
   if (openCloud) return sendToCloud(key, draft);
   if (runLive()) return queueMessage(key, draft, !!options.steer);
   return run(key, draft);
@@ -231,9 +233,9 @@ async function restoreMessage(row: Row, why: string) {
   const stored = sent.get(row.messageId) ?? loadAttachments().then(all => all.filter(file => file.key === fileKey(row.messageId)).map((file): Attachment => ({ ...file, preview: filePreviewUrl(file.file), path: AWAITING_CHAT })));
   sent.delete(row.messageId);
   const draft = (row.draft as Draft | null) ?? { text: row.content.text, mentions: [], skills: [] };
-  const typed = draftFor(chatId).text.trim() ? snapshotDraft(chatId) : null;
+  const typed = draftFor(chatId).text.trim() ? besides(snapshotDraft(chatId), draft.keys ?? []) : null;
   // The page died after the draft was written and before the row was dropped.
-  if (!typed?.text.includes(draft.text) || !draft.text) setDraft(chatId, typed ? { ...draft, text: `${draft.text}\n\n${typed.text}`, mentions: [...draft.mentions, ...typed.mentions], skills: [...draft.skills, ...typed.skills] } : draft);
+  if (!typed?.text.includes(draft.text) || !draft.text) setDraft(chatId, typed ? { ...draft, text: `${draft.text}\n\n${typed.text}`, mentions: [...draft.mentions, ...typed.mentions], skills: [...draft.skills, ...typed.skills], keys: [...(draft.keys ?? []), ...typed.keys] } : draft);
   const quoted = why && `${why} Reference: ${await referenceOf(row.messageId)}`;
   if (quoted) fail(chatId, quoted);
   const known = new Set<unknown>(attachmentsFor(chatId).map(file => file.asset?.assetId ?? file.id));
@@ -424,7 +426,7 @@ export function lastPrompt(): string | null {
 
 export async function retry(prompt: string) {
   const key = draftKey();
-  setDraft(key, { text: prompt.replace(/\n\nAttached images \(local files[^\n]*\):\n[\s\S]*$/, ""), mentions: [], skills: [] });
+  setDraft(key, { text: prompt.replace(/\n\nAttached images \(local files[^\n]*\):\n[\s\S]*$/, ""), mentions: [], skills: [], keys: [] });
   // Submit reads the committed composer draft.
   await Promise.resolve();
   await submit({ openModelPicker: () => {} });

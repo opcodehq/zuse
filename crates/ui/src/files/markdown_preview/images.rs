@@ -29,6 +29,7 @@ use std::{
     time::Duration,
 };
 use zuse_document_reader::TextDocument;
+use zuse_viewport::privacy::SensitiveText;
 
 /// How many images of a Markdown file load before they are in view.
 const MAX_AHEAD: usize = 32;
@@ -369,7 +370,7 @@ impl ImageUi {
                 .hover(|style| style.text_color(theme.text))
                 .role(gpui::Role::Link)
                 .aria_label(label.clone())
-                .child(label)
+                .child(SensitiveText::new(label))
                 .on_click(self.follow(image.link.as_ref().unwrap_or(&image.source)))
                 .into_any_element();
         }
@@ -391,11 +392,11 @@ impl ImageUi {
         div()
             .id(id)
             .text_color(theme.text_muted)
-            .child(if alt.is_empty() {
+            .child(SensitiveText::new(if alt.is_empty() {
                 state.to_owned()
             } else {
                 format!("{alt}: {state}")
-            })
+            }))
             .into_any_element()
     }
 

@@ -9,6 +9,7 @@ use gpui::{
 };
 use std::{ops::Range, rc::Rc};
 use zuse_document_reader::{Align, Cell, Sheet};
+use zuse_viewport::privacy::SensitiveText;
 
 const ROW_HEIGHT: f32 = 26.0;
 const HEADER_HEIGHT: f32 = 24.0;
@@ -485,7 +486,7 @@ fn render_cell(
     width: f32,
     is_cut: bool,
 ) -> AnyElement {
-    let text = div().w_full().truncate().child(shown);
+    let text = div().w_full().truncate().child(SensitiveText::new(shown));
     div()
         .id(("sheet-cell", cell.column))
         .absolute()

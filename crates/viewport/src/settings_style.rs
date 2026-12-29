@@ -1,5 +1,6 @@
 //! Shared dimensions for Zuse's settings frames, cards and compact rows.
 use crate::palette::{rgb, tone};
+use crate::privacy::SensitiveText;
 use crate::shell::{BORDER, MUTED, TEXT};
 use gpui::{prelude::*, *};
 // Values come directly from Zuse's app-palette.css and settings-panel.tsx.
@@ -187,14 +188,14 @@ pub fn title_text(text: impl Into<SharedString>) -> Div {
         .line_height(px(16.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(TEXT))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }
 pub fn description_text(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(DESCRIPTION_SIZE))
         .line_height(px(16.))
         .text_color(rgb(MUTED))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }
 pub fn details(title: impl Into<SharedString>, description: impl Into<SharedString>) -> Div {
     div()

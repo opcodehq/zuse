@@ -97,6 +97,7 @@ mod recovery;
 mod roll_text;
 pub mod rounded_clip;
 mod secret_checks;
+pub mod sensitive_text;
 mod session_alerts;
 pub mod settings;
 pub mod shell;
@@ -308,6 +309,7 @@ pub fn run_app(config: UiConfig) {
             cx,
         );
         zuse_viewport::intern_avatar::set_mascot_style(ui_settings.mascot_style, cx);
+        zuse_viewport::privacy::set_hidden(ui_settings.hide_sensitive_text, cx);
         motion::init(
             ui_settings.reduce_motion,
             ui_settings.pause_animations_in_background,

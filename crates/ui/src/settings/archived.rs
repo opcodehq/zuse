@@ -17,6 +17,7 @@ use crate::settings::widgets;
 use crate::state::AppState;
 use crate::theme::Theme;
 use zuse_viewport::cloud_archive_cards as cloud_cards;
+use zuse_viewport::privacy::SensitiveText;
 
 /// The signed-in account and the workspace it is in. Archived cloud chats
 /// are listed and restored per workspace: personal or a team.
@@ -1403,7 +1404,9 @@ impl ArchivedPage {
                             .children(cloud_cards::recovery_details(row))
                             .children(row.cleanup_label().map(str::to_owned))
                             .children(error.map(|message| {
-                                div().text_color(theme.danger).child(message.to_owned())
+                                div()
+                                    .text_color(theme.danger)
+                                    .child(SensitiveText::new(message.to_owned()))
                             }))
                             .when(row.cleanup_failed(), |el| {
                                 el.child(
@@ -1463,7 +1466,7 @@ impl ArchivedPage {
                 .gap(px(8.))
                 .text_size(px(12.))
                 .text_color(theme.text_muted)
-                .children(message)
+                .children(message.map(SensitiveText::new))
                 .when(self.cloud_owner.is_some(), |el| {
                     el.child(
                         archive_button(

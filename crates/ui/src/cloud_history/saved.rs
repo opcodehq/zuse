@@ -304,13 +304,13 @@ impl Render for Saved {
                     .items_center()
                     .justify_center()
                     .gap(px(12.))
-                    .child(if self.loading {
+                    .child(SensitiveText::new(if self.loading {
                         "Opening saved conversation…".into()
                     } else {
                         self.error
                             .clone()
                             .unwrap_or_else(|| "Saved history is unavailable.".into())
-                    })
+                    }))
                     .child(
                         div()
                             .flex()

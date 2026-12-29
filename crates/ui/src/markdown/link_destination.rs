@@ -1,6 +1,8 @@
 //! Destination disclosure is local text only. Never fetch link previews.
 use crate::theme::Theme;
 use gpui::{AnyElement, App, Context, Render, SharedString, Window, div, prelude::*, px};
+use std::ops::Range;
+use zuse_viewport::privacy::{self, SensitiveText};
 
 pub struct Destination(
     pub String,
@@ -19,9 +21,19 @@ fn viewport_limits(width: f32, height: f32) -> (f32, f32) {
 }
 /// Invisible break opportunities let even a single long path segment wrap.
 /// This presentation string never replaces the original link destination.
-fn breakable_url(url: &str) -> String {
+/// `parts` of the address move with the letters they hold.
+fn breakable_url(url: &str, parts: Vec<Range<usize>>) -> (String, Vec<Range<usize>>) {
     use unicode_segmentation::UnicodeSegmentation;
-    url.graphemes(true).collect::<Vec<_>>().join("\u{200b}")
+    const BREAK: &str = "\u{200b}";
+    let letters: Vec<_> = url.grapheme_indices(true).collect();
+    let text: Vec<_> = letters.iter().map(|(_, letter)| *letter).collect();
+    let moved = |at: usize| {
+        let before = letters.partition_point(|(start, _)| *start < at);
+        at + before.saturating_sub(1) * BREAK.len()
+    };
+    let parts = parts.into_iter();
+    let parts = parts.map(|part| moved(part.start)..moved(part.end));
+    (text.join(BREAK), parts.collect())
 }
 pub fn destination_card(
     url: &str,
@@ -34,7 +46,8 @@ pub fn destination_card(
         window.viewport_size().width.into(),
         window.viewport_size().height.into(),
     );
-    let text: SharedString = breakable_url(url).into();
+    let (text, hidden) = breakable_url(url, privacy::hidden_in(url, cx));
+    let text = SharedString::from(text);
     // GPUI measures hover tooltips with min-content constraints. Use the
     // shaped text width so short URLs stay on one line despite wrap points.
     let natural_width = window
@@ -74,7 +87,27 @@ pub fn destination_card(
                 .id("web-destination-scroll")
                 .max_h(px(height))
                 .overflow_y_scroll()
-                .child(text),
+                .child(SensitiveText::new(text).hiding(hidden)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::breakable_url;
+
+    #[test]
+    fn parts_of_an_address_keep_their_letters_between_the_breaks() {
+        let url = "https://e.co/é?key=abc";
+        let part = |text: &str| {
+            let start = url.find(text).unwrap();
+            start..start + text.len()
+        };
+        let (text, parts) = breakable_url(url, vec![part("https"), part("é?"), part("abc")]);
+        let shown = parts
+            .into_iter()
+            .map(|part| text[part].replace('\u{200b}', ""));
+        assert_eq!(shown.collect::<Vec<_>>(), ["https", "é?", "abc"]);
+        assert_eq!(text.replace('\u{200b}', ""), url);
+    }
 }

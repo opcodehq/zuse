@@ -14,6 +14,7 @@ use gpui::{
 };
 use zuse_protocol::{AgentAccount, AgentAccountsSnapshot, HarnessId};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::popover;
 use crate::settings::accounts::{
@@ -598,7 +599,7 @@ impl AccountUsage {
                 section = section.child(
                     div()
                         .text_color(theme.text_muted.opacity(0.7))
-                        .child(SharedString::from(note)),
+                        .child(SensitiveText::new(note)),
                 );
             } else if accounts::usage_is_old(&account, now) {
                 // The meters are the last good check: say when that was, and
@@ -609,7 +610,7 @@ impl AccountUsage {
                         div()
                             .text_size(px(11.0))
                             .text_color(warning)
-                            .child(SharedString::from(reason))
+                            .child(SensitiveText::new(reason))
                     }))
                     .children(accounts::usage_age(&account, now).map(|age| {
                         div()
@@ -646,7 +647,7 @@ impl AccountUsage {
                 .pb(px(10.0))
                 .text_size(px(12.0))
                 .text_color(theme.danger)
-                .child(error)
+                .child(SensitiveText::new(error))
         })))
     }
 

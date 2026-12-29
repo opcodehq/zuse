@@ -1279,7 +1279,7 @@ fn home_folder_row(
                         .min_w_0()
                         .truncate()
                         .text_color(theme.text_muted)
-                        .child(SharedString::from(parent)),
+                        .child(SensitiveText::new(parent)),
                 ),
         )
         .when(is_repo, |el| {
@@ -6785,7 +6785,7 @@ impl Shell {
                             .pl(px(23.0))
                             .text_size(crate::typography::text_xs())
                             .text_color(theme.danger)
-                            .child(nf_error),
+                            .child(SensitiveText::new(nf_error)),
                     )
                 })
         });
@@ -6885,7 +6885,7 @@ impl Shell {
                                     .pb(px(8.0))
                                     .text_size(crate::typography::text_xs())
                                     .text_color(theme.danger)
-                                    .child(error),
+                                    .child(SensitiveText::new(error)),
                             )
                         }),
                 )

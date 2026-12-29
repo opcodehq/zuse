@@ -1,4 +1,5 @@
-//! Installation analytics preference, owned and persisted by the connected engine.
+//! Installation analytics preference, owned and persisted by the connected engine:
+//! one row of General's Privacy card.
 use super::widgets;
 use crate::{state::AppState, theme::Theme};
 use gpui::{prelude::*, *};
@@ -83,17 +84,18 @@ impl Render for AnalyticsCard {
         let theme = Theme::of(cx).for_settings_surface();
         let enabled = self.status.as_ref().is_some_and(|s| s.enabled);
         let interactive = self.status.is_some() && !self.busy;
-        widgets::group(&theme, "Privacy", "")
-            .child(widgets::section_card(&theme).mt_0()
-                .child(widgets::card_row(&theme, true)
-                    .child(widgets::row_copy(&theme, "Share usage analytics",
-                        "Share pseudonymous product usage. Prompts, code, paths, and credentials are excluded."))
-                    .child(widgets::toggle_switch(&theme, enabled, "analytics-enabled")
-                        .id("analytics-enabled").role(Role::Switch).aria_label("Share usage analytics")
-                        .aria_toggled(if enabled { Toggled::True } else { Toggled::False })
-                        .when(interactive, |el| el.cursor_pointer().tab_index(0)
-                            .on_click(cx.listener(move |card, _, _, cx| card.request(Some(!enabled), cx))))
-                        .when(!interactive, |el| el.opacity(0.5)))))
-            .when_some(self.error.clone(), |el, error| el.child(widgets::error_strip(&theme, error)))
+        div()
+            .child(widgets::card_row(&theme, false)
+                .child(widgets::row_copy(&theme, "Share usage analytics",
+                    "Share pseudonymous product usage. Prompts, code, paths, and credentials are excluded."))
+                .child(widgets::toggle_switch(&theme, enabled, "analytics-enabled")
+                    .id("analytics-enabled").role(Role::Switch).aria_label("Share usage analytics")
+                    .aria_toggled(if enabled { Toggled::True } else { Toggled::False })
+                    .when(interactive, |el| el.cursor_pointer().tab_index(0)
+                        .on_click(cx.listener(move |card, _, _, cx| card.request(Some(!enabled), cx))))
+                    .when(!interactive, |el| el.opacity(0.5))))
+            .when_some(self.error.clone(), |el, error| {
+                el.child(div().px(px(16.)).pb(px(12.)).child(widgets::inline_error(&theme, error)))
+            })
     }
 }
