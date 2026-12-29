@@ -18,6 +18,7 @@ local-acceptance = ["zuse-engine/local-acceptance"]
 [dependencies]
 zuse-commands.workspace = true
 zuse-engine.workspace = true
+zuse-update.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 
