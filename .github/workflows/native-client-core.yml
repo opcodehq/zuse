@@ -241,7 +241,8 @@ jobs:
   apple-pictures:
     # What the iPhone app looks like, for a pull request's description.
     if: github.event_name == 'workflow_dispatch' && inputs.pictures != ''
-    runs-on: macos-26-intel
+    # On the Intel runners the simulator took 11 minutes to start and the tests gave up on it.
+    runs-on: macos-26
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
@@ -252,6 +253,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Build the encrypted pairing bridge
         run: python3 apps/ios/scripts/build-pairing-apple.py
+      - name: Start the simulator
+        run: xcrun simctl bootstatus 'iPhone 17 Pro' -b
       - name: Run the UI tests
         env:
           TESTS: ${{ inputs.pictures }}
