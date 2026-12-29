@@ -1,0 +1,169 @@
+name: Temporary iPhone pictures
+on:
+  push:
+    branches: [zuse/tmp-pr-comment-shots]
+permissions:
+  contents: read
+jobs:
+  shots:
+    strategy:
+      fail-fast: false
+      matrix: { part: [taps] }
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: native-client-apple }
+      - run: sed -i '' 's/"-j", "2"/"-j", "4"/' apps/ios/scripts/build-pairing-apple.py && python3 apps/ios/scripts/build-pairing-apple.py
+      # Pictures only: opens the first brief by itself, since simctl can't tap.
+      - if: matrix.part != 'mac'
+        run: |
+          python3 - <<'PY'
+          p='apps/ios/App/MessageBadgeViews.swift'; s=open(p).read()
+          a='    .sheet(item: $opened)'; assert a in s
+          s=s.replace(a,'    .onAppear { if ProcessInfo.processInfo.arguments.contains("--badge-open"), let b = user.badges.first, b.kind == .pullRequest { opened = Opened(id: 0, badge: b) } }\n'+a)
+          open(p,'w').write(s)
+          # Something in the app to drag, and a test that drags it.
+          src='.overlay(alignment: .topTrailing) { if ProcessInfo.processInfo.arguments.contains("--rpc-fixture") { TmpDragSource() } }'
+          p='apps/ios/App/ComposerDrop.swift'; s=open(p).read()
+          a='      .overlay { if targeted'; assert a in s
+          s=s.replace(a,'      '+src+'\n'+a)
+          s+="""
+          private struct TmpDragSource: View {
+            var body: some View {
+              Image(systemName: "photo").font(.system(size: 30)).padding(8).background(.yellow).padding(.top, 90)
+                .onDrag {
+                  let image = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80)).image {
+                    UIColor.systemTeal.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 80, height: 80)) }
+                  return NSItemProvider(object: image)
+                }
+                .accessibilityIdentifier("drag-me")
+            }
+          }
+          """.replace("\n          ","\n")
+          open(p,'w').write(s)
+          p='apps/ios/UITests/NativeChatTests.swift'; s=open(p).read()
+          i=s.rindex('}')
+          s=s[:i]+"""
+            @MainActor func testTmpDrop() throws {
+              let app = try connectedComposerApp()
+              let source = app.descendants(matching: .any)["drag-me"].firstMatch
+              XCTAssertTrue(source.waitForExistence(timeout: 10))
+              source.press(forDuration: 1.2, thenDragTo: app.textViews["chat-composer"], withVelocity: .slow, thenHoldForDuration: 2)
+              let added = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Photo 1'"))
+              XCTAssertTrue(added.firstMatch.waitForExistence(timeout: 15), "over the text")
+              capture(app, "dropped-on-text")
+              let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.45))
+              source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 3)
+              let two = expectation(for: NSPredicate(format: "count >= 2"), evaluatedWith: added)
+              wait(for: [two], timeout: 15)
+              capture(app, "dropped-on-page")
+            }
+            @MainActor func testTmpPictures() throws {
+              let app = XCUIApplication()
+              app.launchArguments = ["--native-preview", "--conversation-preview", "--pictures-preview"]
+              app.launch()
+              XCTAssertTrue(app.staticTexts["Read more"].firstMatch.waitForExistence(timeout: 20) || app.buttons["Read more"].exists)
+              sleep(3)
+              let up = { (n: Int) in
+                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.3))
+                from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.62)), withVelocity: .slow, thenHoldForDuration: 0.3)
+                sleep(1); self.capture(app, "pictures-\\(n)")
+              }
+              capture(app, "pictures-0")
+              for n in 1...6 {
+                up(n)
+                let bars = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Bar chart'")).firstMatch
+                if bars.exists, bars.isHittable, bars.frame.minY > 160, bars.frame.maxY < app.frame.height * 0.75 {
+                  bars.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)).tap()
+                  sleep(1); capture(app, "pictures-\\(n)-tapped")
+                }
+              }
+              let full = app.buttons["Open full screen"].firstMatch
+              if full.exists, full.isHittable { full.tap(); sleep(3); capture(app, "page-full") }
+            }
+            @MainActor func testTmpDropNewChat() throws {
+              let app = try connectedComposerApp()
+              app.terminate(); app.launch()
+              app.buttons["chats-more"].tap()
+              app.buttons["New chat"].firstMatch.tap()
+              let source = app.descendants(matching: .any)["drag-me"].firstMatch
+              XCTAssertTrue(source.waitForExistence(timeout: 10))
+              source.press(forDuration: 1.2, thenDragTo: app.textFields["new-chat-prompt"], withVelocity: .slow, thenHoldForDuration: 2)
+              XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Photo 1'")).firstMatch.waitForExistence(timeout: 15))
+              capture(app, "dropped-new-chat")
+            }
+          }
+          """.replace("\n          ","\n")
+          open(p,'w').write(s)
+          PY
+      - if: matrix.part != 'mac'
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator' -derivedDataPath dd ARCHS=$(uname -m)
+          CODE_SIGNING_ALLOWED=NO -quiet build-for-testing
+      - if: matrix.part == 'pictures'
+        run: |
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k in d if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone 17')][0])")
+          xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b
+          app=$(find dd/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' | head -1)
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+          xcrun simctl install "$id" "$app"; mkdir shots
+          for look in light dark; do
+            xcrun simctl ui "$id" appearance $look
+            xcrun simctl launch --terminate-running-process "$id" "$bundle" --native-preview --pr-preview --pr-activity-preview
+            sleep 25; xcrun simctl io "$id" screenshot shots/$look.png
+            xcrun simctl launch --terminate-running-process "$id" "$bundle" --native-preview --conversation-preview --badges-preview
+            sleep 12; xcrun simctl io "$id" screenshot shots/badges-$look.png
+          done
+          xcrun simctl launch --terminate-running-process "$id" "$bundle" --native-preview --conversation-preview --badges-preview --badge-open
+          sleep 12; xcrun simctl io "$id" screenshot shots/badge-open.png
+          for look in dark light; do
+            xcrun simctl ui "$id" appearance $look
+            xcrun simctl launch --terminate-running-process "$id" "$bundle" --native-preview --home-preview --tab=chats
+            sleep 12; xcrun simctl io "$id" screenshot shots/list-$look.png
+            xcrun simctl launch --terminate-running-process "$id" "$bundle" --native-preview --conversation-preview --pictures-preview --transcript-top
+            sleep 12; xcrun simctl io "$id" screenshot shots/pictures-top-$look.png
+            xcrun simctl launch --terminate-running-process "$id" "$bundle" --native-preview --conversation-preview --pictures-preview
+            sleep 12; xcrun simctl io "$id" screenshot shots/pictures-end-$look.png
+          done
+      - if: matrix.part == 'pictures'
+        run: |
+          id=$(xcrun simctl list devices booted -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k in d for x in d[k]][0])")
+          app=$(find dd/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' | head -1)
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+          for look in dark light; do
+            xcrun simctl ui "$id" appearance $look
+            xcrun simctl launch --terminate-running-process "$id" "$bundle" --native-preview --conversation-preview --model-sheet-preview
+            sleep 12; xcrun simctl io "$id" screenshot shots/model-$look.png
+            xcrun simctl launch --terminate-running-process "$id" "$bundle" --native-preview --conversation-preview --focus-composer
+            sleep 10; xcrun simctl io "$id" screenshot shots/composer-$look.png
+          done
+      - if: always() && matrix.part == 'pictures'
+        uses: actions/upload-artifact@v4
+        with: { name: "shots-${{ matrix.part }}", path: shots }
+      - if: matrix.part == 'taps'
+        uses: oven-sh/setup-bun@v2
+      - if: matrix.part == 'taps'
+        run: |
+          cd apps/ios; mkdir -p .build
+          ZUSE_FIXTURE_PORT_FILE="$PWD/.build/port" bun scripts/rpc-fixture.ts > .build/fixture.log 2>&1 &
+          for _ in $(seq 100); do [ -s .build/port ] && break; sleep 0.1; done
+          export TEST_RUNNER_ZUSE_IOS_FIXTURE_URL="ws://127.0.0.1:$(cat .build/port)"
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k in d if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone 17')][0])")
+          xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b
+          mkdir -p ../../drag
+          xcodebuild -project Zuse.xcodeproj -scheme Zuse -destination "id=$id" -derivedDataPath ../../dd ARCHS=$(uname -m) \
+            CODE_SIGNING_ALLOWED=YES -resultBundlePath ../../drag/ui.xcresult -only-testing:ZuseUITests/NativeChatTests test | grep -E "error|Test Case|TEST|failed" || true
+          mkdir -p ../../drag/kept; xcrun xcresulttool export attachments --path ../../drag/ui.xcresult --output-path ../../drag/kept
+      - if: always() && matrix.part == 'taps'
+        uses: actions/upload-artifact@v4
+        with: { name: "drag-${{ matrix.part }}", path: drag }
+      - if: matrix.part == 'mac'
+        run: bash apps/ios/scripts/fake-messages.sh
+      - if: matrix.part == 'mac'
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac -destination 'platform=macOS' -derivedDataPath dd
+          ARCHS=$(uname -m) -only-testing:ZuseMacModelTests CODE_SIGNING_ALLOWED=NO test 2>&1 | grep -E "error:|warning: .*App/|Test Case|TEST|failed|Executed"; test ${PIPESTATUS[0]} = 0
