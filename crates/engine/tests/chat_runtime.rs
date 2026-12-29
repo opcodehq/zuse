@@ -905,6 +905,7 @@ async fn an_outside_message_runs_with_the_chats_own_access() {
             assert_eq!(request.auto_approve, full, "{id}");
         }
     }
+    wait_for(|| !rig.prompts().is_empty(), "the turn to start").await;
     rig.finish.send(()).unwrap();
     rig.core.shutdown().await;
 }
