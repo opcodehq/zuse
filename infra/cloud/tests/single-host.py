@@ -9,19 +9,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from provider_keys import provider_keys
+
 MODULE = Path(__file__).resolve().parents[1] / "single-host" / "deploy.py"
 spec = importlib.util.spec_from_file_location("single_host", MODULE)
 deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
-
-
-def provider_keys():
-    """Every ProviderId::api_key_env value, read from the Rust source of truth."""
-    source = (Path(__file__).resolve().parents[3] / "crates/protocol/src/cloud_computers.rs").read_text()
-    body = source[source.index("fn api_key_env"):]
-    keys = re.findall(r'Self::\w+ => "([A-Z0-9_]+)"', body[:body.index("\n    }\n")])
-    assert "PRIZED_API_KEY" in keys and len(keys) == len(set(keys)) >= 5, keys
-    return keys
 
 
 def model_settings():

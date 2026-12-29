@@ -14,7 +14,7 @@ use crate::{
 use gpui::{prelude::*, *};
 
 /// Gap between stacked sections on a page.
-pub const SECTION_GAP: f32 = 16.;
+pub const SECTION_GAP: f32 = 20.;
 /// Horizontal padding inside cards and rows: the shared row inset.
 pub const INSET: f32 = s::ROW_PAD_X;
 
@@ -94,8 +94,12 @@ fn tone_colors(tone: Tone) -> (Hsla, Hsla, Hsla) {
     }
 }
 
-/// A rounded status pill: a dot and a short label ("Connected", "Needed").
+/// A rounded status pill: a dot and a short label ("Needed", "Build failed").
+/// Only what needs a look is filled; settled states are a plain [`status`].
 pub fn pill(label: impl Into<SharedString>, tone: Tone) -> Div {
+    if matches!(tone, Tone::Ready | Tone::Neutral) {
+        return status(label, tone);
+    }
     let (bg, text, dot) = tone_colors(tone);
     div()
         .flex_none()
@@ -370,6 +374,17 @@ pub fn select_option(
     description: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
+    marked_option(id, None, title, description, selected)
+}
+
+/// [`select_option`] with a mark before its title.
+pub fn marked_option(
+    id: impl Into<ElementId>,
+    mark: Option<Svg>,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
     let title = title.into();
     let description = description.into();
     div()
@@ -387,6 +402,9 @@ pub fn select_option(
         .gap(px(8.))
         .cursor_pointer()
         .hover(|v| v.bg(s::frame_bg()))
+        .when_some(mark, |v, mark| {
+            v.child(mark.size(px(16.)).text_color(palette::rgb(TEXT)))
+        })
         .child(
             div()
                 .flex_1()

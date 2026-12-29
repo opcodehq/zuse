@@ -39,43 +39,42 @@ impl<'a> RefusedStart<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProviderId {
-    Boat,
-    Boxd,
-    E2b,
-    Daytona,
-    Prized,
+/// Every provider, one row each: variant, wire slug, and the worker-only
+/// environment variable holding its API key. Rows are only ever appended:
+/// their order is the enum's order.
+macro_rules! providers {
+    ($($id:ident $slug:literal $key:literal;)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        pub enum ProviderId {
+            $(#[serde(rename = $slug)] $id,)+
+        }
+        impl ProviderId {
+            pub const ALL: [Self; [$($slug),+].len()] = [$(Self::$id),+];
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$id => $slug,)+ }
+            }
+            /// The worker-only environment variable holding this provider's
+            /// API key. Every list of reserved or scrubbed provider
+            /// credentials derives from it.
+            pub fn api_key_env(self) -> &'static str {
+                match self { $(Self::$id => $key,)+ }
+            }
+        }
+    };
+}
+providers! {
+    Boat "boat" "BOAT_API_KEY";
+    Boxd "boxd" "BOXD_API_KEY";
+    E2b "e2b" "E2B_API_KEY";
+    Daytona "daytona" "DAYTONA_API_KEY";
+    Prized "prized" "PRIZED_API_KEY";
+    Instabox "instabox" "INSTABOX_API_KEY";
+    Blaxel "blaxel" "BLAXEL_API_KEY";
+    Morph "morph" "MORPH_API_KEY";
+    Sprites "sprites" "SPRITES_TOKEN";
+    Vercel "vercel" "VERCEL_SANDBOX_TOKEN";
 }
 impl ProviderId {
-    pub const ALL: [Self; 5] = [
-        Self::Boat,
-        Self::Boxd,
-        Self::E2b,
-        Self::Daytona,
-        Self::Prized,
-    ];
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Boat => "boat",
-            Self::Boxd => "boxd",
-            Self::E2b => "e2b",
-            Self::Daytona => "daytona",
-            Self::Prized => "prized",
-        }
-    }
-    /// The worker-only environment variable holding this provider's API key.
-    /// Every list of reserved or scrubbed provider credentials derives from it.
-    pub fn api_key_env(self) -> &'static str {
-        match self {
-            Self::Boat => "BOAT_API_KEY",
-            Self::Boxd => "BOXD_API_KEY",
-            Self::E2b => "E2B_API_KEY",
-            Self::Daytona => "DAYTONA_API_KEY",
-            Self::Prized => "PRIZED_API_KEY",
-        }
-    }
     pub fn is_api_key_env(name: &str) -> bool {
         Self::ALL.iter().any(|id| id.api_key_env() == name)
     }

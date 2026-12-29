@@ -23,7 +23,10 @@ pub(super) fn available(context: &Value) -> Vec<Provider> {
         .flatten()
         .filter_map(|row| {
             let id = row["id"].as_str()?;
-            if !matches!(id, "boxd" | "boat" | "e2b" | "daytona") {
+            if !zuse_protocol::cloud_computers::ProviderId::ALL
+                .iter()
+                .any(|p| p.as_str() == id)
+            {
                 return None;
             }
             let catalog = &context["providerAgentCatalogs"][id];

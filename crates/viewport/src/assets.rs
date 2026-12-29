@@ -23,6 +23,15 @@ macro_rules! assets {
 assets!(
     "zuse-logo",
     "cloud-boxd",
+    "cloud-boat",
+    "cloud-e2b",
+    "cloud-daytona",
+    "cloud-prized",
+    "cloud-instabox",
+    "cloud-blaxel",
+    "cloud-morph",
+    "cloud-sprites",
+    "cloud-vercel",
     "site-github",
     "check-circle",
     "check-circle-filled",
@@ -113,4 +122,24 @@ pub(super) fn file_icon(path: &str, directory: bool) -> gpui::AnyElement {
             .flex_none()
             .into_any_element()
     }
+}
+
+/// A cloud provider's mark in one colour, or a plain cloud for a provider
+/// newer than this app.
+pub(super) fn cloud_mark(provider: &str) -> Svg {
+    let path = format!("icons/cloud-{provider}.svg");
+    match Assets.load(&path) {
+        Ok(Some(_)) => icon(&format!("cloud-{provider}")),
+        _ => icon("cloud"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn every_provider_has_a_mark() {
+    for provider in zuse_protocol::cloud_computers::ProviderId::ALL {
+        let path = format!("icons/cloud-{}.svg", provider.as_str());
+        assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+    }
+    assert!(Assets.load("icons/cloud.svg").unwrap().is_some());
 }

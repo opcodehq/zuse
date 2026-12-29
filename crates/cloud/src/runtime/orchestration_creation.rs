@@ -123,6 +123,7 @@ fn inherited_request(
         pending_attachments: vec![],
         project_id: required(row, "project_id")?.into(),
         provider_id: required(row, "provider")?.into(),
+        provider_connection_id: config["providerConnectionId"].as_str().map(str::to_owned),
         base_ref: required(row, "base_ref")?.into(),
         agent: agent.into(),
         model,

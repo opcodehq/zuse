@@ -126,6 +126,8 @@ mod tests {
                         None => Err(ProviderError::Rejected),
                     }
                 }
+                // Added since: they never had another construction.
+                _ => continue,
             };
             match provider {
                 Ok(provider) => {
@@ -209,7 +211,17 @@ mod tests {
             );
         }
         let all = Registry::configured(env(&cases[2]));
-        assert_eq!(all.configured_ids().len(), ProviderId::ALL.len());
+        assert_eq!(all.configured_ids().len(), KEYS.len());
+        // Every plugin connects once its required fields are set.
+        let every = Registry::configured(|name| {
+            PLUGINS
+                .iter()
+                .flat_map(|plugin| plugin.manifest().config)
+                .any(|field| field.required && field.env == name)
+                .then(|| "test-key".to_owned())
+        });
+        assert_eq!(every.configured_ids(), ProviderId::ALL);
+        assert!(every.configuration_errors().is_empty());
     }
 
     #[test]

@@ -306,6 +306,64 @@ impl ProviderConnections {
         Ok(rows.iter().map(public).collect())
     }
 
+    /// Public descriptor of every provider plugin an account can connect.
+    pub fn catalog(&self) -> Vec<Value> {
+        self.plugins
+            .iter()
+            .map(|plugin| {
+                let manifest = plugin.manifest();
+                let fields: Vec<Value> = manifest
+                    .config
+                    .iter()
+                    .map(|field| {
+                        json!({
+                            "name": field.name,
+                            "label": field.label,
+                            "secret": field.secret,
+                            "required": field.required,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": manifest.id.as_str(),
+                    "label": manifest.label,
+                    "keysUrl": manifest.keys_url,
+                    "fields": fields,
+                })
+            })
+            .collect()
+    }
+
+    /// API-side check that `id` belongs to `account`, is ready, and matches
+    /// `provider`, without opening its sealed credentials.
+    ///
+    /// Runs on the caller's transaction, so launching never waits for a second
+    /// pool connection while holding one.
+    pub async fn verify_usable(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        account: &str,
+        id: &str,
+        provider: ProviderId,
+    ) -> Result<(), ApiError> {
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT account_id,provider,status FROM zuse_rust_provider_connections WHERE connection_id=$1",
+        )
+        .bind(id)
+        .fetch_optional(tx)
+        .await?;
+        let Some((_, slug, status)) = row.filter(|row| row.0 == account) else {
+            return Err(ApiError::conflict("cloud_provider_connection_not_found"));
+        };
+        if status != "ready" {
+            return Err(ApiError::conflict("cloud_provider_connection_not_ready"));
+        }
+        if slug != provider.as_str() {
+            return Err(ApiError::conflict("cloud_provider_connection_mismatch"));
+        }
+        Ok(())
+    }
+
     pub async fn create(
         &self,
         account: &str,

@@ -76,7 +76,7 @@ impl CloudView {
             ),
             CloudView::Machine => (
                 "Machine",
-                "One machine image for all your repositories: the tools, packages and instructions every task starts with.",
+                "What every cloud chat starts with, whatever the repository.",
             ),
             CloudView::Agents => (
                 "Agent accounts",
@@ -1193,8 +1193,12 @@ impl Render for CloudBillingPage {
                     panel.set_usage(false, None, cx);
                     panel.set_cloud_subscribed(subscribed, cx);
                 });
-                let setup_overview = (self.view == CloudView::Overview)
-                    .then(|| self.setup_overview_card(&theme, subscribed, cx));
+                let overview = self.view == CloudView::Overview;
+                let setup_overview = overview
+                    .then(|| self.setup_overview_card(subscribed, cx))
+                    .flatten();
+                let guide_again =
+                    (overview && setup_overview.is_none()).then(|| setup_guide_button(true, cx));
                 div()
                     .when_some(setup_overview, |d, card| {
                         d.child(
@@ -1214,7 +1218,14 @@ impl Render for CloudBillingPage {
                     // Slack connections start cloud tasks, so they sit with the
                     // computer overview, once first-run setup is out of the way.
                     .when(self.view == CloudView::Overview, |d| {
-                        d.child(div().mt(px(24.)).child(self.slack_panel.clone()))
+                        d.child(
+                            div()
+                                .mt(px(zuse_viewport::cloud_settings::kit::SECTION_GAP))
+                                .child(self.slack_panel.clone()),
+                        )
+                    })
+                    .when_some(guide_again, |d, button| {
+                        d.child(div().mt(px(12.)).flex().child(button))
                     })
             }
         };
@@ -1231,200 +1242,96 @@ impl Render for CloudBillingPage {
             .into_any_element()
     }
 }
+/// Opens the guided setup, at any time.
+fn setup_guide_button(again: bool, cx: &mut Context<CloudBillingPage>) -> AnyElement {
+    zuse_viewport::cloud_settings::kit::quiet_button(
+        "cloud-setup-run-guide",
+        if again {
+            "Run the setup guide again"
+        } else {
+            "Use the setup guide"
+        },
+    )
+    .on_click(cx.listener(|_, _, _, cx| {
+        cx.emit(Navigate::StartOnboarding(Some("repositories")));
+    }))
+    .into_any_element()
+}
 impl CloudBillingPage {
-    /// Setup checklist overview on Settings -> Cloud: shows completed vs remaining steps
-    /// and lets the user launch the guided onboarding flow at any time.
+    /// What is still missing before a cloud chat can start, each step with
+    /// its action. `None` once nothing is: the rows below show the rest.
     fn setup_overview_card(
         &self,
-        theme: &Theme,
         subscribed: Option<bool>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         use zuse_viewport::cloud_settings::kit;
         let status = self.repository_panel.read(cx).setup_checklist_status();
-        let slack_done = self.slack_panel.read(cx).summary().connections > 0;
-        let plan_done = subscribed == Some(true);
-        let repos_done = status.github_connected && status.has_repositories;
-        let steps: [(&str, &str, bool, Option<CloudView>, &str); 5] = [
+        let steps = [
             (
-                "Cloud plan",
-                if plan_done {
-                    "Active Cloud subscription"
-                } else {
-                    "Choose a plan to run cloud machines"
-                },
-                plan_done,
-                Some(CloudView::Billing),
+                // Unknown until the plan is read; don't ask for one yet.
+                subscribed != Some(false),
+                "Choose a plan",
+                "Cloud computers need a Cloud plan.",
+                CloudView::Billing,
                 "Choose plan",
             ),
             (
-                "GitHub & repositories",
-                if repos_done {
-                    "GitHub connected and repositories added"
-                } else if status.github_connected {
-                    "GitHub connected — add a repository"
+                status.github_connected && status.has_repositories,
+                if status.github_connected {
+                    "Add a repository"
                 } else {
-                    "Connect GitHub and pick repositories for cloud tasks"
+                    "Connect GitHub"
                 },
-                repos_done,
-                Some(CloudView::Repositories),
+                "Choose the repositories cloud chats can work on.",
+                CloudView::Repositories,
                 "Set up",
             ),
             (
-                "AI agent accounts",
-                if status.has_agents {
-                    "Agent account connected"
-                } else {
-                    "Connect Claude, Codex, or another agent for cloud runs"
-                },
                 status.has_agents,
-                Some(CloudView::Agents),
+                "Connect an agent",
+                "Claude, Codex or another agent, on your own account.",
+                CloudView::Agents,
                 "Connect",
             ),
             (
-                "Base machine image",
-                if status.base_ready {
-                    "Base machine configured"
-                } else {
-                    "Configure base tools and build your machine image"
-                },
                 status.base_ready,
-                Some(CloudView::Machine),
+                "Build your machine",
+                "The tools every cloud chat starts with.",
+                CloudView::Machine,
                 "Configure",
             ),
-            (
-                "Slack or Discord",
-                if slack_done {
-                    "Chat connector linked"
-                } else {
-                    "Optional: start and track cloud tasks from Slack or Discord"
-                },
-                slack_done,
-                None,
-                "Connect",
-            ),
         ];
-        let done_count = steps.iter().filter(|s| s.2).count();
-        let total = steps.len();
         let mut rows = div().flex().flex_col();
-        for (idx, (title, detail, done, target, cta)) in steps.into_iter().enumerate() {
-            let dot_color = if done { theme.accent } else { theme.text_faint };
-            let right: AnyElement = if done {
-                div()
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child("Done")
-                    .into_any_element()
-            } else if let Some(view) = target {
-                div()
-                    .id(SharedString::from(format!("cloud-setup-step-{idx}")))
-                    .cursor_pointer()
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.text)
-                    .hover(|s| s.bg(theme.surface_raised_hover))
+        let mut missing = 0;
+        for (_, title, detail, view, action) in steps.into_iter().filter(|step| !step.0) {
+            rows = rows.child(kit::row_item(
+                missing == 0,
+                None,
+                title,
+                detail,
+                Some(
+                    zuse_viewport::settings_style::button(
+                        SharedString::from(format!("cloud-setup-step-{missing}")),
+                        action,
+                    )
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(Navigate::Cloud(view));
                     }))
-                    .child(cta)
-                    .into_any_element()
-            } else {
-                div()
-                    .id(SharedString::from(format!("cloud-setup-step-{idx}")))
-                    .cursor_pointer()
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.text)
-                    .hover(|s| s.bg(theme.surface_raised_hover))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(Navigate::StartOnboarding(Some("anywhere")));
-                    }))
-                    .child(cta)
-                    .into_any_element()
-            };
-            rows = rows.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .when(idx > 0, |d| d.border_t_1().border_color(theme.border))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .min_w_0()
-                            .child(div().size(px(8.)).rounded_full().flex_none().bg(dot_color))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if done {
-                                                theme.text_muted
-                                            } else {
-                                                theme.text
-                                            })
-                                            .child(title),
-                                    )
-                                    .child(
-                                        div().text_xs().text_color(theme.text_faint).child(detail),
-                                    ),
-                            ),
-                    )
-                    .child(right),
-            );
+                    .into_any_element(),
+                ),
+            ));
+            missing += 1;
         }
-        let run_guide = div()
-            .id("cloud-setup-run-guide")
-            .cursor_pointer()
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
-            .hover(|s| s.bg(theme.surface_raised_hover))
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(Navigate::StartOnboarding(Some("repositories")));
-            }))
-            .child(if done_count == total {
-                "Re-run setup guide"
-            } else {
-                "Run setup guide"
-            })
-            .into_any_element();
-        let subtitle = format!("{done_count} of {total} steps completed");
-        kit::section(
-            "Cloud setup checklist",
-            subtitle,
-            Some(run_guide),
-            div()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .child(rows),
-        )
-        .into_any_element()
+        (missing > 0).then(|| {
+            kit::section(
+                "Finish setting up",
+                "",
+                Some(setup_guide_button(false, cx)),
+                rows,
+            )
+            .into_any_element()
+        })
     }
 
     /// The Slack panel on the Overview.

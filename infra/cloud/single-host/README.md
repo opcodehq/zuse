@@ -37,7 +37,7 @@ What decides whether a message may run belongs in `runtime.env`, because every
 process that takes messages must decide alike. That includes the settings of the
 service's own models; `deploy.py check` and `up` refuse them in any other file.
 
-Keep `BOXD_API_KEY`, `BOAT_API_KEY`, `E2B_API_KEY`, `DAYTONA_API_KEY` and `PRIZED_API_KEY` exclusively in
+Keep every provider key (`PROVIDER_KEYS` in `deploy.py`) exclusively in
 the private worker configuration. A configured key alone does not certify a managed
 base or a live agent. The current deployed lifecycle worker still selects Boxd;
 provider-neutral adapters and orchestration are being integrated separately.

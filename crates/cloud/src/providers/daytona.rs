@@ -30,10 +30,16 @@ impl SandboxClass {
 pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
     config: &[
         super::manifest::ConfigField::api_key("DAYTONA_API_KEY"),
-        super::manifest::ConfigField::optional("sandbox_class", "DAYTONA_SANDBOX_CLASS"),
-        super::manifest::ConfigField::optional("target", "DAYTONA_TARGET"),
+        super::manifest::ConfigField::optional(
+            "sandbox_class",
+            "Sandbox class",
+            "DAYTONA_SANDBOX_CLASS",
+        ),
+        super::manifest::ConfigField::optional("target", "Region", "DAYTONA_TARGET"),
     ],
     id: zuse_protocol::cloud_computers::ProviderId::Daytona,
+    label: "Daytona",
+    keys_url: "https://app.daytona.io/dashboard/keys",
     layout: super::manifest::MachineLayout::Root,
     memory_sleep: false,
     first_start: super::manifest::FirstStart::SnapshotResume,

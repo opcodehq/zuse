@@ -20,16 +20,18 @@ struct Token {
 pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
     config: &[
         super::manifest::ConfigField::api_key("BOXD_API_KEY"),
-        super::manifest::ConfigField::optional("organization", "BOXD_ORG"),
+        super::manifest::ConfigField::optional("organization", "Organization", "BOXD_ORG"),
         super::manifest::ConfigField {
             // Managed base snapshots live in one cluster; the default endpoint
             // answers NOT_FOUND for them, so every create would be rejected.
             managed_preflight: Some("BOXD_BASE_URL is required when BOXD_API_KEY is set"),
-            ..super::manifest::ConfigField::optional("base_url", "BOXD_BASE_URL")
+            ..super::manifest::ConfigField::optional("base_url", "API address", "BOXD_BASE_URL")
         },
-        super::manifest::ConfigField::optional("sleep_mode", SleepMode::ENV),
+        super::manifest::ConfigField::optional("sleep_mode", "Sleep mode", SleepMode::ENV),
     ],
     id: zuse_protocol::cloud_computers::ProviderId::Boxd,
+    label: "Boxd",
+    keys_url: "https://app.boxd.sh",
     layout: super::manifest::MachineLayout::Root,
     memory_sleep: true,
     first_start: super::manifest::FirstStart::SnapshotResume,

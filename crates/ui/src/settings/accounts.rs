@@ -2160,9 +2160,6 @@ impl Render for AccountsPage {
                     div()
                         .flex()
                         .flex_col()
-                        .p(px(4.0))
-                        .rounded(px(zuse_viewport::settings_style::FRAME_RADIUS))
-                        .bg(theme.settings_frame_bg())
                         .child(
                             div()
                                 .flex()
@@ -2279,9 +2276,6 @@ impl Render for AccountsPage {
                             card.children(rows)
                         };
                         div()
-                            .p(px(4.0))
-                            .rounded(px(zuse_viewport::settings_style::FRAME_RADIUS))
-                            .bg(theme.settings_frame_bg())
                             .flex()
                             .flex_col()
                             .child(

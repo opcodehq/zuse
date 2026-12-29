@@ -183,7 +183,13 @@ impl RuntimeControl {
             tx.commit().await?;
             return Ok(crate::store::Workspace { row }.public());
         }
-        if super::resolver::Controller::of(&row).managed().is_none()
+        let controller = super::resolver::Controller::of(&row);
+        let supported = match controller {
+            super::resolver::Controller::Managed(_) => true,
+            super::resolver::Controller::Connection { .. } => self.provider_connections.is_some(),
+            super::resolver::Controller::Legacy => false,
+        };
+        if !supported
             || row["request_config"]["runtimeRpcProtocol"] != zuse_protocol::cloud_gateway::RUST_RPC
         {
             return Err(ApiError::conflict("cloud_delete_runtime_update_required"));

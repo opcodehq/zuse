@@ -25,9 +25,15 @@ struct Guest {
 pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
     config: &[
         super::manifest::ConfigField::api_key("E2B_API_KEY"),
-        super::manifest::ConfigField::optional("max_timeout_seconds", "E2B_MAX_TIMEOUT_SECONDS"),
+        super::manifest::ConfigField::optional(
+            "max_timeout_seconds",
+            "Longest run, in seconds",
+            "E2B_MAX_TIMEOUT_SECONDS",
+        ),
     ],
     id: zuse_protocol::cloud_computers::ProviderId::E2b,
+    label: "E2B",
+    keys_url: "https://console.e2b.dev/?tab=keys",
     layout: super::manifest::MachineLayout::Root,
     memory_sleep: true,
     first_start: super::manifest::FirstStart::SnapshotResume,

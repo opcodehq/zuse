@@ -1,10 +1,19 @@
 //! The account's machine: what every cloud computer has before a repository
 //! is checked out. Saved once, built into the account's image.
+mod clouds;
 mod personal;
 use super::*;
 use zuse_protocol::cloud_computers::*;
 
+/// The machine's texts, closed to one line until edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MachineText {
+    Setup,
+    Instructions,
+}
+
 pub(super) struct MachineView {
+    open_text: BTreeSet<MachineText>,
     version: Option<MachineVersion>,
     setup: Entity<TextInput>,
     instructions: Entity<TextInput>,
@@ -15,6 +24,7 @@ pub(super) struct MachineView {
     skill_edit: Option<Option<usize>>,
     skill_name: Entity<TextInput>,
     skill_content: Entity<TextInput>,
+    clouds: clouds::CloudsView,
     /// Personal instructions to save once the shared save lands, so the two
     /// replies never race.
     personal_draft: Option<String>,
@@ -90,6 +100,7 @@ impl MachineView {
             cx.observe(input, |_, _, cx| cx.notify()).detach();
         }
         Self {
+            open_text: BTreeSet::new(),
             version: None,
             setup,
             instructions,
@@ -97,6 +108,7 @@ impl MachineView {
             skill_edit: None,
             skill_name,
             skill_content,
+            clouds: clouds::CloudsView::new(cx),
             personal_draft: None,
 
             error: None,
@@ -118,6 +130,8 @@ impl MachineView {
     }
     pub fn reset(&mut self, cx: &mut Context<RepositoryPanel>) {
         self.version = None;
+        self.open_text.clear();
+        self.clouds = clouds::CloudsView::new(cx);
         self.error = None;
         self.notice = None;
         self.stop_polling();
@@ -259,6 +273,7 @@ fn day(ms: i64) -> String {
 impl RepositoryPanel {
     pub(super) fn load_machine(&mut self, cx: &mut Context<Self>) {
         self.call("machine-read", methods::CLOUD_MACHINE, json!({}), cx);
+        self.load_clouds(cx);
     }
     /// "Configure with an agent": a setup chat on the account's first
     /// repository. A chat needs one, so without any the picker opens first
@@ -279,19 +294,15 @@ impl RepositoryPanel {
         self.machine.setup_repository = None;
         self.open_palette(window, cx);
     }
-    /// The button: solid, like every primary action here.
     fn configure_button(&self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::cloud_settings::kit;
         let enabled = self.can_manage() && !busy;
-        kit::primary_button(
-            "cloud-machine-configure-agent",
-            "Configure with an agent",
-            enabled,
-        )
-        .when(enabled, |b| {
-            b.on_click(cx.listener(|this, _, window, cx| this.configure_with_agent(window, cx)))
-        })
-        .into_any_element()
+        kit::quiet_button("cloud-machine-configure-agent", "Set up with an agent")
+            .when(!enabled, |b| b.opacity(0.5))
+            .when(enabled, |b| {
+                b.on_click(cx.listener(|this, _, window, cx| this.configure_with_agent(window, cx)))
+            })
+            .into_any_element()
     }
     pub(super) fn rebuild_machine(&mut self, cx: &mut Context<Self>) {
         if self.pending.values().any(|p| p.kind.starts_with("machine")) {
@@ -561,49 +572,129 @@ impl RepositoryPanel {
             self.save_personal_skills(skills, cx);
         }
     }
-    /// Explain the sizes offered in the cloud computer picker.
-    fn machine_size(&self) -> Div {
+    /// Where cloud computers run, what sizes they come in and when they sleep.
+    fn machine_size(&self, cx: &mut Context<Self>) -> Div {
         use super::plan::{DEFAULT_MACHINE, LARGE_MACHINE, SLEEP_AFTER_MINUTES};
-        use crate::cloud_settings::kit::{self, Choice, Tone};
-        let cards = kit::choice_cards(vec![
-            Choice {
-                title: DEFAULT_MACHINE.into(),
-                detail: "Standard · 4 vCPU-hours per hour".into(),
-                selected: false,
-                locked: None,
-                action: None,
-            },
-            Choice {
-                title: LARGE_MACHINE.into(),
-                detail: "Large · 8 vCPU-hours per hour".into(),
-                selected: false,
-                locked: None,
-                action: None,
-            },
-        ]);
-        let help =
-            "Choose Standard or Large when creating a cloud computer, even during the trial.";
+        use crate::cloud_settings::kit;
+        let runs_on = self.runs_on_row(cx);
+        let value = |text: String| Some(s::description_text(text).into_any_element());
         kit::section(
-            "Your cloud computer",
-            help,
+            "Computer",
+            "",
             None,
-            column().child(div().p(px(kit::INSET)).child(cards)).child(
+            column()
+                .child(kit::row_item(
+                    runs_on.is_none(),
+                    None,
+                    "Size",
+                    "You choose when you start a chat.",
+                    value(format!("{DEFAULT_MACHINE}  or  {LARGE_MACHINE}")),
+                ))
+                .child(kit::row_item(
+                    false,
+                    None,
+                    "Sleep",
+                    "Uses no minutes while asleep. Wakes when you reply.",
+                    value(format!("After {SLEEP_AFTER_MINUTES} quiet minutes")),
+                ))
+                .map(|rows| match runs_on {
+                    Some(runs_on) => column().child(runs_on).child(rows),
+                    None => rows,
+                }),
+        )
+    }
+
+    /// One editable text of the machine: a line saying what is in it, and
+    /// the editor under it once opened. Unsaved text always stays in view.
+    fn machine_text_row(
+        &self,
+        text: MachineText,
+        title: &'static str,
+        about: &'static str,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        use super::form;
+        use crate::cloud_settings::kit;
+        let (input, saved) = match text {
+            MachineText::Setup => (
+                &self.machine.setup,
+                self.machine
+                    .version
+                    .as_ref()
+                    .map(|v| &v.recipe.setup_script),
+            ),
+            MachineText::Instructions => (
+                &self.machine.instructions,
+                self.machine
+                    .version
+                    .as_ref()
+                    .map(|v| &v.recipe.instructions),
+            ),
+        };
+        let value = input.read(cx).value(cx);
+        let dirty = saved.is_some_and(|saved| saved.trim() != value.trim());
+        let open = dirty || self.machine.open_text.contains(&text);
+        let summary = value
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("#!"))
+            .map(str::to_owned);
+        let label = match (open, editable, summary.is_some()) {
+            (true, ..) => "Done",
+            (_, false, _) => "View",
+            (_, _, true) => "Edit",
+            _ => "Add",
+        };
+        let detail = if open {
+            about.to_owned()
+        } else {
+            summary.unwrap_or_else(|| about.to_owned())
+        };
+        let toggle = (!dirty && (editable || !value.trim().is_empty())).then(|| {
+            kit::quiet_button(SharedString::from(format!("cloud-machine-{text:?}")), label)
+                .aria_label(SharedString::from(format!(
+                    "{label} {}",
+                    title.to_lowercase()
+                )))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let open = &mut this.machine.open_text;
+                    if !open.remove(&text) {
+                        open.insert(text);
+                        if editable {
+                            let input = match text {
+                                MachineText::Setup => &this.machine.setup,
+                                MachineText::Instructions => &this.machine.instructions,
+                            };
+                            input.update(cx, |input, cx| input.focus(cx));
+                        }
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        column()
+            .child(
                 s::row(false)
                     .flex_nowrap()
-                    .child(kit::icon_tile("clock-circle", 28.))
-                    .child(div().flex_1().child(kit::title_with_tip(
-                        "Sleeps when quiet",
-                        "A sleeping computer uses no minutes and wakes as soon as you reply.",
-                    )))
                     .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(palette::rgb(MUTED))
-                            .child(format!("After {SLEEP_AFTER_MINUTES} min")),
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(s::title_text(title))
+                            .child(s::description_text(detail).truncate()),
                     )
-                    .child(kit::pill("Automatic", Tone::Neutral)),
-            ),
-        )
+                    .children(toggle),
+            )
+            .when(open, |v| {
+                v.child(
+                    div()
+                        .px(px(kit::INSET))
+                        .pb(px(kit::INSET))
+                        .child(form::script_box(input.clone())),
+                )
+            })
     }
 
     fn machine_image_card(
@@ -636,24 +727,17 @@ impl RepositoryPanel {
                 .unwrap_or_default(),
             _ => format!("Version {}", version.revision),
         };
+        let detail = if detail.is_empty() {
+            built.into()
+        } else {
+            detail
+        };
         let mut body = column().child(kit::row_item(
             true,
-            Some(kit::icon_tile("monitor", 28.).into_any_element()),
-            "Machine image",
+            None,
+            "Image",
             detail,
-            Some(
-                row()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(palette::rgb(MUTED))
-                            .child(built),
-                    )
-                    .child(kit::pill(label, image_tone(&version.image_state)))
-                    .into_any_element(),
-            ),
+            Some(kit::status(label, image_tone(&version.image_state)).into_any_element()),
         ));
         if version.image_state == "building" {
             body = body.child(div().px(px(kit::INSET)).pb(px(12.)).child(kit::meter(
@@ -718,18 +802,64 @@ impl RepositoryPanel {
                 cx,
             )
         });
+        body = body
+            .child(self.machine_text_row(
+                MachineText::Setup,
+                "Setup script",
+                "Runs once with sudo when the image is built. Install what every repository needs.",
+                version.can_edit,
+                cx,
+            ))
+            .child(self.machine_text_row(
+                MachineText::Instructions,
+                if self.owner.as_ref().is_some_and(|o| o.1.is_some()) {
+                    "Workspace instructions"
+                } else {
+                    "Instructions"
+                },
+                "Given to every agent in new chats, alongside the repository's AGENTS.md.",
+                version.can_edit,
+                cx,
+            ));
+        let recipe = &version.recipe;
+        let extras: Vec<&str> = recipe
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .chain(recipe.files.iter().map(|file| file.path.as_str()))
+            .collect();
+        if !extras.is_empty() {
+            body = body.child(kit::row_item(
+                false,
+                None,
+                match (recipe.skills.is_empty(), recipe.files.is_empty()) {
+                    (false, true) => "Skills",
+                    (true, false) => "Files",
+                    _ => "Skills and files",
+                },
+                extras.join(", "),
+                None,
+            ));
+        }
+        // Members without edit rights read the shared recipe; the pill says
+        // why there is nothing to save.
+        let view_only = (!version.can_edit).then(|| {
+            row()
+                .items_center()
+                .gap(px(2.))
+                .child(kit::pill("View only", kit::Tone::Neutral))
+                .child(kit::info_tip("Setup is view only", READ_ONLY_NOTE))
+        });
         let actions = row()
             .items_center()
-            .gap(px(8.))
-            .child(self.configure_button(busy, cx))
+            .gap(px(4.))
+            .children(view_only)
+            .when(self.can_manage(), |v| {
+                v.child(self.configure_button(busy, cx))
+            })
             .children(rebuild)
             .into_any_element();
-        kit::section(
-            "Image",
-            "Your setup script and repositories, built into the image every new computer boots from. It rebuilds by itself when they change. Configure with an agent to have one install tools and pick repositories for you.",
-            Some(actions),
-            body,
-        )
+        kit::section("Setup", "", Some(actions), body)
     }
 
     /// Every saved version, newest first. Restoring saves an earlier
@@ -808,7 +938,8 @@ impl RepositoryPanel {
         let busy = self.pending.values().any(|p| p.kind.starts_with("machine"));
         let mut root = column()
             .gap(px(kit::SECTION_GAP))
-            .child(self.machine_size());
+            .child(self.machine_size(cx))
+            .children(self.clouds_dialog(cx));
         let Some(version) = &self.machine.version else {
             root = root.child(kit::section(
                 "Image",
@@ -826,57 +957,6 @@ impl RepositoryPanel {
             return root;
         };
         root = root.child(self.machine_image_card(version, busy, cx));
-        // Members without edit rights read the shared recipe; the pill says
-        // why there is nothing to save.
-        let view_only = |what: &'static str| {
-            (!version.can_edit).then(|| {
-                row()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(kit::pill("View only", kit::Tone::Neutral))
-                    .child(kit::info_tip(what, READ_ONLY_NOTE))
-                    .into_any_element()
-            })
-        };
-        root = root
-            .child(kit::section(
-                "Setup script",
-                "Runs once with sudo when your image is built. Install what every repository needs: apt packages, runtimes, global CLIs.",
-                view_only("Setup script is view only"),
-                div().p(px(kit::INSET)).child(form::script_box(self.machine.setup.clone())),
-            ))
-            .child(kit::section(
-                if self.owner.as_ref().is_some_and(|o| o.1.is_some()) {
-                    "Workspace instructions"
-                } else {
-                    "Instructions"
-                },
-                "Given to every agent in every new chat, alongside the repository's own AGENTS.md. Applies as soon as you save; no image build needed.",
-                view_only("Instructions are view only"),
-                div().p(px(kit::INSET)).child(form::script_box(self.machine.instructions.clone())),
-            ));
-        let recipe = &version.recipe;
-        if !recipe.skills.is_empty() || !recipe.files.is_empty() {
-            let mut rows = column();
-            let items = recipe
-                .skills
-                .iter()
-                .map(|k| ("Skill", k.name.clone()))
-                .chain(recipe.files.iter().map(|f| ("File", f.path.clone())));
-            for (i, (kind, name)) in items.enumerate() {
-                rows = rows.child(
-                    s::row(i == 0)
-                        .child(kit::pill(kind, kit::Tone::Neutral))
-                        .child(form::mono(name)),
-                );
-            }
-            root = root.child(kit::section(
-                "Also on your machine",
-                "Imported skills and files, copied into every new chat's computer as soon as you save.",
-                None,
-                rows,
-            ));
-        }
         if let Some(history) = self.machine_history(version, busy, cx) {
             root = root.child(history);
         }

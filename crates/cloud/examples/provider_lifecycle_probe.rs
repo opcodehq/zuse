@@ -336,16 +336,16 @@ async fn main() -> Result<()> {
     };
     ensure!(
         args.first().map(String::as_str) == Some("--live"),
-        "Usage: provider_lifecycle_probe --live --provider boat|boxd|e2b|daytona --artifact ID [--binding JSON] [--size default] [--runtime PATH] [--scripts DIR]"
+        "Usage: provider_lifecycle_probe --live --provider ID --artifact ID [--binding JSON] [--size default] [--runtime PATH] [--scripts DIR]"
     );
-    let id = match value("--provider").as_deref() {
-        Some("boat") => ProviderId::Boat,
-        Some("boxd") => ProviderId::Boxd,
-        Some("e2b") => ProviderId::E2b,
-        Some("daytona") => ProviderId::Daytona,
-        Some("prized") => ProviderId::Prized,
-        _ => bail!("--provider must be boat, boxd, e2b or daytona"),
-    };
+    let name = value("--provider").context("--provider required")?;
+    let id = ProviderId::ALL
+        .into_iter()
+        .find(|id| id.as_str() == name)
+        .with_context(|| {
+            let known = ProviderId::ALL.map(ProviderId::as_str).join(", ");
+            format!("--provider must be one of {known}")
+        })?;
     let artifact = value("--artifact").context("--artifact required")?;
     let binding: Option<ArtifactBinding> = value("--binding")
         .map(|raw| serde_json::from_str(&raw))

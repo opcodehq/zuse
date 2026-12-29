@@ -38,14 +38,7 @@ pub trait ProviderPlugin: Sync {
     }
 }
 
-/// Every plugin, in [`super::manifest::ALL`] order.
-pub static PLUGINS: &[&dyn ProviderPlugin] = &[
-    &super::boxd::PLUGIN,
-    &super::boat::PLUGIN,
-    &super::e2b::PLUGIN,
-    &super::daytona::PLUGIN,
-    &super::prized::PLUGIN,
-];
+pub use super::drivers::PLUGINS;
 
 pub fn plugin(id: ProviderId) -> &'static dyn ProviderPlugin {
     *PLUGINS
@@ -234,7 +227,10 @@ mod tests {
         for each in PLUGINS {
             let m = each.manifest();
             let config = ProviderConfig::from_env(m, |env| {
-                (m.field(API_KEY).unwrap().env == env).then(|| "plugin-test-key".to_owned())
+                m.config
+                    .iter()
+                    .any(|f| f.required && f.env == env)
+                    .then(|| "plugin-test-key".to_owned())
             })
             .unwrap();
             let images = each.user_images(&config).unwrap();
@@ -254,7 +250,11 @@ mod tests {
             // Another provider's config never builds them.
             let other = PLUGINS.iter().find(|o| o.manifest().id != m.id).unwrap();
             let theirs = ProviderConfig::from_env(other.manifest(), |env| {
-                (other.manifest().field(API_KEY).unwrap().env == env)
+                other
+                    .manifest()
+                    .config
+                    .iter()
+                    .any(|f| f.required && f.env == env)
                     .then(|| "plugin-test-key".to_owned())
             })
             .unwrap();

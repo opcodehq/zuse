@@ -32,6 +32,8 @@ const MAX_RUNTIME_MIN: u32 = 7 * 24 * 60;
 pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
     config: &[super::manifest::ConfigField::api_key("PRIZED_API_KEY")],
     id: zuse_protocol::cloud_computers::ProviderId::Prized,
+    label: "Prized",
+    keys_url: "https://prized.dev/dashboard/workspace/api-keys",
     layout: super::manifest::MachineLayout::Home {
         dir: "/home/prized/.zuse",
     },

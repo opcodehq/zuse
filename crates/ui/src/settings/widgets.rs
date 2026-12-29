@@ -635,7 +635,7 @@ const SECTION_LABEL_INSET: f32 = 8.0;
 /// Air between the page title and its first frame.
 const SECTION_GAP: f32 = 20.0;
 /// Air between one frame and the next.
-const FRAME_GAP: f32 = 16.0;
+const FRAME_GAP: f32 = 20.0;
 
 /// The small plain label above a block ("Startup", "Fonts"): sentence case,
 /// muted, never an uppercase eyebrow.
@@ -786,12 +786,10 @@ pub fn group_with_action(
     // The frame and header geometry are the shared settings section's
     // (`settings_style`), which the Cloud pages draw through as well; only
     // the colours follow the active theme here.
-    zuse_viewport::settings_style::frame()
-        .bg(theme.settings_frame_bg())
-        .child(
-            zuse_viewport::settings_style::header_bar(header, action)
-                .when(!description_empty, |row| row.items_start()),
-        )
+    zuse_viewport::settings_style::frame().child(
+        zuse_viewport::settings_style::header_bar(header, action)
+            .when(!description_empty, |row| row.items_start()),
+    )
 }
 
 /// Settings card fill from the same theme surface used by the app cards.

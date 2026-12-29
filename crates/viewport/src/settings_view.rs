@@ -152,7 +152,7 @@ impl Section {
                 "Setup commands, services and secrets for each repository, applied when a task's computer starts.".into()
             }
             Self::CloudMachine => {
-                "One machine image for all your repositories: the tools, packages and instructions every task starts with.".into()
+                "What every cloud chat starts with, whatever the repository.".into()
             }
             Self::CloudAgents => {
                 "The subscriptions and keys cloud chats run on: yours first, then the workspace's, then Zuse credits.".into()

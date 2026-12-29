@@ -1,4 +1,4 @@
-//! Shared dimensions for Zuse's settings frames, cards and compact rows.
+//! Shared dimensions for Zuse's settings sections, cards and compact rows.
 use crate::palette::{rgb, tone};
 use crate::shell::{BORDER, MUTED, TEXT};
 use gpui::{prelude::*, *};
@@ -40,12 +40,12 @@ pub const CARD_BORDER: Hsla = Hsla {
     a: 0.08,
 };
 pub const CARD_RADIUS: f32 = 10.;
-pub const FRAME_RADIUS: f32 = 12.;
+pub const FRAME_RADIUS: f32 = CARD_RADIUS;
 pub const ROW_PAD_X: f32 = 12.;
 pub const ROW_PAD_Y: f32 = 10.;
 pub const ROW_GAP: f32 = 10.;
-pub const TITLE_SIZE: f32 = 12.;
-pub const DESCRIPTION_SIZE: f32 = 11.;
+pub const TITLE_SIZE: f32 = 13.;
+pub const DESCRIPTION_SIZE: f32 = 12.;
 pub const CONTROL_HEIGHT: f32 = 28.;
 pub fn frame_bg() -> Hsla {
     crate::palette::settings()
@@ -74,28 +74,24 @@ pub fn card_border() -> Hsla {
 pub fn destructive_text() -> Hsla {
     tone(hsla(0., 0.921, 0.604, 1.), hsla(0., 0.742, 0.529, 1.))
 }
-/// Padding between a [`frame`]'s edge and its inner [`card`].
-pub const FRAME_PAD: f32 = 4.;
+/// A [`frame`] has no edge of its own: its [`card`] spans the page column.
+pub const FRAME_PAD: f32 = 0.;
 /// Padding around the title in a [`frame`]'s header.
-pub const HEADER_PAD_X: f32 = 10.;
+pub const HEADER_PAD_X: f32 = 2.;
 pub const HEADER_PAD_Y: f32 = 8.;
 
-/// The settings section, one double card: the outer [`frame`] with its
-/// header (title on the left, an optional control on the right) and the
-/// inner [`card`] holding `body`'s rows. Every settings page, local or
+/// A settings section: a [`frame`] with its header (title on the left, an
+/// optional control on the right) straight on the page, and one [`card`]
+/// holding `body`'s rows. Every settings page, local or
 /// Cloud, draws its sections through this frame, header and card.
 pub fn section(header: impl IntoElement, body: impl IntoElement) -> Div {
     frame().child(header).child(card().child(body))
 }
 
-/// The outer, slightly lighter frame of a settings section.
+/// A settings section's header and card, stacked. It draws nothing itself:
+/// the card is the only box.
 pub fn frame() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .rounded(px(FRAME_RADIUS))
-        .bg(frame_bg())
-        .p(px(FRAME_PAD))
+    div().flex().flex_col().p(px(FRAME_PAD))
 }
 
 /// A [`frame`]'s header row: `title` fills the left, `action` (a 28px
@@ -184,7 +180,7 @@ pub fn setting_row(first: bool) -> Div {
 pub fn title_text(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(TITLE_SIZE))
-        .line_height(px(16.))
+        .line_height(px(18.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(TEXT))
         .child(text.into())
@@ -192,7 +188,7 @@ pub fn title_text(text: impl Into<SharedString>) -> Div {
 pub fn description_text(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(DESCRIPTION_SIZE))
-        .line_height(px(16.))
+        .line_height(px(17.))
         .text_color(rgb(MUTED))
         .child(text.into())
 }

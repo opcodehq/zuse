@@ -70,6 +70,8 @@ pub struct ProjectPreparation {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ConfigField {
     pub name: &'static str,
+    /// What a person connecting an account sees above the field.
+    pub label: &'static str,
     pub env: &'static str,
     /// Credentials: never logged, returned to clients or passed to guests.
     pub secret: bool,
@@ -83,19 +85,27 @@ impl ConfigField {
     pub const fn api_key(env: &'static str) -> Self {
         Self {
             name: API_KEY,
+            label: "API key",
             env,
             secret: true,
             required: true,
             managed_preflight: None,
         }
     }
-    pub const fn optional(name: &'static str, env: &'static str) -> Self {
+    pub const fn optional(name: &'static str, label: &'static str, env: &'static str) -> Self {
         Self {
             name,
+            label,
             env,
             secret: false,
             required: false,
             managed_preflight: None,
+        }
+    }
+    pub const fn required(name: &'static str, label: &'static str, env: &'static str) -> Self {
+        Self {
+            required: true,
+            ..Self::optional(name, label, env)
         }
     }
 }
@@ -106,6 +116,10 @@ pub const API_KEY: &str = "api_key";
 #[derive(Debug, PartialEq, Eq)]
 pub struct ProviderManifest {
     pub id: ProviderId,
+    /// The provider's name as people know it.
+    pub label: &'static str,
+    /// The provider's page where a person makes the key this asks for.
+    pub keys_url: &'static str,
     /// What a connection to this provider needs.
     pub config: &'static [ConfigField],
     pub layout: MachineLayout,
@@ -138,6 +152,33 @@ pub struct ProviderManifest {
     pub archive_recovery: bool,
 }
 impl ProviderManifest {
+    /// A plain sandbox: root, disk kept across a sleep, nothing else. A
+    /// driver states only where it differs, with struct update syntax.
+    pub const fn sandbox(
+        id: ProviderId,
+        label: &'static str,
+        keys_url: &'static str,
+        config: &'static [ConfigField],
+    ) -> Self {
+        Self {
+            id,
+            label,
+            keys_url,
+            config,
+            layout: MachineLayout::Root,
+            memory_sleep: false,
+            first_start: FirstStart::SnapshotResume,
+            initial_bootstrap: None,
+            bootstrap_prelude: None,
+            artifact_binding: ArtifactBinding::Forbidden,
+            images: ImageStrategy::None,
+            project_preparation: None,
+            running_limit: false,
+            applies_size: false,
+            legacy_controller: false,
+            archive_recovery: false,
+        }
+    }
     pub fn guest_start(&self) -> bool {
         self.first_start == FirstStart::GuestStart
     }
@@ -152,23 +193,12 @@ impl ProviderManifest {
     }
 }
 
-/// Every manifest. The order is the order of provider lists derived from it.
-pub const ALL: [&ProviderManifest; 5] = [
-    &super::boxd::MANIFEST,
-    &super::boat::MANIFEST,
-    &super::e2b::MANIFEST,
-    &super::daytona::MANIFEST,
-    &super::prized::MANIFEST,
-];
+pub use super::drivers::MANIFESTS as ALL;
 
 pub fn manifest(id: ProviderId) -> &'static ProviderManifest {
-    match id {
-        ProviderId::Boxd => &super::boxd::MANIFEST,
-        ProviderId::Boat => &super::boat::MANIFEST,
-        ProviderId::E2b => &super::e2b::MANIFEST,
-        ProviderId::Daytona => &super::daytona::MANIFEST,
-        ProviderId::Prized => &super::prized::MANIFEST,
-    }
+    ALL.into_iter()
+        .find(|manifest| manifest.id == id)
+        .expect("every provider has a driver")
 }
 
 /// The manifest for a stored provider string. Exact ids only: legacy aliases
@@ -238,7 +268,7 @@ mod tests {
             .into_iter()
             .filter(|id| manifest(*id).memory_sleep)
             .collect();
-        assert_eq!(memory, [Boxd, E2b]);
+        assert_eq!(memory, [Boxd, E2b, Instabox, Blaxel, Morph]);
         let guest: Vec<_> = ProviderId::ALL
             .into_iter()
             .filter(|id| manifest(*id).guest_start())
@@ -252,7 +282,10 @@ mod tests {
             manifest(Boat).initial_bootstrap,
             Some("post-hydration-first-start-v1")
         );
-        for id in [E2b, Daytona, Prized] {
+        for id in ProviderId::ALL {
+            if matches!(id, Boxd | Boat) {
+                continue;
+            }
             assert_eq!(manifest(id).initial_bootstrap, None);
         }
         let binding: Vec<_> = ProviderId::ALL
@@ -284,7 +317,7 @@ mod tests {
             .into_iter()
             .filter(|id| manifest(*id).running_limit)
             .collect();
-        assert_eq!(limited, [E2b, Prized]);
+        assert_eq!(limited, [E2b, Prized, Instabox, Vercel]);
         let resized: Vec<_> = ProviderId::ALL
             .into_iter()
             .filter(|id| manifest(*id).applies_size)
