@@ -206,6 +206,9 @@ static gboolean policy(WebKitWebView *web, WebKitPolicyDecision *decision,
         WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(
             WEBKIT_NAVIGATION_POLICY_DECISION(decision));
         const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+        // A frame's own document, like the page of an MCP server's view.
+        if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && !g_strcmp0(uri, "about:srcdoc"))
+            return FALSE;
         if (!allowed(uri)) {
             webkit_policy_decision_ignore(decision);
             return TRUE;

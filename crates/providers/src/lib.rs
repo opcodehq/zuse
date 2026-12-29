@@ -149,6 +149,7 @@ pub struct TurnControl {
     /// read, or a change in its background work. 0 before any.
     activity_at: std::sync::Arc<std::sync::atomic::AtomicI64>,
     stopped_by_person: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mcp: mcp::McpSeam,
 }
 /// One background task as a driver reports it; the host stamps its times.
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +227,16 @@ impl TurnControl {
         crate::process::scope::adopt(pid).await;
     }
 
+    /// Host: the agent's MCP servers, while its session lives and its driver
+    /// can reach them.
+    pub fn mcp_session(&self) -> Option<mcp::McpSession> {
+        self.mcp.session()
+    }
+    /// Driver: answer the host's requests to the agent's MCP servers until the
+    /// returned receiver is dropped.
+    pub fn serve_mcp(&self) -> mpsc::UnboundedReceiver<mcp::McpJob> {
+        self.mcp.serve()
+    }
     /// Host: end the in-flight turn, keeping the runtime and its background work.
     pub fn stop_turn(&self) {
         self.stop_turn_epoch();
@@ -748,6 +759,7 @@ pub mod archive_install;
 mod catalog;
 mod catalog_failure;
 pub(crate) mod code_signature;
+pub mod mcp;
 pub mod redact;
 pub use catalog_failure::{CatalogFailure, CatalogFailureCode};
 pub mod claude;

@@ -1508,6 +1508,9 @@ native-hide_sensitive_text_detail = 화면을 공유하거나 녹화하는 동�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 민감한 텍스트 표시
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 민감한 텍스트를 숨기는 동안 이 창은 가려집니다.
+
 native-keep_awake_group = 절전
 
 native-keep_awake = 이 컴퓨터를 절전 모드로 전환하지 않기
@@ -1534,3 +1537,51 @@ native-keep_awake_on_battery = 채팅이 작업 중이지만 이 컴퓨터는 �
 native-keep_awake_no_login_session = 여기서는 사용할 수 없습니다. Linux는 로그인 세션에서만 이 기능을 제공하며 Zuse는 세션 없이 실행 중입니다.
 
 native-keep_awake_unsupported = 여기서는 사용할 수 없습니다. 이 컴퓨터의 시스템이 이 기능을 제공하지 않습니다.
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = 허용
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = 여기서 항상 허용
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = 허용 안 함
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = 이 보기가 { $server }에서 “{ $tool }”을(를) 실행하도록 허용할까요?
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = 이 링크를 열까요?
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = { $server }의 이 메시지를 채팅에 보낼까요?
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = 이 파일을 저장할까요?
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = 전체 화면
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = 전체 화면 종료
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = 연결 안 됨
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = 에이전트 세션이 종료되었습니다. 마지막 결과입니다.
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = 보기를 불러오는 중…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = 연결을 기다리는 중…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = 이 보기를 표시할 수 없습니다.
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = 이 보기를 표시할 수 없습니다. 도구의 결과를 보여 드립니다.
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = 다시 시도

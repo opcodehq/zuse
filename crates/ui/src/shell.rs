@@ -16916,7 +16916,7 @@ fn header_icon_button_with(
     header_icon_button_base(id, glyph, on_click).tip(label)
 }
 
-fn header_icon_button_base(
+pub(crate) fn header_icon_button_base(
     id: &'static str,
     glyph: impl IntoElement,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -17577,7 +17577,7 @@ impl Render for Shell {
             self.chat(cx)
                 .transcript()
                 .clone()
-                .update(cx, |transcript, _| transcript.release_html_visuals());
+                .update(cx, |transcript, _| transcript.release_embedded_pages());
         }
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)

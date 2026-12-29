@@ -92,6 +92,7 @@ export type MessagePart =
   | { kind: "image"; id: string; path: string; name: string; mimeType: string }
   | { kind: "visual"; id: string; path: string; title: string }
   | { kind: "uiBlock"; id: string; spec: string }
+  | { kind: "mcpApp"; id: string; toolId: string; title: string; server: string }
   | { kind: "reasoning"; id: string; text: string }
   | {
       kind: "tool";

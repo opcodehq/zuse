@@ -1357,6 +1357,22 @@ pub enum AgentEvent {
         id: String,
         spec: String,
     },
+    /// The full reply to one MCP tool call, as the agent reports it. Only the
+    /// engine reads it, to show the tool's view; it is never stored or sent on.
+    #[serde(skip)]
+    McpToolReply {
+        id: String,
+        reply: serde_json::Value,
+    },
+    /// An MCP tool's interactive view (`zuse-mcp-apps`), shown under the call
+    /// `tool_id`. The engine emits it once it holds the page and the result.
+    #[serde(rename_all = "camelCase")]
+    McpApp {
+        id: String,
+        tool_id: String,
+        title: String,
+        server: String,
+    },
     ReasoningDelta {
         text: String,
     },

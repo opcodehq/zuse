@@ -47,6 +47,7 @@ fn tokens_with_a_known_prefix() {
         "AQ.Ab",
         "ya29.",
         "GOCSPX-",
+        "ops_eyJ",
         "sk_live_",
         "sk_test_",
         "rk_live_",

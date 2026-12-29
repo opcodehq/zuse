@@ -7,7 +7,9 @@
 use crate::{
     assets::icon,
     input::TextInput,
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     shell::{MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
@@ -127,7 +129,11 @@ pub fn row(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
 
 /// A row's title; it takes the free space and truncates.
 pub fn title(text: impl Into<SharedString>) -> Div {
-    div().flex_1().min_w_0().truncate().child(text.into())
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(SensitiveText::new(text))
 }
 
 /// Small muted text on the right of a row.
@@ -200,7 +206,7 @@ pub fn note(glyph: &str, text: impl Into<SharedString>) -> Div {
         .line_height(px(16.))
         .text_color(palette::rgb(MUTED))
         .child(icon(glyph).size(px(18.)).opacity(0.7))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }
 
 /// A small text button to put under a failed [`note`].
@@ -228,5 +234,5 @@ pub fn error(text: impl Into<SharedString>) -> Div {
         .text_size(px(11.))
         .line_height(px(14.85))
         .text_color(palette::rgb(ERROR_TEXT))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }

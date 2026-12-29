@@ -48,6 +48,10 @@ impl EngineRpc {
         let refuse = |message: &str| Err(RpcError::Failed(message.to_owned()));
         let mut references = std::collections::BTreeSet::new();
         for entry in messages.iter_mut() {
+            // A tool's view stays here with its page; the plain result moves.
+            entry
+                .parts
+                .retain(|part| !matches!(part, MessagePart::McpApp { .. }));
             let user = entry.role == zuse_doc::MessageRole::User;
             for part in &mut entry.parts {
                 if lenient {

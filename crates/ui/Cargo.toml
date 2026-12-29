@@ -101,6 +101,10 @@ name = "remote-access-fixture"
 required-features = ["cloud-computer-fixture"]
 
 [[example]]
+name = "mcp-app-fixture"
+required-features = ["appshots-fixture"]
+
+[[example]]
 name = "document-preview-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
@@ -202,6 +206,7 @@ similar.workspace = true
 zuse-doc.workspace = true
 zuse-engine.workspace = true
 zuse-providers.workspace = true
+zuse-mcp-apps.workspace = true
 zuse-rpc.workspace = true
 zuse-sensitive.workspace = true
 zuse-preview.workspace = true
@@ -220,6 +225,7 @@ gpui-base.workspace = true
 zkit-dither.workspace = true
 zuse-viewport.workspace = true
 zuse-wsl.workspace = true
+axum.workspace = true
 tokio.workspace = true
 futures.workspace = true
 reqwest.workspace = true

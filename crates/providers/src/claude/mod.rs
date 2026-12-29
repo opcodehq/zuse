@@ -45,6 +45,7 @@
 pub mod catalog;
 mod discovery;
 mod login;
+mod mcp;
 mod normalize;
 mod shell;
 mod wire;
@@ -1062,6 +1063,8 @@ async fn run_session(session: Session) {
     let mut commands = Commands::default();
     let mut background_commands = wire::BackgroundCommands::default();
     commands.written(first_command);
+    let mut mcp_calls = mcp::McpCalls::default();
+    let mut mcp_jobs: Option<mpsc::UnboundedReceiver<crate::mcp::McpJob>> = None;
     // A `result` that is a steer boundary rather than the turn's end (see
     // [`Commands`]). It is superseded — dropped — once the waiting message
     // starts its own turn, which ends with its own result; it is released
@@ -1099,7 +1102,16 @@ async fn run_session(session: Session) {
                         if stopping.as_deref() == Some(response.response.request_id.as_str()) {
                             stop_settle_at = Some(tokio::time::Instant::now() + STOP_SETTLE);
                         }
+                        mcp_calls.answer(&response.response);
                         continue;
+                    }
+                    if let Frame::System(system) = &frame
+                        && system.subtype == "init"
+                        && mcp_jobs.is_none()
+                        && !title_only
+                        && mcp::supported(&system.capabilities)
+                    {
+                        mcp_jobs = Some(turn.serve_mcp());
                     }
                     if let Frame::System(system) = &frame
                         && system.subtype == "background_tasks_changed"
@@ -1147,6 +1159,8 @@ async fn run_session(session: Session) {
                             let line = control_response_line(&req.request_id, serde_json::json!({
                                 "behavior": "deny", "message": "Tools are disabled for title generation"
                             }));
+                            let _ = stdin_tx.send(StdinMsg::Line(line));
+                        } else if let Some(line) = mcp_calls.permission(&req) {
                             let _ = stdin_tx.send(StdinMsg::Line(line));
                         } else {
                             handle_control_request(req, config.plan, config.auto_approves_tools(), &request_input, &stdin_tx);
@@ -1359,6 +1373,13 @@ async fn run_session(session: Session) {
                 stops_sent += 1;
                 let line = wire::stop_task_request_line(&format!("zuse_stop_task_{stops_sent}"), &task);
                 if stdin_tx.send(StdinMsg::Line(line)).is_err() {
+                    break 'main;
+                }
+            },
+
+            // A tool's view reaches its server beside the turn.
+            Some(job) = async { mcp_jobs.as_mut()?.recv().await }, if mcp_jobs.is_some() => {
+                if stdin_tx.send(StdinMsg::Line(mcp_calls.start(job))).is_err() {
                     break 'main;
                 }
             },

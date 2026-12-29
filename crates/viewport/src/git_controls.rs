@@ -1,7 +1,7 @@
 //! Shared native/browser Git panel. The host supplies transport; actions never replay.
 use crate::localization::message as tr;
 use crate::plugin_setup::SetupColors;
-use crate::privacy;
+use crate::privacy::{self, SensitiveText};
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputState, TextareaState};
 use serde_json::{Value, json};
@@ -434,7 +434,7 @@ impl GitControls {
                             .max_w(relative(0.7))
                             .truncate()
                             .text_size(px(12.))
-                            .child(name),
+                            .child(SensitiveText::new(name)),
                     )
                     .children(dir.map(|dir| {
                         div()
@@ -443,7 +443,7 @@ impl GitControls {
                             .truncate()
                             .text_size(px(11.))
                             .text_color(self.colors.muted)
-                            .child(dir)
+                            .child(SensitiveText::new(dir))
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let paths = vec![path.clone()];
@@ -681,8 +681,12 @@ impl Render for GitControls {
             .or(self.error.clone())
             .or(self.fetch_error.clone());
         let note = self.created_note.clone();
-        let line =
-            |text: String, color: Hsla| div().text_size(px(11.)).text_color(color).child(text);
+        let line = |text: String, color: Hsla| {
+            div()
+                .text_size(px(11.))
+                .text_color(color)
+                .child(SensitiveText::new(text))
+        };
         let counter = |glyph: &str, count: u32| {
             div()
                 .flex_none()
