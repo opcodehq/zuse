@@ -1832,6 +1832,21 @@ native-dictation_outdated = アカウントなしで音声入力するには、�
 # Context: Settings, Voice: how the microphone in the message box works.
 native-dictation_hold = メッセージ欄のマイクを押したまま話します。離すとテキストが追加されます。
 
+# Context: Settings, Voice: title above the person's own list of words.
+native-dictation_words = 単語リスト
+
+# Context: Settings, Voice: what the list of words is for.
+native-dictation_words_about = 音声入力で正しく書きたい名前や用語です。同じ発音の単語も直します。
+
+# Context: Settings, Voice: placeholder for a new word. Tokio is a programming library; keep it.
+native-dictation_word_write = 単語を追加（例: Tokio）
+
+# Context: Settings, Voice: placeholder for what dictation writes instead of the word.
+native-dictation_word_heard = 聞こえ方（任意）
+
+# Context: Settings, Voice: label of the button that removes a word from the list.
+native-dictation_word_remove = { $word } を削除
+
 # Context: Stands in for the computer’s name, in the middle of a sentence.
 native-dictation_your_computer = お使いのコンピューター
 

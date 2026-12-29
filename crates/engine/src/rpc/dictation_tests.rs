@@ -22,14 +22,17 @@ fn sources(item: &Value) -> Vec<String> {
 
 #[tokio::test(start_paused = true)]
 async fn the_choices_follow_the_model_and_a_codex_sign_in() {
-    let (on_device, seen) = watch::channel(vec![local()]);
+    let (on_device, seen) = watch::channel(DictationOptions {
+        options: vec![local()],
+        words: None,
+    });
     let signed_in = Arc::new(AtomicBool::new(false));
     let codex = signed_in.clone();
     let options = options(seen, move || codex.load(Ordering::Relaxed));
     tokio::pin!(options);
     assert_eq!(sources(&options.next().await.unwrap()), ["local"]);
 
-    on_device.send_modify(|options| options[0].readiness = DictationReadiness::Ready);
+    on_device.send_modify(|options| options.options[0].readiness = DictationReadiness::Ready);
     let item = options.next().await.unwrap();
     assert_eq!(item["options"][0]["readiness"]["state"], "ready");
 
@@ -39,7 +42,7 @@ async fn the_choices_follow_the_model_and_a_codex_sign_in() {
 
 #[tokio::test(start_paused = true)]
 async fn an_engine_that_cannot_listen_still_offers_codex() {
-    let nothing = watch::channel(Vec::new()).1;
+    let nothing = watch::channel(DictationOptions::default()).1;
     let signed_in = Arc::new(AtomicBool::new(false));
     let codex = signed_in.clone();
     let options = options(nothing, move || codex.load(Ordering::Relaxed));

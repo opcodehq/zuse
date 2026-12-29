@@ -76,6 +76,7 @@ fn codex_is_never_used_without_being_chosen(cx: &mut TestAppContext) {
                     readiness: DictationReadiness::Ready,
                     size: None,
                 }],
+                words: None,
             });
         });
         assert_eq!(chosen(cx), None);

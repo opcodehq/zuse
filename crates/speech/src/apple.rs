@@ -49,9 +49,16 @@ mod native {
         Some(Preferred { locale, installed })
     }
 
-    pub(crate) fn open(locale: &str) -> Result<Box<dyn FnMut(&[f32]) -> Result<String>>> {
+    pub(crate) fn open(
+        locale: &str,
+        words: Vec<String>,
+    ) -> Result<Box<dyn FnMut(&[f32]) -> Result<String>>> {
         let locale = CString::new(locale)?;
-        let words = CString::new(crate::vocabulary::terms().collect::<Vec<_>>().join("\n"))?;
+        let words = CString::new(
+            crate::vocabulary::hints(words)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )?;
         let mut error = std::ptr::null_mut();
         // SAFETY: both strings and `error` outlive the call. The listener
         // lives until this process ends.
@@ -78,6 +85,9 @@ pub(crate) fn preferred() -> Option<Preferred> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn open(_: &str) -> anyhow::Result<Box<dyn FnMut(&[f32]) -> anyhow::Result<String>>> {
+pub(crate) fn open(
+    _: &str,
+    _: Vec<String>,
+) -> anyhow::Result<Box<dyn FnMut(&[f32]) -> anyhow::Result<String>>> {
     anyhow::bail!("This system has no speech recognition of its own.")
 }

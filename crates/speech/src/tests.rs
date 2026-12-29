@@ -111,7 +111,7 @@ impl Fixture {
 
     async fn until(&self, wanted: Readiness) {
         let mut options = self.speech.watch();
-        let reached = options.wait_for(|options| options[0].readiness == wanted);
+        let reached = options.wait_for(|seen| seen.options[0].readiness == wanted);
         tokio::time::timeout(Duration::from_secs(20), reached)
             .await
             .unwrap_or_else(|_| panic!("still {:?}", self.readiness()))
@@ -197,10 +197,39 @@ async fn the_system_is_offered_before_a_model() {
         locale: "en-US".into(),
         installed: true,
     });
-    let options = fixture.speech.watch().borrow().clone();
+    let options = fixture.speech.watch().borrow().options.clone();
     assert_eq!(options[0].source, Source::System);
     assert_eq!(options[0].readiness, Readiness::Ready);
     assert_eq!(options[1].source, Source::Local);
+}
+
+#[tokio::test]
+async fn own_words_are_kept_and_everyone_watching_sees_them() {
+    use zuse_protocol::dictation::{ChangeDictationWords, DictationWord};
+    let fixture = Fixture::new(Server::Whole).await;
+    let mut seen = fixture.speech.watch();
+    let word = DictationWord {
+        write: "Tokio".into(),
+        heard: Vec::new(),
+    };
+    let save = ChangeDictationWords::Save(word.clone());
+    fixture.speech.change_words(&save).unwrap();
+    assert!(seen.has_changed().unwrap());
+    assert_eq!(seen.borrow_and_update().words, Some(vec![word]));
+    assert_eq!(fixture.speech.spell(" Use Tokyo. "), "Use Tokio.");
+
+    let restarted = Speech::with(
+        PathBuf::new(),
+        fixture.file(""),
+        Vec::new(),
+        Duration::from_millis(200),
+    );
+    assert_eq!(restarted.spell("Tokyo"), "Tokio");
+
+    let remove = ChangeDictationWords::Remove("tokio".into());
+    fixture.speech.change_words(&remove).unwrap();
+    assert_eq!(fixture.speech.spell("Tokyo"), "Tokyo");
+    assert_eq!(seen.borrow_and_update().words, Some(Vec::new()));
 }
 
 /// A recognizer that notes each start, answers with how much it heard, hangs

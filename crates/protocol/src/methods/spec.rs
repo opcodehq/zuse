@@ -358,6 +358,7 @@ pub const METHODS: &[Method] = &[
     // Dictation needs no sign-in, so it is served while execution is closed.
     m(WATCH_DICTATION).versioned_stream().read(),
     m(CHANGE_DICTATION_MODEL).read(),
+    m(CHANGE_DICTATION_WORDS).read(),
     m(WARM_DICTATION).read(),
     m(DICTATE).read(),
     m(WATCH_PREVIEWS).stream(),

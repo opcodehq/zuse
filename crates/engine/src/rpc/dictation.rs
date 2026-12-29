@@ -5,8 +5,8 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use std::future::Future;
 use zuse_protocol::dictation::{
-    ChangeDictationModel, DictationOption, DictationOptions, DictationReadiness, DictationSource,
-    WarmDictation,
+    ChangeDictationModel, ChangeDictationWords, DictationOption, DictationOptions,
+    DictationReadiness, DictationSource, WarmDictation,
 };
 
 const ENDPOINT: &str = "https://chatgpt.com/backend-api/transcribe";
@@ -140,7 +140,9 @@ impl EngineRpc {
             },
         )
         .await?;
-        RpcReply::value(&json!({"text":transcript(status, &body)?}))
+        // The words stay here: Codex gets the audio alone.
+        let text = self.on_device_speech.spell(transcript(status, &body)?);
+        RpcReply::value(&json!({"text":text}))
     }
 
     /// Everything here but the Codex entry in the list stays on this computer.
@@ -161,6 +163,12 @@ impl EngineRpc {
                 self.on_device_speech
                     .change(change)
                     .await
+                    .map_err(RpcError::Failed)?;
+            }
+            methods::CHANGE_DICTATION_WORDS => {
+                let change: ChangeDictationWords = parse_params(params)?;
+                self.on_device_speech
+                    .change_words(&change)
                     .map_err(RpcError::Failed)?;
             }
             methods::WARM_DICTATION => {
@@ -188,7 +196,7 @@ impl EngineRpc {
 
 /// What this computer can dictate with now, then every change to it.
 fn options(
-    on_device: watch::Receiver<Vec<DictationOption>>,
+    on_device: watch::Receiver<DictationOptions>,
     codex: impl Fn() -> bool + Send + 'static,
 ) -> impl futures::Stream<Item = Value> + Send {
     futures::stream::unfold(
@@ -197,17 +205,14 @@ fn options(
             loop {
                 let mut options = on_device.borrow_and_update().clone();
                 if codex() {
-                    options.push(DictationOption {
+                    options.options.push(DictationOption {
                         source: DictationSource::Codex,
                         readiness: DictationReadiness::Ready,
                         size: None,
                     });
                 }
                 if sent.as_ref() != Some(&options) {
-                    let item = json!(DictationOptions {
-                        options: options.clone()
-                    });
-                    return Some((item, (on_device, codex, Some(options))));
+                    return Some((json!(options), (on_device, codex, Some(options))));
                 }
                 // Codex keeps its sign-in in a file that it may change itself.
                 let check = tokio::time::sleep(CODEX_CHECK);

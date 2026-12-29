@@ -1,5 +1,6 @@
 // Voice: who turns speech into text for the message box (crates/ui/src/dictation/model.rs). The choice is this browser's.
 import { ModelAction, loading, problem, Progress } from "@/features/dictation/Model";
+import { Words } from "@/features/dictation/Words";
 import "@/features/dictation/dictation.css";
 import { chosen, computerName, describe, offered, option, outdated, size, type Source } from "@/features/dictation/sources";
 import { Show } from "solid-js";
@@ -70,6 +71,7 @@ export function Voice() {
             </Show>
           </Card>
         </Group>
+        <Words />
       </div>
     </>
   );

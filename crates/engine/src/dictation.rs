@@ -2,7 +2,9 @@
 //! this build includes speech recognition.
 use std::path::Path;
 use tokio::sync::watch;
-use zuse_protocol::dictation::{ChangeDictationModel, DictationOption, DictationSource};
+use zuse_protocol::dictation::{
+    ChangeDictationModel, ChangeDictationWords, DictationOptions, DictationSource,
+};
 
 /// The recognizer runs as this same program started again. `main` hands over
 /// to it before reading its arguments.
@@ -42,10 +44,10 @@ mod speech {
                 .as_ref()
                 .ok_or_else(|| zuse_speech::SpeechError::Unavailable.to_string())
         }
-        pub fn watch(&self) -> watch::Receiver<Vec<DictationOption>> {
+        pub fn watch(&self) -> watch::Receiver<DictationOptions> {
             match &self.0 {
                 Some(speech) => speech.watch(),
-                None => watch::channel(Vec::new()).1,
+                None => watch::channel(DictationOptions::default()).1,
             }
         }
         pub async fn change(&self, change: ChangeDictationModel) -> Result<(), String> {
@@ -59,6 +61,17 @@ mod speech {
                 Action::Remove => speech.remove(change.source).await,
             }
             .map_err(|error| error.to_string())
+        }
+        pub fn change_words(&self, change: &ChangeDictationWords) -> Result<(), String> {
+            let changed = self.speech()?.change_words(change);
+            changed.map_err(|error| error.to_string())
+        }
+        /// Writes the person's words their way, whoever heard them.
+        pub fn spell(&self, text: String) -> String {
+            match &self.0 {
+                Some(speech) => speech.spell(&text),
+                None => text,
+            }
         }
         pub async fn warm(&self, source: DictationSource) -> Result<(), String> {
             let warmed = self.speech()?.warm(source).await;
@@ -88,11 +101,17 @@ impl OnDevice {
     pub fn new(_: &Path) -> Self {
         Self
     }
-    pub fn watch(&self) -> watch::Receiver<Vec<DictationOption>> {
-        watch::channel(Vec::new()).1
+    pub fn watch(&self) -> watch::Receiver<DictationOptions> {
+        watch::channel(DictationOptions::default()).1
     }
     pub async fn change(&self, _: ChangeDictationModel) -> Result<(), String> {
         Err(Self::NONE.into())
+    }
+    pub fn change_words(&self, _: &ChangeDictationWords) -> Result<(), String> {
+        Err(Self::NONE.into())
+    }
+    pub fn spell(&self, text: String) -> String {
+        text
     }
     pub async fn warm(&self, _: DictationSource) -> Result<(), String> {
         Err(Self::NONE.into())

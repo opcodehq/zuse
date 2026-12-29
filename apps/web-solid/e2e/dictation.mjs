@@ -32,6 +32,12 @@ const step = async (name, run) => {
 const mic = ".dct-mic";
 const phase = (wanted) => page.waitFor(`document.querySelector("${mic}")?.dataset.phase === "${wanted}"`, 60_000);
 const text = () => E(`document.querySelector(".cmp-input").value`);
+const openVoice = async () => {
+  await E(`(() => { location.hash = ""; return true })()`);
+  await page.key(",", "Comma", 188, process.platform === "darwin" ? 4 : 2);
+  await page.waitFor(`document.querySelector("#settings-tab-voice")`);
+  await page.press("#settings-tab-voice");
+};
 
 try {
   page = await openBrowser(engine.url, {
@@ -61,11 +67,35 @@ try {
     await shot("text");
   });
 
+  await step("a word of the person's own is kept, corrects what sounds like it, and can be removed", async () => {
+    const pane = () => E(`document.querySelector(".dct-word-list")?.innerText ?? ""`);
+    const add = async (write, heard) => {
+      await E(`(() => { document.querySelectorAll(".dct-word-form input")[0].focus(); return true })()`);
+      await page.type(write);
+      await E(`(() => { document.querySelectorAll(".dct-word-form input")[1].focus(); return true })()`);
+      if (heard) await page.type(heard);
+      await page.press(".dct-word-form button");
+    };
+    await openVoice();
+    await page.waitFor(`document.querySelector(".dct-word-form")`);
+    await add("...");
+    await page.waitFor(`document.querySelector(".st-pane [role=alert]")`);
+    await shot("word-refused");
+    await E(`(() => { document.querySelectorAll(".dct-word-form input")[0].select(); return true })()`);
+    await add("struct", "struck");
+    await page.waitFor(`document.querySelectorAll(".dct-word").length === 1 && !document.querySelector(".st-pane [role=alert]")`);
+    for (const [write, heard] of [["Serde"], ["Postgres", "posters"], ["Tokio"]]) {
+      const before = await E(`document.querySelectorAll(".dct-word").length`);
+      await add(write, heard);
+      await page.waitFor(`document.querySelectorAll(".dct-word").length === ${before + 1}`);
+    }
+    if (!(await pane()).startsWith("Tokio")) throw new Error(`unexpected list: ${await pane()}`);
+    await shot("words");
+    await page.press(`.dct-word button[aria-label="Remove struct"]`);
+    await page.waitFor(`document.querySelectorAll(".dct-word").length === 3`);
+  });
+
   await step("Settings says where the audio goes and removes the model", async () => {
-    await E(`(() => { location.hash = ""; return true })()`);
-    await page.key(",", "Comma", 188, process.platform === "darwin" ? 4 : 2);
-    await page.waitFor(`document.querySelector("#settings-tab-voice")`);
-    await page.press("#settings-tab-voice");
     await page.waitFor(`document.querySelector(".st-pane")?.innerText.includes("Audio goes only to studio")`);
     await shot("settings");
     await page.press(".st-select");

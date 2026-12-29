@@ -207,6 +207,13 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
     description: "Choose who turns your voice into text.",
     keywords: ["voice", "dictation", "microphone", "speech", "transcribe", "audio", "offline", "codex"],
   },
+  {
+    section: "voice",
+    group: "Dictation",
+    title: "Your words",
+    description: "Names and terms dictation should get right.",
+    keywords: ["voice", "dictation", "dictionary", "vocabulary", "words", "names", "spelling", "custom"],
+  },
   // ---- Shortcuts ----
   {
     section: "shortcuts",

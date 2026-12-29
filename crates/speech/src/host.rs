@@ -20,11 +20,11 @@ pub(crate) enum Recognizer {
     Model {
         file: PathBuf,
         threads: usize,
+        /// The person's own words, to expect.
+        words: Vec<String>,
     },
     /// The system's recognizer, listening for this language.
-    System {
-        locale: String,
-    },
+    System { locale: String, words: Vec<String> },
 }
 
 /// Announces the PCM16 bytes that follow it on stdin.
@@ -95,12 +95,16 @@ type Recognize = Box<dyn FnMut(&[f32]) -> Result<String>>;
 
 fn open(recognizer: Recognizer) -> Result<Recognize> {
     match recognizer {
-        Recognizer::Model { file, threads } => open_model(&file, threads),
-        Recognizer::System { locale } => crate::apple::open(&locale),
+        Recognizer::Model {
+            file,
+            threads,
+            words,
+        } => open_model(&file, threads, words),
+        Recognizer::System { locale, words } => crate::apple::open(&locale, words),
     }
 }
 
-fn open_model(file: &std::path::Path, threads: usize) -> Result<Recognize> {
+fn open_model(file: &std::path::Path, threads: usize, words: Vec<String>) -> Result<Recognize> {
     use transcribe_cpp::{Feature, Model, RunOptions, SessionOptions, TimestampKind};
     anyhow::ensure!(supported_processor(), "This processor is too old.");
     transcribe_cpp::disable_logging();
@@ -113,7 +117,7 @@ fn open_model(file: &std::path::Path, threads: usize) -> Result<Recognize> {
     let options = RunOptions {
         timestamps: TimestampKind::None,
         vocabulary: if knows_words {
-            crate::vocabulary::terms().map(str::to_owned).collect()
+            crate::vocabulary::hints(words).collect()
         } else {
             Vec::new()
         },

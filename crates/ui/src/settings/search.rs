@@ -347,6 +347,20 @@ pub const ENTRIES: &[SettingEntry] = &[
             "codex",
         ],
     },
+    SettingEntry {
+        section: SettingsSection::Voice,
+        group: "Voice",
+        title: "Your words",
+        description: "Names and terms dictation should get right.",
+        keywords: &[
+            "dictation",
+            "dictionary",
+            "vocabulary",
+            "words",
+            "names",
+            "spelling",
+        ],
+    },
     // ---- Shortcuts ----
     SettingEntry {
         section: SettingsSection::Shortcuts,

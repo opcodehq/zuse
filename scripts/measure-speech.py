@@ -34,7 +34,7 @@ def main() -> None:
             host.stdin.flush()
             return json.loads(host.stdout.readline())
 
-        ready = ask({"model": {"file": str(pathlib.Path(model).resolve()), "threads": threads}})
+        ready = ask({"model": {"file": str(pathlib.Path(model).resolve()), "threads": threads, "words": []}})
         if ready != "ready":
             sys.exit(f"The model didn't load: {ready}")
         print(f"{pathlib.Path(model).name}: loaded in {time.monotonic() - began:.2f} s, {threads} threads")

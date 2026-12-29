@@ -12,6 +12,7 @@ mod model;
 pub(crate) mod setup;
 pub(crate) mod sources;
 pub(crate) mod waveform;
+mod words;
 pub(crate) use meter::{Bar, FLOOR, Meter};
 pub(crate) use model::{card, enabled, init};
 

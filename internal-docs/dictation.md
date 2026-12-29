@@ -17,15 +17,17 @@ A recording goes in, its words go into the message box, and nothing is kept.
 
 `WatchDictation` streams the choices with their state (ready, needs a download, downloading, checking, failed). `ChangeDictationModel` downloads, cancels and removes. `WarmDictation` loads the model while the person starts to speak.
 
+`WatchDictation` also carries the person's own words, and `ChangeDictationWords` adds or removes one. An engine that can't keep words leaves the field out, and clients then hide the list. There is one list per computer, in `speech/words.json` of its data folder.
+
 The desktop always asks the engine on its own computer, also when the open chat runs on another one: the microphone is here. The web client asks the computer it is connected to, and says so by name.
 
 ## `crates/speech`
 
-`Speech` is the whole interface: `watch`, `download`, `cancel`, `remove`, `warm`, `transcribe`. Behind it:
+`Speech` is the whole interface: `watch`, `download`, `cancel`, `remove`, `warm`, `transcribe`, `change_words`, `spell`. Behind it:
 
 - **The recognizer is its own process.** The program starts itself again with `--zuse-speech-host`. Audio goes in over stdin, text comes back over stdout, and stderr is dropped because the libraries may print. A crash costs one phrase, cancelling ends the process, and after a minute without use the process ends and takes the model's memory with it. `main` must call `speech_host::requested()` before anything reads the arguments.
 - **Models** are pinned in `catalog.rs` by revision, size and SHA-256. A download continues where it stopped, is checked, and only then gets its real name.
-- **Vocabulary.** `vocabulary.rs` writes names such as TypeScript and kubectl the way programmers do. Whisper also gets the list as a hint.
+- **Vocabulary.** `vocabulary.rs` writes names such as TypeScript and kubectl the way programmers do, and the person's own words their way. An own word also replaces what sounds the same in English (`sound`), never inside a path or an identifier. Whisper and Apple's recognizer get both lists as hints. Codex gets neither: its text is corrected here.
 - **macOS.** `native/AppleSpeech.swift` is compiled by `build.rs`. It is offered only when the system can recognize the person's language on the device.
 
 ## Building

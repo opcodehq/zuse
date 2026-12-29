@@ -70,6 +70,19 @@ pub struct DictationOption {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DictationOptions {
     pub options: Vec<DictationOption>,
+    /// The person's own words, newest first. Absent where none can be kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<DictationWord>>,
+}
+
+/// A name or term dictation should get right.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictationWord {
+    /// How to write it.
+    pub write: String,
+    /// What comes out instead, when that sounds different from `write`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heard: Vec<String>,
 }
 
 impl DictationOptions {
@@ -95,6 +108,16 @@ pub enum DictationModelAction {
 pub struct ChangeDictationModel {
     pub source: DictationSource,
     pub action: DictationModelAction,
+}
+
+/// Params of `ChangeDictationWords`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChangeDictationWords {
+    /// Adds a word, or replaces what is known about it.
+    Save(DictationWord),
+    /// Forgets the word written this way.
+    Remove(String),
 }
 
 /// Params of `WarmDictation`: get ready, someone is about to speak.

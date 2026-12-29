@@ -1832,6 +1832,21 @@ native-dictation_outdated = 更新这台电脑上的 Zuse，即可无需账号�
 # Context: Settings, Voice: how the microphone in the message box works.
 native-dictation_hold = 按住消息框中的麦克风说话。松开后即会添加文字。
 
+# Context: Settings, Voice: title above the person's own list of words.
+native-dictation_words = 你的词语
+
+# Context: Settings, Voice: what the list of words is for.
+native-dictation_words_about = 听写时应写对的名称和术语。读音相同的词也会更正。
+
+# Context: Settings, Voice: placeholder for a new word. Tokio is a programming library; keep it.
+native-dictation_word_write = 添加词语，例如 Tokio
+
+# Context: Settings, Voice: placeholder for what dictation writes instead of the word.
+native-dictation_word_heard = 听成（可选）
+
+# Context: Settings, Voice: label of the button that removes a word from the list.
+native-dictation_word_remove = 移除 { $word }
+
 # Context: Stands in for the computer’s name, in the middle of a sentence.
 native-dictation_your_computer = 你的电脑
 

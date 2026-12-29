@@ -10,6 +10,7 @@ mod host;
 #[cfg(test)]
 mod tests;
 mod vocabulary;
+mod words;
 mod worker;
 
 pub use host::{requested, run_blocking};
@@ -26,7 +27,8 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use worker::Worker;
 use zuse_protocol::dictation::{
-    DictationOption, DictationReadiness as Readiness, DictationSource as Source, DownloadProblem,
+    ChangeDictationWords, DictationOption, DictationOptions, DictationReadiness as Readiness,
+    DictationSource as Source, DownloadProblem,
 };
 
 /// A model that hears nothing for this long leaves memory. Loading it again
@@ -34,6 +36,8 @@ use zuse_protocol::dictation::{
 const IDLE: Duration = Duration::from_secs(60);
 /// No phrase takes this long, even on a slow computer: the recognizer hangs.
 const STUCK: Duration = Duration::from_secs(300);
+/// Kept next to the models.
+const WORDS: &str = "words.json";
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -46,6 +50,12 @@ pub enum SpeechError {
     Stopped,
     #[error("Speech recognition didn't work. Your draft is safe; try again.")]
     Failed,
+    #[error("Use a word or name of up to 60 characters.")]
+    WordUnusable,
+    #[error("Your list is full. Remove a word first.")]
+    TooManyWords,
+    #[error("Your words couldn't be saved. Try again.")]
+    WordNotSaved,
 }
 
 #[derive(Clone)]
@@ -59,7 +69,7 @@ struct Inner {
     idle: Duration,
     /// The language the system's recognizer listens for, when it has one.
     system: OnceLock<String>,
-    options: watch::Sender<Vec<DictationOption>>,
+    options: watch::Sender<DictationOptions>,
     downloads: Mutex<HashMap<Source, CancellationToken>>,
     /// Phrases queue here: one model, one at a time.
     worker: tokio::sync::Mutex<Option<Worker>>,
@@ -93,16 +103,18 @@ impl Speech {
     /// Lists the system's recognizer first.
     fn offer(&self, system: apple::Preferred) {
         let _ = self.0.system.set(system.locale);
-        self.0.options.send_modify(|options| {
-            options.insert(
-                0,
-                DictationOption {
-                    source: Source::System,
-                    readiness: at_rest(system.installed),
-                    size: None,
-                },
-            );
-        });
+        self.0
+            .options
+            .send_modify(|DictationOptions { options, .. }| {
+                options.insert(
+                    0,
+                    DictationOption {
+                        source: Source::System,
+                        readiness: at_rest(system.installed),
+                        size: None,
+                    },
+                );
+            });
     }
 
     fn with(program: PathBuf, folder: PathBuf, models: Vec<Model>, idle: Duration) -> Self {
@@ -117,22 +129,51 @@ impl Speech {
                 size: Some(model.size),
             })
             .collect();
+        let words = Some(words::load(&folder.join(WORDS)));
         Self(Arc::new(Inner {
             program,
             folder,
             models,
             idle,
             system: OnceLock::new(),
-            options: watch::Sender::new(options),
+            options: watch::Sender::new(DictationOptions { options, words }),
             downloads: Mutex::default(),
             worker: tokio::sync::Mutex::default(),
             uses: AtomicU64::new(0),
         }))
     }
 
-    /// What this computer can listen with, best first.
-    pub fn watch(&self) -> watch::Receiver<Vec<DictationOption>> {
+    /// What this computer can listen with, best first, and the person's words.
+    pub fn watch(&self) -> watch::Receiver<DictationOptions> {
         self.0.options.subscribe()
+    }
+
+    /// Changes the person's words, from the next phrase on.
+    pub fn change_words(&self, change: &ChangeDictationWords) -> Result<(), SpeechError> {
+        let mut outcome = Ok(());
+        self.0.options.send_if_modified(|options| {
+            let known = options.words.as_deref().unwrap_or_default();
+            let changed = match change {
+                ChangeDictationWords::Save(word) => words::with(known, word),
+                ChangeDictationWords::Remove(write) => Ok(words::without(known, write)),
+            };
+            let saved = changed.and_then(|list| {
+                words::store(&self.0.folder.join(WORDS), &list)?;
+                Ok(list)
+            });
+            match saved {
+                Ok(list) => options.words = Some(list),
+                Err(error) => outcome = Err(error),
+            }
+            outcome.is_ok()
+        });
+        outcome
+    }
+
+    /// Writes names the way programmers and this person do.
+    pub fn spell(&self, text: &str) -> String {
+        let options = self.0.options.borrow();
+        vocabulary::spell(text.trim(), options.words.as_deref().unwrap_or_default())
     }
 
     /// Starts a download, or does nothing when one runs or none is needed.
@@ -272,7 +313,7 @@ impl Speech {
             .map_err(|_| SpeechError::Stopped)??;
         *slot = Some(worker);
         self.used();
-        Ok(vocabulary::spell(text.trim()))
+        Ok(self.spell(&text))
     }
 
     /// The running recognizer when it is the right one, or a new one.
@@ -286,6 +327,8 @@ impl Speech {
     }
 
     fn recognizer(&self, source: Source) -> Result<Recognizer, SpeechError> {
+        let words = self.0.options.borrow().words.iter().flatten();
+        let words = words.map(|word| word.write.clone()).collect();
         if source == Source::System {
             let locale = self
                 .0
@@ -293,7 +336,7 @@ impl Speech {
                 .get()
                 .cloned()
                 .ok_or(SpeechError::Unavailable)?;
-            return Ok(Recognizer::System { locale });
+            return Ok(Recognizer::System { locale, words });
         }
         self.0
             .models
@@ -302,6 +345,7 @@ impl Speech {
             .map(|model| Recognizer::Model {
                 file: self.0.folder.join(&model.file),
                 threads: threads(),
+                words,
             })
             .ok_or(SpeechError::Unavailable)
     }
@@ -327,20 +371,21 @@ impl Speech {
         self.0
             .options
             .borrow()
-            .iter()
-            .find(|option| option.source == source)
+            .get(source)
             .map(|option| option.readiness)
             .ok_or(SpeechError::Unavailable)
     }
 
     fn set(&self, source: Source, readiness: Readiness) {
-        self.0.options.send_modify(|options| {
-            for option in options {
-                if option.source == source {
-                    option.readiness = readiness;
+        self.0
+            .options
+            .send_modify(|DictationOptions { options, .. }| {
+                for option in options {
+                    if option.source == source {
+                        option.readiness = readiness;
+                    }
                 }
-            }
-        });
+            });
     }
 
     fn downloads(&self) -> MutexGuard<'_, HashMap<Source, CancellationToken>> {

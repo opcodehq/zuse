@@ -357,6 +357,7 @@ pub const SET_HARNESS_UPDATE_POLICY: &str = "SetHarnessUpdatePolicy";
 /// with, then every change to it. See [`crate::dictation`].
 pub const WATCH_DICTATION: &str = "WatchDictation";
 pub const CHANGE_DICTATION_MODEL: &str = "ChangeDictationModel";
+pub const CHANGE_DICTATION_WORDS: &str = "ChangeDictationWords";
 pub const WARM_DICTATION: &str = "WarmDictation";
 pub const DICTATE: &str = "Dictate";
 

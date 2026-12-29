@@ -1,6 +1,7 @@
 use super::{
     setup,
     sources::{self, Offer},
+    words::Words,
 };
 use crate::localization::message as tr;
 use crate::{
@@ -29,6 +30,7 @@ pub(crate) fn init(_root: PathBuf, cx: &mut App) {
             input_select: widgets::SelectState::default(),
             source_select: widgets::SelectState::default(),
             shortcut: None,
+            words: None,
         }
     });
     cx.set_global(VoiceGlobal { card });
@@ -48,6 +50,7 @@ pub(crate) struct VoiceCard {
     input_select: widgets::SelectState,
     source_select: widgets::SelectState,
     shortcut: Option<Entity<settings::shortcuts::ShortcutField>>,
+    words: Option<Entity<Words>>,
 }
 /// Microphones as last enumerated, refreshed off the UI thread while the page
 /// is visible so newly connected devices appear.
@@ -282,6 +285,10 @@ impl Render for VoiceCard {
                 )
                 .child(field)
         };
+        let words = self
+            .words
+            .get_or_insert_with(|| cx.new(|cx| Words::new(window, cx)))
+            .clone();
         let scrollbar = popover::rail(self, "voice-page-scrollbar", &theme, cx);
         div()
             .id("voice-page-host")
@@ -310,21 +317,23 @@ impl Render for VoiceCard {
                                     &tr(cx, msg::native::dictation_about),
                                 ))
                                 .child(
-                                    widgets::section_stack().child(
-                                        widgets::group(
-                                            &theme,
-                                            tr(cx, msg::native::dictation),
-                                            tr(cx, msg::native::dictation_hold),
-                                        )
+                                    widgets::section_stack()
                                         .child(
-                                            widgets::section_card(&theme)
-                                                .mt_0()
-                                                .child(source_row)
-                                                .children(model_row)
-                                                .children(microphone_row)
-                                                .child(shortcut_row),
-                                        ),
-                                    ),
+                                            widgets::group(
+                                                &theme,
+                                                tr(cx, msg::native::dictation),
+                                                tr(cx, msg::native::dictation_hold),
+                                            )
+                                            .child(
+                                                widgets::section_card(&theme)
+                                                    .mt_0()
+                                                    .child(source_row)
+                                                    .children(model_row)
+                                                    .children(microphone_row)
+                                                    .child(shortcut_row),
+                                            ),
+                                        )
+                                        .child(words),
                                 ),
                         ),
                 )

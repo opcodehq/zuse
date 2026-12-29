@@ -10,7 +10,7 @@ providers: []
 prerequisites: []
 related: [/composer/context-attachments, /reference/settings, /providers/codex]
 next: /composer/skills-mcp
-lastVerified: "2026-12-28"
+lastVerified: "2026-12-29"
 ---
 
 Hold the microphone in the message box, talk, and release it. The words go in where your cursor is, and what you had already written stays.
@@ -42,6 +42,18 @@ Zuse never sends audio anywhere unless you choose Codex. It doesn't save or log 
 
 The speech model uses memory only while you dictate and for a minute after. **Remove** in the same place deletes it from the disk.
 
+## Teach it your words
+
+**Settings → Voice → Your words** is a list of names and terms dictation should get right, such as a library, a product or a colleague's name.
+
+1. Type the word the way you want it written, such as `Tokio`.
+2. If dictation keeps writing something else, put that in **Heard as**. Separate several with commas.
+3. Choose **Add**. It counts from the next thing you say.
+
+You often don't need **Heard as**: with `Tokio` on the list, "Tokyo" becomes "Tokio" because English says both alike, and "live kit" becomes "LiveKit". That also means the other word can't be dictated anymore, so remove an entry that gets in the way.
+
+The list belongs to the computer that transcribes and stays on it, so its desktop app and the web client share it. It holds up to 300 words. Zuse corrects text from Codex too, without sending it the list.
+
 ## In the web client
 
 Select the microphone to start and again to add the text. Escape cancels. The browser sends the audio to the computer it is connected to, and that computer transcribes it, so the speech model is downloaded there. Each browser keeps its own choice.
@@ -53,4 +65,4 @@ The microphone isn't shown in cloud workspaces on the web, because no computer o
 - **The microphone is refused.** Allow Zuse, or the site, to use it in your system or browser settings.
 - **This computer can't run the speech model.** It needs a processor with AVX2, which Intel and AMD have made since 2013 and 2015. Every Mac with Apple silicon works. Choose Codex instead.
 - **The download stopped.** Try again; it continues where it stopped.
-- **Words are missing or wrong.** Check **Microphone** in Settings → Voice, and speak in full sentences: the model uses the words around a term to recognize it.
+- **Words are missing or wrong.** Check **Microphone** in Settings → Voice, and speak in full sentences: the model uses the words around a term to recognize it. Add names it keeps getting wrong to **Your words**.

@@ -3751,6 +3751,7 @@ impl EngineRpc {
             method,
             methods::WATCH_DICTATION
                 | methods::CHANGE_DICTATION_MODEL
+                | methods::CHANGE_DICTATION_WORDS
                 | methods::WARM_DICTATION
                 | methods::DICTATE
         ) {

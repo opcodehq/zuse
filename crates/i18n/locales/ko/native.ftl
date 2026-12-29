@@ -1832,6 +1832,21 @@ native-dictation_outdated = 계정 없이 받아쓰려면 이 컴퓨터의 Zuse�
 # Context: Settings, Voice: how the microphone in the message box works.
 native-dictation_hold = 메시지 입력란의 마이크를 누른 채 말하세요. 놓으면 텍스트가 추가됩니다.
 
+# Context: Settings, Voice: title above the person's own list of words.
+native-dictation_words = 내 단어
+
+# Context: Settings, Voice: what the list of words is for.
+native-dictation_words_about = 받아쓰기에서 정확히 적어야 할 이름과 용어입니다. 발음이 같은 단어도 고칩니다.
+
+# Context: Settings, Voice: placeholder for a new word. Tokio is a programming library; keep it.
+native-dictation_word_write = 단어 추가(예: Tokio)
+
+# Context: Settings, Voice: placeholder for what dictation writes instead of the word.
+native-dictation_word_heard = 들리는 말(선택 사항)
+
+# Context: Settings, Voice: label of the button that removes a word from the list.
+native-dictation_word_remove = { $word } 제거
+
 # Context: Stands in for the computer’s name, in the middle of a sentence.
 native-dictation_your_computer = 내 컴퓨터
 

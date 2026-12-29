@@ -16,21 +16,30 @@ export type Readiness =
   | { state: "ready" | "needs-download" | "checking" }
   | { state: "downloading"; received?: number }
   | { state: "failed"; problem: string };
+/** How to write a word, and what comes out instead. */
+export interface Word { write: string; heard?: string[] }
+export type WordChange = { save: Word } | { remove: string };
 export interface Offered { source: Source; readiness: Readiness; size?: number }
 
 const [offered, setOffered] = createSignal<Offered[] | null>(null);
+/** Null while the engine lists none, also when it is too old to keep them. */
+const [words, setWords] = createSignal<Word[] | null>(null);
 const [outdated, setOutdated] = createSignal(false);
 const [changeError, setChangeError] = createSignal<string | null>(null);
-export { changeError, offered, outdated };
+export { changeError, offered, outdated, words };
 
 onConnected(() => {
   setOffered(null);
+  setWords(null);
   setOutdated(false);
   if (hostedBrowser()) return;
-  return rpc.subscribe<{ options: Offered[] }>(
+  return rpc.subscribe<{ options: Offered[]; words?: Word[] }>(
     M.WATCH_DICTATION,
     {},
-    ({ options }) => setOffered(options.filter(option => SOURCES.includes(option.source))),
+    ({ options, words }) => {
+      setOffered(options.filter(option => SOURCES.includes(option.source)));
+      setWords(words ?? null);
+    },
     error => { if (error && unsupported(error)) setOutdated(true); },
   );
 });
@@ -58,6 +67,10 @@ export function change(source: Source, action: "download" | "cancel" | "remove")
   if (action === "download") setPref("dictation", source);
   rpc.call(M.CHANGE_DICTATION_MODEL, { source, action }).catch(error => setChangeError(errorText(error)));
 }
+
+/** Adds or forgets a word; returns why when it was refused. */
+export const changeWords = (next: WordChange): Promise<string | null> =>
+  rpc.call(M.CHANGE_DICTATION_WORDS, next).then(() => null, errorText);
 
 /** A choice's name and where its audio goes. */
 export function describe(source: Source): { label: string; note: string } {

@@ -5,8 +5,8 @@ use crate::state::EngineHandle;
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use std::time::Duration;
 use zuse_protocol::dictation::{
-    ChangeDictationModel, DictationModelAction, DictationOption, DictationOptions,
-    DictationReadiness, DictationSource,
+    ChangeDictationModel, ChangeDictationWords, DictationModelAction, DictationOption,
+    DictationOptions, DictationReadiness, DictationSource,
 };
 use zuse_protocol::methods;
 use zuse_rpc::RpcError;
@@ -123,6 +123,25 @@ pub(crate) fn change(source: DictationSource, action: DictationModelAction, cx: 
     shared(cx).update(cx, |sources, cx| sources.change(source, action, cx));
 }
 
+/// Adds or forgets one of the person's words. The list comes back through
+/// [`shared`]; a refusal says why.
+pub(crate) fn change_words(
+    change: &ChangeDictationWords,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
+    let engine = shared(cx).read(cx).engine.clone();
+    let params = serde_json::json!(change);
+    cx.background_executor().spawn(async move {
+        let Some(engine) = engine else {
+            return Err(RpcError::Closed.to_string());
+        };
+        let changed = engine
+            .client()
+            .call(methods::CHANGE_DICTATION_WORDS, params);
+        changed.await.map(drop).map_err(|error| error.to_string())
+    })
+}
+
 impl Sources {
     fn follow(&mut self, engine: Option<EngineHandle>, cx: &mut Context<Self>) {
         let same = match (&self.engine, &engine) {
@@ -206,7 +225,7 @@ impl Sources {
 /// the computer's own model in `state`.
 #[cfg(any(test, feature = "browser-fixture"))]
 pub(crate) fn fixture(state: &str, cx: &mut App) {
-    use zuse_protocol::dictation::DownloadProblem;
+    use zuse_protocol::dictation::{DictationWord, DownloadProblem};
     let size = 334_728_224;
     let local = match state {
         "ready" | "off" => DictationReadiness::Ready,
@@ -224,9 +243,27 @@ pub(crate) fn fixture(state: &str, cx: &mut App) {
         readiness,
         size,
     };
+    let word = |write: &str, heard: &[&str]| DictationWord {
+        write: write.into(),
+        heard: heard.iter().map(|heard| (*heard).into()).collect(),
+    };
+    let words = match state {
+        "ready" => vec![
+            word("Tokio", &[]),
+            word("Postgres", &["posters"]),
+            word("LiveKit", &[]),
+            word("Serde", &[]),
+            word("Zoë", &["Zoey", "Zoe"]),
+            word("struct", &["struck"]),
+        ],
+        _ => Vec::new(),
+    };
     let offer = match state {
         "outdated" => Offer::Outdated,
-        "none" => Offer::Options(DictationOptions::default()),
+        "none" => Offer::Options(DictationOptions {
+            options: Vec::new(),
+            words: Some(Vec::new()),
+        }),
         _ => Offer::Options(DictationOptions {
             options: vec![
                 option(DictationSource::Local, local, Some(size)),
@@ -237,6 +274,7 @@ pub(crate) fn fixture(state: &str, cx: &mut App) {
                 ),
                 option(DictationSource::Codex, DictationReadiness::Ready, None),
             ],
+            words: Some(words),
         }),
     };
     shared(cx).update(cx, |sources, cx| {

@@ -1834,6 +1834,21 @@ native-dictation_outdated = Aktualisiere Zuse auf diesem Computer, um ohne Konto
 # Context: Settings, Voice: how the microphone in the message box works.
 native-dictation_hold = Halte das Mikrofon im Nachrichtenfeld gedrückt und sprich. Lass los, um den Text einzufügen.
 
+# Context: Settings, Voice: title above the person's own list of words.
+native-dictation_words = Deine Wörter
+
+# Context: Settings, Voice: what the list of words is for.
+native-dictation_words_about = Namen und Begriffe, die beim Diktieren stimmen sollen. Gleich klingende Wörter werden auch korrigiert.
+
+# Context: Settings, Voice: placeholder for a new word. Tokio is a programming library; keep it.
+native-dictation_word_write = Wort hinzufügen, zum Beispiel Tokio
+
+# Context: Settings, Voice: placeholder for what dictation writes instead of the word.
+native-dictation_word_heard = Gehört als (optional)
+
+# Context: Settings, Voice: label of the button that removes a word from the list.
+native-dictation_word_remove = { $word } entfernen
+
 # Context: Stands in for the computer’s name, in the middle of a sentence.
 native-dictation_your_computer = dein Computer
 
