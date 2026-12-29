@@ -574,5 +574,5 @@ fn description(theme: &Theme, text: &str) -> gpui::Div {
         .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
         .line_height(crate::typography::ui_rems(16.0))
         .text_color(theme.text_muted)
-        .child(text.to_owned())
+        .child(SensitiveText::new(text.to_owned()))
 }

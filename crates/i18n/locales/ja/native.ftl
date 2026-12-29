@@ -1472,6 +1472,9 @@ native-hide_sensitive_text_detail = 画面を共有または録画している�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 機密テキストを表示
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 機密テキストを隠している間、このウィンドウは覆われます。
+
 native-keep_awake_group = スリープ
 
 native-keep_awake = このコンピューターをスリープさせない

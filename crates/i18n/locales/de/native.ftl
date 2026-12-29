@@ -1473,6 +1473,9 @@ native-hide_sensitive_text_detail = Verdeckt Schlüssel, Passwörter, E-Mail- un
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Vertraulichen Text anzeigen
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = Dieses Fenster ist verdeckt, solange vertraulicher Text verborgen ist.
+
 native-keep_awake_group = Ruhezustand
 
 native-keep_awake = Diesen Computer wach halten

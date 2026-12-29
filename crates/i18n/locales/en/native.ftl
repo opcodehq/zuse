@@ -1113,6 +1113,9 @@ native-hide_sensitive_text_detail = Cover keys, passwords, email and IP addresse
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Show sensitive text
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = This window is covered while sensitive text is hidden.
+
 # Context: Settings, General: heading of the keep awake setting, about the computer going to sleep.
 native-keep_awake_group = Sleep
 

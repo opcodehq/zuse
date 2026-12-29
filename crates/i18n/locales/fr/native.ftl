@@ -1473,6 +1473,9 @@ native-hide_sensitive_text_detail = Masque les clés, les mots de passe, les adr
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Afficher le texte sensible
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = Cette fenêtre est recouverte tant que le texte sensible est masqué.
+
 native-keep_awake_group = Veille
 
 native-keep_awake = Garder cet ordinateur éveillé
