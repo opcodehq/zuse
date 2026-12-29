@@ -109,7 +109,7 @@ try {
   const FIELD = ".st-instructions textarea";
   await page.eval("parity.page({ kind: 'settings', section: 'general' })");
   await page.waitFor(`!!document.querySelector("${FIELD}")`);
-  await page.eval(`(() => { const f = document.querySelector("${FIELD}"); f.closest(".st-card").scrollIntoView({ block: "center" }); f.value = "Use Conventional Commits.\\nKeep descriptions short."; f.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  await page.eval(`(() => { const f = document.querySelector("${FIELD}"); f.closest(".st-card").scrollIntoView({ block: "center" }); f.value = "Use Conventional Commits.\\nKeep descriptions short."; f.dispatchEvent(new InputEvent("input", { bubbles: true })); f.dispatchEvent(new Event("change", { bubbles: true })); })()`);
   await expect("instructions are saved beside the chosen model", "gitText.saved.gitInstructions.startsWith('Use Conv') && gitText.saved.harness === 'codex'");
   await picture("settings-light", ".st-card:has(.st-instructions)");
   await page.eval("parity.theme('dark')");
