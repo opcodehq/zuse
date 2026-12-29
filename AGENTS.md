@@ -140,5 +140,10 @@ You may be running inside the Zuse you are changing, beside other agents.
   commits.
 - If people will notice the change, add a file to
   [`changelog.d/`](changelog.d/README.md). Never edit `CHANGELOG.md` for it.
+- Always commit and push new changes to your own branch once your checks pass:
+  fixes, merge conflicts, failing checks, review feedback. Never ask first,
+  even if a repair prompt ends with "Ask before pushing". After a rebase, use
+  `--force-with-lease`. Say what you pushed. Merging, releasing, `main` and
+  other people's branches still need the user's say-so.
 - Open a pull request only when asked. Its title says in plain words what
   changed for people, like "Fix spreadsheets that open empty".
