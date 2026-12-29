@@ -1,5 +1,5 @@
 //! How the deck looks: the card in the middle, its neighbours peeking in from
-//! the sides, and the whole window tinted to go with it.
+//! the sides, and a quiet window around them.
 use super::{Poster, Slide, State, Turn, Wrapped, WrappedEvent};
 use crate::icons::{self, icon};
 use crate::localization::message as tr;
@@ -18,15 +18,14 @@ const SHAPE: f32 = 0.8;
 const ABOVE: f32 = Theme::TITLEBAR_HEIGHT + 68.;
 /// Below them: the buttons, three lines of small print and air.
 const BELOW: f32 = 162.;
-/// Around whatever is not a card.
-const QUIET: u32 = 0x743fe5;
 const ACCENT: u32 = 0xe6f451;
 const ACCENT_INK: u32 = 0x10110c;
 
-/// What stands on the tinted window.
+/// The window around the cards, and what stands on it.
 #[derive(Clone, Copy)]
 struct Look {
     dark: bool,
+    ground: Hsla,
     ink: Hsla,
     muted: Hsla,
     line: Hsla,
@@ -41,31 +40,12 @@ impl Look {
         };
         Self {
             dark,
+            // Neither the paper nor the ink of a card, so that both show.
+            ground: rgb(if dark { 0x1f1f1f } else { 0xe2e2de }).into(),
             ink,
             muted: ink.opacity(0.72),
             line: ink.opacity(0.2),
         }
-    }
-
-    /// The window around a card: its colour, deep in the dark theme and pale
-    /// in the light one.
-    fn tint(self, color: u32) -> Rgba {
-        let (base, share) = if self.dark {
-            (0x0b0b0c, 0.26)
-        } else {
-            (0xffffff, 0.34)
-        };
-        blend(rgb(base), rgb(color), share)
-    }
-}
-
-fn blend(from: Rgba, to: Rgba, share: f32) -> Rgba {
-    let part = |from: f32, to: f32| from + (to - from) * share;
-    Rgba {
-        r: part(from.r, to.r),
-        g: part(from.g, to.g),
-        b: part(from.b, to.b),
-        a: 1.,
     }
 }
 
@@ -85,14 +65,6 @@ fn deck(cards: &[Poster], position: f32, look: Look, room: Size<Pixels>) -> Div 
     let (across, down) = (f32::from(room.width), f32::from(room.height));
     let height = (down - ABOVE - BELOW).min(across * 0.8 / SHAPE).max(120.);
     let middle = (across / 2., ABOVE + (down - ABOVE - BELOW) / 2.);
-    let last = cards.len() - 1;
-    let before = (position.max(0.) as usize).min(last);
-    let after = (before + 1).min(last);
-    let tint = blend(
-        look.tint(cards[before].tint),
-        look.tint(cards[after].tint),
-        position.clamp(0., last as f32) - before as f32,
-    );
     // Only the cards in sight, the nearest one on top.
     let away = |index: usize| (index as f32 - position).abs();
     let mut shown: Vec<_> = (0..cards.len())
@@ -127,12 +99,7 @@ fn deck(cards: &[Poster], position: f32, look: Look, room: Size<Pixels>) -> Div 
             }])
             .child(img(card.image.clone()).size_full().rounded(radius))
     });
-    div()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .bg(tint)
-        .children(shown)
+    div().absolute().inset_0().overflow_hidden().children(shown)
 }
 
 impl Render for Wrapped {
@@ -148,7 +115,7 @@ impl Render for Wrapped {
                 let year = self.year.to_string();
                 let detail = tr(cx, |l| text::empty_detail(l, least, year));
                 message(
-                    &[("napper", "teal", Mood::Resting)],
+                    &[("napper", "lime", Mood::Resting)],
                     tr(cx, text::empty_title),
                     Some(detail.into()),
                     look,
@@ -157,9 +124,9 @@ impl Render for Wrapped {
             }
             State::Loading(_) => message(
                 &[
-                    ("hex", "teal", Mood::Working),
-                    ("ace", "coral", Mood::Working),
-                    ("bones", "violet", Mood::Working),
+                    ("hex", "lime", Mood::Working),
+                    ("ace", "violet", Mood::Working),
+                    ("bones", "lime", Mood::Working),
                 ],
                 tr(cx, text::loading),
                 None,
@@ -167,7 +134,7 @@ impl Render for Wrapped {
             )
             .into_any_element(),
             State::Failed(error) => message(
-                &[("dew", "blue", Mood::Blocked)],
+                &[("dew", "violet", Mood::Blocked)],
                 tr(cx, text::failed_title),
                 Some(error.clone()),
                 look,
@@ -203,7 +170,7 @@ impl Render for Wrapped {
             .flex_col()
             .items_center()
             .justify_between()
-            .bg(look.tint(QUIET))
+            .bg(look.ground)
             .text_color(look.ink)
             .child(stage)
             .child(self.header(look, cx))

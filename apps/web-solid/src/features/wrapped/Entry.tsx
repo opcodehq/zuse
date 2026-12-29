@@ -19,8 +19,8 @@ export function WrappedCard() {
           <strong>Wrapped {year}</strong>
           <span>See your year with agents</span>
           <span class="wr-entry-cast" aria-hidden="true">
-            <Avatar avatar={{ mascot: "ace", color: "coral" }} size={46} />
-            <Avatar avatar={{ mascot: "hex", color: "teal" }} size={46} />
+            <Avatar avatar={{ mascot: "ace", color: "violet" }} size={46} />
+            <Avatar avatar={{ mascot: "hex", color: "violet" }} size={46} />
           </span>
         </button>
         <button type="button" class="wr-entry-hide" aria-label="Hide until next year" title="Hide until next year" onClick={hideCard}><Icon name="close" size={9} /></button>

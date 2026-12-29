@@ -70,13 +70,13 @@ try {
   await read("parity.theme('dark')");
   await mouse("mousePressed", 900, 300);
   await mouse("mouseReleased", 900, 300);
-  assert.match(await card(), /250 hours/);
+  assert.match(await card(), /1\.8B tokens/);
   await mouse("mousePressed", 700, 300);
   await mouse("mouseReleased", 560, 304);
-  assert.match(await card(), /used most/, "a swipe to the left goes on");
+  assert.match(await card(), /Model of the year/, "a swipe to the left goes on");
   await mouse("mousePressed", 100, 300);
   await mouse("mouseReleased", 100, 300);
-  assert.match(await card(), /250 hours/, "a click on the left goes back");
+  assert.match(await card(), /1\.8B tokens/, "a click on the left goes back");
   await key("ArrowRight");
   await shoot("web-models-dark");
 

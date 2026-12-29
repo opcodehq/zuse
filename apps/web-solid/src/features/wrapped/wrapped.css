@@ -1,4 +1,4 @@
-/* The page is tinted to go with the card: deep in the dark theme, pale in the light one. */
+/* The page is neither the paper nor the ink of a card, so that both show. */
 .wr {
   --wr-ink: #fff;
   --wr-muted: rgb(255 255 255 / 0.72);
@@ -16,13 +16,12 @@
   flex-direction: column;
   align-items: center;
   overflow: hidden;
-  background: color-mix(in srgb, var(--wr-tint) 26%, #0b0b0c);
+  background: #1f1f1f;
   color: var(--wr-ink);
   font-family: var(--font-sans);
   outline: none;
   touch-action: pan-y;
   user-select: none;
-  transition: background-color 520ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 [data-theme="light"] .wr {
   --wr-ink: #10110c;
@@ -31,7 +30,7 @@
   --wr-quiet: rgb(16 17 12 / 0.1);
   --wr-main: #10110c;
   --wr-main-ink: #fff;
-  background: color-mix(in srgb, var(--wr-tint) 34%, #fff);
+  background: #e2e2de;
 }
 .wr h2, .wr p { margin: 0; }
 .wr button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
@@ -63,7 +62,7 @@
 .wr-deck img[data-hidden] { visibility: hidden; }
 @keyframes wr-deal { from { opacity: 0; transform: translateX(var(--wr-width)); } }
 .wr-deck { animation: wr-deal 620ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
-[data-reduce-motion="on"] :is(.wr, .wr-deck img) { transition: none; }
+[data-reduce-motion="on"] .wr-deck img { transition: none; }
 [data-reduce-motion="on"] .wr-deck { animation: none; }
 
 .wr-foot { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; flex: none; padding: 20px 32px calc(16px + env(safe-area-inset-bottom)); }

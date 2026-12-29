@@ -7,21 +7,23 @@ use zuse_protocol::{
     model_names,
     presentation::intern_mascots::default_avatar,
     pull_request_links::{ClaimSource, OwnedPullRequest},
+    usage::MeteredRecord,
+    voice::is_orchestrator_chat,
     wrapped::*,
 };
-use zuse_usage::Data;
+use zuse_usage::{Data, aggregate::AttributedRecord};
 
 /// What a computer knows about its chats.
 pub struct Sources<'a> {
     pub data: &'a Data,
-    /// Agent names by id.
-    pub agents: &'a HashMap<String, String>,
     /// The Intern a chat worked for, by chat id.
     pub intern_chats: &'a HashMap<String, String>,
     /// The Interns at home on this computer.
     pub interns: &'a [Intern],
     /// Pull requests the chats of this computer own.
     pub pull_requests: &'a [OwnedPullRequest],
+    /// The usage of its chats.
+    pub usage: &'a [AttributedRecord],
 }
 
 /// Adds up `request.year` in the reader's timezone.
@@ -43,7 +45,7 @@ pub fn year(request: &YearRequest, sources: Sources) -> Result<Year, String> {
     let mut interns: BTreeMap<&str, InternYear> = BTreeMap::new();
     for turn in &sources.data.turns {
         let started = local(turn.started_at);
-        if !within(started) || zuse_protocol::voice::is_orchestrator_chat(&turn.chat_id) {
+        if !within(started) || is_orchestrator_chat(&turn.chat_id) {
             continue;
         }
         let worked_ms = turn.worked.num_milliseconds().max(0) as u64;
@@ -55,9 +57,6 @@ pub fn year(request: &YearRequest, sources: Sources) -> Result<Year, String> {
         let model = model_name(&turn.model);
         if let Some(model) = &model {
             *out.models.entry(model.clone()).or_default() += 1;
-        }
-        if let Some(agent) = sources.agents.get(&turn.harness) {
-            *out.agents.entry(agent.clone()).or_default() += 1;
         }
         if out.longest.as_ref().is_none_or(|l| l.worked_ms < worked_ms) {
             out.longest = Some(LongestTurn {
@@ -82,7 +81,29 @@ pub fn year(request: &YearRequest, sources: Sources) -> Result<Year, String> {
         })
         .collect();
     out.pull_requests = pull_requests(&sources, |at| within(local(at)));
+    for row in sources.usage {
+        let started = local(row.usage.started_at);
+        if within(started) && !is_orchestrator_chat(&row.chat_id) {
+            spend(&mut out.spent, started.month0() as usize, &row.usage);
+        }
+    }
     Ok(out)
+}
+
+fn spend(spent: &mut Spent, month: usize, usage: &MeteredRecord) {
+    let tokens = &usage.tokens;
+    spent.tokens[month] += tokens.total();
+    spent.written += tokens.output_tokens + tokens.reasoning_tokens;
+    match usage
+        .cost_usd
+        .filter(|cost| cost.is_finite() && *cost >= 0.)
+    {
+        Some(cost) => {
+            let model = model_name(&usage.model).unwrap_or_else(|| usage.model.clone());
+            *spent.cost.entry(model).or_default() += cost;
+        }
+        None => spent.unpriced |= tokens.total() > 0,
+    }
 }
 
 /// The name people know a model by, without a variant such as `[1m]`.

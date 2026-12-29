@@ -83,7 +83,6 @@ export function Wrapped(props: { year: number }) {
       aria-modal="true"
       aria-label={`Wrapped ${props.year}`}
       tabindex="-1"
-      style={{ "--wr-tint": cards()[at()]?.tint ?? "#743fe5" }}
       onKeyDown={onKeyDown}
       onPointerDown={event => { from = event.isPrimary ? { x: event.clientX, y: event.clientY } : null; }}
       onPointerCancel={() => { from = null; }}
@@ -98,15 +97,15 @@ export function Wrapped(props: { year: number }) {
       <main class="wr-stage" aria-live="polite">
         <Switch>
           <Match when={error() !== null}>
-            <Message cast={[["dew", "blue", "blocked"]]} title="Your year could not be counted" detail={error()!}>
+            <Message cast={[["dew", "violet", "blocked"]]} title="Your year could not be counted" detail={error()!}>
               <button type="button" class="wr-button" data-main="true" onClick={load}>Try again</button>
             </Message>
           </Match>
           <Match when={!story()}>
-            <Message cast={[["hex", "teal", "working"], ["ace", "coral", "working"], ["bones", "violet", "working"]]} title="Adding up your year…" />
+            <Message cast={[["hex", "lime", "working"], ["ace", "violet", "working"], ["bones", "lime", "working"]]} title="Adding up your year…" />
           </Match>
           <Match when={!cards().length}>
-            <Message cast={[["napper", "teal", "resting"]]} title="Not enough to tell yet" detail={`Wrapped needs at least ${ENOUGH_TURNS} turns in ${props.year}. Come back after a few more chats.`} />
+            <Message cast={[["napper", "lime", "resting"]]} title="Not enough to tell yet" detail={`Wrapped needs at least ${ENOUGH_TURNS} turns in ${props.year}. Come back after a few more chats.`} />
           </Match>
           <Match when={cards().length}>
             <div class="wr-deck">

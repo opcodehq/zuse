@@ -1,6 +1,7 @@
 //! Numbers, dates and lengths of time as the reader writes them.
 use chrono::{Datelike, NaiveDate};
 use zuse_i18n::{Locale, Localizer, messages::wrapped as text};
+use zuse_protocol::usage_format;
 
 const MINUTE_MS: u64 = 60_000;
 
@@ -9,6 +10,16 @@ pub struct Words(pub Localizer);
 impl Words {
     pub fn number(&self, value: u32) -> String {
         self.0.number(i64::from(value))
+    }
+
+    /// Rounded as in the usage dashboard, such as 1.8B.
+    pub fn tokens(&self, value: u64) -> String {
+        usage_format::tokens(value)
+    }
+
+    /// Whole ones: nobody misses the cents of a year.
+    pub fn dollars(&self, value: f64) -> String {
+        text::dollars(&self.0, self.0.number(value.round() as i64))
     }
 
     /// `share` is from 0 to 1.

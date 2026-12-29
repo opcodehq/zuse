@@ -3,33 +3,27 @@
   "cards": [
     {
       "name": "year",
-      "tint": "#e6f451",
       "alt": "Your year with agents 2026"
     },
     {
       "name": "turns",
-      "tint": "#743fe5",
-      "alt": "Your agents took 849 turns in 141 chats, on 212 days"
+      "alt": "Performance review. Your agents took 849 turns in 141 chats, on 212 days. 250 hours of agent work"
     },
     {
-      "name": "hours",
-      "tint": "#0f1020",
-      "alt": "They worked for 250 hours That is more than 10 days without a break"
+      "name": "tokens",
+      "alt": "Your agents got through 1.8B tokens"
     },
     {
       "name": "models",
-      "tint": "#ff5fa8",
-      "alt": "The model you used most Claude Opus 5.6 Claude Code took 61% of all turns. Claude Opus 5.6 56%, GPT-6.3 31%, Claude Sonnet 5.6 13%"
+      "alt": "Model of the year: Claude Opus 5.6, 56% of turns. GPT-6.3, 31% of turns. Claude Sonnet 5.6, 13% of turns"
     },
     {
       "name": "agent-style",
-      "tint": "#743fe5",
-      "alt": "Your agent style: Marathon runner. One turn ran for 5 h 40 min and you let it finish."
+      "alt": "This certifies your agent style: Marathon runner. One turn ran for 5 h 40 min and you let it finish."
     },
     {
       "name": "summary",
-      "tint": "#10110c",
-      "alt": "Zuse Wrapped 2026. 250 hours of agent work. 849 turns. 143 pull requests. agent style: Marathon runner"
+      "alt": "Wrapped 2026. Hours worked: 250. Turns: 849. tokens: 1.8B. Pull requests: 143. Days worked: 212. longest streak: 7 days. Longest turn: 5 h 40 min. most used model: Claude Opus 5.6. agent style: Marathon runner"
     }
   ],
   "missing": "Attic could not be counted, so its chats are missing.",
@@ -37,7 +31,7 @@
     "Counted from February 9, the first day with a record.",
     "Chats on cloud computers are not counted.",
     "Turns that ran at the same time are added together. Time spent waiting for you is left out.",
-    "No card shows project names, computer names or costs."
+    "No card shows project names or computer names. Only the expense report shows costs."
   ],
   "post": "My 2026 with agents, wrapped by Zuse: https://www.zuse.sh"
 }

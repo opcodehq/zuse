@@ -11,33 +11,7 @@ wrapped-turns_detail =
     }, { $days ->
        *[other] { $days_text }일
     }
-wrapped-turns_key =
-    { $count ->
-       *[other] 사각형 하나가 { $count_text }턴
-    }
-wrapped-time_lead = 에이전트가 일한 시간
-wrapped-time_unit =
-    { $hours ->
-       *[other] 시간
-    }
-wrapped-time_days = 쉬지 않고 { $days }일이 넘는 시간
-wrapped-models_lead = 가장 많이 사용한 모델
-wrapped-models_detail = 전체 턴의 { $percent }%를 { $agent }에서 실행
-wrapped-busiest_day_lead = 가장 바빴던 날
-wrapped-busiest_day_detail =
-    { $turns ->
-       *[other] { $turns_text }턴
-    }, 에이전트 작업 { $duration }
 wrapped-time_of_day_lead = 가장 바쁜 한 시간의 시작
-wrapped-time_of_day_detail = 전체 턴의 { $percent }%가 이 시간에 시작
-wrapped-longest_lead = 가장 길었던 턴
-wrapped-longest_detail = { $day }, { $model }
-wrapped-streak_lead = 가장 긴 연속 기록
-wrapped-streak_unit =
-    { $days ->
-       *[other] 일
-    }
-wrapped-streak_detail = { $from }부터 { $to }까지 매일 에이전트가 작업
 wrapped-pull_requests_lead = 에이전트가 연 개수
 wrapped-pull_requests_unit =
     { $count ->
@@ -46,7 +20,48 @@ wrapped-pull_requests_unit =
 wrapped-pull_requests_detail = 지금까지 { $merged }개 병합
 wrapped-interns_lead = Intern이 실행한 횟수
 wrapped-interns_detail = 전체 턴의 { $percent }%, 작업 { $duration }
-wrapped-style_lead = 나의 에이전트 스타일
+wrapped-pass_title = 보스 출입증
+wrapped-pass_holder = 에이전트가 보고하는 사람
+wrapped-review_title = 인사 평가
+wrapped-review_subject = 에이전트 { $year }
+wrapped-review_turns = 실행한 턴
+wrapped-review_chats = 채팅
+wrapped-days_worked = 근무 일수
+wrapped-hours_worked = 근무 시간
+wrapped-review_exceeds = 기대 이상
+wrapped-review_day_off = 휴가를 요청함
+wrapped-tokens_lead = 에이전트가 처리한 양
+wrapped-tokens_unit = 토큰
+wrapped-novels_lead = 작성한 양
+wrapped-novels_unit =
+    { $novels ->
+       *[other] 토큰, 소설 약 { $novels_text }권
+    }
+wrapped-novels_key =
+    { $count ->
+       *[other] 책 한 권은 소설 { $count_text }권
+    }
+wrapped-expenses_title = 경비 보고서
+wrapped-expenses_subject = API 가격으로 계산한 토큰
+wrapped-expenses_rest = 그 외
+wrapped-expenses_detail = 실제 요금제 비용은 훨씬 적었을 수 있습니다.
+wrapped-expenses_unpriced = 가격을 알 수 없는 모델은 제외했습니다.
+wrapped-dollars = ${ $amount }
+wrapped-time_card = 출근 카드
+wrapped-share_of_turns = 전체 턴의 { $percent }%
+wrapped-models_title = 올해의 모델
+wrapped-attendance_title = 출근부
+wrapped-attendance_unit =
+    { $days ->
+       *[other] 일 동안 에이전트가 근무
+    }
+wrapped-attendance_streak = 가장 긴 연속 기록: { $days }
+wrapped-attendance_busiest = 가장 바빴던 날: { $day }
+wrapped-pull_requests_stamp = 병합됨
+wrapped-certificate_lead = 에이전트 스타일 인증서
+wrapped-receipt_turns = 턴
+wrapped-receipt_pull_requests = 풀 리퀘스트
+wrapped-receipt_longest_turn = 가장 긴 턴
 wrapped-style_night = 올빼미형
 wrapped-style_night_reason = 전체 턴의 { $percent }%가 밤 10시에서 새벽 5시 사이에 시작
 wrapped-style_weekend = 주말 개발자
@@ -77,6 +92,7 @@ wrapped-note_missing =
     }
 wrapped-note_cloud = 클라우드 컴퓨터의 채팅은 집계하지 않습니다.
 wrapped-note_time = 동시에 실행된 턴은 합산합니다. 사용자를 기다린 시간은 제외합니다.
+wrapped-note_tokens = 소설 한 권은 9만 단어로 계산합니다. 비용은 각 API 가격으로 추정한 값입니다.
 wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
@@ -93,7 +109,7 @@ wrapped-post = 에이전트와 함께한 { $year }년, Zuse로 정리했어요: 
 wrapped-open = Wrapped { $year } 열기
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = 에이전트와 함께한 한 해 보기
-wrapped-share_detail = 카드에는 프로젝트 이름, 컴퓨터 이름, 비용이 나오지 않습니다.
+wrapped-share_detail = 카드에는 프로젝트 이름이나 컴퓨터 이름이 나오지 않습니다. 비용은 경비 보고서에만 나옵니다.
 wrapped-post_on_x = X에 게시
 wrapped-post_ready = 이미지를 복사했습니다. 게시물에 붙여 넣으세요.
 wrapped-save_image = 이미지 저장

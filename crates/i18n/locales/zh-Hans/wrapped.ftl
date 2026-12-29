@@ -11,33 +11,7 @@ wrapped-turns_detail =
     }，{ $days ->
        *[other] 分布在 { $days_text } 天
     }
-wrapped-turns_key =
-    { $count ->
-       *[other] 每个方块代表 { $count_text } 轮
-    }
-wrapped-time_lead = 它们工作了
-wrapped-time_unit =
-    { $hours ->
-       *[other] 小时
-    }
-wrapped-time_days = 相当于连续工作超过 { $days } 天
-wrapped-models_lead = 你最常用的模型
-wrapped-models_detail = { $agent } 完成了全部轮次的 { $percent }%
-wrapped-busiest_day_lead = 你最忙的一天
-wrapped-busiest_day_detail =
-    { $turns ->
-       *[other] { $turns_text } 轮
-    }，智能体工作 { $duration }
 wrapped-time_of_day_lead = 你最忙的一小时始于
-wrapped-time_of_day_detail = { $percent }% 的轮次在这一小时内开始
-wrapped-longest_lead = 最长的一轮运行了
-wrapped-longest_detail = { $day }，使用 { $model }
-wrapped-streak_lead = 你最长的连续记录
-wrapped-streak_unit =
-    { $days ->
-       *[other] 天
-    }
-wrapped-streak_detail = { $from }至{ $to }，每天都有智能体在工作
 wrapped-pull_requests_lead = 你的智能体打开了
 wrapped-pull_requests_unit =
     { $count ->
@@ -46,7 +20,48 @@ wrapped-pull_requests_unit =
 wrapped-pull_requests_detail = 目前已合并 { $merged } 个
 wrapped-interns_lead = 你的 Intern 完成了
 wrapped-interns_detail = 占全部轮次的 { $percent }%，工作 { $duration }
-wrapped-style_lead = 你的智能体风格
+wrapped-pass_title = 老板工牌
+wrapped-pass_holder = 智能体都向你汇报
+wrapped-review_title = 绩效考核
+wrapped-review_subject = 你的智能体，{ $year }
+wrapped-review_turns = 完成轮次
+wrapped-review_chats = 聊天
+wrapped-days_worked = 工作天数
+wrapped-hours_worked = 工作时数
+wrapped-review_exceeds = 超出预期
+wrapped-review_day_off = 申请过休假
+wrapped-tokens_lead = 你的智能体处理了
+wrapped-tokens_unit = Token
+wrapped-novels_lead = 它们写了
+wrapped-novels_unit =
+    { $novels ->
+       *[other] Token，约合 { $novels_text } 部小说
+    }
+wrapped-novels_key =
+    { $count ->
+       *[other] 一本书代表 { $count_text } 部小说
+    }
+wrapped-expenses_title = 报销单
+wrapped-expenses_subject = 按 API 价格计算的 Token
+wrapped-expenses_rest = 其他
+wrapped-expenses_detail = 你的套餐花费可能要少得多。
+wrapped-expenses_unpriced = 价格未知的模型未计入。
+wrapped-dollars = ${ $amount }
+wrapped-time_card = 考勤卡
+wrapped-share_of_turns = 占全部轮次的 { $percent }%
+wrapped-models_title = 年度模型
+wrapped-attendance_title = 出勤表
+wrapped-attendance_unit =
+    { $days ->
+       *[other] 天有智能体在工作
+    }
+wrapped-attendance_streak = 最长连续记录：{ $days }
+wrapped-attendance_busiest = 最忙的一天：{ $day }
+wrapped-pull_requests_stamp = 已合并
+wrapped-certificate_lead = 智能体风格证书
+wrapped-receipt_turns = 轮次
+wrapped-receipt_pull_requests = 拉取请求
+wrapped-receipt_longest_turn = 最长的一轮
 wrapped-style_night = 夜猫子
 wrapped-style_night_reason = { $percent }% 的轮次在晚上 10 点到凌晨 5 点之间开始。
 wrapped-style_weekend = 周末建造者
@@ -77,6 +92,7 @@ wrapped-note_missing =
     }
 wrapped-note_cloud = 云端计算机上的对话不计入。
 wrapped-note_time = 同时运行的轮次会累加。等待你的时间不计入。
+wrapped-note_tokens = 一部小说按 9 万词计算。费用按各 API 的价格估算。
 wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
@@ -93,7 +109,7 @@ wrapped-post = 我与智能体的 { $year } 年，由 Zuse 总结：{ $url }
 wrapped-open = 打开 Wrapped { $year }
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = 看看你与智能体的一年
-wrapped-share_detail = 卡片不显示项目名称、计算机名称或费用。
+wrapped-share_detail = 卡片不显示项目名称或计算机名称。只有报销单显示费用。
 wrapped-post_on_x = 发布到 X
 wrapped-post_ready = 图片已复制，请粘贴到你的帖子中。
 wrapped-save_image = 保存图片

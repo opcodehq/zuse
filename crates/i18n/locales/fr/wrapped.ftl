@@ -14,37 +14,7 @@ wrapped-turns_detail =
         [one] 1 jour
        *[other] { $days_text } jours
     }
-wrapped-turns_key =
-    { $count ->
-        [one] Chaque carré est un tour
-       *[other] Chaque carré représente { $count_text } tours
-    }
-wrapped-time_lead = Ils ont travaillé
-wrapped-time_unit =
-    { $hours ->
-        [one] heure
-       *[other] heures
-    }
-wrapped-time_days = Soit plus de { $days } jours sans pause
-wrapped-models_lead = Le modèle que vous avez le plus utilisé
-wrapped-models_detail = { $agent } a effectué { $percent } % des tours
-wrapped-busiest_day_lead = Votre journée la plus chargée
-wrapped-busiest_day_detail =
-    { $turns ->
-        [one] 1 tour
-       *[other] { $turns_text } tours
-    } et { $duration } de travail des agents
 wrapped-time_of_day_lead = Votre heure la plus chargée commence à
-wrapped-time_of_day_detail = { $percent } % des tours ont commencé pendant cette heure
-wrapped-longest_lead = Le tour le plus long a duré
-wrapped-longest_detail = { $day }, avec { $model }
-wrapped-streak_lead = Votre plus longue série
-wrapped-streak_unit =
-    { $days ->
-        [one] jour
-       *[other] jours
-    }
-wrapped-streak_detail = Un agent a travaillé chaque jour du { $from } au { $to }
 wrapped-pull_requests_lead = Vos agents ont ouvert
 wrapped-pull_requests_unit =
     { $count ->
@@ -54,7 +24,51 @@ wrapped-pull_requests_unit =
 wrapped-pull_requests_detail = { $merged } fusionnées à ce jour
 wrapped-interns_lead = Vos Interns ont effectué
 wrapped-interns_detail = { $percent } % des tours, { $duration } de travail
-wrapped-style_lead = Votre style avec les agents
+wrapped-pass_title = Badge du chef
+wrapped-pass_holder = Les agents travaillent pour vous
+wrapped-review_title = Évaluation annuelle
+wrapped-review_subject = Vos agents, { $year }
+wrapped-review_turns = Tours effectués
+wrapped-review_chats = Discussions
+wrapped-days_worked = Jours travaillés
+wrapped-hours_worked = Heures travaillées
+wrapped-review_exceeds = Dépasse les attentes
+wrapped-review_day_off = A demandé un jour de congé
+wrapped-tokens_lead = Vos agents ont traité
+wrapped-tokens_unit = tokens
+wrapped-novels_lead = Ils ont écrit
+wrapped-novels_unit =
+    { $novels ->
+        [one] tokens, environ 1 roman
+       *[other] tokens, environ { $novels_text } romans
+    }
+wrapped-novels_key =
+    { $count ->
+        [one] Un livre vaut un roman
+       *[other] Un livre vaut { $count_text } romans
+    }
+wrapped-expenses_title = Note de frais
+wrapped-expenses_subject = Vos tokens au prix de l'API
+wrapped-expenses_rest = Tout le reste
+wrapped-expenses_detail = Vos abonnements vous ont peut-être coûté bien moins.
+wrapped-expenses_unpriced = Les modèles sans prix connu ne sont pas comptés.
+wrapped-dollars = { $amount } $
+wrapped-time_card = Pointage
+wrapped-share_of_turns = { $percent } % des tours
+wrapped-models_title = Modèle de l'année
+wrapped-attendance_title = Présence
+wrapped-attendance_unit =
+    { $days ->
+        [one] jour avec un agent au travail
+       *[other] jours avec un agent au travail
+    }
+wrapped-attendance_streak = Plus longue série : { $days }
+wrapped-attendance_busiest = Le plus chargé : { $day }
+wrapped-pull_requests_stamp = Fusionné
+wrapped-certificate_lead = Certificat de style avec les agents
+wrapped-receipt_turns = Tours
+wrapped-receipt_pull_requests = Pull requests
+wrapped-receipt_longest_turn = Tour le plus long
 wrapped-style_night = Oiseau de nuit
 wrapped-style_night_reason = { $percent } % des tours ont commencé entre 22 h et 5 h.
 wrapped-style_weekend = Bâtisseur du week-end
@@ -86,6 +100,7 @@ wrapped-note_missing =
     }
 wrapped-note_cloud = Les chats sur les ordinateurs cloud ne sont pas comptés.
 wrapped-note_time = Les tours exécutés en même temps sont additionnés. Le temps passé à vous attendre n'est pas compté.
+wrapped-note_tokens = Un roman compte pour 90 000 mots. Les coûts sont estimés aux prix de chaque API.
 wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
@@ -104,7 +119,7 @@ wrapped-post = Mon année { $year } avec les agents, résumée par Zuse : { $url
 wrapped-open = Ouvrir Wrapped { $year }
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = Voir votre année avec les agents
-wrapped-share_detail = Aucune carte ne montre de nom de projet, de nom d'ordinateur ou de coût.
+wrapped-share_detail = Aucune carte ne montre de nom de projet ou d'ordinateur. Seule la note de frais montre des coûts.
 wrapped-post_on_x = Publier sur X
 wrapped-post_ready = Image copiée. Collez-la dans votre publication.
 wrapped-save_image = Enregistrer l'image

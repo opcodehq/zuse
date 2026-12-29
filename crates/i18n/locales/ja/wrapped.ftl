@@ -11,33 +11,7 @@ wrapped-turns_detail =
     }、{ $days ->
        *[other] { $days_text } 日間
     }
-wrapped-turns_key =
-    { $count ->
-       *[other] 四角 1 つが { $count_text } ターン
-    }
-wrapped-time_lead = エージェントが働いた時間
-wrapped-time_unit =
-    { $hours ->
-       *[other] 時間
-    }
-wrapped-time_days = 休みなしで { $days } 日を超える長さ
-wrapped-models_lead = いちばん使ったモデル
-wrapped-models_detail = 全ターンの { $percent }% を { $agent } が担当
-wrapped-busiest_day_lead = いちばん忙しかった日
-wrapped-busiest_day_detail =
-    { $turns ->
-       *[other] { $turns_text } ターン
-    }、エージェントの作業 { $duration }
 wrapped-time_of_day_lead = いちばん忙しい 1 時間の始まり
-wrapped-time_of_day_detail = 全ターンの { $percent }% がこの 1 時間に開始
-wrapped-longest_lead = いちばん長かったターン
-wrapped-longest_detail = { $day }、{ $model }
-wrapped-streak_lead = 最長の連続記録
-wrapped-streak_unit =
-    { $days ->
-       *[other] 日
-    }
-wrapped-streak_detail = { $from }から{ $to }まで毎日エージェントが稼働
 wrapped-pull_requests_lead = エージェントが開いた数
 wrapped-pull_requests_unit =
     { $count ->
@@ -46,7 +20,48 @@ wrapped-pull_requests_unit =
 wrapped-pull_requests_detail = これまでに { $merged } 件をマージ
 wrapped-interns_lead = Intern が動いた回数
 wrapped-interns_detail = 全ターンの { $percent }%、作業 { $duration }
-wrapped-style_lead = あなたのエージェントスタイル
+wrapped-pass_title = ボス証
+wrapped-pass_holder = エージェントの上司はあなた
+wrapped-review_title = 人事評価
+wrapped-review_subject = エージェント { $year }
+wrapped-review_turns = ターン数
+wrapped-review_chats = チャット
+wrapped-days_worked = 稼働日数
+wrapped-hours_worked = 稼働時間
+wrapped-review_exceeds = 期待を上回る
+wrapped-review_day_off = 休みを希望した
+wrapped-tokens_lead = エージェントが処理した量
+wrapped-tokens_unit = トークン
+wrapped-novels_lead = 書いた量
+wrapped-novels_unit =
+    { $novels ->
+       *[other] トークン、小説およそ { $novels_text } 冊分
+    }
+wrapped-novels_key =
+    { $count ->
+       *[other] 本 1 冊は小説 { $count_text } 冊分
+    }
+wrapped-expenses_title = 経費精算書
+wrapped-expenses_subject = トークンを API 料金で換算
+wrapped-expenses_rest = その他
+wrapped-expenses_detail = 実際のプラン料金はずっと安いかもしれません。
+wrapped-expenses_unpriced = 料金が不明なモデルは含みません。
+wrapped-dollars = ${ $amount }
+wrapped-time_card = タイムカード
+wrapped-share_of_turns = 全ターンの { $percent }%
+wrapped-models_title = 今年のモデル
+wrapped-attendance_title = 出勤簿
+wrapped-attendance_unit =
+    { $days ->
+       *[other] 日、エージェントが稼働
+    }
+wrapped-attendance_streak = 最長の連続記録：{ $days }
+wrapped-attendance_busiest = いちばん忙しかった日：{ $day }
+wrapped-pull_requests_stamp = マージ済み
+wrapped-certificate_lead = エージェントスタイル認定証
+wrapped-receipt_turns = ターン
+wrapped-receipt_pull_requests = プルリクエスト
+wrapped-receipt_longest_turn = 最長のターン
 wrapped-style_night = 夜型
 wrapped-style_night_reason = 全ターンの { $percent }% が 22 時から 5 時の間に開始。
 wrapped-style_weekend = 週末ビルダー
@@ -77,6 +92,7 @@ wrapped-note_missing =
     }
 wrapped-note_cloud = クラウドコンピューターのチャットは含みません。
 wrapped-note_time = 同時に動いたターンは合計しています。あなたを待っていた時間は含みません。
+wrapped-note_tokens = 小説 1 冊は 9 万語として計算しています。費用は各 API の料金による概算です。
 wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
@@ -93,7 +109,7 @@ wrapped-post = エージェントと過ごした { $year } 年を Zuse でまと
 wrapped-open = Wrapped { $year } を開く
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = エージェントとの一年を見る
-wrapped-share_detail = カードにプロジェクト名、コンピューター名、費用は表示されません。
+wrapped-share_detail = カードにプロジェクト名やコンピューター名は表示されません。費用が載るのは経費精算書だけです。
 wrapped-post_on_x = X に投稿
 wrapped-post_ready = 画像をコピーしました。投稿に貼り付けてください。
 wrapped-save_image = 画像を保存

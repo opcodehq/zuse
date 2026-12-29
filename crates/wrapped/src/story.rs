@@ -62,7 +62,6 @@ fn draw(posters: Vec<Poster>) -> Vec<Card> {
                 scope.spawn(move || {
                     Some(Card {
                         name: poster.name.into(),
-                        tint: format!("#{:06x}", poster.tint),
                         alt: plain(&poster.alt),
                         picture: poster.canvas.png()?,
                     })
@@ -92,6 +91,9 @@ fn notes(told: &Told, words: &Words) -> Vec<String> {
     }
     if told.worked_ms() > 0 {
         notes.push(text::note_time(w));
+    }
+    if told.spent().is_some() {
+        notes.push(text::note_tokens(w));
     }
     notes.push(text::note_cloud(w));
     notes.push(text::share_detail(w));

@@ -9,7 +9,7 @@ pub struct Style {
     pub title: String,
     /// What in the year earned it.
     pub reason: String,
-    pub mascot: (&'static str, &'static str),
+    pub mascot: &'static str,
 }
 
 /// Nothing counts for more than this many times what it takes, so one
@@ -41,61 +41,61 @@ pub fn style(told: &Told, words: &Words) -> Style {
             night / 0.25,
             text::style_night(w),
             text::style_night_reason(w, night_percent),
-            ("viking", "blue"),
+            "viking",
         ),
         (
             weekend / 0.4,
             text::style_weekend(w),
             text::style_weekend_reason(w, weekend_percent),
-            ("breeze", "teal"),
+            "breeze",
         ),
         (
             early / 0.25,
             text::style_early(w),
             text::style_early_reason(w, early_percent),
-            ("goggles", "orange"),
+            "goggles",
         ),
         (
             delegated / 0.3,
             text::style_delegator(w),
             text::style_delegator_reason(w, delegated_percent),
-            ("hex", "teal"),
+            "hex",
         ),
         (
             varied as f32 / 5.,
             text::style_explorer(w),
             text::style_explorer_reason(w, words.number(varied as u32)),
-            ("nova", "pink"),
+            "nova",
         ),
         (
             streak as f32 / 14.,
             text::style_streak(w),
             text::style_streak_reason(w, words.number(streak)),
-            ("champ", "coral"),
+            "champ",
         ),
         (
             longest as f32 / (3 * HOUR_MS) as f32,
             text::style_marathon(w),
             text::style_marathon_reason(w, words.duration(longest)),
-            ("ace", "orange"),
+            "ace",
         ),
         (
             opened as f32 / 100.,
             text::style_shipper(w),
             text::style_shipper_reason(w, words.number(opened)),
-            ("rogue", "violet"),
+            "rogue",
         ),
         (
             loyal / 0.85,
             text::style_loyal(w),
             text::style_loyal_reason(w, favourite, loyal_percent),
-            ("blush", "pink"),
+            "blush",
         ),
     ];
     let mut best = Style {
         title: text::style_all_rounder(w),
         reason: text::style_all_rounder_reason(w),
-        mascot: ("bones", "coral"),
+        mascot: "bones",
     };
     let mut highest = 0.;
     for (score, title, reason, mascot) in styles {

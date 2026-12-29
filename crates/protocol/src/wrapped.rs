@@ -54,11 +54,24 @@ pub struct Year {
     pub hours: [u32; 24],
     /// Turns by model name.
     pub models: BTreeMap<String, u32>,
-    /// Turns by agent name.
-    pub agents: BTreeMap<String, u32>,
     pub longest: Option<LongestTurn>,
     pub pull_requests: PullRequests,
     pub interns: Vec<InternYear>,
+    pub spent: Spent,
+}
+
+/// The tokens of those chats, and what they cost at API prices.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Spent {
+    /// Read and written, in each month.
+    pub tokens: [u64; 12],
+    /// How many of them the models wrote.
+    pub written: u64,
+    /// US dollars by model name, only models with a known price.
+    pub cost: BTreeMap<String, f64>,
+    /// Whether some of the tokens have no known price.
+    pub unpriced: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,14 +148,13 @@ pub struct Story {
 }
 
 /// One idea as a poster to look at and to share, 1080 by 1350 pixels. It
-/// names no project or computer and shows no money.
+/// names no project or computer, and only the one called `expenses` shows
+/// money.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Card {
     /// What it is about, for a file name, such as `longest-turn`.
     pub name: String,
-    /// The colour that goes around it on screen, `#rrggbb`.
-    pub tint: String,
     /// A base64 PNG.
     pub picture: String,
     /// The picture in words.

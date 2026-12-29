@@ -9,7 +9,7 @@ use serde_json::json;
 use std::sync::Arc;
 use zuse_protocol::interns::InternAvatar;
 use zuse_protocol::wrapped::{
-    Day, InternFace, InternYear, LongestTurn, PullRequests, YEAR, Year, YearRequest,
+    Day, InternFace, InternYear, LongestTurn, PullRequests, Spent, YEAR, Year, YearRequest,
 };
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 use zuse_ui::*;
@@ -110,7 +110,18 @@ fn made_up(year: i32) -> Year {
             ("GPT-6.3", 31),
             ("Claude Sonnet 5.6", 13),
         ]),
-        agents: shares([("Claude Code", 0), ("Codex", 31), ("Grok", 8)]),
+        spent: Spent {
+            tokens: [38, 52, 71, 96, 118, 92, 60, 131, 186, 268, 402, 326].map(|m| m * 1_000_000),
+            written: 48_000_000,
+            cost: [
+                ("Claude Opus 5.6", 1690.),
+                ("GPT-6.3", 720.),
+                ("Claude Sonnet 5.6", 230.),
+            ]
+            .map(|(model, cost)| (model.into(), cost))
+            .into(),
+            unpriced: false,
+        },
         longest: Some(LongestTurn {
             worked_ms: 5 * HOUR + 2 * HOUR / 3,
             day: date(9, 22),

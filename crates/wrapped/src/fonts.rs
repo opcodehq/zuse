@@ -14,33 +14,59 @@ use zuse_i18n::Locale;
 
 const REGULAR: &[u8] = include_bytes!("../../ui/assets/fonts/Geist.ttf");
 const MEDIUM: &[u8] = include_bytes!("../../ui/assets/fonts/Geist-Medium.ttf");
+const MONO: &[u8] = include_bytes!("../../ui/assets/fonts/GeistMono-Medium.ttf");
+
+/// The app's own fonts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    Geist,
+    Mono,
+}
+
+impl Own {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Geist => "Geist",
+            Self::Mono => "Geist Mono",
+        }
+    }
+
+    fn face(self) -> &'static Face<'static> {
+        static GEIST: OnceLock<Face<'static>> = OnceLock::new();
+        static MONO_FACE: OnceLock<Face<'static>> = OnceLock::new();
+        let (face, data) = match self {
+            Self::Geist => (&GEIST, MEDIUM),
+            Self::Mono => (&MONO_FACE, MONO),
+        };
+        face.get_or_init(|| Face::from_slice(data, 0).expect("Geist is a font"))
+    }
+}
 
 /// Letters in a row that one font draws.
 #[derive(Debug)]
 pub struct Run {
-    /// `None` for Geist.
+    /// `None` for the app's own font.
     pub family: Option<String>,
     pub text: String,
     /// In ems, once its letters are joined.
     pub width: f32,
 }
 
-/// `text`, font by font.
-pub fn runs(text: &str, locale: Locale) -> Vec<Run> {
-    static GEIST: OnceLock<Face<'static>> = OnceLock::new();
-    let geist = GEIST.get_or_init(|| Face::from_slice(MEDIUM, 0).expect("Geist is a font"));
-    let own = |letter: char| geist.glyph_index(letter).is_some() && !unseen(letter);
-    let foreign = |letter: char| geist.glyph_index(letter).is_none() && !unseen(letter);
+/// `text`, font by font, with all that `font` has in it.
+pub fn runs(text: &str, font: Own, locale: Locale) -> Vec<Run> {
+    let face = font.face();
+    let own = |letter: char| face.glyph_index(letter).is_some() && !unseen(letter);
+    let foreign = |letter: char| face.glyph_index(letter).is_none() && !unseen(letter);
     let mut runs = Vec::new();
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
         let drawn = if foreign(first) {
-            // The space that follows is Geist's: an emoji font has a wide one.
+            // The space that follows is the app's: an emoji font has a wide one.
             let end = rest.find(own).unwrap_or(rest.len());
             pick(&database(true), rest[..end].trim_end(), locale)
         } else {
             set(
-                geist,
+                face,
                 None,
                 &rest[..rest.find(foreign).unwrap_or(rest.len())],
             )
@@ -54,25 +80,27 @@ pub fn runs(text: &str, locale: Locale) -> Vec<Run> {
 
 /// Whether this computer has the letters of `text`.
 pub fn can_write(text: &str, locale: Locale) -> bool {
-    let written: usize = runs(text, locale).iter().map(|run| run.text.len()).sum();
+    let runs = runs(text, Own::Geist, locale);
+    let written: usize = runs.iter().map(|run| run.text.len()).sum();
     written == text.len()
 }
 
-/// Geist, with `all` the computer's own fonts as well, which take a moment to
+/// The app's own fonts, with `all` the computer's own fonts as well, which take a moment to
 /// find.
 pub fn database(all: bool) -> Arc<Database> {
-    static GEIST: OnceLock<Arc<Database>> = OnceLock::new();
+    static OWN: OnceLock<Arc<Database>> = OnceLock::new();
     static ALL: OnceLock<Arc<Database>> = OnceLock::new();
     let load = || {
         let mut fonts = Database::new();
-        fonts.load_font_data(REGULAR.to_vec());
-        fonts.load_font_data(MEDIUM.to_vec());
+        for font in [REGULAR, MEDIUM, MONO] {
+            fonts.load_font_data(font.to_vec());
+        }
         if all {
             fonts.load_system_fonts();
         }
         Arc::new(fonts)
     };
-    if all { &ALL } else { &GEIST }.get_or_init(load).clone()
+    if all { &ALL } else { &OWN }.get_or_init(load).clone()
 }
 
 /// The font that gets furthest in `text`, with what it can draw. The first of
@@ -254,9 +282,9 @@ mod tests {
 
     #[test]
     fn geist_draws_what_it_has_on_every_computer() {
-        let one = runs("Scout 9", Locale::Ja);
+        let one = runs("Scout 9", Own::Mono, Locale::Ja);
         assert_eq!((one.len(), &one[0].family), (1, &None));
-        let mixed = runs("Scout 漢 9", Locale::En);
+        let mixed = runs("Scout 漢 9", Own::Geist, Locale::En);
         let (first, last) = (&mixed[0], &mixed[mixed.len() - 1]);
         assert_eq!((first.text.as_str(), &first.family), ("Scout ", &None));
         assert_eq!((last.text.trim(), &last.family), ("9", &None));

@@ -5,6 +5,7 @@
 //! from disk or sent anywhere.
 mod canvas;
 mod cards;
+mod dither;
 mod fonts;
 mod story;
 mod style;

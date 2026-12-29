@@ -1,9 +1,12 @@
 //! One poster: an SVG put together shape by shape, then drawn to a PNG on
 //! this computer.
-use crate::fonts::{self, Run, database, runs};
+use crate::{
+    dither::{Shade, dots},
+    fonts::{Own, Run, database, runs},
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use resvg::{
-    tiny_skia::{Pixmap, Transform},
+    tiny_skia::{self, Pixmap, Transform},
     usvg,
 };
 use std::fmt::Write as _;
@@ -64,6 +67,7 @@ pub struct Line<'a> {
     align: Align,
     width: f32,
     quiet: bool,
+    font: Own,
 }
 
 pub fn line(text: &str, at: (f32, f32), size: f32, color: Color) -> Line<'_> {
@@ -75,6 +79,7 @@ pub fn line(text: &str, at: (f32, f32), size: f32, color: Color) -> Line<'_> {
         align: Align::Start,
         width: f32::MAX,
         quiet: false,
+        font: Own::Geist,
     }
 }
 
@@ -107,6 +112,14 @@ impl Line<'_> {
             ..self
         }
     }
+
+    /// As on a form or a receipt.
+    pub fn mono(self) -> Self {
+        Self {
+            font: Own::Mono,
+            ..self
+        }
+    }
 }
 
 /// How a mascot stands: what it is doing, where its middle is, how big it is
@@ -136,29 +149,26 @@ impl Stance {
 
 pub struct Canvas {
     svg: String,
+    ground: Color,
     locale: Locale,
     clips: usize,
-    /// Whether Geist has every letter so far.
-    geist: bool,
+    fills: usize,
+    /// Whether the app's own fonts have every letter so far.
+    own: bool,
 }
 
 impl Canvas {
-    /// A sheet of `ground` with the app's name and website on top in `ink`.
-    pub fn new(locale: Locale, name: &str, ground: Color, ink: Color) -> Self {
-        let mut canvas = Self {
+    pub fn new(locale: Locale, ground: Color) -> Self {
+        Self {
             svg: format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" font-family="Geist">"#
             ),
+            ground,
             locale,
             clips: 0,
-            geist: true,
-        };
-        canvas.rect(area(0., 0., WIDTH, HEIGHT), 0., ground);
-        canvas.mark(area(MARGIN, 66., 44., 44.), ink);
-        canvas.write(line(name, (MARGIN + 58., 99.), 32., ink));
-        let website = WEBSITE.trim_start_matches("https://www.");
-        canvas.write(line(website, (WIDTH - MARGIN, 99.), 32., ink).ended());
-        canvas
+            fills: 0,
+            own: true,
+        }
     }
 
     /// Any other SVG, with all its values already safe to set.
@@ -199,9 +209,79 @@ impl Canvas {
         self.svg.push_str("</g>");
     }
 
+    /// Fills `area` with dots of `cell` pixels in two colours, as `shade` says
+    /// for the middle of each, counted from the corner of `area`.
+    pub fn dither(
+        &mut self,
+        area: Area,
+        cell: f32,
+        colors: [Color; 2],
+        shade: impl Fn(f32, f32) -> Shade,
+    ) {
+        let cells = |length: f32| (length / cell).round() as usize;
+        let middle = |index: usize| (index as f32 + 0.5) * cell;
+        let grid = (cells(area.width), cells(area.height));
+        let drawn = dots(grid, |column, row| shade(middle(column), middle(row)));
+        for (color, dots) in colors.into_iter().zip(drawn) {
+            let mut path = String::new();
+            for (column, row, length) in dots {
+                let (x, y) = (column as f32 * cell, row as f32 * cell);
+                let length = length as f32 * cell;
+                let _ = write!(
+                    path,
+                    "M{} {}h{length}v{cell}h-{length}z",
+                    area.x + x,
+                    area.y + y
+                );
+            }
+            self.path(&path, color);
+        }
+    }
+
+    /// [`Self::dither`] in one colour, `shade` being how solid it is.
+    pub fn shade(&mut self, area: Area, cell: f32, color: Color, shade: impl Fn(f32, f32) -> f32) {
+        self.dither(area, cell, [color; 2], |x, y| Shade {
+            amount: shade(x, y),
+            second: 0.,
+        });
+    }
+
     /// `size`, or the largest below it at which `text` stays within `width`.
     pub fn fit(&self, text: &str, size: f32, width: f32) -> f32 {
-        fit(&runs(&plain(text), self.locale), size, width)
+        fit(&runs(&plain(text), Own::Geist, self.locale), size, width)
+    }
+
+    /// How far one line of `text` reaches at `size`.
+    pub fn width(&self, text: &str, size: f32) -> f32 {
+        let runs = runs(&plain(text), Own::Geist, self.locale);
+        size * across(&runs, size)
+    }
+
+    /// `text` in as few lines as stay within `width` at `size`, as even as
+    /// they get, broken where its language breaks lines.
+    pub fn wrapped(&self, text: &str, size: f32, width: f32) -> Vec<String> {
+        let text = plain(text);
+        let widest = self.broken(&text, size, width);
+        let narrower = (1..10).map(|step| width * (1. - 0.05 * step as f32));
+        narrower
+            .map(|width| self.broken(&text, size, width))
+            .take_while(|lines| lines.len() == widest.len())
+            .last()
+            .unwrap_or(widest)
+    }
+
+    fn broken(&self, text: &str, size: f32, width: f32) -> Vec<String> {
+        let mut lines = vec![String::new()];
+        for word in words(text) {
+            let line = lines.last_mut().expect("there is always a line");
+            let longer = format!("{line}{word}");
+            if line.is_empty() || self.fit(longer.trim_end(), size, width) >= size {
+                *line = longer;
+            } else {
+                lines.push(word.to_owned());
+            }
+        }
+        lines
     }
 
     pub fn write(&mut self, line: Line) {
@@ -209,11 +289,12 @@ impl Canvas {
         if text.is_empty() {
             return;
         }
-        let mut runs = runs(&text, self.locale);
-        while fit(&runs, line.size, line.width) < SMALLEST.min(line.size) {
+        let mut set = runs(&text, line.font, self.locale);
+        while fit(&set, line.size, line.width) < SMALLEST.min(line.size) {
             text = shorter(&text);
-            runs = fonts::runs(&text, self.locale);
+            set = runs(&text, line.font, self.locale);
         }
+        let runs = set;
         let size = fit(&runs, line.size, line.width);
         let spacing = size * spacing(&runs, line.size);
         let across = size * runs.iter().map(|run| run.width).sum::<f32>();
@@ -228,8 +309,8 @@ impl Canvas {
             _ => (line.at.0 - before, "start"),
         };
         for run in &runs {
-            let family = run.family.as_deref().unwrap_or("Geist");
-            self.geist &= run.family.is_none();
+            let family = run.family.as_deref().unwrap_or(line.font.name());
+            self.own &= run.family.is_none();
             self.put(format_args!(
                 r##"<text x="{x}" y="{}" xml:space="preserve" font-family="'{}'" font-size="{size}" font-weight="500" letter-spacing="{spacing}" text-anchor="{anchor}" fill="#{:06x}" fill-opacity="{}">{}</text>"##,
                 line.at.1,
@@ -242,7 +323,8 @@ impl Canvas {
         }
     }
 
-    fn mark(&mut self, at: Area, color: Color) {
+    /// The app's logo.
+    pub fn mark(&mut self, at: Area, color: Color) {
         let start = MARK.find("<path").unwrap_or_default();
         let end = MARK.rfind("</svg>").unwrap_or(MARK.len());
         let path = MARK[start..end].replace("currentColor", &format!("#{color:06x}"));
@@ -286,7 +368,26 @@ impl Canvas {
             stance.lean,
             stance.size / SIDE as f32
         ));
-        for layer in draw(&still_pose(mascot, stance.act), color.body) {
+        let layers = draw(&still_pose(mascot, stance.act), color.body);
+        for layer in layers {
+            if let Some(((x, y), radius, stops)) = layer.gradient() {
+                self.fills += 1;
+                let id = self.fills;
+                self.put(format_args!(
+                    r#"<radialGradient id="fill-{id}" gradientUnits="userSpaceOnUse" cx="{x:.1}" cy="{y:.1}" r="{radius:.1}">"#
+                ));
+                for (at, color) in stops {
+                    self.put(format_args!(
+                        r##"<stop offset="{at}" stop-color="#{color:06x}"/>"##
+                    ));
+                }
+                self.put(format_args!(
+                    r#"</radialGradient><path d="{}" fill="url(#fill-{id})" fill-opacity="{}"/>"#,
+                    layer.svg(),
+                    layer.alpha,
+                ));
+                continue;
+            }
             self.put(format_args!(
                 r##"<path d="{}" fill="#{:06x}" fill-opacity="{}"/>"##,
                 layer.svg(),
@@ -300,16 +401,36 @@ impl Canvas {
     /// The poster as a base64 PNG, or nothing if it cannot be drawn.
     pub fn png(self) -> Option<String> {
         let mut pixels = Pixmap::new(WIDTH as u32, HEIGHT as u32)?;
+        let [_, red, green, blue] = self.ground.to_be_bytes();
+        pixels.fill(tiny_skia::Color::from_rgba8(red, green, blue, 255));
         let tree = self.laid_out()?;
         resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
         encode(&pixels).ok()
+    }
+
+    /// How much of what is drawn covers each `cell` of the poster, without its
+    /// ground: a function of a place on it.
+    pub fn coverage(self, cell: f32) -> impl Fn(f32, f32) -> f32 {
+        let (columns, rows) = ((WIDTH / cell) as u32, (HEIGHT / cell).ceil() as u32);
+        let drawn = Pixmap::new(columns, rows)
+            .zip(self.laid_out())
+            .map(|(mut pixels, tree)| {
+                let smaller = Transform::from_scale(1. / cell, 1. / cell);
+                resvg::render(&tree, smaller, &mut pixels.as_mut());
+                pixels
+            });
+        move |x, y| {
+            let place = ((x / cell) as u32, (y / cell) as u32);
+            let pixel = drawn.as_ref().and_then(|p| p.pixel(place.0, place.1));
+            pixel.map_or(0., |pixel| f32::from(pixel.alpha()) / 255.)
+        }
     }
 
     fn laid_out(mut self) -> Option<usvg::Tree> {
         self.svg.push_str("</svg>");
         let options = usvg::Options {
             font_family: "Geist".into(),
-            fontdb: database(!self.geist),
+            fontdb: database(!self.own),
             ..usvg::Options::default()
         };
         usvg::Tree::from_str(&self.svg, &options).ok()
@@ -333,7 +454,7 @@ impl Canvas {
     }
 }
 
-/// Twelve posters travel in one message, so they are packed well, without the
+/// The posters travel in one message, so they are packed well, without the
 /// transparency none of them has. That is less than a third of the usual size.
 fn encode(pixels: &Pixmap) -> Result<String, png::EncodingError> {
     let mut file = Vec::new();
@@ -353,9 +474,38 @@ fn encode(pixels: &Pixmap) -> Result<String, png::EncodingError> {
 
 /// `size`, or the largest below it at which `runs` stay within `width`.
 fn fit(runs: &[Run], size: f32, width: f32) -> f32 {
+    size.min(width / across(runs, size).max(0.01))
+}
+
+/// The width of `runs` in ems, spaced as at `size`.
+fn across(runs: &[Run], size: f32) -> f32 {
     let letters: usize = runs.iter().map(|run| run.text.chars().count()).sum();
     let ems: f32 = runs.iter().map(|run| run.width).sum();
-    size.min(width / (ems + letters as f32 * spacing(runs, size)).max(0.01))
+    ems + letters as f32 * spacing(runs, size)
+}
+
+/// `text` in the parts a line can break between: words with the space after
+/// them, and single letters where a language has no spaces. A mark stays with
+/// the letter before it.
+fn words(text: &str) -> Vec<&str> {
+    let unspaced = |letter: char| letter >= '\u{2e80}';
+    let mark = |letter: char| "、。，．・！？：；）」』ー％…".contains(letter);
+    let mut words = Vec::new();
+    let mut start = 0;
+    let mut before = None;
+    for (at, letter) in text.char_indices() {
+        let breaks = before.is_some_and(|before: char| {
+            let after_space = before.is_whitespace() && !letter.is_whitespace();
+            after_space || (unspaced(before) && unspaced(letter) && !mark(letter))
+        });
+        if breaks {
+            words.push(&text[start..at]);
+            start = at;
+        }
+        before = Some(letter);
+    }
+    words.push(&text[start..]);
+    words
 }
 
 /// One letter less, and dots in its place.
@@ -413,7 +563,7 @@ mod tests {
 
     #[test]
     fn long_text_shrinks_until_it_has_to_be_cut() {
-        let size = |name: &str| fit(&runs(name, Locale::En), 48., 214.);
+        let size = |name: &str| fit(&runs(name, Own::Geist, Locale::En), 48., 214.);
         assert_eq!(size("Scout"), 48.);
         assert!(size("Bartholomew the Third") < SMALLEST);
         let mut name = String::from("Bartholomew the Third");
@@ -424,6 +574,15 @@ mod tests {
             name.starts_with("Bartholomew") && name.ends_with('…'),
             "{name}"
         );
+    }
+
+    #[test]
+    fn lines_break_between_words_or_letters_without_spaces() {
+        assert_eq!(words("One turn ran"), ["One ", "turn ", "ran"]);
+        assert_eq!(words("記録、Zuse 3"), ["記", "録、Zuse ", "3"]);
+        let canvas = Canvas::new(Locale::En, 0);
+        let lines = canvas.wrapped("One turn ran for a while", 40., 300.);
+        assert!(lines.len() > 1 && lines.concat() == "One turn ran for a while");
     }
 
     #[test]

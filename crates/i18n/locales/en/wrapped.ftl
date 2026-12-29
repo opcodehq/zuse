@@ -22,44 +22,9 @@ wrapped-turns_detail =
         [one] 1 day
        *[other] { $days_text } days
     }
-wrapped-turns_key =
-    { $count ->
-        [one] Each square is one turn
-       *[other] Each square is { $count_text } turns
-    }
-
-wrapped-time_lead = They worked for
-wrapped-time_unit =
-    { $hours ->
-        [one] hour
-       *[other] hours
-    }
-wrapped-time_days = That is more than { $days } days without a break
-
-wrapped-models_lead = The model you used most
-wrapped-models_detail = { $agent } took { $percent }% of all turns
-
-wrapped-busiest_day_lead = Your busiest day
-wrapped-busiest_day_detail =
-    { $turns ->
-        [one] 1 turn
-       *[other] { $turns_text } turns
-    } and { $duration } of agent work
 
 # The figure is an hour of the day, such as 2 PM.
 wrapped-time_of_day_lead = Your busiest hour starts at
-wrapped-time_of_day_detail = { $percent }% of all turns started in that hour
-
-wrapped-longest_lead = The longest turn ran for
-wrapped-longest_detail = { $day }, with { $model }
-
-wrapped-streak_lead = Your longest streak
-wrapped-streak_unit =
-    { $days ->
-        [one] day
-       *[other] days
-    }
-wrapped-streak_detail = An agent worked every day from { $from } to { $to }
 
 wrapped-pull_requests_lead = Your agents opened
 wrapped-pull_requests_unit =
@@ -72,8 +37,62 @@ wrapped-pull_requests_detail = { $merged } merged so far
 wrapped-interns_lead = Your Interns took
 wrapped-interns_detail = { $percent }% of all turns, { $duration } of work
 
+# The reader's own staff pass: agents are their interns.
+wrapped-pass_title = Boss pass
+wrapped-pass_holder = The one the agents report to
+
+# A form about the agents, with two boxes: the first is ticked, the second is not.
+wrapped-review_title = Performance review
+wrapped-review_subject = Your agents, { $year }
+wrapped-review_turns = Turns taken
+wrapped-review_chats = Chats
+wrapped-days_worked = Days worked
+wrapped-hours_worked = Hours worked
+wrapped-review_exceeds = Exceeds expectations
+wrapped-review_day_off = Asked for a day off
+
+# { $novels } and { $count } decide the plural.
+wrapped-tokens_lead = Your agents got through
+wrapped-tokens_unit = tokens
+wrapped-novels_lead = They wrote
+wrapped-novels_unit =
+    { $novels ->
+        [one] tokens, about 1 novel
+       *[other] tokens, about { $novels_text } novels
+    }
+wrapped-novels_key =
+    { $count ->
+        [one] One book is one novel
+       *[other] One book is { $count_text } novels
+    }
+
+# { $amount } is a whole number of US dollars.
+wrapped-expenses_title = Expense report
+wrapped-expenses_subject = Your tokens at API prices
+wrapped-expenses_rest = Everything else
+wrapped-expenses_detail = Your plans may have cost you far less.
+wrapped-expenses_unpriced = Models without a known price are left out.
+wrapped-dollars = ${ $amount }
+
+# Labels on other forms, a stamp and a receipt.
+wrapped-time_card = Time card
+wrapped-share_of_turns = { $percent }% of turns
+wrapped-models_title = Model of the year
+wrapped-attendance_title = Attendance
+wrapped-attendance_unit =
+    { $days ->
+        [one] day with an agent at work
+       *[other] days with an agent at work
+    }
+wrapped-attendance_streak = Longest streak: { $days }
+wrapped-attendance_busiest = Busiest: { $day }
+wrapped-pull_requests_stamp = Merged
+wrapped-certificate_lead = This certifies your agent style
+wrapped-receipt_turns = Turns
+wrapped-receipt_pull_requests = Pull requests
+wrapped-receipt_longest_turn = Longest turn
+
 # Short durations: hours and minutes, hours alone, minutes alone.
-wrapped-style_lead = Your agent style
 wrapped-style_night = Night owl
 wrapped-style_night_reason = { $percent }% of all turns started between 10 PM and 5 AM.
 wrapped-style_weekend = Weekend builder
@@ -108,6 +127,7 @@ wrapped-note_missing =
     }
 wrapped-note_cloud = Chats on cloud computers are not counted.
 wrapped-note_time = Turns that ran at the same time are added together. Time spent waiting for you is left out.
+wrapped-note_tokens = A novel is taken as 90,000 words. Costs are estimates at the prices of each API.
 
 # The picture to share. Each line stands beside or below its number.
 # Heads the picture: people who see it should know which app made it.
@@ -131,7 +151,7 @@ wrapped-post = My { $year } with agents, wrapped by Zuse: { $url }
 wrapped-open = Open Wrapped { $year }
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = See your year with agents
-wrapped-share_detail = No card shows project names, computer names or costs.
+wrapped-share_detail = No card shows project names or computer names. Only the expense report shows costs.
 wrapped-post_on_x = Post on X
 wrapped-post_ready = Image copied. Paste it into your post.
 wrapped-save_image = Save image

@@ -4,8 +4,6 @@
 export interface Card {
   /** For the file name, such as `longest-turn`. */
   name: string;
-  /** The colour that goes around it on screen, `#rrggbb`. */
-  tint: string;
   /** A base64 PNG, 1080 by 1350. */
   picture: string;
   /** The picture in words. */

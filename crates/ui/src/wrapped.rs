@@ -43,8 +43,6 @@ struct Told {
 
 struct Poster {
     name: String,
-    /// The colour that goes around it.
-    tint: u32,
     alt: SharedString,
     image: Arc<Image>,
 }

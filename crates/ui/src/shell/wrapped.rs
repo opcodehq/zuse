@@ -66,10 +66,10 @@ impl Shell {
         let hide = tr(cx, msg::wrapped::hide);
         let ring = theme.text;
         let accent_ink = gpui::rgb(0x10110c);
-        let peeking = [("ace", "coral"), ("hex", "teal")].map(|(mascot, color)| {
+        let peeking = ["ace", "hex"].map(|mascot| {
             let avatar = InternAvatar {
                 mascot: mascot.into(),
-                color: color.into(),
+                color: "violet".into(),
             };
             div().ml(px(-8.)).child(intern_avatar(&avatar, 46.))
         });

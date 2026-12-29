@@ -11,33 +11,7 @@ wrapped-turns_detail =
     }，{ $days ->
        *[other] 分布在 { $days_text } 天
     }
-wrapped-turns_key =
-    { $count ->
-       *[other] 每個方塊代表 { $count_text } 輪
-    }
-wrapped-time_lead = 它們工作了
-wrapped-time_unit =
-    { $hours ->
-       *[other] 小時
-    }
-wrapped-time_days = 相當於連續工作超過 { $days } 天
-wrapped-models_lead = 你最常用的模型
-wrapped-models_detail = { $agent } 完成了全部輪次的 { $percent }%
-wrapped-busiest_day_lead = 你最忙的一天
-wrapped-busiest_day_detail =
-    { $turns ->
-       *[other] { $turns_text } 輪
-    }，代理程式工作 { $duration }
 wrapped-time_of_day_lead = 你最忙的一小時始於
-wrapped-time_of_day_detail = { $percent }% 的輪次在這一小時內開始
-wrapped-longest_lead = 最長的一輪執行了
-wrapped-longest_detail = { $day }，使用 { $model }
-wrapped-streak_lead = 你最長的連續紀錄
-wrapped-streak_unit =
-    { $days ->
-       *[other] 天
-    }
-wrapped-streak_detail = { $from }至{ $to }，每天都有代理程式在工作
 wrapped-pull_requests_lead = 你的代理程式開啟了
 wrapped-pull_requests_unit =
     { $count ->
@@ -46,7 +20,48 @@ wrapped-pull_requests_unit =
 wrapped-pull_requests_detail = 目前已合併 { $merged } 個
 wrapped-interns_lead = 你的 Intern 完成了
 wrapped-interns_detail = 占全部輪次的 { $percent }%，工作 { $duration }
-wrapped-style_lead = 你的代理程式風格
+wrapped-pass_title = 老闆識別證
+wrapped-pass_holder = 代理程式都向你回報
+wrapped-review_title = 績效考核
+wrapped-review_subject = 你的代理程式，{ $year }
+wrapped-review_turns = 完成輪次
+wrapped-review_chats = 聊天
+wrapped-days_worked = 工作天數
+wrapped-hours_worked = 工作時數
+wrapped-review_exceeds = 超出預期
+wrapped-review_day_off = 申請過休假
+wrapped-tokens_lead = 你的代理程式處理了
+wrapped-tokens_unit = Token
+wrapped-novels_lead = 它們寫了
+wrapped-novels_unit =
+    { $novels ->
+       *[other] Token，約合 { $novels_text } 部小說
+    }
+wrapped-novels_key =
+    { $count ->
+       *[other] 一本書代表 { $count_text } 部小說
+    }
+wrapped-expenses_title = 報帳單
+wrapped-expenses_subject = 以 API 價格計算的 Token
+wrapped-expenses_rest = 其他
+wrapped-expenses_detail = 你的方案花費可能少得多。
+wrapped-expenses_unpriced = 價格未知的模型未計入。
+wrapped-dollars = ${ $amount }
+wrapped-time_card = 打卡單
+wrapped-share_of_turns = 占全部輪次的 { $percent }%
+wrapped-models_title = 年度模型
+wrapped-attendance_title = 出勤表
+wrapped-attendance_unit =
+    { $days ->
+       *[other] 天有代理程式在工作
+    }
+wrapped-attendance_streak = 最長連續紀錄：{ $days }
+wrapped-attendance_busiest = 最忙的一天：{ $day }
+wrapped-pull_requests_stamp = 已合併
+wrapped-certificate_lead = 代理程式風格證書
+wrapped-receipt_turns = 輪次
+wrapped-receipt_pull_requests = 提取要求
+wrapped-receipt_longest_turn = 最長的一輪
 wrapped-style_night = 夜貓子
 wrapped-style_night_reason = { $percent }% 的輪次在晚上 10 點到凌晨 5 點之間開始。
 wrapped-style_weekend = 週末建造者
@@ -77,6 +92,7 @@ wrapped-note_missing =
     }
 wrapped-note_cloud = 雲端電腦上的聊天不計入。
 wrapped-note_time = 同時執行的輪次會累加。等待你的時間不計入。
+wrapped-note_tokens = 一部小說以 9 萬詞計算。費用依各 API 的價格估算。
 wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
@@ -93,7 +109,7 @@ wrapped-post = 我與代理程式的 { $year } 年，由 Zuse 總結：{ $url }
 wrapped-open = 開啟 Wrapped { $year }
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = 看看你與代理程式的一年
-wrapped-share_detail = 卡片不顯示專案名稱、電腦名稱或費用。
+wrapped-share_detail = 卡片不顯示專案名稱或電腦名稱。只有報帳單顯示費用。
 wrapped-post_on_x = 發布到 X
 wrapped-post_ready = 圖片已複製，請貼到你的貼文中。
 wrapped-save_image = 儲存圖片

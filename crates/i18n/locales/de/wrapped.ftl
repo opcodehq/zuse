@@ -14,37 +14,7 @@ wrapped-turns_detail =
         [one] 1 Tag
        *[other] { $days_text } Tagen
     }
-wrapped-turns_key =
-    { $count ->
-        [one] Jedes Quadrat ist ein Durchgang
-       *[other] Jedes Quadrat steht für { $count_text } Durchgänge
-    }
-wrapped-time_lead = Sie arbeiteten
-wrapped-time_unit =
-    { $hours ->
-        [one] Stunde
-       *[other] Stunden
-    }
-wrapped-time_days = Das sind mehr als { $days } Tage ohne Pause
-wrapped-models_lead = Ihr meistgenutztes Modell
-wrapped-models_detail = { $agent } übernahm { $percent } % aller Durchgänge
-wrapped-busiest_day_lead = Ihr vollster Tag
-wrapped-busiest_day_detail =
-    { $turns ->
-        [one] 1 Durchgang
-       *[other] { $turns_text } Durchgänge
-    } und { $duration } Agentenarbeit
 wrapped-time_of_day_lead = Ihre vollste Stunde beginnt um
-wrapped-time_of_day_detail = { $percent } % aller Durchgänge begannen in dieser Stunde
-wrapped-longest_lead = Der längste Durchgang dauerte
-wrapped-longest_detail = { $day }, mit { $model }
-wrapped-streak_lead = Ihre längste Serie
-wrapped-streak_unit =
-    { $days ->
-        [one] Tag
-       *[other] Tage
-    }
-wrapped-streak_detail = Vom { $from } bis { $to } arbeitete jeden Tag ein Agent
 wrapped-pull_requests_lead = Ihre Agenten öffneten
 wrapped-pull_requests_unit =
     { $count ->
@@ -54,7 +24,51 @@ wrapped-pull_requests_unit =
 wrapped-pull_requests_detail = { $merged } bisher gemergt
 wrapped-interns_lead = Ihre Interns machten
 wrapped-interns_detail = { $percent } % aller Durchgänge, { $duration } Arbeit
-wrapped-style_lead = Ihr Agentenstil
+wrapped-pass_title = Chefausweis
+wrapped-pass_holder = An Sie berichten die Agenten
+wrapped-review_title = Leistungsbeurteilung
+wrapped-review_subject = Ihre Agenten, { $year }
+wrapped-review_turns = Durchgänge
+wrapped-review_chats = Chats
+wrapped-days_worked = Arbeitstage
+wrapped-hours_worked = Arbeitsstunden
+wrapped-review_exceeds = Übertrifft die Erwartungen
+wrapped-review_day_off = Hat um einen freien Tag gebeten
+wrapped-tokens_lead = Ihre Agenten verarbeiteten
+wrapped-tokens_unit = Token
+wrapped-novels_lead = Sie schrieben
+wrapped-novels_unit =
+    { $novels ->
+        [one] Token, etwa 1 Roman
+       *[other] Token, etwa { $novels_text } Romane
+    }
+wrapped-novels_key =
+    { $count ->
+        [one] Ein Buch ist ein Roman
+       *[other] Ein Buch steht für { $count_text } Romane
+    }
+wrapped-expenses_title = Spesenabrechnung
+wrapped-expenses_subject = Ihre Token zu API-Preisen
+wrapped-expenses_rest = Alles andere
+wrapped-expenses_detail = Ihre Abos haben Sie vielleicht viel weniger gekostet.
+wrapped-expenses_unpriced = Modelle ohne bekannten Preis fehlen hier.
+wrapped-dollars = { $amount } $
+wrapped-time_card = Stechkarte
+wrapped-share_of_turns = { $percent } % der Durchgänge
+wrapped-models_title = Modell des Jahres
+wrapped-attendance_title = Anwesenheit
+wrapped-attendance_unit =
+    { $days ->
+        [one] Tag mit Agenten bei der Arbeit
+       *[other] Tage mit Agenten bei der Arbeit
+    }
+wrapped-attendance_streak = Längste Serie: { $days }
+wrapped-attendance_busiest = Vollster Tag: { $day }
+wrapped-pull_requests_stamp = Gemergt
+wrapped-certificate_lead = Urkunde über Ihren Agentenstil
+wrapped-receipt_turns = Durchgänge
+wrapped-receipt_pull_requests = Pull Requests
+wrapped-receipt_longest_turn = Längster Durchgang
 wrapped-style_night = Nachteule
 wrapped-style_night_reason = { $percent } % aller Durchgänge begannen zwischen 22 und 5 Uhr.
 wrapped-style_weekend = Wochenendwerker
@@ -86,6 +100,7 @@ wrapped-note_missing =
     }
 wrapped-note_cloud = Chats auf Cloud-Computern sind nicht mitgezählt.
 wrapped-note_time = Gleichzeitige Durchgänge sind zusammengezählt. Die Zeit, in der sie auf Sie warteten, zählt nicht.
+wrapped-note_tokens = Ein Roman zählt als 90.000 Wörter. Kosten sind Schätzungen zu den Preisen der jeweiligen API.
 wrapped-share_name = Zuse Wrapped { $year }
 wrapped-share_hours =
     { $hours ->
@@ -104,7 +119,7 @@ wrapped-post = Mein { $year } mit Agenten, zusammengefasst von Zuse: { $url }
 wrapped-open = Wrapped { $year } öffnen
 wrapped-entry_title = Wrapped { $year }
 wrapped-entry_detail = Ihr Jahr mit Agenten ansehen
-wrapped-share_detail = Keine Karte zeigt Projektnamen, Computernamen oder Kosten.
+wrapped-share_detail = Keine Karte zeigt Projekt- oder Computernamen. Nur die Spesenabrechnung zeigt Kosten.
 wrapped-post_on_x = Auf X posten
 wrapped-post_ready = Bild kopiert. Fügen Sie es in Ihren Beitrag ein.
 wrapped-save_image = Bild speichern

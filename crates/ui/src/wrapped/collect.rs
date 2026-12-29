@@ -59,7 +59,6 @@ pub(super) async fn story(
         let picture = STANDARD.decode(card.picture).ok()?;
         Some(Poster {
             name: card.name,
-            tint: u32::from_str_radix(card.tint.trim_start_matches('#'), 16).ok()?,
             alt: card.alt.into(),
             image: Arc::new(Image::from_bytes(ImageFormat::Png, picture)),
         })

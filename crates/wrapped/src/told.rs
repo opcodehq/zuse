@@ -11,6 +11,8 @@ const ENOUGH_STREAK: u32 = 3;
 const ENOUGH_PULL_REQUESTS: u32 = 3;
 const ENOUGH_INTERN_TURNS: u32 = 5;
 const ENOUGH_LONGEST_MS: u64 = HOUR_MS / 6;
+const ENOUGH_TOKENS: u64 = 100_000;
+const ENOUGH_DOLLARS: f64 = 1.;
 
 pub struct Streak {
     pub days: u32,
@@ -45,13 +47,8 @@ impl Told {
             for (sum, hour) in all.hours.iter_mut().zip(year.hours) {
                 *sum += hour;
             }
-            for (sums, counts) in [
-                (&mut all.models, &year.models),
-                (&mut all.agents, &year.agents),
-            ] {
-                for (name, turns) in counts {
-                    *sums.entry(name.clone()).or_default() += turns;
-                }
+            for (model, turns) in &year.models {
+                *all.models.entry(model.clone()).or_default() += turns;
             }
             let worked =
                 |turn: &Option<LongestTurn>| turn.as_ref().map_or(0, |turn| turn.worked_ms);
@@ -61,6 +58,14 @@ impl Told {
             all.pull_requests.opened += year.pull_requests.opened;
             if year.pull_requests.opened > 0 {
                 merged = merged.zip(year.pull_requests.merged).map(|(a, b)| a + b);
+            }
+            for (sum, tokens) in all.spent.tokens.iter_mut().zip(year.spent.tokens) {
+                *sum += tokens;
+            }
+            all.spent.written += year.spent.written;
+            all.spent.unpriced |= year.spent.unpriced;
+            for (model, cost) in &year.spent.cost {
+                *all.spent.cost.entry(model.clone()).or_default() += cost;
             }
             for intern in &year.interns {
                 let sum = interns.entry(&intern.id).or_default();
@@ -108,11 +113,6 @@ impl Told {
         ranked(&self.all.models)
     }
 
-    /// The most used first.
-    pub fn agents(&self) -> Vec<(&String, u32)> {
-        ranked(&self.all.agents)
-    }
-
     /// The day with the most turns, the earlier of two equal ones.
     pub fn busiest_day(&self) -> Option<(NaiveDate, Day)> {
         let days = &self.all.days;
@@ -131,6 +131,17 @@ impl Told {
     pub fn busiest_hour(&self) -> Option<usize> {
         let busiest = (0..24).rev().max_by_key(|hour| self.all.hours[*hour])?;
         (self.all.days.len() >= ENOUGH_DAYS).then_some(busiest)
+    }
+
+    pub fn spent(&self) -> Option<&Spent> {
+        let spent = &self.all.spent;
+        (spent.tokens.iter().sum::<u64>() >= ENOUGH_TOKENS).then_some(spent)
+    }
+
+    /// US dollars at API prices.
+    pub fn cost(&self) -> Option<f64> {
+        let cost = self.all.spent.cost.values().sum();
+        (cost >= ENOUGH_DOLLARS).then_some(cost)
     }
 
     pub fn weekend_turns(&self) -> u32 {

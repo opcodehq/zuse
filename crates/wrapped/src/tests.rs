@@ -8,7 +8,8 @@ use zuse_protocol::{
     wrapped::*,
 };
 use zuse_usage::{
-    Data,
+    Data, MeteredRecord, TokenCounts,
+    aggregate::AttributedRecord,
     turns::{OpenedPullRequest, Turn},
 };
 
@@ -29,10 +30,10 @@ fn turn(chat: &str, started: &str, minutes: i64) -> Turn {
 fn read(data: &Data, owned: &[OwnedPullRequest], timezone: &str) -> Year {
     let sources = Sources {
         data,
-        agents: &HashMap::from([("claude-code".into(), "Claude Code".into())]),
         intern_chats: &HashMap::from([("b".into(), "scout".into())]),
         interns: &[],
         pull_requests: owned,
+        usage: &[],
     };
     let request = YearRequest {
         year: 2026,
@@ -75,7 +76,6 @@ fn a_turn_belongs_to_the_day_it_started_where_the_reader_is() {
     assert_eq!((berlin.hours[0], berlin.hours[12]), (2, 1));
     assert_eq!(berlin.chats, 2);
     assert_eq!(berlin.models["Claude Test 1"], 3);
-    assert_eq!(berlin.agents["Claude Code"], 3);
     assert_eq!(berlin.longest.unwrap().worked_ms, 90 * 60_000);
     assert_eq!(
         (berlin.interns[0].id.as_str(), berlin.interns[0].turns),
@@ -91,10 +91,10 @@ fn an_unknown_timezone_is_refused() {
     };
     let sources = Sources {
         data: &Data::default(),
-        agents: &HashMap::new(),
         intern_chats: &HashMap::new(),
         interns: &[],
         pull_requests: &[],
+        usage: &[],
     };
     assert!(year(&request, sources).is_err());
 }
@@ -201,11 +201,11 @@ fn computers_are_added_up_and_every_gap_is_said() {
     let story = story(vec![laptop, desktop], &["Studio"]);
 
     assert!(says(&story, "turns").contains("38 turns"));
-    assert!(says(&story, "hours").contains("19 hours"));
+    assert!(says(&story, "turns").contains("19 hours"));
     // The two computers were busy on days that follow each other.
-    assert!(says(&story, "streak").contains("10 days"));
+    assert!(says(&story, "attendance").contains("streak: 10 days"));
+    assert!(says(&story, "attendance").contains("Busiest: March 8"));
     assert!(says(&story, "busiest-hour").contains("2 PM"));
-    assert!(says(&story, "busiest-day").contains("March 8"));
     assert_eq!(
         says(&story, "pull-requests"),
         "Your agents opened 6 pull requests",
@@ -223,7 +223,7 @@ fn a_card_with_too_little_behind_it_is_left_out() {
     let short = story(vec![busy(day(1, 2), 2, 15)], &[]);
     assert_eq!(
         names(&short),
-        ["year", "turns", "hours", "models", "agent-style", "summary"]
+        ["year", "pass", "turns", "models", "agent-style", "summary"]
     );
     assert!(!short.notes.iter().any(|note| note.contains("first day")));
 }
@@ -242,6 +242,94 @@ fn scout(turns: u32, name: Option<&str>) -> InternYear {
         turns,
         worked_ms: 60 * 60_000,
     }
+}
+
+fn spent() -> Spent {
+    Spent {
+        tokens: std::array::from_fn(|month| (month as u64 + 1) * 10_000_000),
+        written: 24_000_000,
+        cost: [("Claude Test 1", 900.4), ("Other 2", 100.)]
+            .map(|(model, cost)| (model.into(), cost))
+            .into(),
+        unpriced: false,
+    }
+}
+
+#[test]
+fn only_the_expense_report_shows_money() {
+    let mut laptop = busy(day(3, 2), 6, 5);
+    laptop.spent = spent();
+    let mut desktop = busy(day(3, 2), 6, 5);
+    desktop.spent = Spent {
+        unpriced: true,
+        ..spent()
+    };
+    let both = story(vec![laptop, desktop], &[]);
+    assert!(says(&both, "tokens").contains("1.6B tokens"));
+    assert!(says(&both, "novels").contains("48M tokens, about 400 novels"));
+    let report = says(&both, "expenses");
+    assert!(report.contains("$2,001"), "{report}");
+    assert!(report.contains("without a known price"), "{report}");
+    assert!(says(&both, "summary").contains("1.6B"));
+    for card in both.cards.iter().filter(|card| card.name != "expenses") {
+        assert!(!card.alt.contains('$'), "{}", card.alt);
+    }
+    // Without a price there is nothing to report.
+    let mut unpriced = busy(day(3, 2), 6, 5);
+    unpriced.spent = Spent {
+        cost: Default::default(),
+        ..spent()
+    };
+    let unpriced = story(vec![unpriced], &[]);
+    assert!(names(&unpriced).contains(&"tokens") && !names(&unpriced).contains(&"expenses"));
+}
+
+#[test]
+fn tokens_count_in_the_month_they_were_used() {
+    let usage = |chat: &str, started: &str, cost_usd| AttributedRecord {
+        machine_id: "laptop".into(),
+        machine_label: "Laptop".into(),
+        chat_id: chat.into(),
+        chat_label: "A chat".into(),
+        usage: MeteredRecord {
+            id: started.into(),
+            model: "claude-test-1[1m]".into(),
+            started_at: at(started),
+            ended_at: at(started),
+            tokens: TokenCounts {
+                input_tokens: 100,
+                output_tokens: 20,
+                cache_read_tokens: 1000,
+                reasoning_tokens: 5,
+                ..Default::default()
+            },
+            cost_usd,
+            funding: None,
+            partial: false,
+        },
+    };
+    let used = [
+        usage("a", "2025-12-31T23:30:00Z", Some(4.)),
+        usage("a", "2026-05-31T23:30:00Z", Some(2.)),
+        usage("b", "2026-06-02T10:00:00Z", None),
+    ];
+    let sources = Sources {
+        data: &Data::default(),
+        intern_chats: &HashMap::new(),
+        interns: &[],
+        pull_requests: &[],
+        usage: &used,
+    };
+    let request = YearRequest {
+        year: 2026,
+        timezone: Some("Europe/London".into()),
+    };
+    let spent = year(&request, sources).unwrap().spent;
+    let mut months = [0; 12];
+    months[5] = 2 * 1125;
+    assert_eq!((spent.tokens, spent.written), (months, 50));
+    assert_eq!(spent.cost, [("Claude Test 1".into(), 2.)].into());
+    assert!(spent.unpriced);
 }
 
 #[test]
@@ -286,6 +374,7 @@ fn every_language_tells_the_same_cards() {
         day: day(1, 5),
         model: Some("Claude Test 1".into()),
     });
+    year.spent = spent();
     for locale in Locale::ALL {
         let story = tell(&StoryRequest {
             year: 2026,
@@ -293,11 +382,10 @@ fn every_language_tells_the_same_cards() {
             missing: vec!["Studio".into()],
             locale: Some(locale.code().into()),
         });
-        assert_eq!(story.cards.len(), 12, "{}", locale.code());
+        assert_eq!(story.cards.len(), 13, "{}", locale.code());
         assert!(story.post.contains("https://www.zuse.sh"));
         for card in &story.cards {
             assert!(card.picture.starts_with("iVBOR"), "{card:?}");
-            assert!(card.tint.starts_with('#') && card.tint.len() == 7);
             // Nothing about the computers reaches what people share.
             assert!(!card.alt.contains("Studio"), "{}", card.alt);
         }
@@ -314,6 +402,7 @@ fn no_letter_becomes_a_box() {
         ..scout(20, Some(name))
     });
     year.interns = interns.collect();
+    year.spent = spent();
     let told = told::Told::of(2026, &[year]);
     for locale in Locale::ALL {
         let words = words::Words(zuse_i18n::Localizer::new(locale));
@@ -342,6 +431,7 @@ fn a_huge_year_still_fits_and_stays_small_enough_to_send() {
     year.models = (0..12)
         .map(|at| (format!("A model with quite a long name {at}"), 20_000 + at))
         .collect();
+    year.spent = spent();
     let story = story(vec![year], &[]);
     assert!(says(&story, "turns").contains("328,500 turns"));
     // Managed computers answer in messages of up to 2 MiB.

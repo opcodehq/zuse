@@ -10,20 +10,12 @@ impl EngineRpc {
         let data = usage.recorded().await?;
         let chats = self.workspace.read_chats().map_err(usage::usage_error)?;
         let device = self.doc_host.device_id();
+        let attributed = usage.attributed(&self.workspace, device, false).await?;
         let own = |id: &str| {
             chats
                 .iter()
                 .any(|chat| chat.id == id && chat.device_id == device)
         };
-        let agents = self
-            .registry
-            .descriptors()
-            .into_iter()
-            .filter_map(|agent| {
-                let id = serde_json::to_value(agent.id).ok()?;
-                Some((id.as_str()?.to_owned(), agent.name))
-            })
-            .collect();
         let (interns, bindings) = match &self.interns {
             Some(interns) => (
                 interns.list().map_err(usage::usage_error)?,
@@ -46,10 +38,10 @@ impl EngineRpc {
             &request,
             zuse_wrapped::Sources {
                 data: &data,
-                agents: &agents,
                 intern_chats: &intern_chats,
                 interns: &interns,
                 pull_requests: &pull_requests,
+                usage: &attributed,
             },
         )
         .map_err(RpcError::BadParams)?;
