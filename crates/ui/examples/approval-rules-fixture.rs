@@ -61,6 +61,7 @@ impl Harness for ScriptedApproval {
                     "Yes",
                     "No",
                 )),
+                takes_files: false,
             };
             let answers = (controls.request_input)(vec![question])
                 .await

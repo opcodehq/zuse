@@ -4299,7 +4299,7 @@ impl AppearancePage {
             return;
         };
         let filename = format!("{}.zuse-theme.json", slug(&family.name));
-        let directory = crate::files::download::downloads_folder();
+        let directory = crate::files::download::downloads_directory();
         let receiver = cx.prompt_for_new_path(&directory, Some(&filename));
         cx.spawn(async move |page, cx| {
             let outcome = match receiver.await {

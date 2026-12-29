@@ -1,4 +1,5 @@
 //! Shared plugin discovery and brand tiles for both application frontends.
+use crate::privacy::SensitiveText;
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use zuse_protocol::plugins::PluginDefinition;
@@ -119,7 +120,7 @@ pub fn tile(
                         .text_size(px(12.))
                         .text_color(muted)
                         .truncate()
-                        .child(item.description.clone()),
+                        .child(SensitiveText::new(item.description.clone())),
                 ),
         )
         .child(
@@ -325,7 +326,7 @@ pub fn title(item: &PluginDefinition, text: Hsla, muted: Hsla, background: Hsla)
                 .text_size(px(12.))
                 .text_color(muted)
                 .truncate()
-                .child(subtitle.to_owned()),
+                .child(SensitiveText::new(subtitle.to_owned())),
         )
 }
 pub fn signed_out<C: 'static>(

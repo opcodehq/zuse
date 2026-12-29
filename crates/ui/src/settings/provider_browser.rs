@@ -2122,7 +2122,7 @@ impl HarnessesPage {
                                     .child(SharedString::from(status)),
                             )
                             .child(div().text_size(px(11.)).text_color(theme.text_muted).child(
-                                SharedString::from(match &row.secret_reference {
+                                SensitiveText::new(match &row.secret_reference {
                                     Some(reference) => tr(cx, |l| {
                                         msg::secrets::reference_saved(l, reference.as_str())
                                     }),
@@ -2308,19 +2308,19 @@ impl HarnessesPage {
                                 .child(widgets::row_title(theme, line))
                                 .child(
                                     div().text_size(px(11.)).text_color(theme.text_muted).child(
-                                        match (&c.secret_reference, c.saved, c.has_key) {
-                                            (Some(reference), ..) => {
-                                                SharedString::from(tr(cx, |l| {
+                                        SensitiveText::new(
+                                            match (&c.secret_reference, c.saved, c.has_key) {
+                                                (Some(reference), ..) => tr(cx, |l| {
                                                     msg::secrets::reference_saved(
                                                         l,
                                                         reference.as_str(),
                                                     )
-                                                }))
-                                            }
-                                            (None, false, _) => "Found on this computer".into(),
-                                            (None, true, true) => "Access key saved".into(),
-                                            (None, true, false) => "No access key".into(),
-                                        },
+                                                }),
+                                                (None, false, _) => "Found on this computer".into(),
+                                                (None, true, true) => "Access key saved".into(),
+                                                (None, true, false) => "No access key".into(),
+                                            },
+                                        ),
                                     ),
                                 ),
                         )

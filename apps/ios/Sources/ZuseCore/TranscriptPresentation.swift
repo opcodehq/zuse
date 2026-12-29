@@ -74,6 +74,12 @@ public struct TimelineUser: Equatable, Sendable {
   public let messages: [ChatMessage]
   /// Who sent it, when that was an Intern, its thread or another chat.
   public var sender: String? = nil
+  /// The sender's own chat.
+  public var senderChatID: String? = nil
+  /// Set when it came from GitHub or Slack.
+  public var origin: MessageOrigin? = nil
+  /// What it carries for the agent beside its words.
+  public var badges: [MessageBadge] = []
   /// Set for an activity notice: the one line that shows instead of the message.
   public var report: String? = nil
   /// The names of its files while the server has it and the transcript doesn't.
@@ -433,6 +439,8 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
   /// Agents this one started, each with its own conversation.
   case agents(TimelineAgents)
   case notice(TimelineNotice)
+  /// Something the agent drew, shown with the phone's own controls.
+  case visual(TimelineVisual)
   /// Images the agent produced.
   case images(id: String, attachments: [TimelineAttachment], sessionID: String)
   /// Anything with its own renderer (generated UI, usage limits, questions, model switches).
@@ -451,6 +459,7 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
     case .activity(let value): value.id
     case .agents(let value): value.id
     case .notice(let value): value.id
+    case .visual(let value): value.id
     case .images(let id, _, _): id
     case .detail(let message): message.id
     case .waiting(let id, _): id
@@ -458,6 +467,15 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
     case .footer(let value): value.id
     }
   }
+}
+
+/// A visual in a reply: `visualID` is what its computer knows it by, and `script` where its files are.
+public struct TimelineVisual: Equatable, Sendable {
+  public let id: String
+  public let title: String
+  public let chatID: String
+  public let visualID: String
+  public let script: String
 }
 
 public enum ChatTimeline {
@@ -469,11 +487,12 @@ public enum ChatTimeline {
     case orphanResult(ChatMessage)
     case notice(TimelineNotice)
     case image(ChatMessage)
+    case visual(ChatMessage, TimelineVisual)
     case detail(ChatMessage)
     var message: ChatMessage {
       switch self {
       case .user(let m), .text(let m), .thinking(let m), .tool(let m, _), .orphanResult(let m),
-        .image(let m), .detail(let m):
+        .image(let m), .visual(let m, _), .detail(let m):
         m
       case .notice(let notice): notice.message
       }
@@ -634,14 +653,14 @@ public enum ChatTimeline {
     var prose: [ChatMessage] = []
     var replies: [ChatMessage] = []
     var extras: [TimelineItem] = []
-    var images: [ChatMessage] = []
     var items: [TimelineItem] = []
     var activityCount = 0
     let duration = durationMs(parts)
-    func flushProse() {
+    /// `followed` by something else the agent showed, it is written.
+    func flushProse(followed: Bool = false) {
       guard let first = prose.first else { return }
       let streaming =
-        live && (lastText ?? -1) > (lastWork ?? -1)
+        live && !followed && (lastText ?? -1) > (lastWork ?? -1)
         && prose.last?.id == lastText.map { parts[$0].message.id }
       items.append(
         .reply(
@@ -650,9 +669,9 @@ public enum ChatTimeline {
             streaming: streaming, messages: prose)))
       prose = []
     }
-    func flushActivity(current: Bool) {
+    func flushActivity(current: Bool, followed: Bool = false) {
       guard let first = group.first else { return }
-      let groupLive = live && (current || group.contains(where: \.running))
+      let groupLive = live && ((current && !followed) || group.contains(where: \.running))
       steps += group
       items.append(
         .activity(
@@ -667,6 +686,13 @@ public enum ChatTimeline {
       guard let first = agents.first else { return }
       items.append(.agents(TimelineAgents(id: first.id + ":agents", steps: agents)))
       agents = []
+    }
+    /// What the agent showed stands where it came, between the words and work around it.
+    func place(_ item: TimelineItem, at offset: Int) {
+      flushProse(followed: true)
+      flushAgents()
+      flushActivity(current: offset > (lastWork ?? -1), followed: true)
+      items.append(item)
     }
     for (offset, part) in parts.enumerated() {
       if part.isActivity { flushProse() }
@@ -700,25 +726,44 @@ public enum ChatTimeline {
         // Copy/share retains the actual answer after the final piece of work.
         if offset > (lastWork ?? -1) { replies.append(message) }
       case .notice(let notice): extras.append(.notice(notice))
-      case .image(let message): images.append(message)
-      case .detail(let message): extras.append(.detail(message))
+      case .image(let message):
+        guard let attachment = attachment(message) else { continue }
+        // Pictures one after another share a row.
+        if prose.isEmpty, group.isEmpty, agents.isEmpty,
+          case .images(let id, let before, let session) = items.last
+        {
+          items[items.count - 1] = .images(
+            id: id, attachments: before + [attachment], sessionID: session)
+        } else {
+          place(
+            .images(
+              id: message.id + ":images", attachments: [attachment], sessionID: message.sessionId),
+            at: offset)
+        }
+      case .visual(_, let visual): place(.visual(visual), at: offset)
+      case .detail(let message):
+        if ["ui_spec", "uiBlock"].contains(message.kind) {
+          place(.detail(message), at: offset)
+        } else {
+          extras.append(.detail(message))
+        }
       case .user: break
       }
     }
     flushAgents()
     flushActivity(current: true)
     flushProse()
-    // Its agents are done and it hasn't said what's next.
-    if live, case .agents(let last) = items.last, !last.running {
-      items.append(.waiting(id: key + ":waiting", since: start))
+    // Its agents are done, or it has shown something, and it hasn't said what's next.
+    if live {
+      let waits =
+        switch items.last {
+        case .agents(let last): !last.running
+        case .visual, .images, .detail: true
+        default: false
+        }
+      if waits { items.append(.waiting(id: key + ":waiting", since: start)) }
     }
     let replyText = replies.map(\.text).joined(separator: "\n\n")
-    if !images.isEmpty {
-      items.append(
-        .images(
-          id: key + ":images", attachments: images.compactMap(attachment),
-          sessionID: images[0].sessionId))
-    }
     items += extras
     if live && items.isEmpty { return [.waiting(id: key + ":waiting", since: start)] }
     // A settled turn closes with how long it took, what it changed and actions on the reply.
@@ -818,15 +863,21 @@ public enum ChatTimeline {
       return nil
     }
     let written = texts.filter { !$0.isEmpty }.joined(separator: "\n\n")
-    let sent = SentMessage(written)
-    let text = sent?.text ?? written
-    guard !text.isEmpty || !attachments.isEmpty || sent?.report != nil else { return nil }
+    let origin = MessageOrigin(group[0].content["_source"])
+    let (words, badges) = MessageBadge.split(origin?.text ?? written)
+    let task = SentMessage.withoutDelegation(words)
+    let sent = SentMessage(task)
+    let text = sent?.text ?? task
+    guard !text.isEmpty || !attachments.isEmpty || !badges.isEmpty || sent?.report != nil else {
+      return nil
+    }
     if attachments.isEmpty, isImageNote(text) { return nil }
     var seen = Set<String>()
     return TimelineUser(
       id: group[0].id, text: text,
       attachments: attachments.filter { seen.insert($0.id).inserted }, messages: group,
-      sender: sent?.name, report: sent?.report)
+      sender: sent?.label, senderChatID: sent?.chatID, origin: origin, badges: badges,
+      report: sent?.report)
   }
 
   /// Maps both vocabularies onto one set of parts and pairs legacy tool output with its call.
@@ -892,6 +943,13 @@ public enum ChatTimeline {
             detail: content["context"].string == "preserved"
               ? "Context preserved" : "Context handed off", message: message))
       case "visual":
+        if let id = content["id"].string {
+          return .visual(
+            message,
+            TimelineVisual(
+              id: message.id, title: content["title"].string ?? "Visual",
+              chatID: message.sessionId, visualID: id, script: content["path"].string ?? ""))
+        }
         return .notice(
           TimelineNotice(
             id: message.id, kind: .info, title: content["title"].string ?? "Visual",

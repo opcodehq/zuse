@@ -65,6 +65,7 @@ const engine = async (method: string, raw: unknown): Promise<unknown> => {
     return p.action === "list" ? structuredClone(automations) : null;
   }
   if (method === M.SET_INTERN_REACTION) return null;
+  if (method === M.UPLOAD_COMMIT) return { path: `/data/uploads/${String(p.uploadId).slice(0, 8)}-${String(p.fileName)}` };
   if (method === M.INTERN_USAGE_SUMMARY) return { generatedAt: new Date().toISOString(), summary: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 1.25, runs: 1 }, partial: false, byDay: [], byModel: [], byMachine: [], byChat: [], chatMachines: {}, compute: null };
   return [];
 };

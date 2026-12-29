@@ -430,7 +430,7 @@ pub fn panel<C: 'static>(
                                         .line_height(px(18.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(TEXT))
-                                        .child(row.label().to_owned()),
+                                        .child(SensitiveText::new(row.label().to_owned())),
                                 )
                                 .when(!row.branch.is_empty(), |v| {
                                     v.child(

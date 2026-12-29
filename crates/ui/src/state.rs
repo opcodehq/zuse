@@ -1309,6 +1309,10 @@ pub fn canvas_panel_key(space_id: Option<&str>) -> String {
     format!("{CANVAS_PANEL_PREFIX}{}", space_id.unwrap_or(""))
 }
 
+/// What opening a prompt link gave: its draft, or why there is none.
+pub(crate) type OpenedPromptLink =
+    Result<zuse_protocol::prompt_link::PromptLink, zuse_protocol::prompt_link::PromptLinkError>;
+
 /// The comparison key is lossy (case, port, transport). Never use it as
 /// the clone endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1561,6 +1565,8 @@ pub struct AppState {
     pending_deep_link: Option<crate::links::ConversationDeepLink>,
     cloud_deep_link: Option<String>,
     deep_link_notice: Option<String>,
+    /// A prompt link that was opened, for the window to turn into a draft.
+    pending_prompt_link: Option<OpenedPromptLink>,
     /// Joined transcript of the selected chat (continuations folded engine-side).
     pub transcript: Vec<SessionMessageEntry>,
     /// The selected chat's pending-message queue — what was typed while the
@@ -1891,6 +1897,7 @@ impl AppState {
             pending_deep_link: None,
             cloud_deep_link: None,
             deep_link_notice: None,
+            pending_prompt_link: None,
         }
     }
 
@@ -6944,6 +6951,11 @@ impl AppState {
             cx.notify();
             return;
         }
+        if let Some(link) = zuse_protocol::prompt_link::PromptLink::parse(url) {
+            self.pending_prompt_link = Some(link);
+            cx.notify();
+            return;
+        }
         // GitHub confirmations go to whichever Settings page started that
         // operation; nobody listening, or a foreign operation, drops it.
         if crate::links::is_github_link(url) {
@@ -7026,6 +7038,10 @@ impl AppState {
             self.apply_pending_deep_link(cx);
         }
         self.cloud_deep_link.take()
+    }
+
+    pub(crate) fn take_prompt_link(&mut self) -> Option<OpenedPromptLink> {
+        self.pending_prompt_link.take()
     }
 
     pub fn take_deep_link_notice(&mut self) -> Option<String> {
@@ -10481,6 +10497,7 @@ mod tests {
             multi_select: false,
             prefill: None,
             multiline: false,
+            takes_files: false,
         };
         state.update(cx, |s, cx| {
             s.receive_transcript_frame(

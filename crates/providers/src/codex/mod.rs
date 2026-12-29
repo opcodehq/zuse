@@ -45,6 +45,7 @@
 
 pub mod auth;
 pub(crate) mod catalog;
+mod mcp;
 pub mod memory;
 mod normalize;
 mod questions;
@@ -1510,7 +1511,7 @@ async fn run_session(session: Session) {
                         "title": "Zuse",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "capabilities": { "experimentalApi": true },
+                    "capabilities": mcp::client_capabilities(),
                 }),
             )
             .await?;
@@ -1650,6 +1651,8 @@ async fn run_session(session: Session) {
             .id()
             .map(|pid| sessions.register(pid, client.clone(), thread_id.clone(), turn.clone()))
     });
+
+    let _mcp = mcp::serve(&turn, &client, &thread_id, &request.cwd);
 
     // Model, effort and service tier ride every `turn/start` (each sticks
     // for later turns): a steer's in-place `config` takes effect from the
@@ -3008,6 +3011,7 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
                     .iter()
                     .find_map(|k| q.get(*k).and_then(Value::as_bool))
                     .unwrap_or(false),
+                takes_files: q.get("isSecret").and_then(Value::as_bool) != Some(true),
             };
             (wire_id, question)
         })
@@ -3109,6 +3113,7 @@ fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
         prefill: None,
         multiline: false,
         multi_select: false,
+        takes_files: false,
     }
 }
 

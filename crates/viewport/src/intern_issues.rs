@@ -1344,7 +1344,11 @@ impl IssuePanel {
                             .cursor_pointer()
                             .hover(|d| d.bg(rgb(HOVER)))
                             .child(icon("document").size(px(13.)).text_color(rgb(MUTED)))
-                            .child(div().flex_none().child(file.path.clone()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(SensitiveText::new(file.path.clone())),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -1352,7 +1356,7 @@ impl IssuePanel {
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(rgb(FAINT))
-                                    .child(preview),
+                                    .child(SensitiveText::new(preview)),
                             )
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(IssueEvent::OpenDocument(f.clone()))
@@ -3269,7 +3273,7 @@ fn plain_button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> 
         .py(px(6.))
         .rounded(px(6.))
         .cursor_pointer()
-        .child(label)
+        .child(SensitiveText::new(label))
 }
 fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
@@ -3285,7 +3289,7 @@ fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Statef
         .rounded(px(6.))
         .cursor_pointer()
         .hover(|d| d.bg(rgb(0x232323)))
-        .child(label)
+        .child(SensitiveText::new(label))
 }
 /// A status group's header: its icon, name and count, folding on click.
 fn section(

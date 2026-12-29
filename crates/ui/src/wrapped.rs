@@ -264,7 +264,7 @@ impl Wrapped {
             return;
         };
         let picture = card.image.clone();
-        let folder = crate::files::download::downloads_folder();
+        let folder = crate::files::download::downloads_directory();
         let name = format!("zuse-wrapped-{}-{}.png", self.year, card.name);
         let destination = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn(async move |this, cx| {

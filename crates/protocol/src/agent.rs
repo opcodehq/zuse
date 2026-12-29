@@ -1239,6 +1239,11 @@ pub struct UserInputQuestion {
     pub prefill: Option<String>,
     #[serde(default)]
     pub multiline: bool,
+    /// The agent takes an answer in the person's own words, and files with it
+    /// ([`crate::answer_files`]). An engine that can't pass them on leaves
+    /// it out, so nobody is offered to attach any.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_files: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1246,6 +1251,9 @@ pub struct UserInputQuestion {
 pub struct UserInputAnswer {
     pub question_id: String,
     pub labels: Vec<String>,
+    /// The files given with it, by their paths on the chat's computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 impl UserInputAnswer {
@@ -1261,6 +1269,7 @@ impl UserInputAnswer {
             .map(|question| Self {
                 question_id: question.id.clone(),
                 labels: vec![Self::UNANSWERED.into()],
+                attachments: Vec::new(),
             })
             .collect()
     }
@@ -1346,6 +1355,22 @@ pub enum AgentEvent {
     UiBlock {
         id: String,
         spec: String,
+    },
+    /// The full reply to one MCP tool call, as the agent reports it. Only the
+    /// engine reads it, to show the tool's view; it is never stored or sent on.
+    #[serde(skip)]
+    McpToolReply {
+        id: String,
+        reply: serde_json::Value,
+    },
+    /// An MCP tool's interactive view (`zuse-mcp-apps`), shown under the call
+    /// `tool_id`. The engine emits it once it holds the page and the result.
+    #[serde(rename_all = "camelCase")]
+    McpApp {
+        id: String,
+        tool_id: String,
+        title: String,
+        server: String,
     },
     ReasoningDelta {
         text: String,
@@ -1527,10 +1552,12 @@ mod tests {
             UserInputAnswer {
                 question_id: "private-secret:token".into(),
                 labels: vec!["sk-live".into()],
+                attachments: Vec::new(),
             },
             UserInputAnswer {
                 question_id: "env".into(),
                 labels: vec!["Staging".into()],
+                attachments: Vec::new(),
             },
         ];
         assert_eq!(

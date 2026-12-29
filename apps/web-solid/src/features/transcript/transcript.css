@@ -80,7 +80,7 @@
 .t-item[data-kind="group"] + .t-item, .t-item + .t-item[data-kind="group"],
 .t-item[data-kind="fold"] + .t-item, .t-item + .t-item[data-kind="fold"],
 .t-item[data-kind="workflow"] + .t-item, .t-item + .t-item[data-kind="workflow"] { margin-top: 4px; }
-.t-item + .t-item[data-kind="visual"], .t-item + .t-item[data-kind="uiBlock"] { margin-top: 12px; }
+.t-item + .t-item[data-kind="visual"], .t-item + .t-item[data-kind="uiBlock"], .t-item + .t-item[data-kind="mcpApp"], .t-item[data-kind="mcpApp"] + .t-item { margin-top: 12px; }
 
 .t-user-row { display: flex; justify-content: flex-end; }
 .t-ended {
@@ -106,6 +106,8 @@ button.t-report:hover { color: var(--text); }
 .t-bubble-toggle:hover { color: var(--text); }
 
 .t-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; padding-bottom: 6px; }
+.t-answer-files .t-attachments { justify-content: flex-start; padding: 6px 0 0; }
+.t-qa .t-attachments { padding: 4px 0 2px; }
 .t-file-pill {
   max-width: 100%; height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px;
   border-radius: 6px; border: 1px solid var(--border); background: var(--t-ink-1); color: var(--text-muted); font-size: var(--text-sm);
@@ -147,7 +149,8 @@ button.t-report:hover { color: var(--text); }
 }
 .t-notice-box { margin: 4px 0; }
 .t-notice-box > .t-notice { margin: 0; }
-.t-qa { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding: 8px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font-size: var(--text-sm); line-height: 18px; }
+.t-qa { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; padding: 8px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font-size: var(--text-sm); line-height: 18px; }
+.t-qa-pair { display: flex; flex-direction: column; gap: 4px; }
 .t-qa-question { color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-qa-answer { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-notice-tile { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--t-ink-3); color: var(--text-muted); }
@@ -282,9 +285,10 @@ button.t-report:hover { color: var(--text); }
   font-size: var(--text-md); line-height: 22px; color: var(--text);
 }
 /* The card is the field: the caret shows where typing goes. */
-.t-question-input:focus-visible { outline: none; }
+.t-question-input:focus-visible { outline: none; box-shadow: none; }
 .t-question-input::placeholder { color: var(--text-faint); }
 .t-question-error { font-size: var(--text-xs); line-height: 16px; color: var(--danger); overflow-wrap: anywhere; }
+.t-question-composer .cmp-attachments { padding: 0; }
 .t-question-foot { display: flex; align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--text-muted); }
 .t-question-foot > span { flex: 1; }
 

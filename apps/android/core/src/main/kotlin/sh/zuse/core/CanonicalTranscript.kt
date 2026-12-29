@@ -42,11 +42,16 @@ class CanonicalTranscript {
                     ?: agent
             val cached = rendered[id]
             if (cached != null && cached.first === entry && cached.second == agent) return@flatMap cached.third
+            val source =
+                if (entry.text("role") == "user")
+                    entry.array("parts").firstOrNull { it.text("kind") == "messageSource" }?.field("source")
+                else null
             val rows =
                 entry.array("parts").mapNotNull { part ->
                     val kind = part.text("kind") ?: return@mapNotNull null
                     // Questions show as cards, and where a message came from is not text.
-                    if (kind == "input" || kind == "messageSource") return@mapNotNull null
+                    // An MCP server's own view needs the desktop or web app; its tool call shows the plain result.
+                    if (kind == "input" || kind == "messageSource" || kind == "mcpApp") return@mapNotNull null
                     // Dispatch metadata only matters when the agent changed.
                     if (
                         kind == "agentContext" &&
@@ -76,6 +81,7 @@ class CanonicalTranscript {
                                         entry.field("status").takeIf { it != JsonNull }?.let { "_entryStatus" to it },
                                         entry.field("durationMs").takeIf { it != JsonNull }?.let { "_durationMs" to it },
                                         entry.field("createdAt").takeIf { it != JsonNull }?.let { "_createdAt" to it },
+                                        source?.let { "_source" to it },
                                     )
                             )
                         }

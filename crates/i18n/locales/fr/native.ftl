@@ -1473,6 +1473,9 @@ native-hide_sensitive_text_detail = Masque les clés, les mots de passe, les adr
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Afficher le texte sensible
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = Cette fenêtre est recouverte tant que le texte sensible est masqué.
+
 native-keep_awake_group = Veille
 
 native-keep_awake = Garder cet ordinateur éveillé
@@ -1500,3 +1503,117 @@ native-keep_awake_on_battery = Une discussion travaille, mais cet ordinateur est
 native-keep_awake_no_login_session = Non disponible ici. Linux ne le permet que dans une session ouverte, et Zuse fonctionne sans session.
 
 native-keep_awake_unsupported = Non disponible ici. Le système de cet ordinateur ne le propose pas.
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = Autoriser
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = Toujours autoriser ici
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = Ne pas autoriser
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = Autoriser cette vue à exécuter « { $tool } » sur { $server } ?
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = Ouvrir ce lien ?
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = Envoyer ce message de { $server } dans la discussion ?
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = Enregistrer ce fichier ?
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = Plein écran
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = Quitter le plein écran
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = Hors ligne
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = La session de l’agent est terminée. Voici le dernier résultat.
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = Chargement de la vue…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = En attente de la connexion…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = Impossible d’afficher cette vue.
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = Impossible d’afficher cette vue. Voici le résultat de l’outil.
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = Réessayer
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = Pas de connexion, votre réponse n’a pas été envoyée.
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = Ce lien ne contient pas de prompt.
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = Le prompt du lien dépasse 8 000 caractères.
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = Le prompt du lien n’a aucun texte visible.
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = Le dépôt indiqué dans ce lien est illisible.
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = Impossible d’ouvrir un chat pour ce lien.
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = Copier le lien du prompt
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = Lien du prompt copié
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = Lien copié sans les fichiers ni les notes
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = Plus de 8 000 caractères : trop long.
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = Il n’y a pas de texte à mettre dans un lien.
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = Vérifiez d’abord ce prompt
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = Il vient d’un lien. Rien n’est envoyé tant que vous ne l’envoyez pas.
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = Vous avez un brouillon non envoyé
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = Ajoutez le prompt de ce lien en dessous, ou remplacez son texte.
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 1 caractère invisible a été retiré.
+       *[other] { $count } caractères invisibles ont été retirés.
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = Le champ de message raccourcit les adresses web. Ici, elles sont complètes.
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = Ajouter au brouillon
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = Remplacer le texte
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = Utiliser le prompt
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } indisponible, choix par défaut

@@ -1,0 +1,55 @@
+---
+title: Prompt links
+icon: Link
+navTitle: "Prompt links"
+description: Share a link that opens Zuse with a message already written.
+section: composer
+order: 53
+platforms: [desktop, browser]
+providers: [zuse, claude, codex, cursor, devin, grok, hermes, kiro, muse, opencode, pi, omp, antigravity]
+prerequisites: [/composer]
+related: [/composer/context-attachments, /projects]
+next: /composer/skills-mcp
+lastVerified: "2026-12-28"
+---
+
+A prompt link opens a new chat with a message already in the message box. Put one in a README, an issue, or a pull request comment, so people can start from the same prompt.
+
+Opening a link never sends the message. It doesn't change the access level, the branch, or the worktree either. Read the draft, change what you like, and send it yourself.
+
+## Copy a link
+
+- For the message you are writing, open the command palette and choose **Copy prompt link**. **Copy prompt link with project and model** adds the repository, the agent and the model.
+- For a message you sent, point at it and choose **Copy prompt link**.
+
+A link holds text only. Attached files and annotations aren't part of it, and a mentioned file becomes its name. Anyone with the link can read the prompt, so leave out passwords and keys.
+
+## Write a link by hand
+
+There are two forms of the same link:
+
+```text
+https://code.zuse.sh/app/#new?prompt=Explain%20how%20sign-in%20works&repo=acme/storefront
+zuse://new?prompt=Explain%20how%20sign-in%20works&repo=acme/storefront
+```
+
+The first opens in a browser, where people can go on in the web client or open the app. The part after `#` stays in the browser and isn't sent to a server. GitHub keeps it as a link too. The second opens the app right away.
+
+| Parameter | What it does |
+| --- | --- |
+| `prompt` | The message, up to 8,000 characters. Required. |
+| `repo` | `owner/name` on GitHub, or a repository's web address. |
+| `agent` | The agent to start with, such as `claude` or `codex`. |
+| `model` | The model to start with, by its id. |
+
+Encode the values, for example with `encodeURIComponent` in JavaScript. Zuse ignores every other parameter.
+
+## What happens when you open one
+
+- **Project.** The link opens in the project that is a checkout of the repository. If you have none, Zuse offers to clone it or, in the desktop app, to choose a folder you already have.
+- **Agent and model.** If one isn't available to you, the new chat uses your default and Zuse says so. Your default doesn't change.
+- **A draft you haven't sent.** Zuse asks before it touches it. Add the prompt below your draft, replace the text, or cancel.
+- **Invisible characters.** They can hide instructions from you. Zuse removes them, says how many there were, and shows you the prompt first.
+- **A prompt that is too long.** Over 8,000 characters, the link doesn't open.
+
+The phone apps don't open prompt links yet.

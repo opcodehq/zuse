@@ -153,8 +153,8 @@ class CloudClient(
     }
 
     /** What a chat can run, whether or not its computer is awake; asking doesn't wake it. */
-    suspend fun models(workspaceId: String): List<ModelProvider> =
-        request("/v1/cloud/workspaces/${encodeSegment(workspaceId)}/model-catalog").decode<CloudChatModels>().listed().modelProviders()
+    suspend fun models(workspaceId: String): CloudChatModels =
+        request("/v1/cloud/workspaces/${encodeSegment(workspaceId)}/model-catalog").decode()
 
     suspend fun environments(): List<RemoteEnvironment> =
         request("/v1/environments").field("environments").decode()

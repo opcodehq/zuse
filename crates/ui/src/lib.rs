@@ -64,6 +64,7 @@ pub mod loaders;
 pub mod localization;
 pub mod machine_setup_cards;
 pub mod markdown;
+mod mcp_app;
 pub mod motion;
 mod new_thread_background_effects;
 mod new_thread_background_image;

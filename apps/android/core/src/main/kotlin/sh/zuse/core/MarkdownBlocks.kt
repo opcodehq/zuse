@@ -2,17 +2,28 @@ package sh.zuse.core
 
 /**
  * One drawn part of a Markdown reply: prose, a code block, a diagram, or a file the agent cited
- * ([citation], whose [content] is the file's path).
+ * ([citation], whose [content] is the file's path), a picture ([picture] is what it shows, and
+ * [content] where it is) or a web page it made ([page], whose [content] is the file's path).
  */
 data class MarkdownBlock(
     val diagram: Boolean,
     val content: String,
     val language: String? = null,
     val citation: Boolean = false,
+    val picture: String? = null,
+    val page: Boolean = false,
 ) {
+    /** Drawn by itself, not as text. */
+    private val standsAlone: Boolean
+        get() = citation || picture != null || page
+
+    /** Whether the picture is on the web rather than a file on the chat's computer. */
+    val isRemote: Boolean
+        get() = content.startsWith("http://", ignoreCase = true) || content.startsWith("https://", ignoreCase = true)
+
     /** Prose that opens with a heading, which stands further from what is above it. */
     val startsWithHeading: Boolean
-        get() = !diagram && !citation && language == null && content.startsWith("#")
+        get() = !diagram && !standsAlone && language == null && content.startsWith("#")
 
     companion object {
         /**
@@ -25,7 +36,7 @@ data class MarkdownBlock(
                 if (block.diagram || block.language != null) listOf(block)
                 else
                     splitCitations(block.content).flatMap { part ->
-                        if (part.citation) listOf(part)
+                        if (part.standsAlone) listOf(part)
                         else sections(part.content).map { MarkdownBlock(false, it) }
                     }
             }
@@ -79,12 +90,13 @@ data class MarkdownBlock(
         }
 
         private const val CITATION = ":codex-file-citation{"
+        private const val PAGE = "\uE200visualize\uE202"
 
         private class Fence(val character: Char, val length: Int, val quotes: Int, val listIndent: Int)
 
         /** Splits directives only in prose. Code fences and matching inline backtick runs stay literal. */
         internal fun splitCitations(source: String): List<MarkdownBlock> {
-            if (!source.contains(CITATION)) return listOf(MarkdownBlock(false, source))
+            if (!source.contains(CITATION) && !source.contains("![") && !source.contains(PAGE)) return listOf(MarkdownBlock(false, source))
             val chars = source
             val result = ArrayList<MarkdownBlock>()
             var start = 0
@@ -212,15 +224,72 @@ data class MarkdownBlock(
                     if (!escaped(index) && chars.startsWith(CITATION, index))
                         citation(chars, index + CITATION.length)
                     else null
-                if (citation != null) {
+                val found =
+                    citation?.let { MarkdownBlock(false, it.first, citation = true) to it.second }
+                        ?: if (escaped(index)) null else picture(chars, index) ?: page(chars, index)
+                if (found != null) {
                     emit(index)
-                    result.add(MarkdownBlock(false, citation.first, citation = true))
-                    index = citation.second
+                    result.add(found.first)
+                    index = found.second
                     start = index
                 } else index += 1
             }
             emit(chars.length)
             return result
+        }
+
+        /** `![what it shows](where "title")`. One inside a link or a table stays text. */
+        private fun picture(chars: String, from: Int): Pair<MarkdownBlock, Int>? {
+            if (!chars.startsWith("![", from) || (from > 0 && chars[from - 1] == '[')) return null
+            val line = chars.substring(chars.lastIndexOf('\n', from) + 1, from).trimStart()
+            if (line.startsWith("|")) return null
+            val end = chars.indexOf('\n', from).let { if (it < 0) chars.length else it }
+            val close = chars.indexOf("](", from + 2).takeIf { it in 0 until end } ?: return null
+            var index = close + 2
+            val angled = index < end && chars[index] == '<'
+            if (angled) index += 1
+            val start = index
+            var depth = 0
+            while (index < end) {
+                val character = chars[index]
+                if (angled) {
+                    if (character == '>') break
+                } else if (character == '(') depth += 1
+                else if (character == ')') {
+                    if (depth == 0) break
+                    depth -= 1
+                } else if (character == ' ') break
+                index += 1
+            }
+            val source = chars.substring(start, index)
+            if (angled) index += 1
+            // A title may follow; nothing shows it on a phone.
+            val rest = chars.substring(minOf(index, end), end)
+            val title = Regex("""^\s*(?:"[^"]*"|'[^']*')?\s*\)""").find(rest) ?: return null
+            if (source.isEmpty() || source.startsWith("data:", ignoreCase = true) || source.any(Char::isISOControl)) return null
+            val remote = source.startsWith("http://", ignoreCase = true) || source.startsWith("https://", ignoreCase = true)
+            val path = if (remote) source else decoded(source.removePrefix("file://"))
+            return MarkdownBlock(false, path, picture = chars.substring(from + 2, close).trim()) to index + title.value.length
+        }
+
+        /** A path as Markdown writes it: `%20` for a space. */
+        private fun decoded(path: String): String =
+            if ('%' !in path) path
+            else runCatching { java.net.URLDecoder.decode(path.replace("+", "%2B"), "UTF-8") }.getOrDefault(path)
+
+        /** A web page an agent drew, on a line of its own; the same words elsewhere stay text. */
+        private fun page(chars: String, from: Int): Pair<MarkdownBlock, Int>? {
+            if (!chars.startsWith(PAGE, from)) return null
+            val close = chars.indexOf('\uE201', from).takeIf { it >= 0 } ?: return null
+            val before = chars.substring(chars.lastIndexOf('\n', from) + 1, from)
+            val after = chars.substring(close + 1).substringBefore('\n')
+            if (before.isNotBlank() || after.isNotBlank()) return null
+            val path =
+                runCatching { WireJson.parseToJsonElement(chars.substring(from + PAGE.length, close)).text("path") }.getOrNull()
+                    ?: return null
+            val html = path.endsWith(".html", ignoreCase = true) || path.endsWith(".htm", ignoreCase = true)
+            if (!path.startsWith("/") || !html || path.any { it.isISOControl() || it == '\\' }) return null
+            return MarkdownBlock(false, path, page = true) to close + 1
         }
 
         private fun citation(chars: String, from: Int): Pair<String, Int>? {

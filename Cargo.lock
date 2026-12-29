@@ -15081,6 +15081,7 @@ dependencies = [
  "zuse-harness-extensions",
  "zuse-keep-awake",
  "zuse-mcp",
+ "zuse-mcp-apps",
  "zuse-message-trace",
  "zuse-model",
  "zuse-model-accounts",
@@ -15220,6 +15221,17 @@ dependencies = [
  "zuse-rpc",
  "zuse-ui-block",
  "zuse-visual",
+]
+
+[[package]]
+name = "zuse-mcp-apps"
+version = "0.30.2"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "url",
 ]
 
 [[package]]
@@ -15490,6 +15502,7 @@ dependencies = [
  "tower-http",
  "url",
  "uuid",
+ "zuse-mcp-apps",
  "zuse-protocol",
  "zuse-remote",
  "zuse-rpc",
@@ -15651,6 +15664,7 @@ dependencies = [
  "async-io",
  "async-trait",
  "atspi 0.30.0",
+ "axum",
  "base64 0.22.1",
  "block",
  "block2 0.6.2",
@@ -15729,6 +15743,7 @@ dependencies = [
  "zuse-icons",
  "zuse-markdown",
  "zuse-mcp",
+ "zuse-mcp-apps",
  "zuse-message-trace",
  "zuse-model",
  "zuse-orb",
@@ -15844,6 +15859,7 @@ dependencies = [
  "mlua",
  "naga",
  "serde",
+ "serde_json",
  "thiserror 2.0.20",
 ]
 
@@ -15928,7 +15944,9 @@ version = "0.30.2"
 dependencies = [
  "js-sys",
  "serde_json",
+ "uuid",
  "wasm-bindgen",
+ "zuse-protocol",
  "zuse-remote",
 ]
 

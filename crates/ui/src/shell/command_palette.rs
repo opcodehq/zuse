@@ -332,6 +332,11 @@ enum Command {
     /// Hides sensitive text, or shows it again.
     HideSensitiveText(bool),
     ArchiveThread,
+    /// Copies the draft in front as a link; `run` adds its project, agent
+    /// and model.
+    CopyPromptLink {
+        run: bool,
+    },
     /// Opens another workspace: its id, name and place in the switcher.
     Workspace {
         id: String,
@@ -371,6 +376,8 @@ impl Command {
             Self::HideSensitiveText(true) => "Hide sensitive text",
             Self::HideSensitiveText(false) => "Show sensitive text",
             Self::ArchiveThread => "Archive thread",
+            Self::CopyPromptLink { run: false } => "Copy prompt link",
+            Self::CopyPromptLink { run: true } => "Copy prompt link with project and model",
             Self::Tour => "Take the tour",
         }
     }
@@ -384,6 +391,7 @@ impl Command {
             Self::HideSensitiveText(true) => icons::EYE_CLOSED,
             Self::HideSensitiveText(false) => icons::EYE,
             Self::ArchiveThread => icons::ARCHIVE_MINIMALISTIC,
+            Self::CopyPromptLink { .. } => icons::BROWSER_LINK,
             Self::Tour => icons::MAGIC_STICK_3,
             Self::Wrapped(_) => icons::CALENDAR,
             Self::Workspace { .. } | Self::NextWorkspace | Self::PrevWorkspace => icons::FOLDER,
@@ -476,6 +484,7 @@ fn matches_query(query: &str, text: &str) -> bool {
 }
 
 /// `can_archive`: a focused, unarchived chat exists for Archive thread.
+/// `has_draft`: the message box holds text to share.
 ///
 /// `workspaces`: the ones that can be switched to.
 fn commands_for(
@@ -483,6 +492,7 @@ fn commands_for(
     is_dark: bool,
     text_hidden: bool,
     can_archive: bool,
+    has_draft: bool,
     workspaces: Vec<Command>,
     wrapped: zuse_protocol::wrapped::Edition,
 ) -> Vec<Command> {
@@ -500,6 +510,12 @@ fn commands_for(
     ]
     .into_iter()
     .chain(can_archive.then_some(Command::ArchiveThread))
+    .chain(
+        has_draft
+            .then_some([false, true].map(|run| Command::CopyPromptLink { run }))
+            .into_iter()
+            .flatten(),
+    )
     .chain(workspaces)
     .chain(
         step.then_some([Command::NextWorkspace, Command::PrevWorkspace])
@@ -965,6 +981,11 @@ impl Shell {
         };
         let query = palette.search.read(cx).text().trim().to_lowercase();
         let can_archive = self.state.read(cx).archivable_selected_chat().is_some();
+        let has_draft = self
+            .conversation_composer(cx)
+            .read(cx)
+            .linkable_draft(cx)
+            .is_some();
         let workspaces = self.palette_workspaces(cx);
         let commands = |section| {
             PaletteSection::new(
@@ -974,6 +995,7 @@ impl Shell {
                     Theme::of(cx).appearance.is_dark(),
                     zuse_viewport::privacy::is_hidden(cx),
                     can_archive,
+                    has_draft,
                     workspaces.clone(),
                     Self::wrapped_edition(),
                 )
@@ -1333,7 +1355,8 @@ impl Shell {
                 | Command::NextWorkspace
                 | Command::PrevWorkspace
                 | Command::HideSensitiveText(_)
-                | Command::Wrapped(_),
+                | Command::Wrapped(_)
+                | Command::CopyPromptLink { .. },
             ) => None,
             RowKind::Chat(_) | RowKind::ComputerChat(_) | RowKind::Message(_) => {
                 Some(PaletteAction::Chat)
@@ -1373,6 +1396,7 @@ impl Shell {
                     });
                 }
             }
+            RowKind::Command(Command::CopyPromptLink { run }) => self.copy_draft_link(run, cx),
             RowKind::Command(Command::Tour) => self.start_tour(false, cx),
             RowKind::Command(Command::Wrapped(_)) => self.open_wrapped(window, cx),
             RowKind::Chat(id) => self.open_chat(id, cx),
@@ -1470,7 +1494,10 @@ impl Shell {
             Command::HideSensitiveText(_) => {
                 ShortcutId::Desktop(settings::keybindings::Command::ToggleSensitiveText)
             }
-            Command::Theme(_) | Command::Tour | Command::Wrapped(_) => return None,
+            Command::Theme(_)
+            | Command::Tour
+            | Command::Wrapped(_)
+            | Command::CopyPromptLink { .. } => return None,
         };
         let combo = self.settings.keymap.get(id);
         let valid = Keystroke::parse(&platform_combo(combo)).is_ok();

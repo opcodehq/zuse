@@ -747,13 +747,25 @@ pub(crate) async fn for_chat(
         }
         return Ok(paths);
     };
+    for_cloud(executor, &target, Some(engine), files, sent).await
+}
+
+/// [`for_chat`] on cloud computer `target`, whose engine is `computer` while
+/// there is one.
+pub(crate) async fn for_cloud(
+    executor: &BackgroundExecutor,
+    target: &CloudTarget,
+    computer: Option<&EngineHandle>,
+    files: &[StagedAttachment],
+    sent: Arc<AtomicU64>,
+) -> Result<Vec<String>, String> {
     let files = files.to_vec();
     let files = executor
         .spawn(async move { crate::attachments::shrink_for_cloud(files) })
         .await;
     let progress = Progress::counting(&files, sent, Default::default());
-    let computer = (!engine.connection_stopped()).then_some(engine);
-    let placed = to_cloud(executor, &target, computer, &files, |_| {
+    let computer = computer.filter(|engine| !engine.connection_stopped());
+    let placed = to_cloud(executor, target, computer, &files, |_| {
         progress.set_sent(0);
         Some(progress.clone())
     });

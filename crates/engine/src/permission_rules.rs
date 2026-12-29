@@ -493,12 +493,12 @@ impl crate::sessions::SessionsEngine {
             let Some((project, cwd, mode)) = &context else {
                 answers.push(zuse_protocol::UserInputAnswer {
                     question_id: question.id.clone(),
-                    labels: vec![approval.deny_label.clone()],
+                    labels: vec![approval.deny_label.clone()], attachments: Vec::new(),
                 });
                 return false;
             };
             let Some(harness) = self.permission_harness(chat, run) else {
-                answers.push(zuse_protocol::UserInputAnswer { question_id: question.id.clone(), labels: vec![approval.deny_label.clone()] });
+                answers.push(zuse_protocol::UserInputAnswer { question_id: question.id.clone(), labels: vec![approval.deny_label.clone()], attachments: Vec::new(), });
                 return false;
             };
             // The host's own preparation step, run exactly as it was given,
@@ -527,7 +527,7 @@ impl crate::sessions::SessionsEngine {
             {
                 answers.push(zuse_protocol::UserInputAnswer {
                     question_id: question.id.clone(),
-                    labels: vec![approval.allow_label.clone()],
+                    labels: vec![approval.allow_label.clone()], attachments: Vec::new(),
                 });
                 return false;
             }
@@ -553,7 +553,7 @@ impl crate::sessions::SessionsEngine {
                             approval.allow_label.clone()
                         } else {
                             approval.deny_label.clone()
-                        }],
+                        }], attachments: Vec::new(),
                     });
                     false
                 }
@@ -581,7 +581,7 @@ impl crate::sessions::SessionsEngine {
                     self.permission_failure(chat,run,"Could not read or audit approval rules. The action was declined. Open Saved permission rules to retry.");
                     answers.push(zuse_protocol::UserInputAnswer {
                         question_id: question.id.clone(),
-                        labels: vec![approval.deny_label.clone()],
+                        labels: vec![approval.deny_label.clone()], attachments: Vec::new(),
                     });
                     false
                 }
@@ -661,6 +661,7 @@ impl crate::sessions::SessionsEngine {
                 } else {
                     approval.deny_label.clone()
                 }],
+                attachments: Vec::new(),
             });
         }
         normalized

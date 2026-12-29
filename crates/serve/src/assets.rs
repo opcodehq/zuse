@@ -3,7 +3,7 @@
 use axum::{
     Router,
     extract::Request,
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::Response,
 };
@@ -24,6 +24,26 @@ pub(crate) fn router(directory: PathBuf) -> Router {
         // Streaming gzip also covers builds without precompressed sidecars.
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(cache_policy))
+        .layer(middleware::from_fn(view_headers))
+}
+
+/// The page around an MCP server's view has headers of its own, which name what
+/// the view may reach.
+async fn view_headers(request: Request, next: Next) -> Response {
+    let headers = request
+        .uri()
+        .path()
+        .ends_with("/mcp-view.html")
+        .then(|| zuse_mcp_apps::shell_headers(request.uri().query().unwrap_or_default()));
+    let mut response = next.run(request).await;
+    for (name, value) in headers.into_iter().flatten() {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            response
+                .headers_mut()
+                .insert(HeaderName::from_static(name), value);
+        }
+    }
+    response
 }
 
 async fn cache_policy(request: Request, next: Next) -> Response {

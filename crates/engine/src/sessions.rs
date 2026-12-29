@@ -36,7 +36,7 @@ use zuse_doc::{
 };
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, ToolCall,
-    UserInputAnswer, UserInputQuestion,
+    UserInputAnswer, UserInputQuestion, answer_files,
 };
 use zuse_providers::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 
@@ -80,12 +80,14 @@ type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
 /// Added to a question asked again because its answer said nothing.
 const ANSWER_WAS_EMPTY: &str = "Your answer arrived empty. Type your answer, or update Zuse.";
 
-/// Whether `answers` hold neither text nor an option, as released apps send
+/// Whether `answers` hold neither text, an option nor a file, as released apps send
 /// for a clicked option. An agent given that ends its run on it. No answers
 /// at all is something else: the card was dismissed.
 pub(crate) fn says_nothing(answers: &[UserInputAnswer]) -> bool {
     let mut labels = answers.iter().flat_map(|answer| &answer.labels);
-    !answers.is_empty() && labels.all(|label| label.trim().is_empty())
+    !answers.is_empty()
+        && labels.all(|label| label.trim().is_empty())
+        && answers.iter().all(|answer| answer.attachments.is_empty())
 }
 
 /// One request waiting for the user's answer.
@@ -114,6 +116,7 @@ impl PendingInput {
         }
     }
     fn send(self, answers: Vec<UserInputAnswer>) -> Result<(), Vec<UserInputAnswer>> {
+        let answers = answer_files::for_agent(&self.questions, &answers);
         self.resolver.send(answers)
     }
     /// A person sent a message instead of an answer: the agent goes on and
@@ -302,6 +305,9 @@ enum Boundary {
 /// thread while preventing multi-chat workflows from retaining gigabytes of
 /// idle agent + MCP processes. Override with `ZUSE_MAX_PARKED_RUNTIMES`.
 const DEFAULT_MAX_PARKED_RUNTIMES: usize = 1;
+/// How long someone may look at a tool's view, or leave its buttons alone,
+/// before its idle runtime is closed. It costs memory, so not for good.
+const VIEW_IN_USE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// What a dispatch returns for a message a Stop cancelled on its way: no run
 /// started, so none will report its end.
 pub(crate) const STOPPED_BEFORE_DISPATCH: &str = "";
@@ -3494,6 +3500,25 @@ impl SessionsEngine {
         stoppable
     }
 
+    /// The MCP servers `chat_id`'s runtime reaches, when `agent` runs it.
+    pub(crate) fn live_mcp(
+        &self,
+        chat_id: &str,
+        agent: HarnessId,
+    ) -> Option<crate::mcp_apps::Live> {
+        let runs = lock(&self.inner.runs);
+        let handle = runs.get(chat_id)?;
+        if handle.runtime_config.harness_id != agent
+            || handle.retiring.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return None;
+        }
+        Some(crate::mcp_apps::Live {
+            session: handle.turn.mcp_session()?,
+            plan: handle.runtime_config.request.plan,
+        })
+    }
+
     pub(crate) fn secret_namespace(&self) -> &str {
         &self.inner.secret_namespace
     }
@@ -3596,6 +3621,7 @@ impl SessionsEngine {
         let Some(resolver) = lock(&pending).remove(request_id) else {
             return Ok(false);
         };
+        let answers = answer_files::accepted(&resolver.questions, answers);
         // Said before the resolver acts: it may ask the same again.
         let _ = engine_tx.send(AgentEvent::InputResolved {
             request_id: request_id.to_string(),
@@ -5123,11 +5149,16 @@ impl Inner {
             let mut candidates: Vec<(u64, bool, Arc<tokio::sync::Notify>)> = runs
                 .iter()
                 .filter_map(|(chat_id, handle)| {
+                    let views = handle.turn.mcp_session();
+                    if chat_id == just_parked_chat {
+                        views.iter().for_each(|views| views.turn_ended());
+                    }
                     if handle.preserve_long_parked
                         || handle.retiring.load(std::sync::atomic::Ordering::Acquire)
                         || handle.voice_active.live()
                         || handle.turn.background_live()
                         || !lock(&handle.routed_steers).is_empty()
+                        || views.is_some_and(|views| views.used_within(VIEW_IN_USE))
                     {
                         return None;
                     }
@@ -6061,6 +6092,35 @@ async fn drive_run(
     let device_id = inner.device_id.clone();
     // Captured for post-run auto-titling (the request moves into the harness).
     let harness_id = harness.id();
+    let mut views = crate::mcp_apps::Captures::new(
+        inner
+            .generated_images
+            .get()
+            .map(|(uploads, _)| crate::mcp_apps::Store::new(uploads.dir(), &chat_id)),
+        harness_id,
+        turn.clone(),
+        {
+            let (inner, chat_id, run_id) = (inner.clone(), chat_id.clone(), run_id.clone());
+            Arc::new(move |mut event| {
+                // These come from the server, past the agent's own filter.
+                if let (AgentEvent::McpApp { title, server, .. }, Some(filter)) =
+                    (&mut event, inner.secret_filter.get())
+                {
+                    for text in [title, server] {
+                        *text = filter.mask(text);
+                    }
+                }
+                // Deleting a chat removes its row first and its views after.
+                let deleted = inner
+                    .workspace()
+                    .is_some_and(|workspace| matches!(workspace.chat(&chat_id), Ok(None)));
+                !deleted
+                    && lock(&inner.runs)
+                        .get(&chat_id)
+                        .is_some_and(|h| h.run_id == run_id && h.engine_tx.send(event).is_ok())
+            })
+        },
+    );
     let analytics_subagent = inner
         .doc_host()
         .and_then(|host| host.workspace_host())
@@ -6613,9 +6673,13 @@ async fn drive_run(
                         .get(&chat_id)
                         .filter(|h| h.run_id == run_id)
                         .is_some_and(|h| !lock(&h.routed_steers).is_empty());
+                    let views_used = turn
+                        .mcp_session()
+                        .is_some_and(|views| views.used_within(VIEW_IN_USE));
                     if !has_routed_steer
                         && !resume_state.voice_active.live()
                         && !turn.background_live()
+                        && !views_used
                     {
                         tracing::info!(
                             chat = %chat_id,
@@ -6661,6 +6725,14 @@ async fn drive_run(
                         tracing::info!(chat = %chat_id, "idle reaper deferred: the agent reports background work");
                         reap_deferred_until = Some(tokio::time::Instant::now() + session_idle);
                         held_for_background = true;
+                        continue;
+                    }
+                    // Someone has a tool's view open and may use it.
+                    if turn
+                        .mcp_session()
+                        .is_some_and(|session| session.used_within(idle_override.unwrap_or(VIEW_IN_USE)))
+                    {
+                        reap_deferred_until = Some(tokio::time::Instant::now() + session_idle);
                         continue;
                     }
                     if std::mem::take(&mut held_for_background) {
@@ -6893,6 +6965,9 @@ async fn drive_run(
                 }
             };
 
+            let Some(raw_event) = views.follow(raw_event) else {
+                continue;
+            };
             prepared_events.extend(
                 inner
                     .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
@@ -7239,6 +7314,33 @@ async fn drive_run(
                     tokio::time::Instant::now()
                         + std::time::Duration::from_millis(WORKFLOW_COMMIT_MS)
                 });
+            }
+            continue;
+        }
+
+        // A tool's view goes under its call, wherever that is by now. Like the
+        // progress above it neither starts nor reopens a turn.
+        if let AgentEvent::McpApp { id, tool_id, .. } = &event {
+            inner.publish(&chat_id, &event);
+            if folded
+                .iter()
+                .any(|p| matches!(p, MessagePart::Tool { id, .. } if id == tool_id))
+            {
+                zuse_doc::fold_event_into_parts(&mut folded, &event);
+                if !dirty {
+                    dirty = true;
+                    flush_at = tokio::time::Instant::now()
+                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+                }
+            } else if let Some(view) = MessagePart::mcp_app(&event) {
+                match doc_ref.insert_after_tool(tool_id, &view) {
+                    Ok(true) => {}
+                    Ok(false) => views.discard(id),
+                    Err(err) => {
+                        tracing::warn!(%chat_id, error = %err, "tool view write failed");
+                        views.discard(id);
+                    }
+                }
             }
             continue;
         }
@@ -7872,6 +7974,8 @@ async fn drive_run(
                 // session) scopes the stored id, not the request's.
                 inner.remember_owned_harness_session(&chat_id, session_id, cwd, harness_id);
                 note_fork_history_session(&doc, carried_history, session_id);
+                // Open views of this chat can reach their servers again.
+                inner.sessions_tx.send_modify(|_| ());
             }
             AgentEvent::Done {
                 session_id: Some(session_id),
@@ -9687,6 +9791,7 @@ mod permission_display_secret_merge_tests {
                     allow_label: "Allow".into(),
                     deny_label: "Deny".into(),
                 }),
+                takes_files: false,
             }];
             assert!(
                 filter.questions(&mut questions),

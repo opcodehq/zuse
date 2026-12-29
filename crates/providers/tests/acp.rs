@@ -63,6 +63,7 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
                 .map(|q| UserInputAnswer {
                     question_id: q.id.clone(),
                     labels: vec!["Yes".into()],
+                    attachments: Vec::new(),
                 })
                 .collect();
             let _ = tx.send(answers);
@@ -482,6 +483,7 @@ async fn access_modes_and_permissions_preserve_posture_and_session_ownership() {
                         .map(|q| UserInputAnswer {
                             question_id: q.id.clone(),
                             labels: vec![answer.into()],
+                            attachments: Vec::new(),
                         })
                         .collect(),
                 );
