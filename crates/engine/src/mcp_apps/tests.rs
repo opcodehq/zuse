@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use zuse_doc::{MessagePart, SessionMessageEntry};
 use zuse_providers::mcp::{FoundTool, McpJob};
 
 const PAGE: &str = "<!doctype html><p>Board</p>";
@@ -83,7 +84,7 @@ struct Run {
 
 fn run(turn: &TurnControl) -> Run {
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::new(directory.path());
+    let store = Store::new(directory.path(), "board");
     let (sender, events) = tokio::sync::mpsc::unbounded_channel();
     let publish: Publish = Arc::new(move |event| sender.send(event).is_ok());
     Run {
@@ -150,8 +151,11 @@ async fn a_finished_tool_leaves_a_view_that_opens_without_its_agent() {
         ("t1", "Show the board", "my board")
     );
     // Another start of the app reads the same folder.
-    let (agent, view) = Store::new(run.directory.path()).load(&id).await.unwrap();
-    assert_eq!(agent, HarnessId::Codex);
+    let store = Store::new(run.directory.path(), "board");
+    let server = "my board".to_owned();
+    let agent = HarnessId::Codex;
+    assert_eq!(store.origin(&id).unwrap(), Origin { agent, server });
+    let view = store.load(&id).unwrap();
     assert_eq!(view.page.html, PAGE);
     assert_eq!(view.arguments, json!({ "list": "today" }));
     assert_eq!(view.result["content"][0]["text"], "3 cards");
@@ -201,9 +205,10 @@ async fn a_server_that_never_hands_over_the_page_is_given_up_on() {
 #[tokio::test]
 async fn only_ids_made_here_name_a_file() {
     let run = run(&TurnControl::default());
-    std::fs::write(run.directory.path().join("x-mcp-app.json"), "{}").unwrap();
+    std::fs::create_dir_all(&run.store.0).unwrap();
+    std::fs::write(run.store.0.join("x.json"), "{}").unwrap();
     for id in ["app:x", "app:../x", "x", ""] {
-        assert!(run.store.load(id).await.is_err(), "{id}");
+        assert!(run.store.path(id).is_err(), "{id}");
     }
 }
 
@@ -214,7 +219,7 @@ async fn view(turn: &TurnControl) -> Snapshot {
     let Some(AgentEvent::McpApp { id, .. }) = run.published().await else {
         panic!("no view");
     };
-    run.store.load(&id).await.unwrap().1
+    run.store.load(&id).unwrap()
 }
 
 fn asks(tool: &str) -> Action {
@@ -228,7 +233,6 @@ fn asks(tool: &str) -> Action {
 async fn a_view_reads_freely_and_asks_before_it_changes_anything() {
     let turn = TurnControl::default();
     let ran = agent(&turn);
-    let view = view(&turn).await;
     let live = |plan| Live {
         session: turn.mcp_session().unwrap(),
         plan,
@@ -240,44 +244,114 @@ async fn a_view_reads_freely_and_asks_before_it_changes_anything() {
         repeat,
     };
 
-    let act = async |tool, plan, approved| act(&view, live(plan), asks(tool), approved).await;
-    assert_eq!(act("show", false, false).await, Ok(result.clone()));
-    assert_eq!(act("show", true, false).await, Ok(result.clone()));
-    assert_eq!(
-        act("add", false, false).await,
-        Ok(approval("Add a card", true))
-    );
-    assert_eq!(act("wipe", false, false).await, Ok(approval("Wipe", false)));
+    use Consent::{Given, None, Standing};
+    let act = async |tool, plan, consent| act("my board", live(plan), asks(tool), consent).await;
+    assert_eq!(act("show", false, None).await, Ok(result.clone()));
+    assert_eq!(act("show", true, None).await, Ok(result.clone()));
+    let add = approval("Add a card", true);
+    assert_eq!(act("add", false, None).await, Ok(add));
+    let wipe = approval("Wipe", false);
+    assert_eq!(act("wipe", false, None).await, Ok(wipe.clone()));
+    assert_eq!(act("wipe", false, Standing).await, Ok(wipe));
     assert_eq!(*ran.lock().unwrap(), ["my board/show", "my board/show"]);
-    assert_eq!(act("add", false, true).await, Ok(result.clone()));
-    // A rule the person wrote for the agent holds here too.
-    assert_eq!(
-        act("guarded", false, false).await,
-        Ok(approval("guarded", false))
-    );
-    assert_eq!(act("guarded", false, true).await, Ok(result));
-    assert_eq!(ran.lock().unwrap().len(), 4);
+    assert_eq!(act("add", false, Given).await, Ok(result.clone()));
+    assert_eq!(act("add", false, Standing).await, Ok(result.clone()));
+    // A rule the person wrote for the agent holds here too, whatever they
+    // allowed for as long as the view is open.
+    let rule = approval("Guarded", false);
+    assert_eq!(act("guarded", false, None).await, Ok(rule.clone()));
+    assert_eq!(act("guarded", false, Standing).await, Ok(rule));
+    assert_eq!(act("guarded", false, Given).await, Ok(result));
+    assert_eq!(ran.lock().unwrap().len(), 5);
 }
 
 #[tokio::test]
 async fn a_view_stays_within_the_chats_access_and_its_server() {
     let turn = TurnControl::default();
     let ran = agent(&turn);
-    let mut view = view(&turn).await;
     let live = |plan| Live {
         session: turn.mcp_session().unwrap(),
         plan,
     };
     // Approved or not, plan mode changes nothing.
-    assert!(act(&view, live(true), asks("add"), true).await.is_err());
+    assert!(
+        act("my board", live(true), asks("add"), Consent::Given)
+            .await
+            .is_err()
+    );
     // The server keeps this tool for the model.
-    assert!(act(&view, live(false), asks("secret"), true).await.is_err());
+    assert!(
+        act("my board", live(false), asks("secret"), Consent::Given)
+            .await
+            .is_err()
+    );
     let loose = Action::Call {
         tool: "show".into(),
         arguments: json!("list"),
     };
-    assert!(act(&view, live(false), loose, true).await.is_err());
-    view.server = "gone".into();
-    assert!(act(&view, live(false), asks("show"), true).await.is_err());
+    assert!(
+        act("my board", live(false), loose, Consent::Given)
+            .await
+            .is_err()
+    );
+    assert!(
+        act("gone", live(false), asks("show"), Consent::Given)
+            .await
+            .is_err()
+    );
     assert!(ran.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_chats_views_go_with_it_and_stay_in_its_copies() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = Arc::new(crate::HarnessRegistry::new());
+    let core =
+        crate::EngineCore::assemble(directory.path(), registry, HarnessId::Mock, None).unwrap();
+    let store = Store::new(core.uploads.dir(), "board");
+    let turn = TurnControl::default();
+    let _ran = agent(&turn);
+    let id = format!("app:{}", new_id());
+    store
+        .keep(&id, HarnessId::Codex, &view(&turn).await)
+        .unwrap();
+
+    let device = Some(core.device_id.as_str());
+    core.workspace
+        .create_chat("board", None, device, None, Some("/tmp".into()))
+        .unwrap();
+    let chat = core.doc_host.open("board").unwrap();
+    chat.doc()
+        .push_message(&SessionMessageEntry {
+            duration_ms: None,
+            id: "answer".into(),
+            role: zuse_doc::MessageRole::Assistant,
+            parts: vec![MessagePart::McpApp {
+                id: id.clone(),
+                tool_id: "t1".into(),
+                title: "Show the board".into(),
+                server: "my board".into(),
+            }],
+            created_at: 1,
+            device_id: core.device_id.clone(),
+            status: Some(zuse_doc::MessageStatus::Complete),
+            continuation_of: None,
+        })
+        .unwrap();
+
+    let client = zuse_rpc::memory_client(core.rpc_service());
+    let call = async |method, params| client.call(method, params).await.unwrap();
+    let fork =
+        json!({ "chatId": "copy", "sourceChatId": "board", "targetDeviceId": core.device_id });
+    call(zuse_rpc::methods::FORK_SIDE_CHAT, fork).await;
+    let copy = Store::new(core.uploads.dir(), "copy");
+    assert_eq!(copy.load(&id).unwrap(), store.load(&id).unwrap());
+
+    let delete = |chat| json!({ "op": "deleteChat", "chatId": chat });
+    call(zuse_rpc::methods::MUTATE, delete("board")).await;
+    assert!(store.load(&id).is_err());
+    assert!(copy.load(&id).is_ok());
+    call(zuse_rpc::methods::MUTATE, delete("copy")).await;
+    assert!(!copy.0.exists());
+    core.sessions.shutdown().await;
 }

@@ -7,11 +7,19 @@
 //! called the tool is still running, and only within the chat's access.
 use crate::{EngineError, new_id};
 use serde_json::Value;
-use std::{collections::HashMap, io::Write, path::Path, path::PathBuf, sync::Arc, time::Duration};
+use sha2::{Digest as _, Sha256};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{BufRead as _, BufReader, Write as _},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use zuse_mcp_apps::{Resource, Snapshot, Tool};
 use zuse_protocol::{
     AgentEvent, HarnessId, ToolCall,
-    mcp_app::{Action, Reply},
+    mcp_app::{Action, Consent, Reply},
 };
 use zuse_providers::{
     TurnControl,
@@ -22,20 +30,22 @@ use zuse_providers::{
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
 const CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// Views kept on this computer, one file each beside the attachments.
+/// The views of one chat kept on this computer, one file each.
 #[derive(Clone)]
 pub(crate) struct Store(PathBuf);
 
-/// A kept view and the agent whose servers it may call.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Kept {
-    agent: HarnessId,
-    view: String,
+/// Where a kept view came from: the agent whose servers it may call, and the
+/// one server it belongs to. The first line of its file; the view follows.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Origin {
+    pub agent: HarnessId,
+    pub server: String,
 }
 
 impl Store {
-    pub fn new(directory: &Path) -> Self {
-        Self(directory.to_owned())
+    pub fn new(uploads: &Path, chat_id: &str) -> Self {
+        let chat = format!("{:x}", Sha256::digest(chat_id));
+        Self(uploads.join("views").join(chat))
     }
 
     /// The file for a view id this module made. Any other id has none.
@@ -44,16 +54,18 @@ impl Store {
             .strip_prefix("app:")
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .ok_or_else(|| EngineError::Other("Unknown view.".into()))?;
-        Ok(self.0.join(format!("{id}-mcp-app.json")))
+        Ok(self.0.join(format!("{id}.json")))
     }
 
     fn keep(&self, id: &str, agent: HarnessId, view: &Snapshot) -> Result<(), EngineError> {
         let other = |error: String| EngineError::Other(error);
-        let view = view.encode().map_err(|error| other(error.to_string()))?;
-        let kept = serde_json::to_vec(&Kept { agent, view }).map_err(|e| other(e.to_string()))?;
+        let text = view.encode().map_err(|error| other(error.to_string()))?;
+        let server = view.server.clone();
+        let origin =
+            serde_json::to_string(&Origin { agent, server }).map_err(|e| other(e.to_string()))?;
         std::fs::create_dir_all(&self.0)?;
         let mut file = tempfile::NamedTempFile::new_in(&self.0)?;
-        file.write_all(&kept)?;
+        write!(file, "{origin}\n{text}")?;
         file.persist(self.path(id)?)
             .map_err(|error| other(error.to_string()))?;
         Ok(())
@@ -65,17 +77,36 @@ impl Store {
         }
     }
 
-    pub async fn load(&self, id: &str) -> Result<(HarnessId, Snapshot), EngineError> {
-        let path = self.path(id)?;
-        tokio::task::spawn_blocking(move || {
-            let kept: Kept = serde_json::from_slice(&std::fs::read(path)?)
-                .map_err(|error| EngineError::Other(error.to_string()))?;
-            let view = Snapshot::decode(&kept.view)
-                .map_err(|error| EngineError::Other(error.to_string()))?;
-            Ok((kept.agent, view))
-        })
-        .await
-        .map_err(|error| EngineError::Other(error.to_string()))?
+    /// Give another chat, a copy of this one, the view as well.
+    pub fn share(&self, id: &str, copy: &Store) -> Result<(), EngineError> {
+        let (from, to) = (self.path(id)?, copy.path(id)?);
+        if to.exists() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&copy.0)?;
+        // A kept view never changes, so both chats can share its bytes.
+        std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(drop))?;
+        Ok(())
+    }
+
+    /// The chat is gone.
+    pub fn remove_all(&self) -> Result<(), EngineError> {
+        match std::fs::remove_dir_all(&self.0) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn origin(&self, id: &str) -> Result<Origin, EngineError> {
+        let mut line = String::new();
+        BufReader::new(File::open(self.path(id)?)?).read_line(&mut line)?;
+        serde_json::from_str(&line).map_err(|error| EngineError::Other(error.to_string()))
+    }
+
+    pub fn load(&self, id: &str) -> Result<Snapshot, EngineError> {
+        let kept = std::fs::read_to_string(self.path(id)?)?;
+        let (_, view) = kept.split_once('\n').unwrap_or_default();
+        Snapshot::decode(view).map_err(|error| EngineError::Other(error.to_string()))
     }
 }
 
@@ -203,6 +234,13 @@ impl Captures {
         });
     }
 
+    /// The chat has no place for this view any more.
+    pub fn discard(&self, id: &str) {
+        if let Some(store) = &self.store {
+            store.remove(id);
+        }
+    }
+
     fn forget(&mut self, id: &str) {
         if let Some(running) = self.running.remove(id) {
             running.page.abort();
@@ -243,18 +281,20 @@ pub(crate) struct Live {
     pub plan: bool,
 }
 
-/// Run what a view asked of its server.
+/// Run what a view asked of its own `server`.
 pub(crate) async fn act(
-    view: &Snapshot,
+    server: &str,
     live: Live,
     action: Action,
-    approved: bool,
+    consent: Consent,
 ) -> Result<Reply, McpError> {
     let run = async {
         let session = &live.session;
         match action {
-            Action::Read { uri } => session.read(&view.server, &uri).await.map(Reply::Result),
-            Action::Call { tool, arguments } => call(view, &live, &tool, arguments, approved).await,
+            Action::Read { uri } => session.read(server, &uri).await.map(Reply::Result),
+            Action::Call { tool, arguments } => {
+                call(server, &live, &tool, arguments, consent).await
+            }
         }
     };
     tokio::time::timeout(CALL_TIMEOUT, run)
@@ -263,19 +303,19 @@ pub(crate) async fn act(
 }
 
 async fn call(
-    view: &Snapshot,
+    server: &str,
     live: &Live,
     name: &str,
     arguments: Value,
-    approved: bool,
+    consent: Consent,
 ) -> Result<Reply, McpError> {
     let refuse = |message: &str| Err(McpError::Failed(message.into()));
     if !arguments.is_object() {
         return refuse("The arguments must be an object.");
     }
-    let found = live.session.find(&view.server, name).await?;
+    let found = live.session.find(server, name).await?;
     let tool = Tool::from_definition(&found.definition)
-        .filter(|tool| tool.callable_by_view && found.server == view.server);
+        .filter(|tool| tool.callable_by_view && found.server == server);
     let Some(tool) = tool else {
         return refuse("The server doesn't let its views call this tool.");
     };
@@ -289,16 +329,18 @@ async fn call(
             repeat,
         })
     };
-    if !tool.read_only && !approved {
+    let given = consent == Consent::Given;
+    let standing = consent == Consent::Standing && !tool.destructive;
+    if !(tool.read_only || given || standing) {
         return approval(!tool.destructive);
     }
     let called = live
         .session
-        .call(&view.server, &tool.name, arguments.clone(), approved);
+        .call(server, &tool.name, arguments.clone(), given);
     match called.await {
         Ok(result) => Ok(Reply::Result(zuse_mcp_apps::standard_result(&result))),
         // The person's own rule for the agent asks each time.
-        Err(McpError::NeedsApproval) if !approved => approval(false),
+        Err(McpError::NeedsApproval) if !given => approval(false),
         Err(error) => Err(error),
     }
 }

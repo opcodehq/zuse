@@ -53,7 +53,31 @@ pub enum McpJob {
 #[derive(Clone)]
 pub struct McpSession {
     jobs: mpsc::UnboundedSender<McpJob>,
-    called_at: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    usage: std::sync::Arc<Usage>,
+}
+
+/// How much the tools' views need this agent.
+#[derive(Default)]
+struct Usage {
+    open: std::sync::atomic::AtomicUsize,
+    used_at: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl Usage {
+    fn touch(&self) {
+        *self.used_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    }
+}
+
+/// Someone has a view open that this agent answers.
+pub struct OpenView(std::sync::Arc<Usage>);
+
+impl Drop for OpenView {
+    fn drop(&mut self) {
+        self.0
+            .open
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl McpSession {
@@ -81,7 +105,7 @@ impl McpSession {
         approved: bool,
     ) -> Result<Value, McpError> {
         let (server, tool) = (server.to_owned(), tool.to_owned());
-        *self.called_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        self.usage.touch();
         self.ask(|reply| McpJob::Call {
             server,
             tool,
@@ -97,10 +121,28 @@ impl McpSession {
         self.jobs.closed().await;
     }
 
-    /// A tool ran for a view within the last `window`: someone is using it.
+    /// Someone opened a view, until the returned guard drops.
+    pub fn open_view(&self) -> OpenView {
+        self.usage.touch();
+        self.usage
+            .open
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        OpenView(self.usage.clone())
+    }
+
+    /// The agent has nothing more to do. A view open now is only being looked
+    /// at from here on.
+    pub fn turn_ended(&self) {
+        if self.usage.open.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            self.usage.touch();
+        }
+    }
+
+    /// Within the last `window` a view was opened, called a tool, or was open
+    /// when the agent finished: someone may still be using it.
     pub fn used_within(&self, window: std::time::Duration) -> bool {
-        let called = *self.called_at.lock().unwrap_or_else(|e| e.into_inner());
-        called.is_some_and(|at| at.elapsed() < window)
+        let used = *self.usage.used_at.lock().unwrap_or_else(|e| e.into_inner());
+        used.is_some_and(|at| at.elapsed() < window)
     }
 
     async fn ask<T>(&self, job: impl FnOnce(McpReply<T>) -> McpJob) -> Result<T, McpError> {
@@ -124,8 +166,36 @@ impl McpSeam {
         let (jobs, incoming) = mpsc::unbounded_channel();
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(McpSession {
             jobs,
-            called_at: Default::default(),
+            usage: Default::default(),
         });
         incoming
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_view_that_is_open_keeps_its_agent_for_a_while() {
+        let seam = McpSeam::default();
+        let _jobs = seam.serve();
+        let session = seam.session().unwrap();
+        let used = || session.used_within(Duration::from_millis(40));
+        session.turn_ended();
+        assert!(!used(), "nobody has opened a view");
+
+        let view = session.open_view();
+        assert!(used());
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!used());
+        session.turn_ended();
+        assert!(used(), "still open when the agent finished");
+
+        drop(view);
+        std::thread::sleep(Duration::from_millis(60));
+        session.turn_ended();
+        assert!(!used());
     }
 }

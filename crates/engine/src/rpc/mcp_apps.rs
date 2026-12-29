@@ -13,20 +13,31 @@ impl EngineRpc {
         match method {
             methods::OPEN_MCP_APP => {
                 let p: wire::Open = parse_params(params)?;
-                let (agent, view) = self.mcp_app(&p.chat_id, p.part_id).await?;
+                let (origin, view) = self
+                    .mcp_app(&p.chat_id, p.part_id, |store, id| {
+                        Ok((store.origin(id)?, store.load(id)?))
+                    })
+                    .await?;
                 let text =
                     serde_json::to_string(&view).map_err(|e| RpcError::Failed(e.to_string()))?;
-                Ok(RpcReply::Stream(
-                    self.mcp_app_frames(p.chat_id, agent, text),
-                ))
+                Ok(RpcReply::Stream(self.mcp_app_frames(
+                    p.chat_id,
+                    origin.agent,
+                    text,
+                )))
             }
             methods::CALL_MCP_APP => {
                 let p: wire::Request = parse_params(params)?;
-                let (agent, view) = self.mcp_app(&p.chat_id, p.part_id).await?;
-                let live = self.sessions.live_mcp(&p.chat_id, agent).ok_or_else(|| {
-                    RpcError::Failed(zuse_providers::mcp::McpError::Closed.to_string())
-                })?;
-                let reply = mcp_apps::act(&view, live, p.action, p.approved)
+                let origin = self
+                    .mcp_app(&p.chat_id, p.part_id, |store, id| store.origin(id))
+                    .await?;
+                let live = self
+                    .sessions
+                    .live_mcp(&p.chat_id, origin.agent)
+                    .ok_or_else(|| {
+                        RpcError::Failed(zuse_providers::mcp::McpError::Closed.to_string())
+                    })?;
+                let reply = mcp_apps::act(&origin.server, live, p.action, p.consent)
                     .await
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&reply)
@@ -35,34 +46,34 @@ impl EngineRpc {
         }
     }
 
-    /// The kept view behind a part of one of this computer's chats.
-    async fn mcp_app(
+    /// Read the kept view behind a part of one of this computer's chats.
+    async fn mcp_app<T: Send + 'static>(
         &self,
         chat_id: &str,
         part_id: String,
-    ) -> Result<(zuse_protocol::HarnessId, zuse_mcp_apps::Snapshot), RpcError> {
-        let failed = |error: crate::EngineError| RpcError::Failed(error.to_string());
+        read: impl FnOnce(&Store, &str) -> Result<T, crate::EngineError> + Send + 'static,
+    ) -> Result<T, RpcError> {
         let (host, chat) = (self.doc_host.clone(), chat_id.to_owned());
-        let id = part_id.clone();
+        let store = Store::new(self.uploads.dir(), chat_id);
         // Opening a chat that isn't in memory reads it from disk.
-        let shown = tokio::task::spawn_blocking(move || {
-            let entries = host.open(&chat)?.watch_messages().borrow().entries.clone();
-            Ok::<_, crate::EngineError>(entries.iter().any(|entry| {
-                entry.parts.iter().any(
-                    |part| matches!(part, MessagePart::McpApp { id: known, .. } if *known == id),
-                )
-            }))
+        tokio::task::spawn_blocking(move || {
+            let messages = host.open(&chat)?.watch_messages();
+            let shown = messages.borrow().entries.iter().any(|entry| {
+                entry
+                    .parts
+                    .iter()
+                    .any(|part| matches!(part, MessagePart::McpApp { id, .. } if *id == part_id))
+            });
+            if !shown {
+                return Err(crate::EngineError::Other(
+                    "This chat has no such view.".into(),
+                ));
+            }
+            read(&store, &part_id)
         })
         .await
         .map_err(|error| RpcError::Failed(error.to_string()))?
-        .map_err(failed)?;
-        if !shown {
-            return Err(RpcError::Failed("This chat has no such view.".into()));
-        }
-        Store::new(self.uploads.dir())
-            .load(&part_id)
-            .await
-            .map_err(failed)
+        .map_err(|error| RpcError::Failed(error.to_string()))
     }
 
     /// The view in pieces, then whether its server can be reached, for as long
@@ -94,11 +105,13 @@ impl EngineRpc {
             }
             let mut changes = sessions.watch_sessions();
             let mut told = None;
+            let mut _open = None;
             loop {
                 changes.mark_unchanged();
                 let live = sessions.live_mcp(&chat_id, agent);
                 if told != Some(live.is_some()) {
                     told = Some(live.is_some());
+                    _open = live.as_ref().map(|live| live.session.open_view());
                     let live = live.is_some();
                     if !send(wire::Frame::Live { live }).await {
                         return;

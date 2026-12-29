@@ -1,5 +1,5 @@
 //! One finished tool call with its page, kept on the computer that ran it.
-use crate::{Error, Resource, Tool, result};
+use crate::{Error, Resource, Tool, result, tool};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -28,7 +28,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn new(
         server: String,
-        tool: &Tool,
+        called: &Tool,
         definition: Value,
         arguments: Option<Value>,
         reported: &Value,
@@ -36,9 +36,9 @@ impl Snapshot {
     ) -> Self {
         Self {
             server,
-            tool: tool.name.clone(),
-            title: tool.title.clone(),
-            definition,
+            tool: called.name.clone(),
+            title: called.title.clone(),
+            definition: tool::standard(&definition),
             arguments: arguments
                 .filter(Value::is_object)
                 .unwrap_or_else(|| serde_json::json!({})),

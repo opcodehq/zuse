@@ -3,18 +3,20 @@
 import { sendText } from "@/features/composer/send";
 import { saveBlob } from "@/features/export/save";
 import type { DisplayMode } from "./context";
-import { runAction, type AppView } from "./view";
+import { guardFocus } from "./focus";
+import { runAction, type AppView, type Consent } from "./view";
 
 declare const __APP_VERSION__: string;
 
 type FromShell =
   | { type: "ready" | "started" | "failed" | "closed" }
+  | { type: "clicked"; clicked: boolean }
   | { type: "size"; height: number }
   | { type: "modes"; fullscreen: boolean }
   | { type: "display"; mode: DisplayMode }
   | { type: "link"; url: string }
-  | { type: "call"; id: number; tool: string; arguments: unknown; approved?: boolean }
-  | { type: "read"; id: number; uri: string; approved?: boolean }
+  | { type: "call"; id: number; tool: string; arguments: unknown; consent: Consent }
+  | { type: "read"; id: number; uri: string; consent: Consent }
   | { type: "message"; id: number; text: string }
   | { type: "file"; id: number; name: string; mimeType: string; encoded: boolean; data: string };
 
@@ -53,6 +55,7 @@ export function connectShell(options: { frame: HTMLIFrameElement; chatId: string
     reply => post({ type: "reply", id, reply: reply ?? {} }),
     error => post({ type: "reply", id, error: error instanceof Error ? error.message : String(error) }),
   );
+  let clicked: (yes: boolean) => void = () => {};
   const receive = (event: MessageEvent<FromShell>) => {
     if (event.source !== frame.contentWindow) return;
     const message = event.data;
@@ -61,12 +64,13 @@ export function connectShell(options: { frame: HTMLIFrameElement; chatId: string
       case "started": return events.onStarted();
       case "failed": return events.onFailed();
       case "closed": return events.onClosed();
+      case "clicked": return clicked(message.clicked);
       case "size": return events.onHeight(message.height);
       case "modes": return events.onFullscreen(message.fullscreen);
       case "display": return events.onDisplay(message.mode);
       case "link": return void window.open(message.url, "_blank", "noopener,noreferrer");
-      case "call": return answer(message.id, runAction(chatId, partId, { kind: "call", tool: message.tool, arguments: message.arguments }, message.approved === true));
-      case "read": return answer(message.id, runAction(chatId, partId, { kind: "read", uri: message.uri }, message.approved === true));
+      case "call": return answer(message.id, runAction(chatId, partId, { kind: "call", tool: message.tool, arguments: message.arguments }, message.consent));
+      case "read": return answer(message.id, runAction(chatId, partId, { kind: "read", uri: message.uri }, message.consent));
       case "message": return answer(message.id, sendText(chatId, message.text));
       case "file": return answer(message.id, (async () => {
         // Always a download, whatever type the page claims.
@@ -75,9 +79,16 @@ export function connectShell(options: { frame: HTMLIFrameElement; chatId: string
     }
   };
   window.addEventListener("message", receive);
+  const unguard = guardFocus(frame, () => new Promise(resolve => {
+    clicked = resolve;
+    post({ type: "clicked" });
+  }));
   return {
     context: () => post({ type: "context", context: options.context() }),
     close: () => post({ type: "close" }),
-    disconnect: () => window.removeEventListener("message", receive),
+    disconnect: () => {
+      window.removeEventListener("message", receive);
+      unguard();
+    },
   };
 }

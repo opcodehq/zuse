@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 // @ts-expect-error The build-only asset loader is JavaScript.
 import { nativeIconsPlugin } from "./scripts/native-assets.mjs";
 import solid from "@solidjs/vite-plugin";
@@ -8,11 +8,12 @@ import solid from "@solidjs/vite-plugin";
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 
 /** The page around an MCP server's view. A file of its own, because the app's script policy would block the view's scripts. */
-const mcpView = {
+const mcpViewPage = () => readFileSync(`${repo}/crates/mcp-apps/src/shell.html`, "utf8");
+const mcpView: Plugin = {
   name: "mcp-view",
-  apply: "build" as const,
-  generateBundle(this: { emitFile(file: { type: "asset"; fileName: string; source: string }): void }) {
-    this.emitFile({ type: "asset", fileName: "mcp-view.html", source: readFileSync(`${repo}/crates/mcp-apps/src/shell.html`, "utf8") });
+  configureServer: server => void server.middlewares.use("/mcp-view.html", (_, response) => void response.setHeader("content-type", "text/html").end(mcpViewPage())),
+  generateBundle() {
+    this.emitFile({ type: "asset", fileName: "mcp-view.html", source: mcpViewPage() });
   },
 };
 

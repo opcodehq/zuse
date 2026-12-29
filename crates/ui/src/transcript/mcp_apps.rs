@@ -15,10 +15,16 @@ pub(super) fn row(entry: &SessionMessageEntry, part: &MessagePart) -> Option<Row
     else {
         return None;
     };
-    let output = entry.parts.iter().find_map(|part| match part {
-        MessagePart::Tool { id, output, .. } if id == tool_id => output.as_deref(),
+    let result = entry.parts.iter().find_map(|part| match part {
+        MessagePart::Tool {
+            id,
+            output,
+            output_ref,
+            ..
+        } if id == tool_id => Some((output.as_deref(), output_ref.clone())),
         _ => None,
     });
+    let (output, output_ref) = result.unwrap_or_default();
     let lines = match tool_detail(output, None, None) {
         Some(ToolDetail::Output { lines, .. }) => lines,
         _ => Vec::new(),
@@ -28,6 +34,7 @@ pub(super) fn row(entry: &SessionMessageEntry, part: &MessagePart) -> Option<Row
         title: single_line(title).into(),
         server: single_line(server).into(),
         output: lines,
+        output_ref: output_ref.map(SharedString::from),
     };
     Some(Row {
         id: format!("{}#{id}", entry.id).into(),
@@ -106,7 +113,23 @@ impl Transcript {
                 view
             }
         };
-        view.update(cx, |view, cx| view.set_part(part, cx));
+        let mut part = part.clone();
+        if let Some(whole) = part
+            .output_ref
+            .clone()
+            .filter(|_| view.read(cx).has_failed())
+        {
+            match self.blob_details.get(&whole) {
+                Some(BlobFetch::Ready(detail)) => {
+                    if let ToolDetail::Output { lines, .. } = &**detail {
+                        part.output = lines.clone();
+                    }
+                }
+                None => self.spawn_blob_fetch(whole, cx),
+                Some(BlobFetch::Loading(_) | BlobFetch::Failed) => {}
+            }
+        }
+        view.update(cx, |view, cx| view.set_part(&part, cx));
         div().w_full().child(view).into_any_element()
     }
 

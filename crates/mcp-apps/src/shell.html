@@ -13,14 +13,14 @@ body {
 }
 iframe { display: block; width: 100%; border: 0; flex: none; }
 body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
-#ask { flex: none; border-top: 1px solid var(--color-border-primary); padding: 12px 14px; background: var(--color-background-secondary); }
+#ask { flex: none; border-top: 1px solid var(--color-border-primary); padding: 14px 16px; background: var(--color-background-secondary); }
 #ask p { margin: 0; font-weight: var(--font-weight-medium, 500); overflow-wrap: anywhere; }
-#ask pre {
-  margin: 8px 0 0; padding: 8px 10px; max-height: 132px; overflow: auto; border-radius: var(--border-radius-md, 8px);
-  background: var(--color-background-primary); color: var(--color-text-secondary);
-  font: var(--font-text-xs-size, 12px)/1.5 var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere;
-}
-#ask div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+#ask pre, #ask dl { margin: 4px 0 0; color: var(--color-text-secondary); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+#ask dl { display: grid; grid-template-columns: fit-content(40%) 1fr; gap: 4px 16px; margin-top: 8px; }
+#ask dd { margin: 0; color: var(--color-text-primary); }
+body[data-mode="fullscreen"] #ask { box-sizing: border-box; max-height: 100%; overflow: auto; }
+#ask .long { max-height: 320px; overflow: auto; }
+#ask div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 #ask button {
   appearance: none; border: 1px solid var(--color-border-primary); border-radius: var(--border-radius-md, 8px); padding: 5px 12px;
   background: transparent; color: inherit; font: inherit; font-weight: var(--font-weight-medium, 500); cursor: pointer;
@@ -47,9 +47,13 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
   const START_TIMEOUT = 30_000;
   const CLOSE_TIMEOUT = 1_000;
   const MAX_WHEEL = 1000;
+  // What someone agrees to send is shown whole, above the buttons, so it has to fit that.
+  const MAX_TEXT = 4_000;
   // Someone clicking away in the page must not answer a question that came up under the pointer. It takes an answer
   // once nobody has clicked on it for this long, and nothing the page says moves it while it is open.
   const ASK_DELAY = 1_000;
+  // The page can scroll the chat, so a question may also arrive under a pointer that stands still.
+  const ENTER_DELAY = 600;
   // For as long as the click that said no counts as one, nothing is asked. After that it takes a new click.
   const QUIET_AFTER_NO = 6_000;
 
@@ -62,6 +66,20 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     && (node === document.scrollingElement || /auto|scroll/.test(getComputedStyle(node).overflowY));
   if (!event.composedPath().some(scrolls)) parent.postMessage({ wheel: event.deltaY * (event.deltaMode === 1 ? 16 : 1) }, "*");
 }, { passive: true });`;
+
+  // Chromium starts no module worker from a blob in a page without an origin, though it does from a data: address. Such a
+  // worker keeps the page's policy either way.
+  const MODULE_WORKERS = `Worker = class extends Worker {
+  constructor(url, options) {
+    if (options?.type === "module" && String(url).startsWith("blob:")) {
+      const code = new XMLHttpRequest();
+      code.open("GET", url, false);
+      code.send();
+      url = "data:text/javascript;charset=utf-8," + encodeURIComponent(code.responseText);
+    }
+    super(url, options);
+  }
+};`;
 
   let app;             // What the client opened: page, policy, arguments, result, labels.
   let context = {};    // Host context as last sent to the page.
@@ -116,9 +134,8 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     for (const [name, value] of Object.entries(changed.styles?.variables ?? {})) root.style.setProperty(name, value);
     if (view && changed.theme) view.style.colorScheme = changed.theme;
     if (changed.displayMode) {
-      const height = view?.style.height;
       document.body.dataset.mode = changed.displayMode;
-      if (view && changed.displayMode === "inline") { view.style.height = height; resize(); }
+      if (view) resize();
     }
     return changed;
   };
@@ -131,12 +148,11 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
   });
 
   /**
-   * Ask the person, one question at a time. Resolves to whether they agreed. `always` is a tool they may allow
-   * for as long as this page is open.
+   * Ask the person, one question at a time. Resolves to whether they agreed. `detail` is a text,
+   * or pairs of a name and a value. With `repeat` they may allow `tool` for as long as this page is open.
    */
-  const ask = (question, detail, always) => {
+  const ask = (question, detail, { tool, repeat } = {}) => {
     const turn = asking.then(() => new Promise((resolve) => {
-      if (allowed.has(always)) return resolve(true);
       const quiet = declinedAt !== -Infinity && (performance.now() - declinedAt < QUIET_AFTER_NO || !clicked());
       if (!view || quiet) return resolve(false);
       const box = document.createElement("section");
@@ -147,24 +163,30 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
       title.textContent = question;
       box.setAttribute("aria-labelledby", title.id);
       box.append(title);
-      if (detail) {
-        const pre = document.createElement("pre");
-        pre.tabIndex = 0;
-        pre.textContent = detail;
-        box.append(pre);
+      if (detail.length) {
+        const pairs = Array.isArray(detail);
+        const shown = document.createElement(pairs ? "dl" : "pre");
+        shown.tabIndex = 0;
+        if (pairs) for (const [i, text] of detail.flat().entries()) shown.append(Object.assign(document.createElement(i % 2 ? "dd" : "dt"), { textContent: text }));
+        else shown.textContent = detail;
+        shown.classList.toggle("long", shown.textContent.length > MAX_TEXT);
+        box.append(shown);
       }
       let settled;
+      let ready = 0;
       const early = () => box.classList.contains("early");
-      const settle = () => {
-        box.classList.add("early");
+      const settle = (delay = ASK_DELAY) => {
+        ready = Math.max(ready, performance.now() + delay);
         clearTimeout(settled);
-        settled = setTimeout(() => box.classList.remove("early"), ASK_DELAY);
+        box.classList.add("early");
+        settled = setTimeout(() => box.classList.remove("early"), ready - performance.now());
       };
+      box.addEventListener("pointerenter", (event) => { if (event.pointerType === "mouse") settle(ENTER_DELAY); });
       box.addEventListener("pointerdown", () => { if (early()) settle(); });
       const answer = (agreed, remember) => {
         if (early()) return settle();
         declinedAt = agreed ? -Infinity : performance.now();
-        if (remember) allowed.add(always);
+        if (remember) allowed.add(tool);
         box.remove();
         if (view) fit();
         resolve(agreed);
@@ -172,7 +194,7 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
       const buttons = document.createElement("div");
       const choices = [["deny", app.labels.deny, false], ["always", app.labels.always, true], ["allow", app.labels.allow, true]];
       for (const [name, label, agreed] of choices) {
-        if (name === "always" && !always) continue;
+        if (name === "always" && !repeat) continue;
         const button = document.createElement("button");
         button.type = "button";
         button.className = name;
@@ -191,12 +213,12 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
   };
 
   const call = async (message) => {
-    let reply = await request(message);
+    let reply = await request({ ...message, consent: allowed.has(message.tool) ? "standing" : "none" });
     if (reply.approval) {
       const { title, arguments: given, repeat } = reply.approval;
-      const detail = Object.keys(given ?? {}).length ? JSON.stringify(given, null, 2) : "";
-      if (!await ask(fill(app.labels.runTool, { server: app.server, tool: title }), detail, repeat ? message.tool : undefined)) throw refused("The person declined this tool call.");
-      reply = await request({ ...message, approved: true });
+      const detail = Object.entries(given ?? {}).map((pair) => pair.map(spelledOut));
+      if (!await ask(fill(app.labels.runTool, { server: app.server, tool: title }), detail, { tool: message.tool, repeat })) throw refused("The person declined this tool call.");
+      reply = await request({ ...message, consent: "given" });
     }
     if (!reply.result) throw refused("The tool did not run.");
     return reply.result;
@@ -209,9 +231,10 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     } catch { return undefined; }
   };
 
+  const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/u;
   /**
-   * `text` without the characters nobody can see, so that what the person reads is all there is. The ones that join an
-   * emoji or shape a word stay.
+   * `text` without the characters nobody can see and without more than one empty line at a time, so that what the person
+   * reads is all there is. The ones that join an emoji or shape a word stay.
    */
   const visible = (text) => {
     const chars = [...text];
@@ -219,9 +242,13 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     return chars.filter((char, i) => {
       if (char === "\u200C" || char === "\u200D") return joins(chars[i - 1]) && joins(chars[i + 1]);
       if (char === "\uFE0F") return /[\p{Extended_Pictographic}0-9#*]/u.test(chars[i - 1] ?? "");
-      return char === "\n" || char === "\t" || !/[\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/u.test(char);
-    }).join("");
+      return char === "\n" || char === "\t" || !HIDDEN.test(char);
+    }).join("").replace(/\n\s*\n/g, "\n\n");
   };
+
+  /** `value` as JSON, a text without its quotes, with the characters nobody can see written as escapes. */
+  const spelledOut = (value) => JSON.stringify(value, null, 2).replace(/^"(.*)"$/, (_, text) => text.replaceAll('\\"', '"')).replace(new RegExp(HIDDEN, "gu"), (char) =>
+    char === "\n" ? char : [...Array(char.length).keys()].map((i) => `\\u${char.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
 
   const messageText = (content) => visible((Array.isArray(content) ? content : [content])
     .filter((block) => block?.type === "text" && typeof block.text === "string")
@@ -275,7 +302,7 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     },
     "ui/message": async (params) => {
       const text = messageText(params?.content);
-      if (!text || params?.role !== "user" || !clicked() || !await ask(fill(app.labels.sendMessage, { server: app.server }), text)) return { isError: true };
+      if (!text || text.length > MAX_TEXT || params?.role !== "user" || !clicked() || !await ask(fill(app.labels.sendMessage, { server: app.server }), text)) return { isError: true };
       await request({ type: "message", text });
       return {};
     },
@@ -355,12 +382,13 @@ body[data-mode="fullscreen"] iframe { flex: 1; min-height: 0; }
     view.style.height = `${height}px`;
     view.style.colorScheme = context.theme;
     // A policy can't stop WebRTC, so it isn't there. Keys pressed in the page stay in it, so it passes Escape on.
-    // The doctype stays first.
     const guard = `<script>for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCIceGatherer"]) delete window[name];
 addEventListener("keydown", (event) => { if (event.key === "Escape" && !event.defaultPrevented) parent.postMessage("escape", "*"); });
+${MODULE_WORKERS}
 ${app.relayWheel ? RELAY_WHEEL : ""}<\/script>`;
-    const doctype = /^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype[^>]*>/i.exec(app.html)?.[0] ?? "";
-    view.srcdoc = (doctype || "<!doctype html>") + guard + app.html.slice(doctype.length);
+    // Ahead of anything the page brings; a second doctype means nothing. Browsers put white behind a page that doesn't
+    // say it can be dark, so it says so at the end, where a choice of its own comes first.
+    view.srcdoc = `<!doctype html>${guard}${app.html}<meta name="color-scheme" content="light dark">`;
     // The page loads once. A second load means it went somewhere else.
     view.addEventListener("load", () => { if (++loads > 1) fail(); });
     startTimer = setTimeout(fail, START_TIMEOUT);
@@ -386,9 +414,12 @@ ${app.relayWheel ? RELAY_WHEEL : ""}<\/script>`;
       waiting.delete(message.id);
       if (message.error !== undefined) waiter?.reject(refused(String(message.error)));
       else waiter?.resolve(message.reply ?? {});
-    } else if (message?.type === "close") close();
+    } else if (message?.type === "clicked") tell({ type: "clicked", clicked: clicked() });
+    else if (message?.type === "close") close();
   };
 
+  // Once the client made room for a question below a tall page, bring it into sight.
+  addEventListener("resize", () => question()?.scrollIntoView({ block: "nearest" }));
   addEventListener("message", (event) => {
     if (event.source === parent) fromClient(event.data);
     else if (view && event.source === view.contentWindow) heard(event.data);

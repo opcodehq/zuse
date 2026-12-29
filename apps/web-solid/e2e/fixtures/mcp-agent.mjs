@@ -46,6 +46,6 @@ createInterface({ input: process.stdin }).on("line", line => {
   say({ type: "system", subtype: "init", model: "fixture", tools: ["mcp__board__show"], mcp_servers: mcpServers.map(({ name, status }) => ({ name, status })), capabilities: ["mcp_tool_ui_meta_v1", "mcp_call_check_permissions_v1"] });
   say({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "mcp__board__show", input: { list: "today" } }] } });
   say({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: result.content }] }, tool_use_result: result });
-  say({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Here is your board." }] } });
+  say({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Here is your board." } } });
   say({ type: "result", subtype: "success", is_error: false, result: "Here is your board." });
 });

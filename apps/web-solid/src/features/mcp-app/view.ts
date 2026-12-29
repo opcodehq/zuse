@@ -17,6 +17,8 @@ export interface AppView {
 type Frame = { kind: "piece"; text: string; last: boolean } | { kind: "live"; live: boolean };
 
 export type Action = { kind: "call"; tool: string; arguments: unknown } | { kind: "read"; uri: string };
+/** `standing`: yes to this tool while the view is open. `given`: yes to exactly this call. */
+export type Consent = "none" | "standing" | "given";
 export type Reply = { result: unknown } | { approval: { title: string; arguments: unknown; repeat?: boolean } };
 
 export interface Watcher {
@@ -42,8 +44,8 @@ export function watchView(chatId: string, partId: string, watcher: Watcher): Sub
 }
 
 /** Run what the page asked of its server. The first answer may be that the person has to agree. */
-export const runAction = (chatId: string, partId: string, action: Action, approved: boolean) =>
-  rpc.call<Reply>(M.CALL_MCP_APP, { ...target(chatId, partId), action, approved });
+export const runAction = (chatId: string, partId: string, action: Action, consent: Consent) =>
+  rpc.call<Reply>(M.CALL_MCP_APP, { ...target(chatId, partId), action, consent });
 
 /** Where the trusted page around the view is served. Its headers name what the page inside may reach. */
 export function shellUrl(domains: AppView["domains"], base: string, credentialless: boolean) {

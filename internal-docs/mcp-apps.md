@@ -6,10 +6,10 @@ A tool of an MCP server can bring an interactive page. Zuse shows it in the chat
 
 1. The agent calls a tool. The driver passes the call on, and the tool's whole reply as `AgentEvent::McpToolReply`. That event never leaves the engine.
 2. `Captures` (`crates/engine/src/mcp_apps.rs`) asks the agent for the tool's definition. If it links a `ui://` page, it reads the page through the agent too.
-3. The engine keeps a `Snapshot` next to the attachments: page, domains, definition, arguments and result, under a random id. A chat's document only gets a small `mcpApp` part after the tool part. The phone apps leave it out, and older clients don't know it: both show the plain tool call.
+3. The engine keeps a `Snapshot` in a folder of the chat, next to the attachments: page, domains, definition, arguments and result, under a random id. A chat's document only gets a small `mcpApp` part after the tool part. The phone apps leave it out, and older clients don't know it: both show the plain tool call.
 4. A client opens the part with `OpenMcpApp`. It gets the snapshot in pieces and then whether the server can be reached. `CallMcpApp` runs a tool or reads a resource.
 
-A view is live while the agent that made it still runs, because the agent holds the connection to the server. After that, the page still starts with its last result and is marked "Not live".
+A view is live while the agent that made it still runs, because the agent holds the connection to the server. An idle agent is closed after 45 seconds, or five minutes after someone last opened a view of its or used one. After that, the page still starts with its last result and is marked "Not live".
 
 ## Which agents
 
@@ -47,16 +47,28 @@ The engine takes only the part's id, so a caller can't name a server. `act` then
 
 - Tools the server keeps for the model, and tools that aren't the server's, are refused.
 - In plan mode only tools marked `readOnlyHint` run.
-- Any other tool needs a yes, at every access level. "Always allow here" lasts until the page is unloaded. It isn't offered for tools marked `destructiveHint`, or when the person's own rule for the agent asks.
-- The agent's own rules still apply on top.
+- Any other tool needs a yes, at every access level. "Always allow here" lasts until the page is unloaded. It isn't offered for tools marked `destructiveHint`.
+- The person's own rules for the agent apply on top. A tool they always want to be asked about asks each time, whatever they allowed here. Claude Code applies its rules itself; for Codex, the driver reads `approval_mode` from its settings.
 
 Links, messages, files and full screen need a recent click on the page. The first three also need a yes, which shows exactly what will happen. After a no, nothing is asked for six seconds, and then only after a new click.
 
+The page decides when a question comes up, so it could try to put "Allow" under a pointer that is already clicking. The shell prevents that:
+
+- While a question is open, it stays where it is. The page's height, full screen, Escape and the wheel wait for the answer.
+- Its buttons work after one second without a click on it. A click that comes earlier starts that second again. When the pointer enters the question, or the question scrolls under it, the buttons wait again.
+- A message is shown whole, without characters nobody can see. One longer than 4,000 characters is refused. In a tool's arguments, such characters are written out.
+
 `ui/update-model-context` isn't supported and isn't announced.
+
+A page could also take the keyboard while someone types in the composer, and read the rest. On the web, `focus.ts` gives it back unless they clicked in the page or went there with Tab. On desktop a page is its own surface and never gets the keyboard by itself.
+
+Known gap: on the web, a page can scroll the chat to itself.
 
 ## Long chats
 
 A view runs only near the visible part of the chat: one screen above and below on the web, the list's own margin on desktop. Beyond that the page gets a second to finish and is dropped. Its height is remembered, so the chat doesn't move when it comes back. It starts again from its last result, so what someone typed into it is gone. A view in full screen keeps running.
+
+Views are deleted with their chat. A copy of a chat gets its own copy of each view.
 
 A page may be 5 MB, a snapshot 9 MB. A tool whose page is too large or arrives too late shows its normal result.
 

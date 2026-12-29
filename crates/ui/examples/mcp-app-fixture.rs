@@ -25,7 +25,7 @@ fn main() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace)?;
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = zuse_engine::runtime()?;
     let core = runtime.block_on(async {
         zuse_engine::EngineCore::assemble(
             &temp.path().join("engine"),

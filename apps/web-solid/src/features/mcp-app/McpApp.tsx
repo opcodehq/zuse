@@ -62,7 +62,7 @@ export function McpApp(props: { chatId: string; part: Extract<MessagePart, { kin
   createEffect(() => near() || mode() === "fullscreen", wanted => {
     if (wanted) setLoaded(true);
     // The page may finish what it is doing first; `onClosed` unloads it.
-    else if (shell) shell.close();
+    else if (shell && untrack(started)) shell.close();
     else unload();
   });
 

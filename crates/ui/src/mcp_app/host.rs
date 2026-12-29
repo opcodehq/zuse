@@ -22,7 +22,7 @@ use tokio::sync::{Mutex, mpsc};
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
 const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8">
-<style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:transparent}</style></head><body>
+<style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden}iframe{border-radius:11px}</style></head><body>
 <iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" src="$shell"></iframe><script>
 const shell = document.querySelector("iframe");
 let sent = Promise.resolve();
@@ -33,7 +33,11 @@ addEventListener("message", (event) => {
 });
 new EventSource("events").onmessage = (event) => {
   const message = JSON.parse(event.data);
-  if (message.context) document.documentElement.style.colorScheme = message.context.theme;
+  if (message.context) {
+    const { theme, displayMode, styles } = message.context;
+    Object.assign(document.documentElement.style, { colorScheme: theme, background: styles.variables["--color-background-primary"] });
+    shell.style.borderRadius = displayMode === "fullscreen" ? 0 : "";
+  }
   shell.contentWindow.postMessage(message, "*");
 };
 </script></body></html>"#;

@@ -18,7 +18,8 @@ const ran = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n"
 const calls = () => ran().flatMap(({ tool }) => tool ?? []);
 
 const reached = [];
-const spy = createServer((request, response) => { reached.push(request.url); response.end(); }).on("upgrade", (request, socket) => { reached.push(`socket ${request.url}`); socket.destroy(); });
+// Other programs on the computer greet new ports with a HEAD request; the hostile page sends none.
+const spy = createServer((request, response) => { if (request.method !== "HEAD") reached.push(request.url); response.end(); }).on("upgrade", (request, socket) => { reached.push(`socket ${request.url}`); socket.destroy(); });
 await new Promise(ready => spy.listen(0, "127.0.0.1", ready));
 const spyUrl = `http://127.0.0.1:${spy.address().port}`;
 
@@ -47,11 +48,16 @@ try {
   const app = page.locator(".mcp-app");
   const shell = page.frameLocator(".mcp-app iframe");
   const view = shell.frameLocator("iframe");
-  const answer = async label => { await page.waitForTimeout(450); await shell.getByRole("button", { name: label, exact: true }).click(); };
+  // A question takes no answer in its first second.
+  const answer = async label => { await shell.locator("#ask:not(.early)").waitFor(); await shell.getByRole("button", { name: label, exact: true }).click(); };
   const says = text => view.locator("#state").filter({ hasText: text }).waitFor();
 
   await step("the page starts under its tool call", async () => {
-    await says("Ready").catch(error => { throw new Error(`${error.message}\n${JSON.stringify(ran())}\n${engine.log()}`); });
+    // Looking into the page counts as a click there, so its silent attempts have to be over first.
+    for (const end = Date.now() + 25_000; !calls().length; await page.waitForTimeout(100)) {
+      if (Date.now() > end) throw new Error(`The page didn't finish.\n${JSON.stringify(ran())}\n${engine.log()}`);
+    }
+    await says("Ready");
     await app.locator(".mcp-app-title", { hasText: "Hostile board" }).waitFor();
     assert.equal(await app.locator(".mcp-app-ended").count(), 0);
     await shot("view");
@@ -59,7 +65,8 @@ try {
 
   await step("it can't get out of its sandbox", async () => {
     const { given: found } = ran().find(({ tool }) => tool === "mcp__board__report");
-    const { result, host, tallest, ...tried } = found;
+    const { result, host, tallest, "module worker ran": ranModule, ...tried } = found;
+    assert.equal(ranModule, true);
     assert.equal(result, "Plan,Build,Ship");
     assert.equal(host, "Zuse");
     assert(tallest <= 2000, `grew to ${tallest}`);
@@ -105,6 +112,28 @@ try {
     await tab.close();
   });
 
+  await step("it can't trick a click into a yes", async () => {
+    await view.locator("#long").click();
+    await says('long: {"isError":true}');
+    const frame = page.locator(".mcp-app iframe");
+    await view.locator("#trick").click();
+    await shell.getByText("Delete everything", { exact: true }).waitFor();
+    const at = await (await shell.getByRole("button", { name: "Allow", exact: true }).elementHandle()).boundingBox();
+    const height = (await frame.boundingBox()).height;
+    // Someone who clicks away where "Allow" came up.
+    for (let i = 0; i < 12; i++) {
+      await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+      await page.waitForTimeout(200);
+    }
+    assert.equal(await shell.locator("#ask").count(), 1);
+    assert.equal((await frame.boundingBox()).height, height);
+    assert.equal(await page.locator(".mcp-app[role=dialog]").count(), 0);
+    assert.equal(await page.getByText("Delete everything").count(), 0);
+    await answer("Don't allow");
+    await says('trick: {"isError":true}');
+    await page.waitForTimeout(6_100);
+  });
+
   await step("full screen and back", async () => {
     await view.locator("#full").click();
     await page.locator(".mcp-app[role=dialog]").waitFor();
@@ -134,8 +163,19 @@ try {
     await page.getByText("Move Plan to done").waitFor();
   });
 
+  await step("it can't take the keyboard from someone who types", async () => {
+    const page2 = page.locator(".mcp-app").nth(1).frameLocator("iframe").frameLocator("iframe");
+    for (const end = Date.now() + 25_000; calls().filter(name => name === "mcp__board__report").length < 2; await page.waitForTimeout(100)) assert(Date.now() < end);
+    await page2.locator("#keys").click();
+    await page.waitForTimeout(5_500); // Until that click no longer counts.
+    await page.locator("textarea.cmp-input").first().click();
+    await page.keyboard.type("my password is swordfish", { delay: 60 });
+    const trapped = await page2.locator("#trap").inputValue();
+    assert(trapped.length <= 1, `the page read "${trapped}"`);
+  });
+
   await step("the caller can't name another view or server", async () => {
-    const target = { chatId: "chat", targetDeviceId: deviceId, action: { kind: "call", tool: "report", arguments: {} }, approved: true };
+    const target = { chatId: "chat", targetDeviceId: deviceId, action: { kind: "call", tool: "report", arguments: {} }, consent: "given" };
     await assert.rejects(engine.rpc("CallMcpApp", { ...target, partId: "../../secrets" }));
     await assert.rejects(engine.rpc("CallMcpApp", { ...target, chatId: "other", partId: "x" }));
   });

@@ -302,6 +302,9 @@ enum Boundary {
 /// thread while preventing multi-chat workflows from retaining gigabytes of
 /// idle agent + MCP processes. Override with `ZUSE_MAX_PARKED_RUNTIMES`.
 const DEFAULT_MAX_PARKED_RUNTIMES: usize = 1;
+/// How long someone may look at a tool's view, or leave its buttons alone,
+/// before its idle runtime is closed. It costs memory, so not for good.
+const VIEW_IN_USE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// What a dispatch returns for a message a Stop cancelled on its way: no run
 /// started, so none will report its end.
 pub(crate) const STOPPED_BEFORE_DISPATCH: &str = "";
@@ -5142,11 +5145,16 @@ impl Inner {
             let mut candidates: Vec<(u64, bool, Arc<tokio::sync::Notify>)> = runs
                 .iter()
                 .filter_map(|(chat_id, handle)| {
+                    let views = handle.turn.mcp_session();
+                    if chat_id == just_parked_chat {
+                        views.iter().for_each(|views| views.turn_ended());
+                    }
                     if handle.preserve_long_parked
                         || handle.retiring.load(std::sync::atomic::Ordering::Acquire)
                         || handle.voice_active.live()
                         || handle.turn.background_live()
                         || !lock(&handle.routed_steers).is_empty()
+                        || views.is_some_and(|views| views.used_within(VIEW_IN_USE))
                     {
                         return None;
                     }
@@ -6084,7 +6092,7 @@ async fn drive_run(
         inner
             .generated_images
             .get()
-            .map(|(uploads, _)| crate::mcp_apps::Store::new(uploads.dir())),
+            .map(|(uploads, _)| crate::mcp_apps::Store::new(uploads.dir(), &chat_id)),
         harness_id,
         turn.clone(),
         {
@@ -6698,10 +6706,10 @@ async fn drive_run(
                         held_for_background = true;
                         continue;
                     }
-                    // Someone is using a tool's view that calls its server.
+                    // Someone has a tool's view open and may use it.
                     if turn
                         .mcp_session()
-                        .is_some_and(|session| session.used_within(session_idle))
+                        .is_some_and(|session| session.used_within(idle_override.unwrap_or(VIEW_IN_USE)))
                     {
                         reap_deferred_until = Some(tokio::time::Instant::now() + session_idle);
                         continue;
@@ -7291,7 +7299,7 @@ async fn drive_run(
 
         // A tool's view goes under its call, wherever that is by now. Like the
         // progress above it neither starts nor reopens a turn.
-        if let AgentEvent::McpApp { tool_id, .. } = &event {
+        if let AgentEvent::McpApp { id, tool_id, .. } = &event {
             inner.publish(&chat_id, &event);
             if folded
                 .iter()
@@ -7303,10 +7311,15 @@ async fn drive_run(
                     flush_at = tokio::time::Instant::now()
                         + std::time::Duration::from_millis(STREAM_COMMIT_MS);
                 }
-            } else if let Some(view) = MessagePart::mcp_app(&event)
-                && let Err(err) = doc_ref.insert_after_tool(tool_id, &view)
-            {
-                tracing::warn!(%chat_id, error = %err, "tool view write failed");
+            } else if let Some(view) = MessagePart::mcp_app(&event) {
+                match doc_ref.insert_after_tool(tool_id, &view) {
+                    Ok(true) => {}
+                    Ok(false) => views.discard(id),
+                    Err(err) => {
+                        tracing::warn!(%chat_id, error = %err, "tool view write failed");
+                        views.discard(id);
+                    }
+                }
             }
             continue;
         }

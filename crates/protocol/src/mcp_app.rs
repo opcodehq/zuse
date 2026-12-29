@@ -51,16 +51,28 @@ pub struct Request {
     pub part_id: String,
     pub target_device_id: String,
     pub action: Action,
-    /// The person agreed to exactly this call.
     #[serde(default)]
-    pub approved: bool,
+    pub consent: Consent,
+}
+
+/// What the person has said about a call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Consent {
+    #[default]
+    None,
+    /// Yes to this tool while the view is open. Their rules for the agent
+    /// still ask.
+    Standing,
+    /// Yes to exactly this call.
+    Given,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reply {
     Result(Value),
-    /// Nothing ran: ask the person, then send the request again, approved.
+    /// Nothing ran: ask the person, then send the request again with their consent.
     Approval {
         title: String,
         arguments: Value,

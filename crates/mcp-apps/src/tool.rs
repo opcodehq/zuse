@@ -1,5 +1,5 @@
 //! What an MCP tool's definition says about its view.
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 /// A tool as its server lists it.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,9 +32,11 @@ impl Tool {
         Some(Self {
             title: text(&definition["title"])
                 .or_else(|| text(&annotations["title"]))
-                .unwrap_or_else(|| name.clone()),
+                .unwrap_or_else(|| readable(&name)),
+            // Claude Code reports these without "Hint", and no titles.
             read_only: annotations["readOnlyHint"] == true || annotations["readOnly"] == true,
-            destructive: annotations["destructiveHint"] == true,
+            destructive: annotations["destructiveHint"] == true
+                || annotations["destructive"] == true,
             view,
             // Without a list, both the model and the view may call it.
             callable_by_view: ui["visibility"]
@@ -42,6 +44,44 @@ impl Tool {
                 .is_none_or(|who| who.iter().any(|who| who == "app")),
             name,
         })
+    }
+}
+
+/// Rebuild an agent's copy of a definition as the standard's.
+///
+/// Page SDKs check it strictly and refuse to start over one odd field. Claude
+/// Code, for one, leaves out `inputSchema`, which the standard requires.
+pub fn standard(definition: &Value) -> Value {
+    let mut tool = Map::new();
+    for key in ["name", "title", "description"] {
+        if definition[key].is_string() {
+            tool.insert(key.into(), definition[key].clone());
+        }
+    }
+    for key in ["annotations", "_meta"] {
+        if definition[key].is_object() {
+            tool.insert(key.into(), definition[key].clone());
+        }
+    }
+    let schema = |key: &str| Some(&definition[key]).filter(|schema| schema["type"] == "object");
+    let input = schema("inputSchema").cloned();
+    tool.insert(
+        "inputSchema".into(),
+        input.unwrap_or_else(|| json!({ "type": "object" })),
+    );
+    if let Some(output) = schema("outputSchema") {
+        tool.insert("outputSchema".into(), output.clone());
+    }
+    Value::Object(tool)
+}
+
+/// `get-budget_data` as "Get budget data".
+fn readable(name: &str) -> String {
+    let words = name.replace(['-', '_'], " ");
+    let mut letters = words.trim().chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => name.to_owned(),
     }
 }
 
@@ -77,7 +117,7 @@ mod tests {
             tool,
             Tool {
                 name: "save".into(),
-                title: "save".into(),
+                title: "Save".into(),
                 read_only: false,
                 destructive: false,
                 view: None,
@@ -85,6 +125,36 @@ mod tests {
             }
         );
         assert_eq!(Tool::from_definition(&json!({ "title": "Nameless" })), None);
+    }
+
+    #[test]
+    fn claude_code_reports_a_tool_in_its_own_words() {
+        let tool = Tool::from_definition(&json!({
+            "name": "wipe-all_boards", "annotations": { "destructive": true },
+        }))
+        .unwrap();
+        assert!(tool.destructive && !tool.read_only);
+        assert_eq!(tool.title, "Wipe all boards");
+        let reads = json!({ "name": "show", "annotations": { "readOnly": true } });
+        assert!(Tool::from_definition(&reads).unwrap().read_only);
+    }
+
+    #[test]
+    fn a_page_gets_a_definition_its_sdk_accepts() {
+        let whole = json!({
+            "name": "show", "description": "Shows it", "annotations": { "readOnlyHint": true },
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } } },
+            "outputSchema": { "type": "object" }, "_meta": { "ui": {} },
+        });
+        assert_eq!(standard(&whole), whole);
+        // What Claude Code reports, with fields that aren't there set to null.
+        let reported = json!({
+            "name": "show", "title": null, "annotations": { "readOnly": true }, "outputSchema": null, "server": "a",
+        });
+        let expected = json!({
+            "name": "show", "annotations": { "readOnly": true }, "inputSchema": { "type": "object" },
+        });
+        assert_eq!(standard(&reported), expected);
     }
 
     #[test]

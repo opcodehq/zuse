@@ -5470,8 +5470,16 @@ impl EngineRpc {
                     // Historical approvals belong to the source runtime; they
                     // must never block or send answers from the new composer.
                     for part in &mut entry.parts {
-                        if let zuse_doc::MessagePart::Input { resolved, .. } = part {
-                            *resolved = true;
+                        match part {
+                            zuse_doc::MessagePart::Input { resolved, .. } => *resolved = true,
+                            zuse_doc::MessagePart::McpApp { id, .. } => {
+                                let views =
+                                    |chat| crate::mcp_apps::Store::new(self.uploads.dir(), chat);
+                                if let Err(error) = views(&source.id).share(id, &views(&chat.id)) {
+                                    tracing::warn!(%error, "a view was not copied");
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     target

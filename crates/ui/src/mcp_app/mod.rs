@@ -25,8 +25,9 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use zuse_i18n::messages as msg;
 use zuse_mcp_apps::Snapshot;
-use zuse_protocol::mcp_app::{Action, Frame, Open, Reply, Request};
+use zuse_protocol::mcp_app::{Action, Consent, Frame, Open, Reply, Request};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 pub(crate) const DEFAULT_HEIGHT: f32 = 200.0;
 /// Longer than the shell gives the page, for a surface that never starts.
@@ -42,6 +43,8 @@ pub struct Part {
     pub server: SharedString,
     /// The lines of the tool's plain result, for a view that can't be shown.
     pub output: Vec<SharedString>,
+    /// Where the whole result is kept when the chat doesn't hold it.
+    pub output_ref: Option<SharedString>,
 }
 
 pub(crate) enum McpAppEvent {
@@ -85,13 +88,13 @@ enum FromShell {
         tool: String,
         arguments: Value,
         #[serde(default)]
-        approved: bool,
+        consent: Consent,
     },
     Read {
         id: u64,
         uri: String,
         #[serde(default)]
-        approved: bool,
+        consent: Consent,
     },
     Message {
         id: u64,
@@ -173,8 +176,16 @@ impl McpApp {
     pub fn set_part(&mut self, part: &Part, cx: &mut Context<Self>) {
         if self.part != *part {
             self.part = part.clone();
+            if self.failed {
+                cx.emit(McpAppEvent::Layout);
+            }
             cx.notify();
         }
+    }
+
+    /// The tool's plain result shows instead.
+    pub fn has_failed(&self) -> bool {
+        self.failed
     }
 
     pub fn height(&self) -> f32 {
@@ -302,12 +313,14 @@ impl McpApp {
 
     /// The row is far away: let the page finish what it is doing, then let go
     /// of it. It starts again from its last result.
-    pub fn close(&mut self, cx: &mut App) {
-        if let Some(page) = self.page.take() {
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.page.as_ref().filter(|_| self.started) {
             page.host.send(&json!({ "type": "close" }));
-            cx.spawn(async move |cx| {
+            // Nothing else holds the view now, and its page may still call.
+            let view = cx.entity();
+            cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(CLOSE_TIMEOUT).await;
-                drop(page);
+                drop(view);
             })
             .detach();
         }
@@ -342,7 +355,7 @@ impl McpApp {
                 cx.notify();
             }
             FromShell::Failed => self.fail(cx),
-            FromShell::Closed => {}
+            FromShell::Closed => self.page = None,
             FromShell::Size { height } => {
                 let height = height.clamp(1.0, 4000.0);
                 if (self.height - height).abs() >= 1.0 {
@@ -366,11 +379,9 @@ impl McpApp {
                 id,
                 tool,
                 arguments,
-                approved,
-            } => self.act(id, Action::Call { tool, arguments }, approved, cx),
-            FromShell::Read { id, uri, approved } => {
-                self.act(id, Action::Read { uri }, approved, cx)
-            }
+                consent,
+            } => self.act(id, Action::Call { tool, arguments }, consent, cx),
+            FromShell::Read { id, uri, consent } => self.act(id, Action::Read { uri }, consent, cx),
             FromShell::Message { id, text } => {
                 self.message_sent(false);
                 self.sending = Some(id);
@@ -416,7 +427,7 @@ impl McpApp {
     }
 
     /// Run what the page asked of its server.
-    fn act(&self, id: u64, action: Action, approved: bool, cx: &mut Context<Self>) {
+    fn act(&self, id: u64, action: Action, consent: Consent, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone() else {
             return self.reply(id, Err("Not connected.".into()));
         };
@@ -425,7 +436,7 @@ impl McpApp {
             part_id: self.part.id.clone(),
             target_device_id: self.target(cx),
             action,
-            approved,
+            consent,
         };
         cx.spawn(async move |this, cx| {
             let params = serde_json::to_value(&request).unwrap_or_default();
@@ -557,7 +568,7 @@ impl McpApp {
                     .truncate()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
-                    .child(self.part.title.clone()),
+                    .child(SensitiveText::new(self.part.title.clone())),
             )
             .child(
                 div()
@@ -762,7 +773,7 @@ impl McpApp {
                                 .output
                                 .iter()
                                 .cloned()
-                                .map(|line| div().child(line)),
+                                .map(|line| div().child(SensitiveText::new(line))),
                         ),
                 )
             })

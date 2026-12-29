@@ -76,7 +76,7 @@ impl Domains {
             ("img-src", with("blob: data:", &self.resource)),
             ("font-src", with("blob: data:", &self.resource)),
             ("media-src", with("blob: data:", &self.resource)),
-            ("worker-src", with("blob:", &self.resource)),
+            ("worker-src", with("blob: data:", &self.resource)),
             ("connect-src", with("blob: data:", &self.connect)),
             ("frame-src", with("", &self.frame)),
             ("base-uri", with("", &self.base_uri)),

@@ -1652,7 +1652,7 @@ async fn run_session(session: Session) {
             .map(|pid| sessions.register(pid, client.clone(), thread_id.clone(), turn.clone()))
     });
 
-    let _mcp = mcp::serve(&turn, &client, &thread_id);
+    let _mcp = mcp::serve(&turn, &client, &thread_id, &request.cwd);
 
     // Model, effort and service tier ride every `turn/start` (each sticks
     // for later turns): a steer's in-place `config` takes effect from the
