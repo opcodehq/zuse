@@ -92,6 +92,18 @@ with the downloaded filename (ARCH is `x86_64` or `aarch64`). These install unde
 register the desktop entry. `zuse serve` is the server; `zuse-server` remains
 for scripts that use the old name. Package managers resolve runtime dependencies.
 Remove with `sudo apt remove zuse` or `sudo dnf remove zuse`; profiles remain.
+
+Their updates need no administrator rights. The app stages the release archive
+in `~/.local/share/zuse/system/<version>`, and the copy in `/opt/zuse` continues
+in the newest one when it starts (`zuse_update::continue_in_update`). The menu
+entry, `/usr/bin/zuse` and the service keep pointing at `/opt/zuse`, so removing
+the package removes Zuse, and a newer package takes over from older updates.
+Copies that nothing runs from are deleted, except the newest. A process never
+continues in files that another account could change, so `sudo zuse` runs the
+packaged version. pacman's copy, which unpacks the same DEB, never updates
+itself. `scripts/test-linux-packages.py` checks all of this with a real DEB and
+RPM.
+
 The glibc 2.39/Ubuntu 24.04 build baseline applies to all Linux formats.
 
 ## Build local archives

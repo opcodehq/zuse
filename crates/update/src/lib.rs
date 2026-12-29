@@ -18,6 +18,8 @@
 //!   tarball into a new versioned dir, flip the symlink, then restart the
 //!   service (daemon) or relaunch (desktop). Same flow the installer script
 //!   performs, natively.
+//! - **LinuxSystem** (the DEB or RPM in `/opt/zuse`): the update goes into the
+//!   person's data folder, and the installed copy continues in it.
 //! - **MacApp** (running out of an app bundle): download the app tarball, swap the
 //!   bundle directory, relaunch. Driven by the UI.
 //! - **WindowsSetup** (installed by Setup, also through winget): download the
@@ -49,10 +51,15 @@ use tokio::sync::watch;
 
 pub mod changelog;
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_system;
 mod package_manager;
 mod release;
 pub use package_manager::PackageManager;
 pub use release::{ReleaseChannel, initialize_channel, load_channel, save_channel};
+
+#[cfg(target_os = "linux")]
+pub use linux_system::{SystemPackage, continue_in_update};
 
 pub mod cli;
 pub mod control;
@@ -574,6 +581,9 @@ pub enum InstallKind {
         data_home: PathBuf,
         bin_home: PathBuf,
     },
+    /// Installed by the DEB or RPM.
+    #[cfg(target_os = "linux")]
+    LinuxSystem(SystemPackage),
     /// `~/.zuse/app/<ver>/zuse` behind the `current` symlink
     /// (curl|sh installer, the Linux tarball's `install.sh`, or a previous
     /// `zuse update`).
@@ -623,6 +633,8 @@ impl InstallKind {
     pub fn supports_desktop_update(&self) -> bool {
         match self {
             Self::LinuxPackage { .. } => cfg!(target_os = "linux"),
+            #[cfg(target_os = "linux")]
+            Self::LinuxSystem(_) => true,
             Self::MacApp { .. } => true,
             // The desktop path relaunches a GUI binary; on Linux that binary
             // is the managed install itself.
@@ -646,6 +658,8 @@ impl InstallKind {
                 .into_iter()
                 .find(|path| !dir_writable(path))
                 .map(UpdateBlocker::NotWritable),
+            #[cfg(target_os = "linux")]
+            Self::LinuxSystem(system) => system.blocker(),
             Self::MacApp { bundle } => mac_bundle_blocker(bundle, dir_writable),
             Self::Managed { app_root } => {
                 (!dir_writable(app_root)).then(|| UpdateBlocker::NotWritable(app_root.clone()))
@@ -679,6 +693,8 @@ impl InstallKind {
     ) -> anyhow::Result<PathBuf> {
         match self {
             Self::LinuxPackage { .. } => linux::stage(edge_url, manifest, data_dir).await,
+            #[cfg(target_os = "linux")]
+            Self::LinuxSystem(system) => system.stage(edge_url, manifest).await,
             Self::MacApp { .. } => stage_mac_app(edge_url, manifest, data_dir).await,
             Self::Managed { app_root } if self.supports_desktop_update() => {
                 stage_headless(edge_url, manifest, app_root).await
@@ -694,9 +710,14 @@ impl InstallKind {
     }
 
     /// Drop what the last update left once this copy is the newest: Setup can't
-    /// delete itself. Other kinds clean up when they install, and may share the
-    /// folder with a `zuse update` of the Setup installation.
+    /// delete itself, and neither can the copy a Linux update replaced. Other
+    /// kinds clean up when they install, and may share the folder with a `zuse
+    /// update` of the Setup installation.
     pub fn clean_up_after_update(&self, data_dir: &Path) {
+        #[cfg(target_os = "linux")]
+        if let Self::LinuxSystem(system) = self {
+            system.clean_up();
+        }
         #[cfg(windows)]
         if matches!(self, Self::WindowsSetup { .. }) {
             prune_stale_stages(data_dir, "");
@@ -719,6 +740,14 @@ impl InstallKind {
                 linux::apply(staged, data_home, bin_home)?;
                 if relaunch {
                     relaunch_after_exit(&bin_home.join("zuse"), Path::new("app"));
+                }
+                Ok(())
+            }
+            #[cfg(target_os = "linux")]
+            Self::LinuxSystem(system) => {
+                system.apply(staged)?;
+                if relaunch {
+                    relaunch_after_exit(&system.launcher(), Path::new("app"));
                 }
                 Ok(())
             }
@@ -812,6 +841,12 @@ fn detect_install_from_for_os(exe: &Path, home: Option<&Path>, os: &str) -> Inst
     {
         return install;
     }
+    #[cfg(target_os = "linux")]
+    if os == "linux"
+        && let Some(install) = linux_system::detect(exe, home)
+    {
+        return install;
+    }
     #[cfg(windows)]
     if os == "windows" && windows::is_managed(exe) {
         return InstallKind::WindowsPortable {
@@ -848,6 +883,16 @@ fn detect_install_from_for_os(exe: &Path, home: Option<&Path>, os: &str) -> Inst
     InstallKind::Unmanaged
 }
 
+/// The program a service should start. Updates of the DEB and RPM come and go,
+/// and the installed copy always starts the newest.
+pub fn service_program(exe: PathBuf) -> PathBuf {
+    match detect_install() {
+        #[cfg(target_os = "linux")]
+        InstallKind::LinuxSystem(system) => system.executable(),
+        _ => exe,
+    }
+}
+
 /// The version currently installed on disk for `kind`, read without executing
 /// anything. A long-running process compares it with its own version to notice
 /// that something else (the desktop app, `zuse update`, a re-run installer)
@@ -861,6 +906,8 @@ pub fn installed_version(kind: &InstallKind) -> Option<String> {
                 serde_json::from_slice(&std::fs::read(package.join("release.json")).ok()?).ok()?;
             identity["version"].as_str()?.to_owned()
         }
+        #[cfg(target_os = "linux")]
+        InstallKind::LinuxSystem(system) => system.installed_version()?,
         InstallKind::Managed { app_root } => std::fs::read_link(app_root.join("current"))
             .ok()?
             .file_name()?

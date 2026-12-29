@@ -2,23 +2,24 @@
 // Only the visible rows exist in the DOM, so a large patch costs what fits on screen. Rows and sizes follow
 // crates/ui/src/changes.rs.
 import { Icon } from "@/ui/Icon";
-import { providerMarkdownHtml } from "@/ui/markdown";
 import { IconButton } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { diffRows, hunkParts, lineSegments, textRuns, type DiffLine, type DiffRow, type FileDiff, type LinePair, type TextRun, type Token } from "./diff";
 import { fileColors } from "./diff-colors";
-import { cleanBody } from "./feedback";
 import { FileIcon } from "./parts";
-import { covers, startsAt, threadIndex, type DiffFocus, type DiffThread } from "./placement";
-import { basename, dirname, timeAgo } from "./util";
+import { cardIndex, covers, startsAt, type DiffFocus, type LineCard } from "./placement";
+import { basename, dirname } from "./util";
 
 const ROW_SIZE: Record<DiffRow["kind"], number> = { file: 38, notice: 24, hunk: 28, line: 21, pair: 21, end: 8 };
 
 export interface DiffViewProps {
   files: FileDiff[];
   label: string;
-  threads?: DiffThread[] | null;
+  /** What sits under lines, and how to draw it. */
+  cards?: LineCard[];
+  renderCard?: (key: string) => JSX.Element;
   focus?: DiffFocus | null;
   wrap?: boolean;
   split?: boolean;
@@ -45,7 +46,7 @@ export function DiffView(props: DiffViewProps) {
     });
   };
   const rows = createMemo(() => diffRows(props.files, collapsed, props.split));
-  const threadsAt = createMemo(() => threadIndex(props.threads));
+  const cardsAt = createMemo(() => cardIndex(props.cards));
   let scroller!: HTMLDivElement;
 
   const virtualizer = createVirtualizer({
@@ -137,7 +138,7 @@ export function DiffView(props: DiffViewProps) {
                     ref={(el) => queueMicrotask(() => el.isConnected && virtualizer.measureElement(el))}
                     style={{ transform: `translateY(${item.start}px)` }}
                   >
-                    <Row row={row()} file={props.files[row().file]!} header={header} tokensOf={tokensOf} words={props.words} threadsAt={threadsAt()} focus={props.focus} />
+                    <Row row={row()} file={props.files[row().file]!} header={header} tokensOf={tokensOf} words={props.words} cardsAt={cardsAt()} renderCard={props.renderCard} focus={props.focus} />
                   </div>
                 )}
               </Show>
@@ -206,13 +207,14 @@ function Row(props: {
   header: (file: () => FileDiff) => unknown;
   tokensOf: (line: DiffLine) => Token[] | null;
   words?: boolean;
-  threadsAt: (path: string, line: { oldNo: number | null; newNo: number | null }) => DiffThread[];
+  cardsAt: (path: string, line: { oldNo: number | null; newNo: number | null }) => LineCard[];
+  renderCard?: (key: string) => JSX.Element;
   focus?: DiffFocus | null;
 }) {
   const text = () => (props.row.kind === "hunk" || props.row.kind === "notice" ? props.row.text : "");
   const code = (line: () => DiffLine) => <Code runs={textRuns(line().text, props.words ? lineSegments(line()) : null, props.tokensOf(line()))} />;
-  const threads = (line: () => DiffLine) => (
-    <For each={props.threadsAt(props.file.path, line())}>{(thread) => <InlineThread thread={thread} />}</For>
+  const cards = (line: () => DiffLine) => (
+    <For each={props.cardsAt(props.file.path, line())}>{(card) => props.renderCard?.(card.key)}</For>
   );
   return (
     <>
@@ -234,8 +236,8 @@ function Row(props: {
                 <Half line={pair().left} number={pair().left?.oldNo} code={code} />
                 <Half line={pair().right} number={pair().right?.newNo} code={code} />
               </div>
-              <Show when={pair().left?.kind === "del" && pair().left}>{(line) => threads(line)}</Show>
-              <Show when={pair().right}>{(line) => threads(line)}</Show>
+              <Show when={pair().left?.kind === "del" && pair().left}>{(line) => cards(line)}</Show>
+              <Show when={pair().right}>{(line) => cards(line)}</Show>
             </>
           );
         }}
@@ -251,7 +253,7 @@ function Row(props: {
                 <Mark kind={line().kind} />
                 {code(line)}
               </div>
-              {threads(line)}
+              {cards(line)}
             </Show>
           );
         }}
@@ -290,28 +292,5 @@ function Code(props: { runs: TextRun[] }) {
         </For>
       </Show>
     </span>
-  );
-}
-
-/** A review thread under the line it comments on, as GitHub shows it. */
-function InlineThread(props: { thread: DiffThread }) {
-  return (
-    <div class="ws-diff-thread" data-resolved={props.thread.isResolved ? "" : undefined}>
-      <For each={props.thread.comments}>
-        {(comment) => (
-          <article class="ws-diff-comment">
-            <header>
-              <strong>{comment.author.login}</strong>
-              <span class="ws-faint">{timeAgo(comment.createdAt)}</span>
-              <Show when={props.thread.isResolved}>
-                <span class="ws-faint">· Resolved</span>
-              </Show>
-            </header>
-            {/* eslint-disable-next-line solid/no-innerhtml -- providerMarkdownHtml output is DOMPurify-sanitized */}
-            <div class="ws-markdown" innerHTML={providerMarkdownHtml(cleanBody(comment.body))} />
-          </article>
-        )}
-      </For>
-    </div>
   );
 }

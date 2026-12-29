@@ -86,6 +86,7 @@ pub mod pull_request_detail;
 mod pull_request_flows;
 mod pull_request_link;
 mod pull_request_media;
+mod pull_request_review;
 mod pull_request_review_hunk;
 mod pull_request_skeleton;
 #[cfg(test)]

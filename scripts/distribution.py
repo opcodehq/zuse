@@ -263,7 +263,7 @@ Maintainer: Zuse <support@zuse.sh>
 Section: devel
 Priority: optional
 Homepage: {HOMEPAGE}
-Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libssl3t64, libasound2t64, libfontconfig1, libfreetype6, libxcb1, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libvulkan1, libwebkit2gtk-4.1-0, libjson-glib-1.0-0
+Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libssl3t64, libasound2t64, libfontconfig1, libfreetype6, libxcb1, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libvulkan1, libwebkit2gtk-4.1-0, libjson-glib-1.0-0, python3 (>= 3.11)
 Description: {SUMMARY}
  {DESCRIPTION}
 ''')
@@ -296,6 +296,7 @@ License: {LICENSE}
 URL: {HOMEPAGE}
 Source0: payload.tar.gz
 BuildArch: {manifest['arch']}
+Requires: python3 >= 3.11
 Requires: libwebkit2gtk-4.1.so.0()(64bit)
 Requires: libjson-glib-1.0.so.0()(64bit)
 Requires: libvulkan.so.1()(64bit)

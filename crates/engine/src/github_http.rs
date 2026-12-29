@@ -16,6 +16,9 @@ use zeroize::Zeroizing;
 
 use crate::source_control::ChangeRequestError;
 
+mod reply;
+pub(crate) use reply::NoReply;
+
 const GITHUB_API_BASE: &str = "https://api.github.com";
 const GITHUB_GRAPHQL_URL: &str = "https://api.github.com/graphql";
 const GITHUB_API_VERSION: &str = "2022-11-28";
@@ -889,7 +892,9 @@ impl EtagCache {
     }
 
     fn clear_prefix(&mut self, prefix: &str) {
-        self.entries.retain(|k, _| !k.contains(prefix));
+        let prefix = prefix.to_ascii_lowercase();
+        self.entries
+            .retain(|k, _| !k.to_ascii_lowercase().contains(&prefix));
         self.order.retain(|k| self.entries.contains_key(k));
     }
 }
@@ -998,33 +1003,19 @@ impl GitHubHttpClient {
             "query": query_with_cost,
             "variables": variables,
         });
-        let graphql_url = self.graphql_url.clone();
-        self.execute_with_fallback("graphql", interactive, |cred| {
-            let http = self.http.clone();
-            let graphql_url = graphql_url.clone();
-            let payload = payload.clone();
-            let token = cred.token.clone();
-            async move {
-                let resp = http
-                    .post(&graphql_url)
-                    .header(AUTHORIZATION, format!("Bearer {}", token.as_str()))
-                    .header(ACCEPT, "application/vnd.github+json")
-                    .header("x-github-api-version", GITHUB_API_VERSION)
-                    .json(&payload)
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        if e.is_timeout() {
-                            ChangeRequestError::Timeout
-                        } else {
-                            ChangeRequestError::CommandFailed
-                        }
-                    })?;
-                let status = resp.status().as_u16();
-                let headers = resp.headers().clone();
-                let body = resp.text().await.map_err(|_| ChangeRequestError::Decode)?;
-                Ok((status, headers, body))
-            }
+        let payload = &payload;
+        self.execute_with_fallback("graphql", interactive, |cred| async move {
+            let resp = self.post_graphql(&cred, payload).await.map_err(|e| {
+                if e.is_timeout() {
+                    ChangeRequestError::Timeout
+                } else {
+                    ChangeRequestError::CommandFailed
+                }
+            })?;
+            let status = resp.status().as_u16();
+            let headers = resp.headers().clone();
+            let body = resp.text().await.map_err(|_| ChangeRequestError::Decode)?;
+            Ok((status, headers, body))
         })
         .await
         .and_then(|(_, body)| {
@@ -1052,6 +1043,21 @@ impl GitHubHttpClient {
             }
             Ok(value)
         })
+    }
+
+    async fn post_graphql(
+        &self,
+        cred: &HeldCredential,
+        payload: &Value,
+    ) -> reqwest::Result<reqwest::Response> {
+        self.http
+            .post(&self.graphql_url)
+            .header(AUTHORIZATION, format!("Bearer {}", cred.token.as_str()))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header("x-github-api-version", GITHUB_API_VERSION)
+            .json(payload)
+            .send()
+            .await
     }
 
     /// Perform a REST GET request with conditional `If-None-Match` ETag caching.
@@ -1234,6 +1240,34 @@ impl GitHubHttpClient {
         self.etags.lock().await.clear_prefix(prefix);
     }
 
+    /// Learn from an answer how much may still be asked, and whether it was
+    /// turned away for the sign-in or for asking too much.
+    async fn denied(
+        &self,
+        cred: &HeldCredential,
+        status: u16,
+        headers: &HeaderMap,
+        body: &str,
+    ) -> Option<ChangeRequestError> {
+        let exhausted = self
+            .quota
+            .observe("github.com", &cred.fingerprint, headers)
+            .await;
+        if status == 401 {
+            self.credentials.invalidate(cred).await;
+            return Some(ChangeRequestError::Authentication);
+        }
+        if !is_http_rate_limited(status, headers, body) {
+            return None;
+        }
+        if exhausted.is_none() && parse_retry_after_ms(headers, now_ms()).is_none() {
+            self.quota
+                .record_secondary_backoff("github.com", &cred.fingerprint, 60)
+                .await;
+        }
+        Some(ChangeRequestError::RateLimited)
+    }
+
     async fn execute_with_fallback<F, Fut>(
         &self,
         resource: &str,
@@ -1260,11 +1294,7 @@ impl GitHubHttpClient {
                 return Err(ChangeRequestError::RateLimited);
             }
             let (status, headers, body) = send(cred.clone()).await?;
-            let exhausted = self
-                .quota
-                .observe("github.com", &cred.fingerprint, &headers)
-                .await;
-
+            let denied = self.denied(&cred, status, &headers, &body).await;
             // Check if GitHub App token was refused because the App isn't installed on this repo.
             if cred.source == CredentialSource::App && is_app_refusal(status, &body) {
                 if let Ok(personal) = self.credentials.get(true).await {
@@ -1272,17 +1302,8 @@ impl GitHubHttpClient {
                     continue;
                 }
             }
-            if status == 401 {
-                self.credentials.invalidate(&cred).await;
-                return Err(ChangeRequestError::Authentication);
-            }
-            if is_http_rate_limited(status, &headers, &body) {
-                if exhausted.is_none() && parse_retry_after_ms(&headers, now_ms()).is_none() {
-                    self.quota
-                        .record_secondary_backoff("github.com", &cred.fingerprint, 60)
-                        .await;
-                }
-                return Err(ChangeRequestError::RateLimited);
+            if let Some(error) = denied {
+                return Err(error);
             }
             if status == 404 {
                 return Err(ChangeRequestError::RepositoryUnavailable);
@@ -1322,28 +1343,15 @@ impl GitHubHttpClient {
                 return Err(ChangeRequestError::RateLimited);
             }
             let (status, headers, body, not_modified, has_next) = send(cred.clone()).await?;
-            let exhausted = self
-                .quota
-                .observe("github.com", &cred.fingerprint, &headers)
-                .await;
-
+            let denied = self.denied(&cred, status, &headers, &body).await;
             if cred.source == CredentialSource::App && is_app_refusal(status, &body) {
                 if let Ok(personal) = self.credentials.get(true).await {
                     cred = personal;
                     continue;
                 }
             }
-            if status == 401 {
-                self.credentials.invalidate(&cred).await;
-                return Err(ChangeRequestError::Authentication);
-            }
-            if is_http_rate_limited(status, &headers, &body) {
-                if exhausted.is_none() && parse_retry_after_ms(&headers, now_ms()).is_none() {
-                    self.quota
-                        .record_secondary_backoff("github.com", &cred.fingerprint, 60)
-                        .await;
-                }
-                return Err(ChangeRequestError::RateLimited);
+            if let Some(error) = denied {
+                return Err(error);
             }
             if status == 404 {
                 return Err(ChangeRequestError::RepositoryUnavailable);
