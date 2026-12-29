@@ -14,12 +14,6 @@ const ENOUGH_LONGEST_MS: u64 = HOUR_MS / 6;
 const ENOUGH_TOKENS: u64 = 100_000;
 const ENOUGH_DOLLARS: f64 = 1.;
 
-pub struct Streak {
-    pub days: u32,
-    pub from: NaiveDate,
-    pub to: NaiveDate,
-}
-
 pub struct InternWork {
     pub turns: u32,
     pub worked_ms: u64,
@@ -50,11 +44,7 @@ impl Told {
             for (model, turns) in &year.models {
                 *all.models.entry(model.clone()).or_default() += turns;
             }
-            let worked =
-                |turn: &Option<LongestTurn>| turn.as_ref().map_or(0, |turn| turn.worked_ms);
-            if worked(&year.longest) > worked(&all.longest) {
-                all.longest = year.longest.clone();
-            }
+            all.longest_ms = all.longest_ms.max(year.longest_ms);
             all.pull_requests.opened += year.pull_requests.opened;
             if year.pull_requests.opened > 0 {
                 merged = merged.zip(year.pull_requests.merged).map(|(a, b)| a + b);
@@ -150,14 +140,15 @@ impl Told {
         days.map(|(_, day)| day.turns).sum()
     }
 
-    pub fn longest(&self) -> Option<&LongestTurn> {
-        let longest = self.all.longest.as_ref()?;
-        (longest.worked_ms >= ENOUGH_LONGEST_MS).then_some(longest)
+    /// The most work in one turn, in milliseconds.
+    pub fn longest(&self) -> Option<u64> {
+        let longest = self.all.longest_ms;
+        (longest >= ENOUGH_LONGEST_MS).then_some(longest)
     }
 
-    /// The longest run of days with a turn on each, the earlier of two equal.
-    pub fn streak(&self) -> Option<Streak> {
-        let mut best: Option<Streak> = None;
+    /// The longest run of days with a turn on each.
+    pub fn streak(&self) -> Option<u32> {
+        let mut best = 0;
         let mut from = None;
         let mut before: Option<NaiveDate> = None;
         for &day in self.all.days.keys() {
@@ -165,17 +156,9 @@ impl Told {
                 from = Some(day);
             }
             before = Some(day);
-            let from = from?;
-            let days = (day - from).num_days() as u32 + 1;
-            if best.as_ref().is_none_or(|best| days > best.days) {
-                best = Some(Streak {
-                    days,
-                    from,
-                    to: day,
-                });
-            }
+            best = best.max((day - from?).num_days() as u32 + 1);
         }
-        best.filter(|streak| streak.days >= ENOUGH_STREAK)
+        (best >= ENOUGH_STREAK).then_some(best)
     }
 
     pub fn pull_requests(&self) -> Option<PullRequests> {

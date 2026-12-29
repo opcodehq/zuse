@@ -76,7 +76,7 @@ fn a_turn_belongs_to_the_day_it_started_where_the_reader_is() {
     assert_eq!((berlin.hours[0], berlin.hours[12]), (2, 1));
     assert_eq!(berlin.chats, 2);
     assert_eq!(berlin.models["Claude Test 1"], 3);
-    assert_eq!(berlin.longest.unwrap().worked_ms, 90 * 60_000);
+    assert_eq!(berlin.longest_ms, 90 * 60_000);
     assert_eq!(
         (berlin.interns[0].id.as_str(), berlin.interns[0].turns),
         ("scout", 1)
@@ -369,11 +369,7 @@ fn every_language_tells_the_same_cards() {
     let mut year = busy(day(1, 2), 30, 4);
     year.interns = vec![scout(40, Some("Scout"))];
     year.pull_requests.opened = 9;
-    year.longest = Some(LongestTurn {
-        worked_ms: 95 * 60_000,
-        day: day(1, 5),
-        model: Some("Claude Test 1".into()),
-    });
+    year.longest_ms = 95 * 60_000;
     year.spent = spent();
     for locale in Locale::ALL {
         let story = tell(&StoryRequest {

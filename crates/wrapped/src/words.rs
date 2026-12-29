@@ -51,11 +51,13 @@ impl Words {
         let minutes = ms / MINUTE_MS;
         let (hours, minutes) = (minutes / 60, minutes % 60);
         let number = |value: u64| self.0.number(value as i64);
-        match (hours, minutes) {
+        let duration = match (hours, minutes) {
             (0, _) => text::minutes(&self.0, number(minutes)),
             // Minutes no longer matter next to a day's worth of hours.
             (24.., _) | (_, 0) => text::hours(&self.0, number(hours)),
             _ => text::hours_minutes(&self.0, number(hours), number(minutes)),
-        }
+        };
+        // A line does not break inside it.
+        duration.replace(' ', "\u{a0}")
     }
 }

@@ -13,10 +13,7 @@ use std::fmt::Write as _;
 use zuse_i18n::Locale;
 use zuse_protocol::{
     interns::{InternAvatar, avatar_image_ok},
-    presentation::{
-        WEBSITE,
-        intern_mascots::{Act, SIDE, draw, resolve, still_pose},
-    },
+    presentation::intern_mascots::{Act, SIDE, draw, resolve, still_pose},
     wrapped::InternFace,
 };
 
@@ -486,7 +483,7 @@ fn across(runs: &[Run], size: f32) -> f32 {
 
 /// `text` in the parts a line can break between: words with the space after
 /// them, and single letters where a language has no spaces. A mark stays with
-/// the letter before it.
+/// the letter before it, and so does a no-break space.
 fn words(text: &str) -> Vec<&str> {
     let unspaced = |letter: char| letter >= '\u{2e80}';
     let mark = |letter: char| "、。，．・！？：；）」』ー％…".contains(letter);
@@ -495,7 +492,7 @@ fn words(text: &str) -> Vec<&str> {
     let mut before = None;
     for (at, letter) in text.char_indices() {
         let breaks = before.is_some_and(|before: char| {
-            let after_space = before.is_whitespace() && !letter.is_whitespace();
+            let after_space = before == ' ' && letter != ' ';
             after_space || (unspaced(before) && unspaced(letter) && !mark(letter))
         });
         if breaks {

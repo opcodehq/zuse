@@ -2,7 +2,7 @@
 // and turning its cards.
 /** A poster to look at and to share. */
 export interface Card {
-  /** For the file name, such as `longest-turn`. */
+  /** For the file name, such as `busiest-hour`. */
   name: string;
   /** A base64 PNG, 1080 by 1350. */
   picture: string;

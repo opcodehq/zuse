@@ -10,6 +10,9 @@ use zuse_protocol::{
 /// Of tokens: a novel has about 90,000 words, of about 0.75 tokens each.
 const NOVEL: u64 = 120_000;
 
+/// How much of an Intern's pass lies under the next one.
+const UNDER: f32 = 32.;
+
 impl Artist<'_> {
     /// The year, glowing like the light on the website.
     pub(super) fn opening(&self) -> Poster {
@@ -304,22 +307,21 @@ impl Artist<'_> {
     /// A pass for each of them.
     pub(super) fn interns(&self) -> Option<Poster> {
         const MOST: usize = 4;
-        const GAP: f32 = 24.;
-        const FLOOR: f32 = 1278.;
+        const FLOOR: f32 = 1270.;
         let words = self.words;
         let interns = self.told.interns()?;
         let shown = &interns.faces[..interns.faces.len().min(MOST)];
         let mut canvas = self.poster(PAPER, INK);
         let count = shown.len() as f32;
-        let width = ((ACROSS - GAP * (count - 1.)) / count).min(400.);
-        let left = (WIDTH - count * (width + GAP) + GAP) / 2.;
+        let width = ((ACROSS + UNDER * (count - 1.)) / count).min(420.);
+        let left = (WIDTH - count * (width - UNDER) - UNDER) / 2.;
         let mut named = Vec::new();
         for (index, (face, turns)) in shown.iter().enumerate() {
             let did = sentence([&words.number(*turns), &text::turns_unit(&words.0, *turns)]);
             let height = width + 130.;
-            let x = left + index as f32 * (width + GAP);
+            let x = left + index as f32 * (width - UNDER);
             let badge = area(x, FLOOR - height, width, height);
-            let lean = if index % 2 == 0 { -1.5 } else { 1.5 };
+            let lean = if index % 2 == 0 { -2.5 } else { 2.5 };
             canvas.turned(lean, (x + width / 2., FLOOR), |canvas| {
                 pass_of(canvas, face, &did, badge, index);
             });
@@ -355,14 +357,14 @@ fn pass_of(canvas: &mut Canvas, face: &InternFace, did: &str, badge: Area, index
         canvas.shade(photo, 6., INK, |_, y| 0.8 * ramp(y / inside, 0.2, 1.));
         let act = [Act::Replying, Act::Done, Act::Idle][index % 3];
         let at = (middle, photo.y + inside * 0.54);
-        canvas.intern(face, stance(act, at, inside * 0.94));
+        canvas.intern(face, stance(act, at, inside * 0.86));
     });
     let below = photo.y + inside;
     for (words, y, size) in [(face.name.as_str(), 50., 42.), (did, 90., 28.)] {
         canvas.write(
             line(words, (middle, below + y), size, INK)
                 .centered()
-                .within(inside - 12.),
+                .within(inside - 2. * UNDER),
         );
     }
 }

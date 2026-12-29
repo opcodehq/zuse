@@ -54,7 +54,8 @@ pub struct Year {
     pub hours: [u32; 24],
     /// Turns by model name.
     pub models: BTreeMap<String, u32>,
-    pub longest: Option<LongestTurn>,
+    /// The most work in one turn.
+    pub longest_ms: u64,
     pub pull_requests: PullRequests,
     pub interns: Vec<InternYear>,
     pub spent: Spent,
@@ -80,15 +81,6 @@ pub struct Day {
     pub turns: u32,
     /// Time agents worked, without the time they waited for an answer.
     pub worked_ms: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LongestTurn {
-    pub worked_ms: u64,
-    pub day: NaiveDate,
-    #[serde(default)]
-    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +145,7 @@ pub struct Story {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Card {
-    /// What it is about, for a file name, such as `longest-turn`.
+    /// What it is about, for a file name, such as `busiest-hour`.
     pub name: String,
     /// A base64 PNG.
     pub picture: String,

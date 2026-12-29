@@ -32,8 +32,8 @@ pub fn style(told: &Told, words: &Words) -> Style {
     });
     let (loyal, loyal_percent) = share(uses);
     let varied = if loyal < 0.5 { models.len() } else { 0 };
-    let streak = told.streak().map_or(0, |streak| streak.days);
-    let longest = told.longest().map_or(0, |turn| turn.worked_ms);
+    let streak = told.streak().unwrap_or_default();
+    let longest = told.longest().unwrap_or_default();
     let opened = told.pull_requests().map_or(0, |made| made.opened);
 
     let styles = [

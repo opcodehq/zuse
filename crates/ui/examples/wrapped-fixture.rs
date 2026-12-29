@@ -9,7 +9,7 @@ use serde_json::json;
 use std::sync::Arc;
 use zuse_protocol::interns::InternAvatar;
 use zuse_protocol::wrapped::{
-    Day, InternFace, InternYear, LongestTurn, PullRequests, Spent, YEAR, Year, YearRequest,
+    Day, InternFace, InternYear, PullRequests, Spent, YEAR, Year, YearRequest,
 };
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 use zuse_ui::*;
@@ -78,13 +78,20 @@ fn made_up(year: i32) -> Year {
     };
     let mut hours = [0; 24];
     for (hour, part) in [
+        (7, 2),
+        (8, 5),
         (9, 8),
-        (10, 14),
-        (11, 12),
-        (14, 15),
-        (15, 19),
-        (16, 11),
-        (21, 6),
+        (10, 11),
+        (11, 9),
+        (12, 4),
+        (14, 11),
+        (15, 14),
+        (16, 9),
+        (17, 6),
+        (18, 3),
+        (20, 4),
+        (21, 5),
+        (22, 3),
     ] {
         hours[hour] = share(part);
     }
@@ -122,11 +129,7 @@ fn made_up(year: i32) -> Year {
             .into(),
             unpriced: false,
         },
-        longest: Some(LongestTurn {
-            worked_ms: 5 * HOUR + 2 * HOUR / 3,
-            day: date(9, 22),
-            model: Some("Claude Opus 5.6".into()),
-        }),
+        longest_ms: 5 * HOUR + 2 * HOUR / 3,
         pull_requests: PullRequests {
             opened: 143,
             merged: Some(121),

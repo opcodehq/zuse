@@ -133,7 +133,7 @@ impl Artist<'_> {
                     canvas.rect(area(x - 26., 836., 2., 168.), 0., mix(SHEET, INK, 0.18));
                 }
                 let label = label.to_uppercase();
-                canvas.write(line(&label, (x, 892.), LABEL, INK).mono().within(244.));
+                canvas.write(line(&label, (x, 892.), LABEL, INK).mono().within(256.));
                 canvas.write(line(value, (x, 968.), 68., INK).within(244.));
             }
             for (y, ticked, words) in [
@@ -219,7 +219,7 @@ impl Artist<'_> {
             }
             canvas.write(line(&figure, (124., 1080.), 280., INK).within(808.));
             for (index, words) in canvas.wrapped(&detail, 34., 808.).iter().enumerate() {
-                let y = 1158. + index as f32 * 46.;
+                let y = 1170. + index as f32 * 46.;
                 canvas.write(line(words, (136., y), 34., INK).within(808.).quiet());
             }
         });
@@ -284,7 +284,7 @@ impl Artist<'_> {
         let figure = w.number(days.len() as i64);
         let unit = text::attendance_unit(w, days.len() as i64);
         let streak = told.streak().map(|streak| {
-            let days = text::share_days(w, streak.days, words.number(streak.days));
+            let days = text::share_days(w, streak, words.number(streak));
             text::attendance_streak(w, days)
         });
         let marked = text::attendance_busiest(w, words.day(busiest));
@@ -365,7 +365,11 @@ impl Artist<'_> {
             area(120., 690., 840., 546.),
             6.,
             mix(DESK, CITRON, 0.35),
-            |x, y| 0.95 * (1. - ramp((x - 420.).hypot(y - 278.), 160., 330.)),
+            |x, y| {
+                // It fades before it reaches the words above it.
+                let clear = ramp(y, 40., 130.);
+                0.95 * clear * (1. - ramp((x - 420.).hypot(y - 278.), 160., 330.))
+            },
         );
         let middle = WIDTH / 2.;
         let label = lead.to_uppercase();
@@ -439,13 +443,9 @@ impl Artist<'_> {
                 .map(|made| (text::receipt_pull_requests(w), words.number(made.opened))),
             Some((text::days_worked(w), w.number(told.days().len() as i64))),
             told.streak()
-                .map(|streak| (text::share_streak(w), days(streak.days))),
-            told.longest().map(|turn| {
-                (
-                    text::receipt_longest_turn(w),
-                    words.duration(turn.worked_ms),
-                )
-            }),
+                .map(|streak| (text::share_streak(w), days(streak))),
+            told.longest()
+                .map(|ms| (text::receipt_longest_turn(w), words.duration(ms))),
             told.models()
                 .first()
                 .map(|(model, _)| (text::share_model(w), (*model).clone())),
@@ -486,11 +486,11 @@ impl Artist<'_> {
         }
         let below = top + 248. + (rows.len() - 1) as f32 * STEP + 40.;
         cut(&mut canvas, 200., below, 680.);
-        canvas.write(line(&total.0, (200., below + 204.), 48., INK).within(270.));
+        canvas.write(line(&total.0, (200., below + 204.), 48., INK).within(236.));
         canvas.write(
             line(&total.1, (884., below + 210.), 232., INK)
                 .ended()
-                .within(390.),
+                .within(400.),
         );
         cut(&mut canvas, 200., below + 252., 680.);
         barcode(&mut canvas, area(200., below + 284., 420., 76.));

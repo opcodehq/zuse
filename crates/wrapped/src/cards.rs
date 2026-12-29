@@ -55,7 +55,8 @@ impl Head {
         // The first letter's own margin grows with it.
         canvas.write(line(&self.figure, (MARGIN - size * 0.04, figure), size, ink).within(ACROSS));
         // Below the comma of a long number.
-        let unit = figure + 64. + size * 0.15;
+        let hangs = if self.figure.contains(',') { 0.15 } else { 0. };
+        let unit = figure + 84. + size * hangs;
         canvas.write(line(&self.unit, (MARGIN, unit), 68., ink).within(ACROSS));
         canvas.write(
             line(&self.detail, (MARGIN, unit + 60.), DETAIL, ink)

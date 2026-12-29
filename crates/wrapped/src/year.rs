@@ -54,17 +54,10 @@ pub fn year(request: &YearRequest, sources: Sources) -> Result<Year, String> {
         day.turns += 1;
         day.worked_ms += worked_ms;
         out.hours[started.hour() as usize] += 1;
-        let model = model_name(&turn.model);
-        if let Some(model) = &model {
-            *out.models.entry(model.clone()).or_default() += 1;
+        if let Some(model) = model_name(&turn.model) {
+            *out.models.entry(model).or_default() += 1;
         }
-        if out.longest.as_ref().is_none_or(|l| l.worked_ms < worked_ms) {
-            out.longest = Some(LongestTurn {
-                worked_ms,
-                day: started.date(),
-                model,
-            });
-        }
+        out.longest_ms = out.longest_ms.max(worked_ms);
         if let Some(id) = sources.intern_chats.get(&turn.chat_id) {
             let intern = interns.entry(id).or_default();
             intern.turns += 1;
