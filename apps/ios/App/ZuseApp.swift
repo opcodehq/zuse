@@ -1057,7 +1057,10 @@ struct WorkspaceView: View {
       let page = pane?.id ?? ChatPaneDeck.mainID
       Isolated {
         chatBody(
-          shown, of: session, drawn: draws(page, deck, session.id), front: page == deck.focus)
+          shown, of: session, drawn: draws(page, deck, session.id), front: page == deck.focus
+        )
+        .composerDrop(
+          enabled: { page == deck.focus && workspace.composerEditable }, add: attachFiles)
       }
     }
     .navigationTitle(front.title.isEmpty ? "Chat" : front.title)
@@ -1565,7 +1568,8 @@ struct WorkspaceView: View {
         focused: Binding(get: { composerFocused }, set: { composerFocused = $0 }),
         placeholder: composerPlaceholder,
         editable: workspace.composerEditable || workspace.connectionState == "Preview · offline",
-        expanded: composerExpanded, pasteImages: pasteImages)
+        expanded: composerExpanded, pasteImages: pasteImages,
+        dropFiles: { attachFiles(ComposerFile.dropped($0)) })
     #else
       TextField(composerPlaceholder, text: $workspace.draft, axis: .vertical)
         .disabled(!workspace.composerEditable && workspace.connectionState != "Preview · offline")

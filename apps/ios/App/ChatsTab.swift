@@ -334,6 +334,10 @@ struct ChatsListView: View {
     .padding(.leading, 2).padding(.trailing, canSend ? 2 : 14)
     .frame(minHeight: 48)
     .composerGlass(radius: 24)
+    .composerDrop(enabled: { hasPlaceToWork && !NewChatDraft.shared.addingFiles }) { load in
+      NewChatDraft.shared.add(load)
+      submitAsk()
+    }
     // iPad's ask field runs the width of the list, like the rows above it.
     .frame(maxWidth: tablet ? .infinity : 640).frame(maxWidth: .infinity)
     .padding(.horizontal, tablet ? 24 : 12).padding(.bottom, 6).padding(.top, 4)
@@ -696,6 +700,8 @@ struct CompactChatRow<Lead: View, Accessory: View>: View {
   var emphasized = false
   var dimmed = false
   var place: ChatPlace? = nil
+  /// What the chat is doing, shown in place of `trailing`.
+  var status: InternRunStatus? = nil
   @ViewBuilder var lead: Lead
   @ViewBuilder var accessory: Accessory
   @Environment(\.tabletLists) private var tablet
@@ -713,7 +719,9 @@ struct CompactChatRow<Lead: View, Accessory: View>: View {
       HStack(spacing: 6) {
         accessory
         if let place { ChatPlaceMark(place: place) }
-        if !trailing.isEmpty {
+        if let status {
+          ChatRunMark(status: status)
+        } else if !trailing.isEmpty {
           Text(trailing).font(.system(size: 12.5)).monospacedDigit().lineLimit(1)
             .foregroundStyle(emphasized ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
         }
@@ -784,7 +792,7 @@ private struct SessionListRow: View {
       NavigationLink(value: session) { EmptyView() }.opacity(0)
       CompactChatRow(
         title: session.title.isEmpty ? "New chat" : session.title, trailing: row.trailing(),
-        place: .computer
+        place: .computer, status: workspace.runStatus(of: session.id)
       ) {
         BranchLead(info: info)
       } accessory: {

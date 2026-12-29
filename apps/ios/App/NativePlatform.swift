@@ -396,12 +396,14 @@ struct ProviderMark: View {
     let editable: Bool
     let expanded: Bool
     let pasteImages: ([NSItemProvider]) -> Void
+    let dropFiles: ([NSItemProvider]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> ComposerTextView {
       let view = ComposerTextView(frame: .zero, textContainer: nil)
       view.delegate = context.coordinator
+      view.textDropDelegate = context.coordinator
       view.backgroundColor = .clear
       view.font = .systemFont(ofSize: 17)
       view.textColor = .label
@@ -450,9 +452,28 @@ struct ProviderMark: View {
       return CGSize(width: width, height: min(maximum, max(ceil(line), ceil(natural.height))))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate {
       var parent: ComposerInput
       init(_ parent: ComposerInput) { self.parent = parent }
+      /// Words dropped on the text go in where they land. A picture is added to the message
+      /// instead: one dragged from a web page would otherwise leave its address in the text.
+      func textDroppableView(
+        _ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: UITextDropRequest
+      ) -> UITextDropProposal {
+        guard !files(drop).isEmpty else { return drop.suggestedProposal }
+        let proposal = UITextDropProposal(operation: .copy)
+        proposal.dropPerformer = .delegate
+        return proposal
+      }
+      func textDroppableView(
+        _ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest
+      ) {
+        let files = files(drop)
+        if !files.isEmpty { parent.dropFiles(files) }
+      }
+      private func files(_ drop: UITextDropRequest) -> [NSItemProvider] {
+        drop.dropSession.items.map(\.itemProvider).filter(ComposerFile.accepts)
+      }
       func textViewDidChange(_ textView: UITextView) {
         parent.text = textView.text
         (textView as? ComposerTextView)?.placeholder.isHidden = !textView.text.isEmpty

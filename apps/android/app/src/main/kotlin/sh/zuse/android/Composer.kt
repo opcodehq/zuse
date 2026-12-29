@@ -73,7 +73,7 @@ fun Composer(workspace: WorkspaceViewModel) {
         animateDpAsState(if (expanded) 12.dp else 24.dp, tween(180), label = "composer inset")
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            uri?.let { workspace.attach(it) }
+            uri?.let { workspace.attach(listOf(it)) }
         }
     val running = workspace.activeTurnId != null
     // Mid-turn a written message is a follow-up, and the host queues it.

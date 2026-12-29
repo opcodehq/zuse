@@ -194,6 +194,7 @@ struct NewChatView: View {
         Task { await create() }
       }
     }
+    .composerDrop(enabled: { !creating && intent == nil && !draft.addingFiles }, add: draft.add)
     .newChatSheet(draft) { sheet in
       switch sheet {
       case .add:
@@ -718,6 +719,7 @@ struct NewChatSetupView: View {
           } submit: {
           }
         }
+        .composerDrop(enabled: { !draft.addingFiles }, add: draft.add)
         .newChatSheet(draft) { sheet in
           if sheet == .add { AddToMessageSheet(add: draft.add) }
         }

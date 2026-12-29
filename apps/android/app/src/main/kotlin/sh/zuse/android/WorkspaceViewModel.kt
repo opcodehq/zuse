@@ -1071,7 +1071,14 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun chatRows(): List<ChatRow> {
         val rows = mutableListOf<ChatRow>()
-        fun add(target: Source, projects: List<Project>, chats: List<Session>, archived: Boolean = false) {
+        /** What a chat was doing means nothing once its computer is out of reach, so [live] gates it. */
+        fun add(
+            target: Source,
+            projects: List<Project>,
+            chats: List<Session>,
+            archived: Boolean = false,
+            live: Boolean = false,
+        ) {
             val key = placeKey(target)
             val label = placeLabel(target)
             // Intern conversations and their threads live under the Intern, not in a project.
@@ -1090,7 +1097,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         project?.name,
                         chat.title,
                         chat.preview,
-                        ChatStatus.from(chat.status),
+                        if (live) ChatStatus.from(chat.status) else ChatStatus.Idle,
                         chat.branch,
                         ChatList.parseTime(chat.activityAt),
                         archived,
@@ -1100,16 +1107,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         computerInboxes.values.forEach {
-            add(it.target, it.projects, it.chats)
+            add(it.target, it.projects, it.chats, live = it.reachable == true)
             add(it.target, it.projects, it.archived, archived = true)
         }
         val current = source
         if (current != null && current !is Source.Cloud && computerInboxes.values.none { it.target == current }) {
-            add(current, projects, sessions)
+            add(current, projects, sessions, live = connected)
             add(current, projects, archivedSessions, archived = true)
         }
         if (current == null && BuildConfig.DEBUG && status.startsWith("Preview"))
-            add(Source.Device(SavedDevice("preview", "Demo computer", "", "")), projects, sessions)
+            add(Source.Device(SavedDevice("preview", "Demo computer", "", "")), projects, sessions, live = true)
         cloudChats.forEach { chat ->
             val pendingAction = pendingCloudActions[chat.workspaceId]
             rows +=
@@ -3944,12 +3951,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         return total
     }
 
-    fun attach(uri: Uri) = action {
-        if (uploading || !synced) return@action
-        val session = selectedSession ?: return@action
+    /** Adds files to the open chat's message, one after another. */
+    fun attach(uris: List<Uri>) = action {
+        val current = sessionGeneration
+        for (uri in uris) if (current == sessionGeneration) upload(uri)
+    }
+
+    private suspend fun upload(uri: Uri) {
+        if (uploading || !synced) return
+        val session = selectedSession ?: return
         val key = archiveKey(session)
         val current = sessionGeneration
-        val client = rpc ?: return@action
+        val client = rpc ?: return
         uploading = true
         try {
             val ref =

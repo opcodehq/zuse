@@ -131,6 +131,7 @@ struct CloudLaunchView: View {
         Task { await launch() }
       }
     }
+    .composerDrop(enabled: { !locked && !draft.addingFiles }, add: draft.add)
     .newChatSheet(draft) { sheet in
       switch sheet {
       case .add:

@@ -185,7 +185,12 @@ private fun ComputerNewChat(
             (prompt.isNotBlank() || workspace.newChatFiles.isNotEmpty()) &&
             !creating &&
             (mode != CheckoutMode.Branch || branch != null)
-    Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
+    Column(
+        Modifier.fillMaxHeight()
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .composerDrop(!creating, workspace::addNewChatFiles)
+    ) {
         PaneHeader(
             "New chat",
             leading = {

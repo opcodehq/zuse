@@ -549,6 +549,20 @@ private struct CloudLaunch {
   /// Whether the list has computer chats to show: always, unless a cloud chat is the only place
   /// connected (its own sessions are not computer chats).
   var listsComputerChats: Bool { !listed.isEmpty }
+  /// What a listed chat is doing now, counting the sessions added to it. Nil when it is idle, or
+  /// its computer is out of reach and may have finished since.
+  func runStatus(of chat: String) -> InternRunStatus? {
+    for computer in listed where computer.connected || computer.state == "Preview · offline" {
+      let ids = [chat] + computer.addedSessions.filter { $0.threadId == chat }.map(\.id)
+      let states = ids.compactMap { computer.interns.running[$0] }
+      if let state = [InternRunStatus.awaitingInput, .working, .errored]
+        .first(where: states.contains)
+      {
+        return state
+      }
+    }
+    return nil
+  }
   /// Which computer each chat is on, when the list mixes several.
   var chatComputers: [String: ComputerConnection] {
     let computers = listed.filter { !$0.sessions.isEmpty || !$0.archivedSessions.isEmpty }

@@ -114,7 +114,9 @@
           "preview-8": 70_000, "preview-archived": 30_000, "preview-fork-0": 300,
           "preview-fork-1": 9_000,
         ]
-        interns.loadPreviewActivity(ago.mapValues { Date(timeIntervalSinceNow: -60 * Double($0)) })
+        interns.loadPreviewActivity(
+          ago.mapValues { Date(timeIntervalSinceNow: -60 * Double($0)) },
+          running: ["preview-0": .working, "preview-5": .awaitingInput, "preview-1": .errored])
       }
       selectedProject = projects.first
       let arguments = ProcessInfo.processInfo.arguments

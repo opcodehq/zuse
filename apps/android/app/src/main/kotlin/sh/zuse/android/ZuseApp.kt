@@ -771,8 +771,6 @@ private fun ProjectHeader(title: String, place: String?, folded: Boolean, toggle
     }
 }
 
-private val warning = Color(0xFFC98A1B)
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatListRow(
@@ -782,12 +780,7 @@ internal fun ChatListRow(
     onClick: () -> Unit,
 ) {
     val label =
-        row.note ?: when (row.status) {
-            ChatStatus.Working -> "Working…"
-            ChatStatus.NeedsInput -> "Needs input"
-            ChatStatus.Failed -> "Failed"
-            else -> ChatList.relativeTime(row.activityAt)
-        }
+        row.note ?: ChatList.relativeTime(row.activityAt)
     Row(
         Modifier.fillMaxWidth()
             .padding(horizontal = 8.dp)
@@ -823,21 +816,6 @@ internal fun ChatListRow(
             fontSize = 15.5.sp,
         )
         Spacer(Modifier.width(8.dp))
-        if (row.status == ChatStatus.Working)
-            CircularProgressIndicator(
-                Modifier.size(10.dp),
-                strokeWidth = 1.5.dp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        else if (row.status == ChatStatus.NeedsInput || row.status == ChatStatus.Failed)
-            Box(
-                Modifier.size(6.dp)
-                    .background(
-                        if (row.status == ChatStatus.Failed) MaterialTheme.colorScheme.error
-                        else warning,
-                        CircleShape,
-                    )
-            )
         Icon(
             if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE) ZuseIcons.Cloud
             else ZuseIcons.Monitor,
@@ -846,7 +824,8 @@ internal fun ChatListRow(
             Modifier.padding(horizontal = 6.dp).size(14.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f),
         )
-        if (label.isNotEmpty())
+        if (row.note == null && row.status != ChatStatus.Idle) ChatRunMark(row.status)
+        else if (label.isNotEmpty())
             Text(
                 label,
                 fontSize = 12.5.sp,
@@ -1281,7 +1260,8 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
         }
     }
     val surface = MaterialTheme.colorScheme.surface
-    Column(Modifier.fillMaxSize()) {
+    val takesFiles = workspace.inputsReady && !workspace.uploading && workspace.openCloudChat?.viewOnlyNote == null
+    Column(Modifier.fillMaxSize().composerDrop(takesFiles, workspace::attach)) {
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,

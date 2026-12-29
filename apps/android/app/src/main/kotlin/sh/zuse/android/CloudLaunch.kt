@@ -161,7 +161,12 @@ fun CloudLaunchPane(
             workspace.refreshCloud()
         }
     }
-    Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
+    Column(
+        Modifier.fillMaxHeight()
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .composerDrop(!locked, workspace::addNewChatFiles)
+    ) {
         PaneHeader(
             "New chat",
             leading = {
