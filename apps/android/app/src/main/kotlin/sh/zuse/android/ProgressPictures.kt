@@ -48,10 +48,10 @@ internal class ProgressPictures(
         return when {
             width < SMALL && height >= 100 -> listOf(tile(first, width, height))
             height >= 250 -> board(first, width, height)
-            picture.chats.size == 1 && picture.more == 0 && height >= 92 -> listOf(alone(first, width, min(height, 150f)))
+            picture.chats.size == 1 && picture.more == 0 && height >= 92 -> listOf(alone(first, width, height))
             else -> {
                 val fit = ((height + GAP) / (LANE + GAP)).toInt().coerceIn(1, picture.chats.size)
-                lanes(picture.chats.take(fit), width, min(58f, (height + GAP) / fit - GAP))
+                lanes(picture.chats.take(fit), width, min(72f, (height + GAP) / fit - GAP))
             }
         }
     }
@@ -187,7 +187,8 @@ internal class ProgressPictures(
             heading(chat, 6f, 14f, width - 14 - clockWidth(chat, 13f))
             val box = RectF(0f, 32f, width, height - 28)
             val run = chat.plannedRun
-            if (run != null) tile(box, chat.fill, 14f) { count(run, 12f, box.centerY() + 14.5f, 40f, it) }
+            val number = (box.height() * .45f).coerceIn(40f, 72f)
+            if (run != null) tile(box, chat.fill, 14f) { count(run, 12f, box.centerY() + number * .36f, number, it) }
             else tile(RectF(0f, box.centerY() - 9, width, box.centerY() + 9), chat.fill ?: wave, 5f)
             val lines = lines(chat.run, width - 6, height - 7)
             text(
