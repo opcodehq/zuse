@@ -110,7 +110,7 @@ impl Render for SidebarControls {
             .relative()
             .track_focus(&self.usage_focus)
             .aria_expanded(self.usage_open)
-            .child(icon("analytics").size(px(if stacked { 18. } else { 16. })))
+            .child(icon("analytics").size(px(if stacked { 18. } else { 14. })))
             .child({
                 let measured = self.usage_bounds.clone();
                 canvas(
