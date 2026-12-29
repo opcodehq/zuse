@@ -67,6 +67,7 @@ pub mod project_creation;
 pub mod projectless;
 pub mod pull_request_flows;
 pub mod pull_request_links;
+pub mod pull_request_review;
 pub mod pull_request_settings;
 pub mod recovery;
 pub mod rpc_probe;

@@ -67,9 +67,9 @@ async fn journals_become_a_year_and_a_story() {
         assert!(card.alt.contains(what), "{}", card.alt);
     };
     says("turns", "24 turns");
-    says("hours", "4 hours");
-    says("streak", "24 days");
-    says("summary", "4 hours of agent work");
+    says("turns", "4 hours of agent work");
+    says("attendance", "Longest streak: 24 days");
+    says("summary", "Hours worked: 4");
 
     let refused: Result<Year, _> = client
         .call_as(YEAR, json!({"year": 2026, "timezone": "Nowhere"}))

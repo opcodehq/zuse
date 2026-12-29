@@ -88,6 +88,28 @@ Progress shows in two places. Both clients list what is waiting as the first gro
 
 `e2e/capture-stacks.mjs` in `apps/web-solid` runs all of this against a fixture GitHub over a real Git repository. Development builds read its address from `ZUSE_GITHUB_API_URL`; release builds ignore it.
 
+## Reviewing
+
+The engine that serves the pull request owns the review (`crates/engine/src/pull_request_review`, protocol types in `pull_request_review.rs`, capability `pull-request-review-v1`). Clients render `WatchPullRequestReview` and send edits. Without the capability they show threads as before, and Viewed lasts only as long as the page.
+
+**Drafts** are saved in `pull-request-reviews.sqlite` while they are typed. Every edit raises the review's revision and returns it, so a client knows a frame older than the last answer from a newer one, and never lets it replace what was typed since. Only `SendPullRequestReview` posts anything: one comment, or the whole review.
+
+**Where a draft belongs.** A draft keeps the lines it is on, some lines around them and the file's blob id. While the blob is the same, so are the lines. After that, the one best match by content wins. A tie or no match makes the draft misplaced: it keeps its text and is left out when the review is sent. Lines stay inside one hunk and on one side of the file, since GitHub accepts nothing else.
+
+**Sending once.** GitHub has no idempotency keys, so a review is built as a pending one, which only its author sees, and published in a single last step:
+
+1. The store notes what is being sent, then the pending review's id.
+2. Comments are added to it in batches. When GitHub can't place one, the pending review is deleted and that draft is marked.
+3. The store notes that publishing is about to happen, then publishes.
+
+When an answer is lost, the engine asks GitHub what state that review id is in. Submitted means done, and the drafts go. Pending means it wasn't published, so publishing the same id again can't post it twice. If GitHub still doesn't answer, the drafts stay and the review says it couldn't be confirmed. After a restart the engine asks again. It deletes a review that is still pending and never sends one by itself. A second press while one is under way does nothing. The client also names the revision and head commit it showed, so nobody sends text or approves commits they haven't seen.
+
+GitHub allows one pending review per person and pull request. One started elsewhere is never touched unless the person asks to continue it in Zuse. Then its comments become drafts first, and only then is it deleted there.
+
+**Viewed** is read from GitHub with the review and written per file. A file GitHub reports as dismissed shows as changed since it was viewed.
+
+`e2e/capture-reviews.mjs` in `apps/web-solid` runs this against the fixture GitHub, including a lost answer, a rate limit and new commits.
+
 ## Conversation PR list
 
 The right pane’s + menu offers Pull requests as a searchable picker, including when a PR tab is already open. Each choice opens its detail directly; native details remain separate tabs. Direct PR links still open details immediately. The full PR list remains available from the pane launcher with single-line rows and no extra header. Branch discovery remains a fallback for PRs not yet claimed. Local lists match the owning chat, while cloud lists match the workspace across its session tabs. PRs is offered without local Git detection and native opening skips the cloud computer wake flow; GitHub metadata uses the existing PR route and cached summary reads. Both clients limit background reads to four at a time, retain every loaded summary, and refresh on a sixty-second cadence without occupying foreground watch slots. Browser metadata is keyed by URL and execution device; remote chats read through their owning device, while cloud summaries do not wake their computer. Sidebar line counts use these PR summaries, never the checkout’s uncommitted diff, and sum distinct linked PRs once all counts are available.
