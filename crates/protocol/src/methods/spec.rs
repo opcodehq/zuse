@@ -1099,6 +1099,17 @@ pub const METHODS: &[Method] = &[
     m(ADD_TO_MERGE_QUEUE).device().feature("merge queue joined"),
     m(REMOVE_FROM_MERGE_QUEUE).device(),
     m(WATCH_PULL_REQUEST_FLOWS).device().versioned_stream(),
+    m(WATCH_PULL_REQUEST_REVIEW).device().versioned_stream(),
+    m(EDIT_PULL_REQUEST_REVIEW).device(),
+    m(SEND_PULL_REQUEST_REVIEW)
+        .device()
+        .deadline(3 * 60)
+        .feature("pull request review sent"),
+    m(IMPORT_PULL_REQUEST_REVIEW).device().deadline(60),
+    m(SET_REVIEW_THREAD_RESOLVED)
+        .device()
+        .feature("review thread resolved"),
+    m(SET_PULL_REQUEST_FILES_VIEWED).device(),
     m(GET_GIT_PR_SETTINGS).route(Cloud).read().hosted(),
     m(SET_PERSONAL_GIT_PR_SETTINGS).route(Cloud).hosted(),
     m(SET_ORG_GIT_PR_SETTINGS).route(Cloud).hosted(),

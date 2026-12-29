@@ -236,8 +236,20 @@ impl ChatSurface {
         self.panel_cache_key(&raw, cx)
     }
 
+    /// Bring `active_panel_key` up to date with the conversation in front.
+    /// Returns how often it has changed: the same number later means that
+    /// conversation never left the front, not only that it is there again.
+    pub(super) fn sync_panel_key(&mut self, cx: &App) -> u64 {
+        let key = self.panel_key(cx);
+        if self.chat.active_panel_key != key {
+            self.chat.active_panel_key = key;
+            self.chat.panel_key_changes += 1;
+        }
+        self.chat.panel_key_changes
+    }
+
     pub(super) fn restore_thread_panels(&mut self, cx: &mut Context<Self>) {
-        self.chat.active_panel_key = self.panel_key(cx);
+        self.sync_panel_key(cx);
         let panels = self.chat.panels.get(&self.chat.active_panel_key);
         self.chat.right_pane_expanded = panels.changes_open && panels.right_expanded;
         self.clear_panel_transitions();
@@ -313,8 +325,8 @@ impl ChatSurface {
         self.clear_panel_transitions();
         self.chat.terminal_tween = None;
         self.fit_exits = [None; 3];
-        let key = self.panel_key(cx);
-        self.chat.active_panel_key = key.clone();
+        self.sync_panel_key(cx);
+        let key = self.chat.active_panel_key.clone();
         // Entering the new-chat canvas always lands with the terminal
         // hidden (user request) — a previously opened canvas drawer must
         // not pop open on a fresh canvas. The source chat's flag stays in

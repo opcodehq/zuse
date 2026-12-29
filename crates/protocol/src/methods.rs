@@ -624,6 +624,18 @@ pub const ADD_TO_MERGE_QUEUE: &str = "AddToMergeQueue";
 pub const REMOVE_FROM_MERGE_QUEUE: &str = "RemoveFromMergeQueue";
 /// Restacks and queue entries on this engine (`PullRequestFlows`).
 pub const WATCH_PULL_REQUEST_FLOWS: &str = "WatchPullRequestFlows";
+/// The comments being written on a pull request and what the account may do (`PullRequestReview`).
+pub const WATCH_PULL_REQUEST_REVIEW: &str = "WatchPullRequestReview";
+/// Change what is kept of a review here (`EditPullRequestReview`); never reaches GitHub.
+pub const EDIT_PULL_REQUEST_REVIEW: &str = "EditPullRequestReview";
+/// Post a review, or one of its comments (`SendPullRequestReview`).
+pub const SEND_PULL_REQUEST_REVIEW: &str = "SendPullRequestReview";
+/// Continue here a review that was started on GitHub (`PullRequestReviewRequest`).
+pub const IMPORT_PULL_REQUEST_REVIEW: &str = "ImportPullRequestReview";
+/// Resolve or reopen a thread on GitHub (`SetReviewThreadResolved`).
+pub const SET_REVIEW_THREAD_RESOLVED: &str = "SetReviewThreadResolved";
+/// Mark files as viewed on GitHub, or not (`SetPullRequestFilesViewed`).
+pub const SET_PULL_REQUEST_FILES_VIEWED: &str = "SetPullRequestFilesViewed";
 /// Read cloud Git & pull request settings (personal, org defaults, effective, bot identity).
 pub const GET_GIT_PR_SETTINGS: &str = "GetGitPrSettings";
 /// Update personal Git commit identity and pull request policy overrides.
