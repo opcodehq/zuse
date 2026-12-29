@@ -682,7 +682,7 @@ impl RepositoryPanel {
                     .overflow_hidden()
                     .rounded(px(6.))
                     .bg(s::frame_bg())
-                    .child(form::mono(log)),
+                    .child(form::mono(SensitiveText::new(log))),
             );
         }
         if let Some(good) = &version.last_good_image {
@@ -867,7 +867,7 @@ impl RepositoryPanel {
                 rows = rows.child(
                     s::row(i == 0)
                         .child(kit::pill(kind, kit::Tone::Neutral))
-                        .child(form::mono(name)),
+                        .child(form::mono(SensitiveText::new(name))),
                 );
             }
             root = root.child(kit::section(

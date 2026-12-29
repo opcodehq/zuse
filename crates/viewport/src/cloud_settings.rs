@@ -3,7 +3,7 @@ use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 pub mod kit;
 pub(crate) mod style;
-use crate::{palette, settings_style as s};
+use crate::{palette, privacy::SensitiveText, settings_style as s};
 use gpui::{prelude::*, *};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -115,7 +115,7 @@ pub fn account_gate(action: impl IntoElement, error: Option<&str>, cx: &gpui::Ap
                 .mt(px(4.))
                 .text_size(px(11.))
                 .text_color(s::destructive_text())
-                .child(error.to_owned()),
+                .child(SensitiveText::new(error.to_owned())),
         );
     }
     div()

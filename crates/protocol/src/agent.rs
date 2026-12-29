@@ -1418,6 +1418,10 @@ pub enum AgentEvent {
     #[serde(rename_all = "camelCase")]
     UsageLimit {
         resets_at: Option<i64>,
+        /// Which plan window hit the limit when the provider names it
+        /// (e.g. Claude's `"five_hour"` / `"seven_day"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
     },
     Error {
         message: String,

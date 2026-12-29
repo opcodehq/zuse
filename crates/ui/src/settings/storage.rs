@@ -11,6 +11,7 @@ use zuse_protocol::storage::{
     StoredArchive,
 };
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use super::widgets::{self, ActionTone};
 use crate::icons;
@@ -525,7 +526,12 @@ impl StoragePage {
                         .child(widgets::meta_line(
                             theme,
                             meta.into_iter()
-                                .map(|text| div().truncate().child(text).into_any_element())
+                                .map(|text| {
+                                    div()
+                                        .truncate()
+                                        .child(SensitiveText::new(text))
+                                        .into_any_element()
+                                })
                                 .collect(),
                         )),
                 )
@@ -572,7 +578,12 @@ impl StoragePage {
                             .child(widgets::meta_line(
                                 theme,
                                 meta.into_iter()
-                                    .map(|text| div().truncate().child(text).into_any_element())
+                                    .map(|text| {
+                                        div()
+                                            .truncate()
+                                            .child(SensitiveText::new(text))
+                                            .into_any_element()
+                                    })
                                     .collect(),
                             )),
                     )

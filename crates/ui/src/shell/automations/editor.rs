@@ -1215,7 +1215,7 @@ impl Shell {
                     })
                     .when_some(status, |el, status| {
                         el.tooltip(w::text_tooltip(status.clone()))
-                            .child(SharedString::from(status))
+                            .child(SensitiveText::new(status))
                     }),
             )
             .child(

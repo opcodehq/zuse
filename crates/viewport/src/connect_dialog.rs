@@ -5,7 +5,7 @@
 //! footer with the other way to connect on the left and Cancel and the
 //! primary action on the right. It uses onboarding's look (`look`), the
 //! same tokens the workspace dialogs use.
-use crate::{assets::icon, onboarding::look, palette, settings_style as s};
+use crate::{assets::icon, onboarding::look, palette, privacy::SensitiveText, settings_style as s};
 use gpui::{prelude::*, *};
 
 /// The card's width.
@@ -139,7 +139,7 @@ pub fn header(
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(look::muted())
-                            .child(subtitle),
+                            .child(SensitiveText::new(subtitle)),
                     )
                 }),
         )
@@ -304,7 +304,7 @@ pub fn command_block(
                 .font_family("Geist Mono")
                 .text_size(px(12.))
                 .text_color(look::text())
-                .child(command),
+                .child(SensitiveText::new(command)),
         )
         .child(copy_chip(copied))
 }
@@ -531,7 +531,7 @@ pub fn notice(tone: Tone, title: impl Into<SharedString>, detail: Option<SharedS
                         .line_height(px(17.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(look::text())
-                        .child(title.into()),
+                        .child(SensitiveText::new(title)),
                 )
                 .when_some(detail, |v, detail| {
                     v.child(
@@ -539,7 +539,7 @@ pub fn notice(tone: Tone, title: impl Into<SharedString>, detail: Option<SharedS
                             .text_size(px(11.))
                             .line_height(px(16.))
                             .text_color(look::muted())
-                            .child(detail),
+                            .child(SensitiveText::new(detail)),
                     )
                 }),
         )
@@ -577,7 +577,7 @@ pub fn success(title: impl Into<SharedString>, detail: impl Into<SharedString>) 
                         .line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(look::text())
-                        .child(title.into()),
+                        .child(SensitiveText::new(title)),
                 )
                 .child(
                     div()
@@ -585,7 +585,7 @@ pub fn success(title: impl Into<SharedString>, detail: impl Into<SharedString>) 
                         .line_height(px(19.))
                         .text_color(look::muted())
                         .text_center()
-                        .child(detail.into()),
+                        .child(SensitiveText::new(detail)),
                 ),
         )
 }
@@ -596,7 +596,7 @@ pub fn hint(label: impl Into<SharedString>) -> Div {
         .text_size(px(12.))
         .line_height(px(17.))
         .text_color(look::muted())
-        .child(label.into())
+        .child(SensitiveText::new(label))
 }
 
 /// The dialog's close button.

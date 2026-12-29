@@ -5,6 +5,7 @@ use crate::localization::message as tr;
 use crate::{settings::widgets, theme::Theme};
 use gpui::{AnyElement, App, EntityId, div, prelude::*, px, relative};
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 
 /// One pulsing placeholder bar; `index` staggers its phase down a column.
 pub(crate) fn bar(
@@ -249,7 +250,7 @@ pub(crate) fn summary(
             .line_height(crate::typography::ui_rems(28.0))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.text_strong)
-            .child(title)
+            .child(SensitiveText::new(title))
             .into_any_element(),
         None => div()
             .h(px(28.0))

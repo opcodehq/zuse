@@ -185,7 +185,7 @@ impl RepositoryPanel {
                                         v.child(cs::badge(format!(":{port}"), false, true))
                                     }),
                             )
-                            .child(form::mono(service.command.clone())),
+                            .child(form::mono(SensitiveText::new(service.command.clone()))),
                     )
                     .when(editable, |v| {
                         v.child(

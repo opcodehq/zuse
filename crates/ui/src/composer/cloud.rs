@@ -764,6 +764,14 @@ impl Composer {
     pub(crate) fn native_cloud_task(&self) -> bool {
         self.cloud.native.is_some()
     }
+    /// Whether `engine` is the computer that runs the open cloud chat.
+    pub(super) fn cloud_runs_on(&self, engine: &crate::state::EngineHandle) -> bool {
+        let target = engine.cloud_target();
+        let (Some(task), Some(target)) = (&self.cloud.native, target) else {
+            return false;
+        };
+        target.same_conversation(&task.target)
+    }
     pub(crate) fn set_cached_cloud(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.cloud.cached != Some(paused) {
             self.cloud.cached = Some(paused);

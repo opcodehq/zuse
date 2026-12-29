@@ -4,6 +4,7 @@ use crate::localization::message as tr;
 use crate::{
     assets::icon,
     palette::{self, rgb},
+    privacy::SensitiveText,
     settings_style as style,
     shell::{BG, BORDER, MUTED, TEXT},
 };
@@ -23,7 +24,7 @@ pub(super) fn label(text: impl Into<SharedString>, size: f32) -> Div {
     div()
         .text_size(px(size))
         .line_height(px(size * 1.35))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }
 fn frame() -> Div {
     column()
@@ -1381,7 +1382,9 @@ impl UsageDashboard {
                 info = info.child(heading);
                 if let Some(primary) = primary {
                     info = info.child(meter(primary.used_fraction).mt(px(8.)));
-                } else if let Some(error) = account
+                }
+                // Under a meter, why it is still an old one.
+                if let Some(error) = account
                     .and_then(|a| a.usage_error.as_deref())
                     .or(self.limits_error.as_deref())
                 {

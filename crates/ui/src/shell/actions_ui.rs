@@ -688,7 +688,7 @@ impl ChatSurface {
                         .mt(px(10.0))
                         .text_size(px(12.0))
                         .text_color(theme.danger)
-                        .child(SharedString::from(error)),
+                        .child(SensitiveText::new(error)),
                 )
             })
             .child(

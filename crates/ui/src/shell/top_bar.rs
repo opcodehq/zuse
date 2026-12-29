@@ -448,7 +448,7 @@ impl ChatSurface {
                                 .pl(px(19.0))
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_muted)
-                                .child(detail),
+                                .child(SensitiveText::new(detail)),
                         ),
                 )
             })

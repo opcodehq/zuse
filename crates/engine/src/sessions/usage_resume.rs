@@ -141,6 +141,9 @@ impl SessionsEngine {
     pub fn set_usage_resume_connection(&self, connection: UsageResumeConnection) {
         let _ = self.inner.usage_resume_connection.set(connection);
     }
+    pub fn set_usage_limit_observer(&self, observer: UsageLimitObserver) {
+        let _ = self.inner.usage_limit_observer.set(observer);
+    }
     pub fn usage_resume_status(&self, chat: Option<&str>) -> serde_json::Value {
         let store = lock(&self.inner.usage_resume);
         let pending = chat.and_then(|id| store.saved.pending.get(id));

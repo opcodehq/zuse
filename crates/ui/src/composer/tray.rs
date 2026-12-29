@@ -23,6 +23,7 @@ use gpui::{
 use zuse_doc::{MessagePart, MessageRole, SessionMessageEntry};
 use zuse_protocol::{AgentLoginMode, AgentLoginPoll, AgentLoginStart, AgentLoginStatus, HarnessId};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use super::{
     Composer, ComposerEvent, ComposerInput, ComposerInputEvent, WorkspaceCommand,
@@ -503,7 +504,7 @@ impl TrayPill {
             .when(!wrap, |el| el.truncate())
             .font_weight(FontWeight::MEDIUM)
             .text_color(tone.title(theme))
-            .child(self.title);
+            .child(SensitiveText::new(self.title));
         let subtitle = self.subtitle.or(self.detail.filter(|_| wrap));
         let subtitle = subtitle.map(|subtitle| {
             div()
@@ -515,7 +516,7 @@ impl TrayPill {
                 .min_w_0()
                 .when(!wrap, |el| el.truncate())
                 .text_color(theme.text_muted)
-                .child(subtitle)
+                .child(SensitiveText::new(subtitle))
         });
         let titles = match opening {
             None => div()
@@ -1936,7 +1937,7 @@ impl Composer {
                     .text_size(px(12.0))
                     .line_height(px(18.0))
                     .text_color(theme.text)
-                    .child(SharedString::from(comment.comment().to_owned()))
+                    .child(SensitiveText::new(comment.comment().to_owned()))
                     .into_any_element(),
             };
             div()
@@ -2196,6 +2197,8 @@ impl Composer {
                 cx.background_executor().timer(pause).await;
             }
         });
+        self.account_usage
+            .update(cx, |usage, cx| usage.show_limit(cx));
         self.tray.usage_recovery = Some(UsageRecovery {
             key,
             target,
@@ -2839,7 +2842,7 @@ impl Composer {
                 .line_height(px(LINE_HEIGHT))
                 .text_color(theme.text_muted)
                 // The full provider text; Copy puts it on the clipboard.
-                .child(SharedString::from(message))
+                .child(SensitiveText::new(message))
                 .into_any_element()
         }))
     }
@@ -2867,10 +2870,11 @@ impl Composer {
         else {
             return false;
         };
+        use crate::settings::accounts::AccountsSnapshotCache;
         let target = self.login_target(cx);
-        let owner = self.state.read(cx).cloud_user_id().map(str::to_owned);
-        cx.try_global::<crate::settings::accounts::AccountsSnapshotCache>()
-            .and_then(|cache| cache.0.get(&(target, owner)))
+        let key = AccountsSnapshotCache::key(self.state.read(cx), target.as_deref());
+        cx.try_global::<AccountsSnapshotCache>()
+            .and_then(|cache| cache.0.get(&key))
             .is_some_and(|snapshot| {
                 crate::settings::accounts::provider_accounts(snapshot, harness).len() > 1
             })
@@ -3098,7 +3102,9 @@ impl Composer {
                 login.login_id = Some(start.login_id.clone());
                 if start.mode == AgentLoginMode::PasteCode {
                     let input = cx.new(|cx| {
-                        ComposerInput::new("Paste the authorization code", cx).with_single_line()
+                        ComposerInput::new("Paste the authorization code", cx)
+                            .with_single_line()
+                            .with_sensitive_text()
                     });
                     login._code_events =
                         Some(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
@@ -3395,7 +3401,7 @@ fn annotation_anchor(annotation: &StagedAnnotation, theme: &Theme) -> AnyElement
                     .truncate()
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child(item.label.clone()),
+                    .child(SensitiveText::new(item.label.clone())),
             )
             .into_any_element(),
     }
@@ -3443,7 +3449,7 @@ fn annotation_file_chip(comment: &crate::comments::ReviewComment, theme: &Theme)
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_strong)
-                .child(SharedString::from(name)),
+                .child(SensitiveText::new(name)),
         )
         .child(
             div()
@@ -3906,12 +3912,17 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         let mut sets = Vec::new();
+        let mut account_lists = Vec::new();
         while let Ok(frame) = requests.try_recv() {
             let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-            if frame.method.as_deref() == Some(methods::SET_USAGE_RESUME) {
-                sets.push(frame);
+            match frame.method.as_deref() {
+                Some(methods::SET_USAGE_RESUME) => sets.push(frame),
+                Some(methods::LIST_AGENT_ACCOUNTS) => account_lists.push(frame.params),
+                _ => {}
             }
         }
+        // The usage ring fills at once, from what the computer counted.
+        assert_eq!(account_lists, [serde_json::json!({"forceUsage": false})]);
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].params["chatId"], "limited");
         assert_eq!(sets[0].params["enabled"], true);

@@ -111,14 +111,19 @@ impl BrowserState {
     pub fn new(cx: &mut Context<HarnessesPage>) -> Self {
         let model_input = cx.new(|cx| ComposerInput::new("Model ID, e.g. claude-opus-5-5", cx));
         let proxy_url_input = cx.new(|cx| ComposerInput::new("http://127.0.0.1:8317", cx));
-        let proxy_key_input = cx.new(|cx| ComposerInput::new("Access key (optional)", cx));
-        let api_key_input =
-            cx.new(|cx| ComposerInput::new("Paste your API key or a 1Password reference", cx));
+        let proxy_key_input =
+            cx.new(|cx| ComposerInput::new("Access key (optional)", cx).with_sensitive_text());
+        let api_key_input = cx.new(|cx| {
+            ComposerInput::new("Paste your API key or a 1Password reference", cx)
+                .with_sensitive_text()
+        });
         let endpoint_name_input = cx.new(|cx| ComposerInput::new("Vercel Token Pass", cx));
         let endpoint_url_input =
             cx.new(|cx| ComposerInput::new("https://ai-gateway.vercel.sh/v1", cx));
-        let endpoint_key_input =
-            cx.new(|cx| ComposerInput::new("Paste an API key or a 1Password reference", cx));
+        let endpoint_key_input = cx.new(|cx| {
+            ComposerInput::new("Paste an API key or a 1Password reference", cx)
+                .with_sensitive_text()
+        });
         let endpoint_models_input = cx
             .new(|cx| ComposerInput::new("Optional: model-1, model-2 (auto-fetched if empty)", cx));
         let whole = |text: &str| vec![text.to_owned()];
@@ -250,11 +255,11 @@ impl HarnessesPage {
             methods::LIST_AGENT_ACCOUNTS,
             serde_json::json!({ "forceUsage": false }),
             cx,
-            |page, result, _| {
+            |page, result, cx| {
                 if let Ok(snapshot) =
                     result.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
                 {
-                    page.browser.accounts = Some(snapshot);
+                    page.show_accounts(snapshot, cx);
                 }
             },
         );
@@ -288,7 +293,7 @@ impl HarnessesPage {
         cx.notify();
     }
 
-    fn ensure_tab_data(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ensure_tab_data(&mut self, cx: &mut Context<Self>) {
         let Some(harness) = self.expanded_harness else {
             return;
         };
@@ -300,7 +305,7 @@ impl HarnessesPage {
             && !self.usage_probed
         {
             self.usage_probed = true;
-            self.refresh_usage(cx);
+            self.refresh_usage(false, cx);
         }
         match self.browser.tab {
             ProviderTab::Models if !self.browser.models.contains_key(&harness) => {
@@ -1143,7 +1148,7 @@ impl HarnessesPage {
                             .truncate()
                             .text_size(px(11.))
                             .text_color(theme.text_muted)
-                            .child(subtitle),
+                            .child(SensitiveText::new(subtitle)),
                     ),
             )
             .when_some(dot, |el, color| {
@@ -1625,7 +1630,7 @@ impl HarnessesPage {
                                         div()
                                             .text_size(px(11.))
                                             .text_color(theme.text_muted)
-                                            .child(SharedString::from(meta)),
+                                            .child(SensitiveText::new(meta)),
                                     ),
                             )
                             .child(
@@ -1959,7 +1964,7 @@ impl HarnessesPage {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(theme.danger_muted)
-                                .child(SharedString::from(error)),
+                                .child(SensitiveText::new(error)),
                         )
                     }),
             )
@@ -2056,7 +2061,7 @@ impl HarnessesPage {
                                     .flex_1()
                                     .text_size(px(11.5))
                                     .text_color(theme.danger_muted)
-                                    .child(SharedString::from(error.clone())),
+                                    .child(SensitiveText::new(error.clone())),
                             )
                             .child(
                                 widgets::text_action(theme, widgets::ActionTone::Outlined, "Retry")
@@ -2211,7 +2216,7 @@ impl HarnessesPage {
                 div()
                     .text_size(px(11.5))
                     .text_color(theme.danger_muted)
-                    .child(SharedString::from(error.clone())),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         block.into_any_element()
@@ -2448,7 +2453,7 @@ impl HarnessesPage {
                 div()
                     .text_size(px(11.5))
                     .text_color(theme.danger_muted)
-                    .child(SharedString::from(error.clone())),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         block.into_any_element()
@@ -2495,7 +2500,7 @@ impl HarnessesPage {
             Some(Loadable::Error(error)) => div()
                 .text_size(px(12.))
                 .text_color(theme.danger_muted)
-                .child(SharedString::from(format!("Couldn't load models: {error}")))
+                .child(SensitiveText::new(format!("Couldn't load models: {error}")))
                 .into_any_element(),
             Some(Loadable::Ready(models)) if models.is_empty() => div()
                 .text_size(px(12.))
@@ -2629,7 +2634,7 @@ impl HarnessesPage {
             )
             .child(add)
             .when_some(self.browser.model_error.clone(), |el, error| {
-                el.child(div().text_size(px(11.5)).text_color(theme.danger_muted).child(SharedString::from(error)))
+                el.child(div().text_size(px(11.5)).text_color(theme.danger_muted).child(SensitiveText::new(error)))
             })
             .when(!summary.is_empty(), |el| {
                 el.child(div().text_size(px(11.)).text_color(theme.text_muted).child(SharedString::from(summary)))

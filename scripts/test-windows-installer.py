@@ -18,7 +18,8 @@ with tempfile.TemporaryDirectory(prefix='Zuse installer check ') as temporary:
     (profile / 'keep').write_text('conversation data')
     environment = dict(os.environ, ZUSE_DATA_DIR=str(profile))
     subprocess.run([str(setup), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
-                    f'/DIR={install}', f'/LOG={root / "setup.log"}'], check=True, timeout=120, env=environment)
+                    f'/DIR={install}', f'/LOG={root / "setup.log"}'],
+                   check=True, timeout=120, env=environment)
     manifest = json.loads((install / 'manifest.json').read_text())
     for relative, digest in manifest['files'].items():
         path = install.joinpath(*relative.replace('\\', '/').split('/'))

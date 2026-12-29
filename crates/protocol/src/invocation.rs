@@ -210,7 +210,9 @@ pub fn harness_prompt(text: &str, harness: crate::HarnessId) -> String {
     let text = crate::file_mentions::file_mention_prompt(
         &crate::attachment_mentions::attachment_mention_prompt(
             &crate::plugin_mentions::plugin_mention_prompt(
-                &crate::chat_mentions::chat_mention_prompt(text),
+                &crate::chat_mentions::chat_mention_prompt(&crate::pasted_keys::pasted_key_prompt(
+                    text,
+                )),
             ),
         ),
     );

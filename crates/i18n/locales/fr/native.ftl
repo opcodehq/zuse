@@ -858,6 +858,18 @@ native-workspace_defaults_and_your_personal_app_preferences = Valeurs par défau
 native-check_for_a_newer_version_of_zuse = Rechercher une nouvelle version de { -brand-name }.
 
 # Context: application-owned interface text; do not translate paths or product names.
+native-updates_itself_from_package_manager = Installé avec { $manager }. { -brand-name } se met à jour tout seul, et brew upgrade fonctionne aussi.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager = Installé avec { $manager }. Pour mettre à jour, exécutez : { $command }
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager_steps = Vous avez installé { -brand-name } avec { $manager }. Exécutez { $command } dans un terminal pour mettre à jour. Une nouvelle version peut mettre quelques jours à y arriver.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-copy_update_command = Copier la commande
+
+# Context: application-owned interface text; do not translate paths or product names.
 native-verify_what_s_installed_signed_in_and_which_subscription_each_provider_runs_on = Vérifier les installations, connexions et abonnements utilisés par chaque fournisseur.
 
 # Context: application-owned interface text; do not translate paths or product names.
@@ -1186,6 +1198,7 @@ native-shortcut_delete_line_end = Supprimer jusqu’à la fin de la ligne
 native-shortcut_delete_word = Supprimer le mot précédent
 native-shortcut_stop_agent = Arrêter l’agent (appuyer deux fois)
 native-shortcut_show_shortcuts = Raccourcis clavier
+native-shortcut_sensitive_text = Afficher ou masquer le texte sensible
 native-shortcut_find_in_chat = Rechercher dans le chat
 native-shortcut_model_picker = Ouvrir le sélecteur de modèle
 native-shortcut_reasoning = Changer le niveau de raisonnement
@@ -1450,6 +1463,15 @@ native-storage_measuring = Mesure en cours…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Mettez à jour Zuse sur cet ordinateur pour voir son stockage.
+
+# Context: Settings, General: switch that covers sensitive text on screen.
+native-hide_sensitive_text = Masquer le texte sensible
+
+# Context: Settings, General: under that switch.
+native-hide_sensitive_text_detail = Masque les clés, les mots de passe, les adresses e-mail et IP ainsi que les montants pendant que vous partagez ou enregistrez votre écran. La copie et l’envoi utilisent toujours le vrai texte.
+
+# Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
+native-show_sensitive_text = Afficher le texte sensible
 
 native-keep_awake_group = Veille
 

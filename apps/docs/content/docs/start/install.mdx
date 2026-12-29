@@ -20,6 +20,20 @@ Every release is published on [GitHub Releases](https://github.com/opcodehq/zuse
 
 ## Install the app
 
+### Package managers
+
+**Coming soon.** These commands work once Zuse is published to each package manager. Until then, use the downloads below.
+
+| Computer | Install | Update |
+| --- | --- | --- |
+| macOS, with [Homebrew](https://brew.sh) | `brew install --cask opcodehq/tap/zuse` | Zuse updates itself. `brew upgrade` works too. |
+| Windows, with winget | `winget install OpcodeHQ.Zuse` | Zuse updates itself. `winget upgrade OpcodeHQ.Zuse` works too. |
+| Arch Linux, with an AUR helper | `yay -S zuse-bin` | `yay -Syu zuse-bin` |
+
+The AUR already has a `zuse-bin` package from a community maintainer. We don't build or check that one.
+
+Package managers carry stable releases only. On Arch, pacman owns the files, so the app doesn't replace itself. When a new version is out, it shows you the command to run, and so does **Settings → General → App updates**.
+
 ### macOS
 
 1. Download the DMG for your Mac: `macos-aarch64` for Apple silicon or `macos-x86_64` for Intel.
@@ -31,6 +45,8 @@ The app and the disk image are signed and notarized.
 ### Windows
 
 Download the Setup EXE and run it. It installs Zuse for the current user in `%LOCALAPPDATA%\Programs\Zuse` without administrator rights and adds a Start menu shortcut. Uninstall it from Windows Settings.
+
+Zuse downloads updates in the background and installs them when you choose **Restart** or quit the app. If `zuse serve` is still open in a terminal, close it first. With the [background service](/serve/operations/) installed, Zuse updates only when you choose **Restart**, so quitting the app doesn't stop your agents.
 
 You can also extract the portable ZIP anywhere you can write to and run `zuse.exe`. A ZIP install does not update itself.
 

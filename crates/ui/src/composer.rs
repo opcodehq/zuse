@@ -16,6 +16,7 @@ mod archive;
 mod background_tray;
 mod compact_idle;
 pub(crate) mod file_preview;
+mod pasted_keys;
 mod permission_inspector;
 mod permission_prompt;
 mod permissions;
@@ -55,6 +56,7 @@ use zuse_protocol::{
     capabilities,
 };
 use zuse_rpc::{RpcError, methods};
+use zuse_viewport::privacy::{self, SensitiveText};
 
 use crate::appshots::{self, CapturedAppshot};
 use crate::attachments::{self, StagedAttachment};
@@ -73,6 +75,7 @@ pub(crate) mod computers;
 pub(crate) mod draft_disk;
 pub(crate) mod draft_store;
 mod editing;
+mod hidden_text;
 mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
@@ -861,6 +864,7 @@ actions!(
         PreviousMessage,
         NextMessage,
         QueueSubmit,
+        PasteAsText,
         Yank,
         YankPop,
         StashDraft,
@@ -912,7 +916,7 @@ fn mention_file_row(
                 .truncate()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text_strong)
-                .child(name),
+                .child(SensitiveText::new(name)),
         )
         .child(
             div()
@@ -923,7 +927,7 @@ fn mention_file_row(
                 .truncate()
                 .text_size(crate::typography::text_xs())
                 .text_color(theme.text_muted)
-                .child(directory),
+                .child(SensitiveText::new(directory)),
         )
 }
 const MENTION_TOOLTIP_HEIGHT: f32 = 24.0;
@@ -1374,6 +1378,17 @@ impl TextProjection {
                 }),
         );
         links.extend(
+            zuse_protocol::pasted_keys::pasted_key_links(raw)
+                .into_iter()
+                .map(|link| FileMentionLink {
+                    range: link.range,
+                    basename: link.name,
+                    path: String::new(),
+                    kind: ChipKind::Key,
+                    attachment: None,
+                }),
+        );
+        links.extend(
             zuse_protocol::plugin_mentions::plugin_mention_links(raw)
                 .into_iter()
                 .map(|link| FileMentionLink {
@@ -1633,6 +1648,7 @@ fn has_mention_scheme(raw: &str) -> bool {
         || raw.contains(zuse_protocol::attachment_mentions::ATTACHMENT_MENTION_SCHEME)
         || raw.contains(zuse_protocol::chat_mentions::CHAT_MENTION_SCHEME)
         || raw.contains(zuse_protocol::plugin_mentions::PLUGIN_MENTION_SCHEME)
+        || raw.contains(zuse_protocol::pasted_keys::PASTED_KEY_SCHEME)
 }
 
 /// Project a sent message's raw Markdown for transcript display: mention links
@@ -1856,6 +1872,11 @@ fn input_bindings(context: &'static str) -> Vec<KeyBinding> {
         bindings.push(KeyBinding::new(&format!("{prefix}-c"), Copy, ctx));
         bindings.push(KeyBinding::new(&format!("{prefix}-x"), Cut, ctx));
         bindings.push(KeyBinding::new(&format!("{prefix}-v"), Paste, ctx));
+        bindings.push(KeyBinding::new(
+            &format!("shift-{prefix}-v"),
+            PasteAsText,
+            ctx,
+        ));
     }
     bindings
 }
@@ -2160,6 +2181,8 @@ struct InputLayoutKey {
     active_line: Option<Range<usize>>,
     /// The link shown raw because the caret is inside it.
     caret_link: Option<Range<usize>>,
+    /// Whether sensitive text is hidden.
+    hidden: bool,
 }
 
 /// A soft-wrap boundary is both the previous row's end and the next row's
@@ -2227,6 +2250,7 @@ pub struct ComposerInput {
     /// Typed text in the muted foreground, for secondary fields such as a
     /// description under a title.
     muted_text: bool,
+    sensitive_text: bool,
     single_line: bool,
     enter_inserts_newline: bool,
     overflow_fade: bool,
@@ -2240,6 +2264,8 @@ pub struct ComposerInput {
     content_height: f32,
     max_line_width: f32,
     last_width: f32,
+    /// The parts of the displayed text that are hidden.
+    hidden: Vec<Range<usize>>,
     /// Raw Markdown → chip display projection from the last layout pass.
     projection: TextProjection,
     syntax_source: std::sync::Arc<str>,
@@ -2254,6 +2280,8 @@ pub struct ComposerInput {
     /// File mentions are a composer feature, not a behavior of generic inputs
     /// (picker searches and rename fields also use this type).
     mentions_enabled: bool,
+    /// A pasted key becomes a chip. The value stays out of the text.
+    keys_as_chips: bool,
     /// Bumped once per `layout_text` pass.
     layout_epoch: u64,
     display_is_placeholder: bool,
@@ -2355,6 +2383,7 @@ impl ComposerInput {
             text_size: INPUT_TEXT_SIZE,
             configured_line_height: INPUT_LINE_HEIGHT,
             muted_text: false,
+            sensitive_text: false,
             single_line: false,
             enter_inserts_newline: false,
             overflow_fade: true,
@@ -2367,6 +2396,7 @@ impl ComposerInput {
             content_height: INPUT_LINE_HEIGHT,
             max_line_width: 0.0,
             last_width: 0.0,
+            hidden: Vec::new(),
             projection: TextProjection::default(),
             syntax_source: std::sync::Arc::from(""),
             syntax_completed_source: None,
@@ -2374,6 +2404,7 @@ impl ComposerInput {
             syntax_task: None,
             ghost: None,
             mentions_enabled: false,
+            keys_as_chips: false,
             layout_epoch: 0,
             display_is_placeholder: true,
             blink_anchor: Instant::now(),
@@ -2944,7 +2975,9 @@ impl ComposerInput {
                             .attachment
                             .and_then(|index| input.attachment_chips.as_ref()?.get(&index))
                             .and_then(|chip| chip.image.clone());
+                        let key = pasted_keys::KeyCard::of(input, &target.range, cx);
                         input.mention_tooltip_view = Some(cx.new(|_| MentionPathTooltip {
+                            key,
                             path: target.path.clone(),
                             activation: *generation,
                             image,
@@ -3922,11 +3955,15 @@ impl ComposerInput {
                 continue;
             }
             text.push_str(&self.content[at..link.range.start]);
-            text.push_str(&zuse_protocol::invocation::invocation_prompt(
-                &zuse_protocol::file_mentions::file_mention_prompt(
-                    &self.content[link.range.clone()],
-                ),
-            ));
+            if link.kind == ChipKind::Key {
+                text.push_str(&link.basename);
+            } else {
+                text.push_str(&zuse_protocol::invocation::invocation_prompt(
+                    &zuse_protocol::file_mentions::file_mention_prompt(
+                        &self.content[link.range.clone()],
+                    ),
+                ));
+            }
             at = link.range.end;
         }
         text.push_str(&self.content[at..selected.end]);
@@ -3971,6 +4008,20 @@ impl ComposerInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(self.keys_as_chips, window, cx);
+    }
+
+    /// Pastes a key as the text it is.
+    fn paste_as_text(&mut self, _: &PasteAsText, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(false, window, cx);
+    }
+
+    fn paste_clipboard(
+        &mut self,
+        keys_as_chips: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_only {
             return;
         }
@@ -4023,6 +4074,9 @@ impl ComposerInput {
                         }
                     }
                 }
+            }
+            if keys_as_chips && let Some(chips) = pasted_keys::with_chips(&text, cx) {
+                text = chips;
             }
             // Clipboard operations remain separate undo steps, even a one-character paste.
             self.last_edit = None;
@@ -4765,6 +4819,7 @@ impl ComposerInput {
                 .mentions_enabled
                 .then(|| self.link_under_caret())
                 .flatten(),
+            hidden: privacy::is_hidden(cx),
         };
         // Height-only animation, scrolling, selection and caret blinking do
         // not change shaping. Reuse the entity's single retained layout,
@@ -4953,6 +5008,12 @@ impl ComposerInput {
                 run
             })
             .collect();
+        self.hidden = if key.hidden {
+            self.sensitive_parts(&display)
+        } else {
+            Vec::new()
+        };
+        let runs = privacy::clear(runs, &self.hidden);
         #[cfg(test)]
         {
             self.last_runs = runs.clone();
@@ -5364,6 +5425,8 @@ struct ComposerTextElement {
 }
 
 struct MentionPathTooltip {
+    /// A pasted key's chip says where the key goes instead of a path.
+    key: Option<pasted_keys::KeyCard>,
     path: SharedString,
     /// Stable for one `Waiting → Visible` promotion; a later activation gets
     /// a new key and therefore exactly one fresh fade-in.
@@ -5400,7 +5463,7 @@ impl Render for MentionPathTooltip {
                         .truncate()
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(self.path.clone()),
+                        .child(SensitiveText::new(self.path.clone())),
                 );
             return motion::fade_quick(
                 ("file-mention-path-tooltip", self.activation),
@@ -5412,17 +5475,25 @@ impl Render for MentionPathTooltip {
             )
             .into_any_element();
         }
-        let card = crate::popover::popover_card(&theme)
-            .max_w(px(480.0))
-            .h(px(MENTION_TOOLTIP_HEIGHT))
-            .flex()
-            .items_center()
-            .p_0()
-            .px(px(8.0))
-            .font_family(theme.font_mono.clone())
-            .text_size(px(11.0))
-            .text_color(theme.text_muted)
-            .child(div().min_w_0().truncate().child(self.path.clone()));
+        let card = match &self.key {
+            Some(key) => key.render(&theme, cx),
+            None => crate::popover::popover_card(&theme)
+                .max_w(px(480.0))
+                .h(px(MENTION_TOOLTIP_HEIGHT))
+                .flex()
+                .items_center()
+                .p_0()
+                .px(px(8.0))
+                .font_family(theme.font_mono.clone())
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(SensitiveText::new(self.path.clone())),
+                ),
+        };
         motion::fade_quick(
             ("file-mention-path-tooltip", self.activation),
             div().child(crate::frost::frosted(
@@ -5437,6 +5508,8 @@ impl Render for MentionPathTooltip {
 
 type MentionChip = (Bounds<Pixels>, ChipKind, Option<ChipIcon>, Option<f32>);
 struct ComposerTextPrepaint {
+    /// The visual rows to cover.
+    hidden: Vec<Bounds<Pixels>>,
     cursor: Option<PaintQuad>,
     /// Each chip row's bounds; the first row of a chip also carries its icon
     /// and, while its file uploads ahead of Send, how much is up.
@@ -5586,9 +5659,11 @@ impl gpui::Element for ComposerTextElement {
             };
             // The path tooltip stays flush so the pointer can move onto it;
             // an image's preview card is as tall as its picture.
-            let tooltip_height = preview.map_or(MENTION_TOOLTIP_HEIGHT, |(_, shape)| {
-                f32::from(shape.height) + IMAGE_PREVIEW_CHROME
-            });
+            let tooltip_height = match preview {
+                Some((_, shape)) => f32::from(shape.height) + IMAGE_PREVIEW_CHROME,
+                None if mention.kind == ChipKind::Key => pasted_keys::CARD_HEIGHT,
+                None => MENTION_TOOLTIP_HEIGHT,
+            };
             let tooltip_gap = 1.0;
             let label = chip_pad_ranges(display, mention.kind)[0].end;
             for local_bounds in input.bounds_for_display_range(display.clone()) {
@@ -5735,6 +5810,7 @@ impl gpui::Element for ComposerTextElement {
             .map(|hit| window.insert_hitbox(hit.bounds, gpui::HitboxBehavior::Normal))
             .collect();
         ComposerTextPrepaint {
+            hidden: input.hidden_rows(origin),
             cursor,
             mention_chips,
             mention_hits,
@@ -5841,6 +5917,11 @@ impl gpui::Element for ComposerTextElement {
                         );
                     }
                     y += height;
+                }
+                let font_size = window.text_style().font_size;
+                let font_size = font_size.to_pixels(window.rem_size());
+                for row in prepaint.hidden.drain(..) {
+                    privacy::cover(window, row, font_size);
                 }
                 if let Some((ghost_origin, ghost)) = prepaint.ghost.take() {
                     let style = window.text_style();
@@ -5995,6 +6076,7 @@ impl Render for ComposerInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_as_text))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::message_newline_or_accept))
             .on_action(cx.listener(Self::modified_submit))
@@ -6949,6 +7031,8 @@ pub struct Composer {
     /// under their own chat — a blanket clear-on-switch erased the one
     /// visible trace of a failed send (2026-08-19).
     failure_key: Option<String>,
+    /// Pasted keys on their way to the computer that runs the chat.
+    storing_keys: Option<Task<()>>,
     /// A message sent while its computer was offline: it stays in the editor
     /// and sends when the computer is back, unless edited or cancelled. On
     /// another computer's conversation an existing chat's held message is
@@ -7959,6 +8043,7 @@ impl Composer {
             inline_question_heights: Default::default(),
             open_card_bounds: Default::default(),
             failure_key: None,
+            storing_keys: None,
             held_send: None,
             held_in: None,
             attachment_limit_note: None,
@@ -8870,7 +8955,7 @@ impl Composer {
                         .text_size(px(12.5))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_strong)
-                        .child(source),
+                        .child(SensitiveText::new(source)),
                 );
             if let Some(icon) = &appshot.app_icon {
                 card = card.child(crate::frost::layered(
@@ -9598,7 +9683,7 @@ impl Composer {
                     .py(px(10.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.danger_muted)
-                    .child(error),
+                    .child(SensitiveText::new(error)),
             );
         } else if self.mention.results.is_empty() && attachment_rows.is_empty() {
             card = card.child(
@@ -10305,7 +10390,7 @@ impl Composer {
                     .py(px(10.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.danger_muted)
-                    .child(error),
+                    .child(SensitiveText::new(error)),
             );
         }
         if self.slash.loading && commands.is_empty() {
@@ -11486,6 +11571,11 @@ impl Composer {
         }
         if self.pickers.read(cx).preparing_source(cx) {
             return false;
+        }
+        if let Some(storing) = self.store_pasted_keys(&text, cx, move |this, text, cx| {
+            this.send(text, queue, steer, keep_draft, cx);
+        }) {
+            return storing;
         }
         let missing = self
             .staged()
@@ -12962,7 +13052,7 @@ impl Composer {
                 }
             }
         }
-        gpui::StyledText::new(text)
+        SensitiveText::new(text)
             .with_highlights(highlights)
             .into_any_element()
     }
@@ -13105,7 +13195,7 @@ impl Composer {
                             ix,
                             ix == active,
                             None,
-                            editing::one_line(&prompt.text).into_any_element(),
+                            SensitiveText::new(editing::one_line(&prompt.text)).into_any_element(),
                             None,
                         )
                         .group(format!("stash-row-{ix}"))
@@ -14792,6 +14882,10 @@ impl Render for Composer {
             return self.render_archived_footer(&chat, cx);
         }
         self.sync_moved(cx);
+        // An answer goes to the agent as it is typed, with no key beside it.
+        let answering = self.wizard.is_some() || self.intern_answering(cx);
+        self.input
+            .update(cx, |input, _| input.keys_as_chips = !answering);
         let moved_away = self.moved_away(cx);
         if self.dictation_blur.is_none() {
             // Stop, Send and keyboard navigation within the composer must not
@@ -15933,8 +16027,7 @@ mod tests {
                         )
                         .child(crate::markdown::render::selectable_text_element(
                             "hidden".into(),
-                            text,
-                            vec![run],
+                            SensitiveText::new(text).with_runs(vec![run]),
                             gpui::red(),
                         )),
                 )

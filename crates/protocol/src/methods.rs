@@ -79,6 +79,9 @@ pub const LIST_COMMANDS: &str = "ListCommands";
 /// Transient secret submission; never enqueue or persist its parameters.
 pub const REQUEST_PRIVATE_OPERATION: &str = "RequestPrivateOperation";
 pub const SUBMIT_PRIVATE_SECRET: &str = "SubmitPrivateSecret";
+/// Store a key pasted into a message in a private file on this computer.
+/// `StorePastedKey` → `StoredPastedKey`. Never enqueue or log its parameters.
+pub const STORE_PASTED_KEY: &str = "StorePastedKey";
 /// Read a 1Password reference on this computer and say what went wrong, if
 /// anything. `CheckSecretReference` → `SecretReferenceCheck`, never the value.
 pub const CHECK_SECRET_REFERENCE: &str = "CheckSecretReference";

@@ -1,10 +1,11 @@
 //! `zuse update` — check for and apply a newer release, natively (the same
 //! flow `edge/src/install.sh` performs: download → verify → symlink swap →
-//! service restart). macOS app bundles swap the bundle instead; source builds
-//! are report-only.
+//! service restart). macOS app bundles swap the bundle instead, a Windows
+//! installation opens the new Setup, and an AUR package names the command to
+//! run. Source builds are report-only.
 
 use anyhow::bail;
-use zuse_update::{InstallKind, current_version, version_newer};
+use zuse_update::{InstallKind, PackageManager, current_version, version_newer};
 
 /// `--check` prints the verdict and exits (nonzero when an update is available,
 /// so scripts can gate on it).
@@ -38,6 +39,14 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             manifest.version
         );
         return Ok(());
+    }
+    if let Some((manager, command)) = PackageManager::detect()
+        .and_then(|manager| Some((manager, manager.update_command(&manifest.version)?)))
+    {
+        bail!(
+            "Zuse was installed with {}. Update it with: {command}",
+            manager.name()
+        );
     }
     let install = zuse_update::detect_install();
     if let Some(blocker) = install.desktop_update_blocker() {
@@ -92,9 +101,12 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             Ok(())
         }
         #[cfg(windows)]
-        InstallKind::Unmanaged if zuse_update::windows::is_setup_install() => {
+        install @ InstallKind::WindowsSetup { .. } => {
             println!("downloading Zuse Setup {}…", manifest.version);
-            zuse_update::windows::launch_setup(edge_url, &manifest).await?;
+            let staged = install
+                .stage_desktop(edge_url, &manifest, &crate::paths::data_dir())
+                .await?;
+            zuse_update::windows::launch_setup(&staged)?;
             println!("Zuse Setup launched — follow its prompts to finish updating.");
             Ok(())
         }

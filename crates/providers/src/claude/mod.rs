@@ -44,6 +44,7 @@
 
 pub mod catalog;
 mod discovery;
+mod login;
 mod normalize;
 mod prompt_cache;
 mod shell;

@@ -267,7 +267,7 @@ impl Shell {
             .when(open, |div| div.bg(theme.ink(0.08)))
             .hover(|div| div.bg(theme.ink(0.08)))
             .cursor_pointer()
-            .child(display.unwrap_or_else(|| "$—".into()))
+            .child(SensitiveText::new(display.unwrap_or_else(|| "$—".into())))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, _| {
@@ -414,7 +414,7 @@ impl Shell {
             div()
                 .text_size(px(11.))
                 .text_color(theme.text_muted)
-                .child(text)
+                .child(SensitiveText::new(text))
         };
         let inner = || {
             div()
@@ -545,7 +545,7 @@ impl Shell {
                         .font_weight(FontWeight::SEMIBOLD)
                         .font_features(tabular())
                         .text_color(theme.text_strong)
-                        .child(amount(Some(cost))),
+                        .child(SensitiveText::new(amount(Some(cost)))),
                 )
                 .child(muted(subline).min_w_0().truncate()),
         );
@@ -674,7 +674,7 @@ impl Shell {
                             } else {
                                 theme.text_muted
                             })
-                            .child(line.label),
+                            .child(SensitiveText::new(line.label)),
                     )
                     .child(
                         crate::dither_bar::dither_bar(
@@ -692,7 +692,7 @@ impl Shell {
                             .text_size(px(12.5))
                             .font_features(tabular())
                             .text_color(theme.text)
-                            .child(amount(line.cost)),
+                            .child(SensitiveText::new(amount(line.cost))),
                     ),
             );
         }

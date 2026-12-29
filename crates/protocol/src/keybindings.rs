@@ -87,6 +87,8 @@ pub enum Command {
     SearchFiles,
     #[serde(rename = "show-shortcuts")]
     ShowShortcuts,
+    #[serde(rename = "toggle-sensitive-text")]
+    ToggleSensitiveText,
     #[serde(rename = "find-in-chat")]
     FindInChat,
     #[serde(rename = "open-model-picker")]
@@ -137,7 +139,7 @@ pub enum Command {
     EditorAnnotate,
 }
 impl Command {
-    pub const ALL: [Self; 66] = [
+    pub const ALL: [Self; 67] = [
         Self::SwitchWorkspace,
         Self::SwitchWorkspace1,
         Self::SwitchWorkspace2,
@@ -180,6 +182,7 @@ impl Command {
         Self::OpenChatSwitcher,
         Self::SearchFiles,
         Self::ShowShortcuts,
+        Self::ToggleSensitiveText,
         Self::FindInChat,
         Self::OpenModelPicker,
         Self::CycleReasoningEffort,
@@ -288,6 +291,7 @@ impl Command {
             Self::OpenChatSwitcher => "mod-k",
             Self::SearchFiles => "mod-p",
             Self::ShowShortcuts => "mod-/",
+            Self::ToggleSensitiveText => "mod-shift-h",
             Self::FindInChat => "mod-f",
             Self::OpenModelPicker => "alt-p",
             Self::CycleReasoningEffort => "alt-t",
@@ -356,6 +360,7 @@ impl Command {
             Self::OpenChatSwitcher => "Open chat switcher",
             Self::SearchFiles => "Search files",
             Self::ShowShortcuts => "Show keyboard shortcuts",
+            Self::ToggleSensitiveText => "Show or hide sensitive text",
             Self::FindInChat => "Find in chat",
             Self::OpenModelPicker => "Switch model",
             Self::CycleReasoningEffort => "Change reasoning effort",

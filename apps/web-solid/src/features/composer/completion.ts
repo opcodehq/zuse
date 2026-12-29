@@ -5,6 +5,7 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { wireHarness } from "@/ui/harness";
 import type { Draft } from "./drafts";
+import { keyLink, readKeys } from "./pastedKeys";
 
 export interface Token { kind: "mention" | "slash"; start: number; end: number; query: string }
 export interface FileMatch { path: string; isDir: boolean }
@@ -107,7 +108,7 @@ export function workspaceCommandFor(text: string, inChat: boolean): WorkspaceCom
   return WORKSPACE_COMMANDS.find((w) => w.name === name && (!w.needsChat || inChat))?.command ?? null;
 }
 
-function encodePath(path: string) {
+export function encodePath(path: string) {
   return Array.from(new TextEncoder().encode(path))
     .map((b) => (/[A-Za-z0-9\-._~/]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, "0")}`))
     .join("");
@@ -129,7 +130,7 @@ function skillLink(skill: Skill) {
   return `[$${escapeLabel(skill.name)}](zuse-invoke:${hex})`;
 }
 
-/** Turn the readable `@path` and `$skill` picks back into the engine's canonical reference links. */
+/** Turn the readable `@path`, `$skill` and `[KEY]` picks back into the engine's canonical reference links. */
 export function canonicalText(draft: Draft): string {
   let text = draft.text;
   const picks = [
@@ -140,6 +141,8 @@ export function canonicalText(draft: Draft): string {
     const pattern = new RegExp(`(^|\\s)${pick.token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`, "g");
     text = text.replace(pattern, (_, lead: string) => `${lead}${pick.link}`);
   }
+  // A key can sit in the middle of a command, so its token needs no space around it.
+  for (const key of draft.keys ?? []) text = text.replaceAll(key.token, keyLink(key));
   return [annotationPrompt(draft.annotations), text].filter(Boolean).join("\n\n");
 }
 
@@ -154,12 +157,13 @@ function decodePath(encoded: string) {
 /** The reverse of canonicalText for a sent message: file links read as `@path` mentions again. */
 export function readableDraft(raw: string): Draft {
   const mentions: Draft["mentions"] = [];
-  const text = raw.replace(/\[(?:[^\]\\]|\\.)*\]\(zuse-file:([^)\s]+)\)/g, (_, encoded: string) => {
+  const pasted = readKeys(raw);
+  const text = pasted.text.replace(/\[(?:[^\]\\]|\\.)*\]\(zuse-file:([^)\s]+)\)/g, (_, encoded: string) => {
     const full = decodePath(encoded);
     const isDir = full.endsWith("/");
     const token = `@${full}`;
     if (!mentions.some((m) => m.token === token)) mentions.push({ token, path: full.replace(/\/+$/, ""), isDir });
     return token;
   });
-  return { text, mentions, skills: [] };
+  return { text, mentions, skills: [], keys: pasted.keys };
 }

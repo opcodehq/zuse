@@ -9,7 +9,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let page;
 
 try {
-  page = await openBrowser(engine.url, { width: 1280, height: 700 });
+  // Blank first: an app that starts before the tab says it is hidden makes its own call.
+  page = await openBrowser("about:blank", { width: 1280, height: 700 });
   let calls = [];
   await page.call("Network.enable");
   page.on("Network.webSocketFrameSent", ({ response }) => {
@@ -27,7 +28,7 @@ try {
   });
 
   // A hidden tab: the startup load makes no call.
-  await page.call("Page.reload");
+  await page.goto(engine.url);
   await page.waitFor(connected);
   await sleep(2000);
   assert.equal(calls.length, 0, "a hidden tab makes no call at startup");
@@ -38,6 +39,7 @@ try {
   await sleep(500);
   assert.equal(calls.length, 1, "showing the tab makes one call");
   assert.equal(calls[0].forceUsage, true, "the call is forced");
+  assert.equal(calls[0].manual, false, "nobody clicked");
 
   // A visible tab: the startup load makes a forced call.
   calls = [];
@@ -47,6 +49,7 @@ try {
   for (const end = Date.now() + 10000; calls.length === 0 && Date.now() < end; await sleep(100));
   assert.ok(calls.length >= 1, "a visible tab loads usage at startup");
   assert.equal(calls[0].forceUsage, true);
+  assert.equal(calls[0].manual, false);
   console.log("usage-refresh: ok");
 } finally {
   await page?.close();

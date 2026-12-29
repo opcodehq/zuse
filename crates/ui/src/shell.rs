@@ -30,6 +30,7 @@ use zuse_engine::InstanceLock;
 use zuse_protocol::WorkspaceScope;
 use zuse_protocol::presentation::intern_panel;
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::changes::{Changes, ChangesEvent, DiscardWorkingTreeRequest};
 use crate::composer::{Composer, ComposerEvent, ComposerInput, ComposerInputEvent};
@@ -1715,7 +1716,11 @@ impl Render for SurfaceTabGhost {
             .text_size(crate::typography::text_xs())
             .text_color(theme.text)
             .opacity(0.85)
-            .child(div().truncate().child(self.title.clone()))
+            .child(
+                div()
+                    .truncate()
+                    .child(SensitiveText::new(self.title.clone())),
+            )
     }
 }
 
@@ -2221,6 +2226,7 @@ enum UpdatePromptButton {
     RestartWhenIdle,
     CancelRestart,
     OpenDownloads,
+    CopyCommand(&'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -3405,9 +3411,10 @@ impl Shell {
                     .unwrap_or_else(|| target.origin().to_owned());
                 let shell = cx.entity().downgrade();
                 let _ = window.update(cx, move |_, window, cx| {
+                    let question = format!("Connect to the computer at {host}?");
                     let answer = window.prompt(
                         gpui::PromptLevel::Info,
-                        &format!("Connect to the computer at {host}?"),
+                        &zuse_viewport::privacy::with_dots(&question, cx),
                         Some("Only connect to computers you own or trust. The link works once."),
                         &["Connect", "Cancel"],
                         cx,
@@ -4221,6 +4228,7 @@ impl Shell {
                             ),
                             body,
                             Some(crate::notify::AGENT_UPDATES_TARGET),
+                            cx,
                         );
                     }
                 })
@@ -7556,7 +7564,11 @@ impl Shell {
         }
         // Re-probe installed providers on each visit while preserving active sign-ins.
         if section == SettingsSection::Harnesses {
-            if let Some(page) = &self.harnesses_page {
+            for page in self
+                .harnesses_page
+                .iter()
+                .chain(self.computer_harnesses.values())
+            {
                 page.update(cx, |page, cx| page.refresh_on_visit(cx));
             }
         }
@@ -9735,9 +9747,20 @@ impl Shell {
             .map_or(0, |l| l.right.iter().flatten().count())
     }
 
-    /// Right padding titlebar content needs to clear the platform's caption
-    /// controls (native Windows cluster / zuse-drawn Linux buttons).
-    pub(super) fn titlebar_right_pad(&self, base: f32) -> f32 {
+    /// Right padding titlebar content needs to clear the window's corner: the
+    /// caption controls and [`Self::sensitive_text_indicator`].
+    pub(super) fn titlebar_right_pad(&self, base: f32, cx: &App) -> f32 {
+        let indicator = if zuse_viewport::privacy::is_hidden(cx) {
+            workspace_layout::SENSITIVE_TEXT_INDICATOR_SLOT
+        } else {
+            0.0
+        };
+        self.captions_right_pad(base) + indicator
+    }
+
+    /// The part of it the platform's caption controls take (native Windows
+    /// cluster / zuse-drawn Linux buttons).
+    fn captions_right_pad(&self, base: f32) -> f32 {
         titlebar_right_padding(
             cfg!(target_os = "windows"),
             self.linux_right_caption_count(),
@@ -11583,7 +11606,7 @@ impl Shell {
                             el.font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_strong)
                         })
-                        .child(title),
+                        .child(SensitiveText::new(title)),
                     // Keep the title anchored when hover reveals row actions.
                     None,
                 )
@@ -13394,7 +13417,23 @@ impl Shell {
                     ),
                     Some(latest) => {
                         let title: SharedString = format!("Zuse {latest} is available").into();
-                        if let Some(blocker) = update.blocker() {
+                        if let Some((manager, command)) = update.package_command() {
+                            (
+                                title,
+                                tr(cx, |l10n| {
+                                    msg::native::update_with_package_manager_steps(
+                                        l10n,
+                                        command,
+                                        manager.name(),
+                                    )
+                                })
+                                .into(),
+                                vec![
+                                    UpdatePromptButton::Close("Later"),
+                                    UpdatePromptButton::CopyCommand(command),
+                                ],
+                            )
+                        } else if let Some(blocker) = update.blocker() {
                             (
                                 title,
                                 blocker.to_string().into(),
@@ -13544,6 +13583,14 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| {
                             dismiss_update_prompt(cx);
                             this.cancel_update_restart_plan(cx);
+                        }))
+                }
+                UpdatePromptButton::CopyCommand(command) => {
+                    popover::btn_primary(&theme, &tr(cx, msg::native::copy_update_command))
+                        .id("update-prompt-copy-command")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.into()));
+                            dismiss_update_prompt(cx);
                         }))
                 }
                 UpdatePromptButton::OpenDownloads => {
@@ -13724,7 +13771,9 @@ impl Shell {
             .child(sidebar_faded_label(
                 "user-menu-label".into(),
                 false,
-                div().line_height(px(17.0)).child(user_line),
+                div()
+                    .line_height(px(17.0))
+                    .child(SensitiveText::new(user_line)),
             ));
         if self.user_menu.get().is_some() {
             let closing = self.user_menu.closing_since();
@@ -13744,7 +13793,7 @@ impl Shell {
                         .text_size(crate::typography::text_xs())
                         .text_color(theme.text_muted)
                         .truncate()
-                        .child(menu_identity),
+                        .child(SensitiveText::new(menu_identity)),
                 )
                 .when(!cfg!(target_os = "macos"), |menu| {
                     menu.child(
@@ -16492,7 +16541,7 @@ impl Shell {
                     div()
                         .text_size(crate::typography::text_md())
                         .text_color(theme.text_muted)
-                        .child(SharedString::from(error.clone())),
+                        .child(SensitiveText::new(error.clone())),
                 )
                 .child(
                     div()
@@ -17199,6 +17248,7 @@ impl Shell {
             )
         };
         root.children(crate::toast::render_toaster(window, cx))
+            .children(self.sensitive_text_indicator(cx))
             .children(self.render_windows_caption_controls(window, cx))
             .children(self.render_linux_caption_controls(window, cx))
             .children(Self::render_linux_resize_borders(window))
@@ -18487,7 +18537,8 @@ impl Render for Shell {
             )
         };
         let root = {
-            root.children(self.render_windows_caption_controls(window, cx))
+            root.children(self.sensitive_text_indicator(cx))
+                .children(self.render_windows_caption_controls(window, cx))
                 .children(self.render_linux_caption_controls(window, cx))
                 // Last so the invisible CSD resize strips sit above every
                 // other element at the window edges.
@@ -19648,6 +19699,20 @@ impl Shell {
             // The new-session view with its context tray above the composer.
             "new-thread" => self.open_new_session(None, cx),
             _ => {}
+        }
+        // `<route>:update-<manager>` offers an update to a copy that package
+        // manager installed; `main` also opens the update dialog.
+        if let Some(manager) = variant.strip_prefix("update-") {
+            use zuse_update::PackageManager::{Aur, Homebrew};
+            if let Some(manager) = [Homebrew, Aur]
+                .into_iter()
+                .find(|choice| choice.name().eq_ignore_ascii_case(manager))
+            {
+                let update = crate::app_update::AppUpdate::fixture_package(manager, "9.9.9", cx);
+                if route == "main" {
+                    update.update(cx, |update, cx| update.show_result(cx));
+                }
+            }
         }
         // `main:usage` adds queued follow-ups and context/plan usage to the
         // worked conversation; `:usage-open` also pins the usage card open.

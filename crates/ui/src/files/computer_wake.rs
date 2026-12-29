@@ -11,6 +11,7 @@ use crate::theme::Theme;
 use gpui::{AnyElement, App, ClickEvent, Context, SharedString, Task, Window, div, prelude::*, px};
 use std::time::Duration;
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 
 /// How long a tab waits for the computer before offering a retry. A
 /// computer normally starts well inside this; the bound keeps a lost wake
@@ -218,7 +219,7 @@ pub(super) fn retry_state(
                 .text_center()
                 .text_size(px(12.0))
                 .text_color(theme.text_muted)
-                .child(message.into()),
+                .child(SensitiveText::new(message)),
         )
         .child(
             crate::popover::btn_primary(theme, &label)

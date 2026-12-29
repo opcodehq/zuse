@@ -93,7 +93,7 @@ fn page_title(title: String, theme: &Theme) -> gpui::Div {
             .line_height(crate::typography::ui_rems(28.0))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.text_strong)
-            .child(title),
+            .child(SensitiveText::new(title)),
     )
 }
 
@@ -2451,7 +2451,7 @@ impl PullRequestDetailPage {
                                     theme.text
                                 })
                                 .tip(entry.title.clone())
-                                .child(entry.title.clone()),
+                                .child(SensitiveText::new(entry.title.clone())),
                         )
                         .child(
                             div()

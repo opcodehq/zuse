@@ -1,0 +1,324 @@
+name: Package managers
+
+# Writes the Homebrew, winget and AUR definitions of a published stable
+# release, checks each one by installing it, then publishes them. A package
+# manager without its key is checked but not published. Setup for the owner:
+# "Package managers" in internal-docs/packaging.md.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/package-managers.yml
+      - dist/windows/zuse.iss
+      - scripts/distribution.py
+      - scripts/package_managers.py
+      - scripts/push_package.sh
+      - scripts/test-windows-installer.py
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+    secrets:
+      HOMEBREW_TAP_KEY:
+        required: false
+      WINGET_TOKEN:
+        required: false
+      AUR_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release; empty means the latest one
+        type: string
+        default: ''
+      publish:
+        description: Publish the checked definitions
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-managers-${{ inputs.publish && 'publish' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  definitions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      publish: ${{ steps.release.outputs.publish }}
+      homebrew: ${{ steps.write.outputs.homebrew }}
+      winget: ${{ steps.write.outputs.winget }}
+      aur: ${{ steps.write.outputs.aur }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Rerunning an old release must not move package managers back to it.
+      - id: release
+        name: Choose the release
+        env:
+          REQUESTED: ${{ inputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          latest=$(gh release view --json tagName --jq .tagName)
+          tag=${REQUESTED:-$latest}
+          if [ "$PUBLISH" = true ] && [ "$tag" != "$latest" ]; then
+            echo "::notice::$tag is not the latest release ($latest), so nothing is published."
+            PUBLISH=false
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "publish=$PUBLISH"
+          } >> "$GITHUB_OUTPUT"
+      - id: write
+        name: Write the definitions
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          python3 scripts/package_managers.py "$TAG" definitions --github-output "$GITHUB_OUTPUT"
+          find definitions -type f -exec tail -n +1 {} +
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-definitions
+          path: definitions
+          if-no-files-found: error
+
+  homebrew:
+    needs: definitions
+    if: needs.definitions.outputs.homebrew == 'true'
+    # GitHub is often out of Apple silicon Macs and then drops the job.
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      VERSION: ${{ needs.definitions.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-definitions
+          path: definitions
+      - name: Check the cask
+        env:
+          # The audit asks GitHub's API, which refuses busy runners without it.
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+        run: |
+          brew update --quiet
+          brew tap-new --no-git opcodehq/tap
+          mkdir -p "$(brew --repository opcodehq/tap)/Casks"
+          cp definitions/homebrew/Casks/zuse.rb "$(brew --repository opcodehq/tap)/Casks/"
+          brew style --cask opcodehq/tap/zuse
+          # Installing by full name trusts the cask by itself; auditing doesn't.
+          brew trust --cask opcodehq/tap/zuse
+          brew audit --cask --strict --online opcodehq/tap/zuse
+          brew fetch --cask --arch=all opcodehq/tap/zuse
+          brew untrust --cask opcodehq/tap/zuse
+      - name: Install, start and uninstall
+        run: |
+          brew install --cask opcodehq/tap/zuse
+          test "$(zuse --version)" = "zuse $VERSION"
+          test "$(readlink "$(brew --prefix)/Caskroom/zuse/$VERSION/Zuse.app")" = /Applications/Zuse.app
+          spctl --assess --type execute --verbose=2 /Applications/Zuse.app
+          /Applications/Zuse.app/Contents/MacOS/zuse --noop-browser
+          brew uninstall --cask opcodehq/tap/zuse
+          test ! -e /Applications/Zuse.app
+          test ! -e "$(brew --prefix)/bin/zuse"
+
+  winget:
+    needs: definitions
+    if: needs.definitions.outputs.winget == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.definitions.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-definitions
+          path: definitions
+      - name: Make winget available
+        run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery
+            Repair-WinGetPackageManager -AllUsers -Force -Latest
+          }
+          winget --version
+          winget settings --enable LocalManifestFiles
+      - name: Check the manifests
+        run: |
+          $manifests = "definitions/winget/manifests/o/OpcodeHQ/Zuse/$env:VERSION"
+          winget validate --manifest $manifests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install, start and uninstall
+        timeout-minutes: 10
+        env:
+          # winget trusts its own source, but marks what a local manifest
+          # downloads as from the internet. Windows would ask before running it.
+          SEE_MASK_NOZONECHECKS: '1'
+        run: |
+          $manifests = "definitions/winget/manifests/o/OpcodeHQ/Zuse/$env:VERSION"
+          $app = "$env:LOCALAPPDATA\Programs\Zuse\zuse.exe"
+          winget install --manifest $manifests --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $reported = & $app --version | Out-String
+          if ($reported.Trim() -ne "zuse $env:VERSION") { throw "Installed '$reported'" }
+          $started = Start-Process $app '--noop-browser' -Wait -PassThru
+          if ($started.ExitCode -ne 0) { throw "Startup check exited $($started.ExitCode)" }
+          winget uninstall --manifest $manifests --silent --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path $app) { throw 'Uninstall left the app installed' }
+
+  # Released installers predate changes to zuse.iss, so a pull request builds
+  # one from the released files.
+  setup:
+    needs: definitions
+    if: github.event_name == 'pull_request' && needs.definitions.outputs.winget == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.definitions.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          archive="zuse-$VERSION-windows-x86_64.zip"
+          gh release download "v$VERSION" --pattern "$archive" --pattern SHA256SUMS --dir input
+          python scripts/distribution.py --archive "input/$archive" --checksums input/SHA256SUMS --output output
+          python scripts/test-windows-installer.py output/*-setup.exe
+
+  aur:
+    needs: definitions
+    if: needs.definitions.outputs.aur == 'true'
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.definitions.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-definitions
+          path: definitions
+      - name: Check, build and install the package
+        run: |
+          pacman -Syu --noconfirm --needed namcap sudo
+          useradd --create-home builder
+          echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
+          install -d -o builder /build
+          install -m644 -o builder definitions/aur/PKGBUILD /build/
+          cd /build
+          sudo -u builder makepkg --printsrcinfo | tee .SRCINFO
+          sudo -u builder makepkg --syncdeps --install --noconfirm
+          # namcap reports problems without failing. Arch keeps large
+          # self-contained apps in /opt, which namcap doesn't know.
+          sudo -u builder namcap PKGBUILD zuse-bin-*.pkg.tar.* | tee namcap.log
+          if grep -E '(^| )E: ' namcap.log | grep -vF "valid path ('opt/')"; then exit 1; fi
+          test "$(zuse --version)" = "zuse $VERSION"
+          zuse --noop-browser
+          pacman -Rns --noconfirm zuse-bin
+          test ! -e /opt/zuse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aur-package
+          path: |
+            /build/PKGBUILD
+            /build/.SRCINFO
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish-homebrew:
+    needs: [definitions, homebrew]
+    if: needs.definitions.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PACKAGE_SSH_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
+    steps:
+      - if: env.PACKAGE_SSH_KEY == ''
+        run: echo '::notice::Homebrew is switched off. Add HOMEBREW_TAP_KEY to publish.'
+      - if: env.PACKAGE_SSH_KEY != ''
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: env.PACKAGE_SSH_KEY != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: package-definitions
+          path: definitions
+      - if: env.PACKAGE_SSH_KEY != ''
+        run: >-
+          scripts/push_package.sh git@github.com:opcodehq/homebrew-tap.git main
+          "zuse ${{ needs.definitions.outputs.version }}" definitions/homebrew
+
+  publish-winget:
+    needs: [definitions, winget]
+    if: needs.definitions.outputs.publish == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      VERSION: ${{ needs.definitions.outputs.version }}
+    steps:
+      - if: env.WINGET_CREATE_GITHUB_TOKEN == ''
+        run: echo '::notice::winget is switched off. Add WINGET_TOKEN to publish.'
+      - if: env.WINGET_CREATE_GITHUB_TOKEN != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: package-definitions
+          path: definitions
+      - if: env.WINGET_CREATE_GITHUB_TOKEN != ''
+        name: Open the pull request on microsoft/winget-pkgs
+        run: |
+          Invoke-WebRequest https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe -OutFile wingetcreate.exe
+          if ((Get-FileHash wingetcreate.exe).Hash -ne '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413') { throw 'wingetcreate.exe has an unexpected checksum' }
+          ./wingetcreate.exe submit --no-open --prtitle "OpcodeHQ.Zuse version $env:VERSION" "definitions/winget/manifests/o/OpcodeHQ/Zuse/$env:VERSION"
+          exit $LASTEXITCODE
+
+  publish-aur:
+    needs: [definitions, aur]
+    if: needs.definitions.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PACKAGE_SSH_KEY: ${{ secrets.AUR_KEY }}
+    steps:
+      - if: env.PACKAGE_SSH_KEY == ''
+        run: echo '::notice::The AUR is switched off. Add AUR_KEY to publish.'
+      - if: env.PACKAGE_SSH_KEY != ''
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: env.PACKAGE_SSH_KEY != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: aur-package
+          path: aur-package
+      - if: env.PACKAGE_SSH_KEY != ''
+        run: >-
+          scripts/push_package.sh ssh://aur@aur.archlinux.org/zuse-bin.git master
+          "Update to ${{ needs.definitions.outputs.version }}" aur-package

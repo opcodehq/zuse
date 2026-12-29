@@ -32,6 +32,8 @@ use alacritty_terminal::vte::ansi::{
     Color as AnsiColor, CursorShape, NamedColor, Processor, Rgb as AnsiRgb,
 };
 
+mod sensitive;
+
 /// Grid coordinates and selection granularity, re-exported so the panel and
 /// view speak the emulator's vocabulary without depending on
 /// `alacritty_terminal` directly — the same seam [`CellColor`] draws for
@@ -131,6 +133,8 @@ pub struct CellSnapshot {
     pub wide_spacer: bool,
     /// Inside the active selection: the view paints a wash over this cell.
     pub selected: bool,
+    /// Part of hidden sensitive text: the view paints a block over this cell.
+    pub covered: bool,
 }
 
 impl CellSnapshot {
@@ -142,6 +146,13 @@ impl CellSnapshot {
             (self.fg, self.bg)
         };
         if self.hidden { (bg, bg) } else { (fg, bg) }
+    }
+
+    /// Takes the character out, so that only the block is left to paint.
+    fn cover(&mut self) {
+        self.ch = ' ';
+        self.underline = false;
+        self.covered = true;
     }
 }
 
@@ -361,6 +372,7 @@ impl Emulator {
                         .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
                     selected: selection
                         .is_some_and(|range| range.contains(Point::new(line, Column(col)))),
+                    covered: false,
                 }
             })
             .collect()

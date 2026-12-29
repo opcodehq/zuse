@@ -444,7 +444,7 @@ impl CloudConversation {
             .aria_label(SharedString::from(tip.clone()))
             .tip(tip)
             .child(glyph)
-            .child(div().min_w_0().truncate().child(shown))
+            .child(div().min_w_0().truncate().child(SensitiveText::new(shown)))
             .on_click(cx.listener(move |_, _, _, cx| {
                 // The row's own click; the chevron lists every app.
                 cx.stop_propagation();
@@ -614,7 +614,7 @@ impl CloudConversation {
                     } else {
                         theme.danger
                     })
-                    .child(problem)
+                    .child(SensitiveText::new(problem))
                     .into_any_element(),
             );
         }
@@ -624,7 +624,7 @@ impl CloudConversation {
                     .px(px(8.))
                     .py(px(4.))
                     .text_color(theme.text_muted)
-                    .child(notice.to_owned())
+                    .child(SensitiveText::new(notice.to_owned()))
                     .into_any_element(),
             );
         }

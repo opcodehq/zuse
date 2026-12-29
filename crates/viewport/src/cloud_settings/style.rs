@@ -1,7 +1,9 @@
 //! Compact Cloud frames and controls shared by hosting, billing and setup.
 use crate::{
     assets::icon,
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     shell::{BORDER, MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
@@ -197,7 +199,7 @@ pub(crate) fn note(text: &str, error: bool) -> Div {
         } else {
             palette::rgb(MUTED).into()
         })
-        .child(text.to_owned())
+        .child(SensitiveText::new(text.to_owned()))
 }
 
 pub(crate) fn icon_button(

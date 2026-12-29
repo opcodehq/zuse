@@ -62,6 +62,7 @@ use zuse_protocol::{
     ChatConfig, FolderListing, HarnessId, Model, ReasoningLevel, RepoRef, SandboxLevel, Space,
 };
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 /// Display cap for the ref list (paging 100 at a time with a status
 /// footer is the alternative; a flat cap + "Showing X of Y refs" reads the same without
@@ -4546,7 +4547,11 @@ impl Pickers {
                     None if resizing => {
                         resizing_chip_text(format!("{id}-label").into(), 1.0, None, label)
                     }
-                    None => div().min_w_0().truncate().child(label).into_any_element(),
+                    None => div()
+                        .min_w_0()
+                        .truncate()
+                        .child(SensitiveText::new(label))
+                        .into_any_element(),
                 })
             })
             // The effort half of the combined model+effort chip (and the space
@@ -5601,7 +5606,7 @@ impl Pickers {
                             .truncate()
                             .text_size(crate::typography::text_xs())
                             .text_color(theme.text_muted)
-                            .child(attribution),
+                            .child(SensitiveText::new(attribution)),
                     )
                 })
                 .into_any_element()
@@ -5655,7 +5660,7 @@ impl Pickers {
                                     .truncate()
                                     .text_size(crate::typography::text_xs())
                                     .text_color(theme.text_muted)
-                                    .child(attribution),
+                                    .child(SensitiveText::new(attribution)),
                             )
                         }),
                 )
@@ -7338,7 +7343,12 @@ fn resizing_chip_text(
             .track_scroll(&overflow)
             .flex()
             .when_some(color, |el, color| el.text_color(color))
-            .child(div().flex_none().whitespace_nowrap().child(text)),
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(SensitiveText::new(text)),
+            ),
     )
     .fade_right(true)
     .fade_scroll_x(&overflow)
