@@ -524,7 +524,7 @@ async fn signed_provider_delivery_preserves_subscriptions_periods_and_money() {
             StatusCode::OK
         );
         assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
-        let paid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_entitlements WHERE provider_subscription_id='sub-unpaid' AND (status<>'ended' OR paid_through>$1)) OR EXISTS(SELECT 1 FROM api_cloud_billing_periods WHERE provider_subscription_id='sub-unpaid' AND (status<>'ended' OR period_end>$1))").bind(now).fetch_one(&pool).await.unwrap();
+        let paid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_entitlements WHERE provider_subscription_id='sub-unpaid' AND (status<>'ended' OR paid_through>$1)) OR EXISTS(SELECT 1 FROM api_cloud_billing_periods WHERE provider_subscription_id='sub-unpaid' AND (status<>'ended' OR period_end>$1))").bind(chrono::Utc::now().timestamp_millis()).fetch_one(&pool).await.unwrap();
         assert!(!paid, "{id} left a month nobody paid for");
     }
     // Lost ownership cannot consume a delivery or rewrite the retained subscription.
