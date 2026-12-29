@@ -289,10 +289,90 @@ native-relay_url = 轉送 URL
 native-host_credential = 主機認證資料
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-thread_names = 討論串名稱
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = 討論串命名
+
+# Context: Git panel: button beside a wand; a model writes the commit message, or the pull request's title and description.
+native-git_write = 撰寫
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = 根據已暫存的變更撰寫提交訊息
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = 暫存變更後即可撰寫提交訊息
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = 撰寫標題和描述
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = 已取代你輸入的內容。
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = 無法讀取文字。請再試一次。
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = 撰寫時間過長。請再試一次。
+
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 1 項變更
+       *[other] { $count } 項變更
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = 已暫存 { $count } 項
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] 提交 1 個檔案
+       *[other] 提交 { $count } 個檔案
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = 預設分支
+
+# Context: Create pull request, the button that opens it.
+native-git_create = 建立
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = 其他存放庫…
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = 與 { $base } 相比沒有新變更
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = { $base } 上沒有新變更
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = 編輯和提交會顯示在這裡。
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = 所有變更皆已提交
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = 本輪沒有變更
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = 顯示分支變更
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = 撰寫
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = 撰寫模型
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = 為工作階段命名，並撰寫提交訊息和拉取請求。預設由每個工作階段自己的代理程式使用小型模型完成。
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = 提交和拉取請求指示
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = Zuse 在這台電腦上撰寫提交訊息或拉取請求時都會遵循。
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = 例如：使用 Conventional Commits，描述保持簡短。
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-refresh_saved_naming_choice = 重新整理已儲存的命名選項

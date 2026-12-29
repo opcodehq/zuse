@@ -289,10 +289,90 @@ native-relay_url = 릴레이 URL
 native-host_credential = 호스트 자격 증명
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-thread_names = 스레드 이름
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = 스레드 이름 지정
+
+# Context: Git panel: button beside a wand; a model writes the commit message, or the pull request's title and description.
+native-git_write = 작성
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = 스테이징된 변경 사항으로 메시지 작성
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = 메시지를 작성하려면 변경 사항을 스테이징하세요
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = 제목과 설명 작성
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = 입력한 내용을 바꿨습니다.
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = 텍스트를 읽을 수 없습니다. 다시 시도하세요.
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = 작성하는 데 너무 오래 걸렸습니다. 다시 시도하세요.
+
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 변경 사항 1개
+       *[other] 변경 사항 { $count }개
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = { $count }개 스테이징됨
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] 파일 1개 커밋
+       *[other] 파일 { $count }개 커밋
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = 기본 브랜치
+
+# Context: Create pull request, the button that opens it.
+native-git_create = 만들기
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = 다른 저장소…
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = { $base }와(과) 비교해 새로운 변경 사항이 없습니다
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = { $base }에 새로운 변경 사항이 없습니다
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = 수정 사항과 커밋이 여기에 표시됩니다.
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = 모두 커밋되었습니다
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = 이번 턴에는 변경 사항이 없습니다
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = 브랜치 변경 사항 보기
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = 글쓰기
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = 글쓰기 모델
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = 스레드 이름을 정하고 커밋 메시지와 풀 리퀘스트를 작성합니다. 기본적으로 각 스레드의 에이전트가 작은 모델로 처리합니다.
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = 커밋 및 풀 리퀘스트 지침
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = 이 컴퓨터에서 Zuse가 커밋 메시지나 풀 리퀘스트를 작성할 때 따릅니다.
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = 예: Conventional Commits를 사용하고 설명은 짧게 쓰기.
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-refresh_saved_naming_choice = 저장된 이름 지정 선택 새로 고침

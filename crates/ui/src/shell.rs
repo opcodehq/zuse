@@ -20540,6 +20540,10 @@ impl Shell {
         self.pull_request_pane.tween = None;
     }
 
+    pub fn fixture_open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_review_tab(window, cx);
+    }
+
     pub fn fixture_pull_request_settings(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
             self.open_settings(SettingsSection::General, cx);

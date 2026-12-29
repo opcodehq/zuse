@@ -4,12 +4,12 @@
 //! as dated lines in USER.md and MEMORY.md, where the owner can edit them.
 //! Only what the owner wrote is read: never replies, worker reports or files.
 use super::*;
-use crate::registry::HarnessRegistry;
+use crate::text_generation::{Conversation, Patience, Task, TextGenerator, Writer, json_reply};
 use crate::{SessionsEngine, WorkspaceHost};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use zuse_protocol::{ChatConfig, HarnessId, RunRequest, SandboxLevel};
+use zuse_protocol::{ChatConfig, HarnessId};
 
 /// How long a conversation stays quiet before its messages are read, so one
 /// request covers a whole exchange.
@@ -69,10 +69,7 @@ fn parse(raw: &str) -> Vec<Fact> {
     struct Reply {
         facts: Vec<serde_json::Value>,
     }
-    raw.find('{')
-        .zip(raw.rfind('}'))
-        .and_then(|(start, end)| raw.get(start..=end))
-        .and_then(|json| serde_json::from_str::<Reply>(json).ok())
+    json_reply::<Reply>(raw)
         .map(|reply| {
             reply
                 .facts
@@ -277,7 +274,7 @@ impl Interns {
     async fn capture_memory(
         &self,
         intern: &Intern,
-        registry: &HarnessRegistry,
+        texts: &TextGenerator,
         config: &ChatConfig,
     ) -> Result<bool> {
         let unread = self.unread(&intern.id)?;
@@ -302,34 +299,15 @@ impl Interns {
             "notes": {"owner": user, "work": memory},
         })
         .to_string();
-        let turn = RunRequest {
-            plan: true,
-            mcp: None,
-            prompt: String::new(),
-            harness: Some(config.harness),
-            model: config.model.clone(),
-            reasoning: None,
-            model_options: config.model_options.clone(),
-            cwd: String::new(),
-            sandbox: SandboxLevel::Auto,
-            auto_approve: false,
-            attachments: vec![],
-            resume: None,
-            worktree: None,
-        };
-        // The built-in agent has no cheaper tier to assume: its own model.
-        let model = (config.harness == HarnessId::Zuse)
-            .then(|| config.model.clone())
-            .flatten();
-        let Some(reply) = crate::titles::run_isolated(
-            registry,
-            config.harness,
-            Some(&turn),
-            model,
-            INSTRUCTIONS,
-            &input,
-        )
-        .await
+        let Ok(reply) = texts
+            .write(Task {
+                conversation: &Conversation::from(config),
+                writer: Writer::Conversation,
+                patience: Patience::Background,
+                instructions: INSTRUCTIONS,
+                input: &input,
+            })
+            .await
         else {
             return Ok(false);
         };
@@ -362,7 +340,7 @@ pub(super) async fn run(
     interns: Interns,
     sessions: SessionsEngine,
     workspace: WorkspaceHost,
-    registry: std::sync::Arc<HarnessRegistry>,
+    texts: TextGenerator,
 ) {
     let mut watched = HashMap::<String, Watch>::new();
     let mut tick = tokio::time::interval(TICK);
@@ -415,7 +393,7 @@ pub(super) async fn run(
             if now.duration_since(watch.since) < wait {
                 continue;
             }
-            match interns.capture_memory(&intern, &registry, &config).await {
+            match interns.capture_memory(&intern, &texts, &config).await {
                 Ok(true) => {
                     watched.remove(&intern.id);
                 }

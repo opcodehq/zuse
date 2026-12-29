@@ -2744,6 +2744,7 @@ impl Pickers {
             let settings = TitleSettings {
                 harness: self.selection(cx).harness,
                 model: (model_id != "default" && !model_id.trim().is_empty()).then_some(model_id),
+                git_instructions: None,
             };
             self.title = Some(settings.clone());
             self.catalog_rev += 1;

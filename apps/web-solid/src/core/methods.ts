@@ -480,6 +480,7 @@ export const M = {
   WORKSPACE_SYNC_SNAPSHOT: "WorkspaceSyncSnapshot",
   WRAPPED_STORY: "WrappedStory",
   WRAPPED_YEAR: "WrappedYear",
+  WRITE_GIT_TEXT: "WriteGitText",
   WRITE_PORT_TUNNEL: "WritePortTunnel",
   WRITE_TERMINAL: "WriteTerminal",
   WRITE_WORKSPACE_FILE: "WriteWorkspaceFile",

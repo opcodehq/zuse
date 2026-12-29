@@ -55,11 +55,11 @@ export async function loadNaming() {
   }
 }
 
-export async function saveNaming(harness: string | null, model: string | null) {
+export async function saveNaming(harness: string | null, model: string | null, gitInstructions?: string) {
   if (general.namingSaving) return;
   setGeneral(draft => { Object.assign(draft, { namingSaving: true, namingError: null }); });
   try {
-    const settings = { harness, model: model && model.trim() && model !== "default" ? model : null };
+    const settings = { harness, model: model && model.trim() && model !== "default" ? model : null, gitInstructions };
     ((value: { naming: TitleSettings; }) => setGeneral(draft => { Object.assign(draft, value); }))({ naming: await rpc.call<TitleSettings>(M.SET_TITLE_SETTINGS, settings) });
   } catch (error) {
     setGeneral(draft => {

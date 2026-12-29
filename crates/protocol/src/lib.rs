@@ -38,6 +38,7 @@ pub mod entities;
 pub mod external_chat;
 pub mod failure_class;
 pub mod file_mentions;
+pub mod git_text;
 pub mod git_workspace;
 pub mod github;
 pub mod handoff;

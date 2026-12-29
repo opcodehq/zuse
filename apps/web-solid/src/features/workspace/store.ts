@@ -125,7 +125,7 @@ export const [workspace, setWorkspace] = createStore<WorkspaceData>({
   lastPanel: "files",
   sessionInfoOpen: false,
   bottomTerminalOpen: false,
-  gitControlsOpen: false,
+  gitControlsOpen: true,
   terminalHeight: 280,
 });
 
@@ -314,7 +314,7 @@ createRoot(() => {
         draft.lastPanel = saved?.lastPanel ?? "files";
         draft.sessionInfoOpen = saved?.sessionInfoOpen ?? false;
         draft.bottomTerminalOpen = saved?.bottomTerminalOpen ?? false;
-        draft.gitControlsOpen = false;
+        draft.gitControlsOpen = true;
       });
     }
     layoutKey = key;

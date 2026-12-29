@@ -61,3 +61,25 @@ test("call rejects and cleans up pending entry on explicit timeoutMs", async () 
   // Pending entry was cleaned up so detach sees no in-flight mutations.
   assert.equal(rpc.detach("closed"), 0);
 });
+
+test("aborting a call stops it on the engine and ignores its late answer", async () => {
+  const rpc = new RpcClient();
+  const sent: Record<string, unknown>[] = [];
+  const transport: Transport = { onMessage: null, onClose: null, async open() {}, close() {}, send: text => void sent.push(JSON.parse(text)) };
+  rpc.attach(transport);
+  const stop = new AbortController();
+  const call = rpc.call(M.WRITE_GIT_TEXT, {}, { signal: stop.signal });
+  stop.abort();
+  await assert.rejects(call, /Stopped/);
+  assert.deepEqual(sent[1], { id: sent[0]!.id, cancel: true });
+  transport.onMessage?.(JSON.stringify({ id: sent[0]!.id, ok: {} }));
+  // Aborting a finished call sends nothing.
+  const done = new AbortController();
+  const next = rpc.call(M.WRITE_GIT_TEXT, {}, { signal: done.signal });
+  transport.onMessage?.(JSON.stringify({ id: sent[2]!.id, ok: { title: "Add a" } }));
+  assert.deepEqual(await next, { title: "Add a" });
+  done.abort();
+  // Nor does a call that was given up before it was made.
+  await assert.rejects(rpc.call(M.WRITE_GIT_TEXT, {}, { signal: done.signal }), /Stopped/);
+  assert.equal(sent.length, 3);
+});

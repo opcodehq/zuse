@@ -60,6 +60,7 @@ pub mod auth;
 pub mod automations;
 mod blocking_watch;
 pub mod boot_timing;
+mod branch_base;
 mod branch_graph;
 pub mod browser_access;
 mod change_request_store;
@@ -95,6 +96,7 @@ mod external_chats;
 mod fs_watch;
 mod git_defaults;
 mod git_fetch;
+mod git_text;
 mod git_workspace;
 pub mod handoff_sessions;
 pub mod harness_updates;
@@ -149,6 +151,7 @@ mod submit;
 pub mod t3_import;
 pub mod telemetry;
 pub mod terminals;
+mod text_generation;
 pub mod titles;
 mod transcript_history;
 pub mod uploads;
@@ -186,6 +189,7 @@ pub use source_control::{
 };
 pub use spaces::SpacesSync;
 pub use terminals::Terminals;
+pub use text_generation::TextGenerator;
 pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
 pub use workspace_files::WorkspaceFiles;
@@ -262,6 +266,7 @@ pub struct EngineCore {
     pub direct_access: direct_access::Owner,
     pub tailscale_access: tailscale_access::Owner,
     pub interns: interns::Interns,
+    texts: TextGenerator,
     mcp_access: rpc::mcp_access::Access,
     submit: submit::Shared,
     _intern_supervisor: Option<interns::InternSupervisor>,
@@ -732,9 +737,10 @@ impl EngineCore {
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
         boot.mark("harness_updates");
+        let texts = TextGenerator::new(registry.clone(), account.clone());
         sessions.set_titles(TitleGenerator::new(
             workspace.clone(),
-            registry.clone(),
+            texts.clone(),
             repos.clone(),
         ));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
@@ -910,7 +916,7 @@ impl EngineCore {
             workspace.clone(),
             doc_host.clone(),
             chat_runtime.clone(),
-            registry.clone(),
+            texts.clone(),
         );
         let pull_request_links = pull_request_links::PullRequestLinks::new(
             profile.store_root(),
@@ -952,6 +958,7 @@ impl EngineCore {
             slack_links,
             pull_request_links,
             interns,
+            texts,
             mcp_access,
             submit,
             harness_models,
@@ -1198,6 +1205,7 @@ impl EngineCore {
         .with_direct_access(self.direct_access.control())
         .with_tailscale_access(self.tailscale_access.control())
         .with_interns(self.interns.clone())
+        .with_texts(self.texts.clone())
         .with_mcp_access(self.mcp_access.clone())
         .with_model_connections(self.model_connections.clone())
         .with_model_api_keys(self.harness_models.api_keys())

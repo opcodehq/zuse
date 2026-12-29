@@ -991,6 +991,12 @@ pub const METHODS: &[Method] = &[
         .device()
         .deadline(180)
         .feature("git action"),
+    // Runs a model, which a cloud computer only does after server admission.
+    m(WRITE_GIT_TEXT)
+        .device()
+        .guest_blocked()
+        .deadline(90)
+        .feature("git text written"),
     // Billing and usage stay outside the cloud computers kill switch.
     m(CLOUD_BILLING_SUMMARY).route(Cloud).read().hosted(),
     m(USAGE_SUMMARY).device().read(),
@@ -1466,6 +1472,7 @@ mod tests {
             START_BROWSER_ACCESS,
             SELECT_PLUGIN_WORKSPACE,
             GIT_WORKSPACE_ACTION,
+            WRITE_GIT_TEXT,
             QUEUE_COMMAND,
             WRITE_WORKSPACE_FILE,
             SWITCH_REF,

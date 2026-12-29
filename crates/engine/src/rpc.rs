@@ -833,6 +833,7 @@ pub struct EngineRpc {
     direct_access: Option<crate::direct_access::DirectAccess>,
     tailscale_access: Option<crate::tailscale_access::TailscaleAccess>,
     interns: Option<crate::interns::Interns>,
+    texts: Option<crate::TextGenerator>,
     chat_search: Option<crate::chat_search::ChatSearch>,
     mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
@@ -930,6 +931,7 @@ impl EngineRpc {
             direct_access: None,
             tailscale_access: None,
             interns: None,
+            texts: None,
             chat_search: None,
             mcp_access: None,
             slack_links: None,
@@ -1070,6 +1072,11 @@ impl EngineRpc {
         endpoints: crate::harness_endpoints::CustomEndpoints,
     ) -> Self {
         self.custom_endpoints = Some(endpoints);
+        self
+    }
+
+    pub fn with_texts(mut self, texts: crate::TextGenerator) -> Self {
+        self.texts = Some(texts);
         self
     }
 
@@ -1680,7 +1687,16 @@ impl EngineRpc {
             });
             return Ok(RpcReply::Stream(stream.boxed()));
         };
-        match tokio::time::timeout(deadline, client.call(wire, params)).await {
+        let call = async {
+            // Only text comes back, so a caller who stops waiting stops the
+            // model too. Other calls finish what they were admitted to do.
+            if method == methods::WRITE_GIT_TEXT {
+                client.call_scoped(wire, params).await
+            } else {
+                client.call(wire, params).await
+            }
+        };
+        match tokio::time::timeout(deadline, call).await {
             // Legacy, remove after one release: answered in the old shape.
             Ok(Ok(events)) if method == zuse_protocol::control::INTERN_EVENTS => Ok(
                 RpcReply::Value(zuse_protocol::interns::legacy::events_from_legacy(events)),
@@ -3832,6 +3848,9 @@ impl EngineRpc {
                 | methods::WATCH_GIT_WORKSPACE
         ) {
             return self.git_workspace(method, params).await;
+        }
+        if method == methods::WRITE_GIT_TEXT {
+            return Box::pin(self.write_git_text(params)).await;
         }
         if matches!(
             method,
@@ -6509,7 +6528,9 @@ impl EngineRpc {
                                 .base_ref
                                 .as_deref()
                                 .ok_or_else(|| RpcError::Failed("baseRef required".into()))?;
-                            let base = crate::diff_sync::merge_base(root, base_ref)
+                            let base = self
+                                .repos
+                                .fork_point(root, base_ref)
                                 .await
                                 .map_err(|e| RpcError::Failed(e.to_string()))?;
                             crate::diff_sync::capture_diff_against(&self.repos, root, Some(&base))
@@ -6548,6 +6569,7 @@ impl EngineRpc {
                         checkout_id: identity.id,
                         device_id: self.doc_host.device_id().to_string(),
                         cwd: identity.root.to_string_lossy().to_string(),
+                        branch: Some(snapshot.branch),
                         patch: snapshot.patch,
                         files: snapshot.files,
                         additions: snapshot.additions,
@@ -6683,7 +6705,7 @@ impl EngineRpc {
                                 .base_ref
                                 .as_deref()
                                 .ok_or_else(|| RpcError::Failed("baseRef required".into()))?;
-                            let base = Box::pin(crate::diff_sync::merge_base(root, base_ref))
+                            let base = Box::pin(self.repos.fork_point(root, base_ref))
                                 .await
                                 .map_err(|error| RpcError::Failed(error.to_string()))?;
                             let snapshot = Box::pin(crate::diff_sync::capture_diff_against(
